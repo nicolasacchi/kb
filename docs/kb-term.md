@@ -351,18 +351,35 @@ seed was taken at.
   (scroll region, saved cursor, modes, pen), because `serialize()` alone is not a
   faithful reproduction of terminal state.
 - **Joins happen only at quiescent points:** the twin has parsed through the join
-  offset, synchronized output is off, the parser is at ground state and no
-  strip bytes are held. An ED2/ED3 and its reprint always travel inside one
+  offset and is not being reseeded, synchronized output is off, the parser is at
+  ground state and no strip bytes are held. An ED2/ED3 and its reprint always travel inside one
   `?2026` frame, so a join never falls inside a rebuild. A frame whose program
   has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
-  so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
-  program that stalls in the middle of a character or of an unfinished escape or
-  string sequence keeps its frame open, and a join then still answers busy, as
-  does a join whose twin has fallen behind. If a join cannot
-  reach a quiescent point within the tap's own wait (3 s by default) the tap answers
-  `error{busy}` and the client retries; kb-server's relay is that client for the
-  browser (up to 4 opens, 150 ms doubling backoff) and the browser never sees
-  the busy frame unless the retries run out.
+  so a stalled frame cannot hold joins or leave viewers frozen. A stream can also
+  stop in the middle of a character or of an escape or string sequence (its program
+  is paused, or tmux dropped the rest). After the same 1 s of silence a join goes
+  ahead: its seed ends with the unfinished bytes, so the rest completes them when it
+  comes, once. The seed still counts for the offset it names, so a later resume does
+  not bring those bytes again. An unpark follows the same rule. Only a string more than
+  64 KiB long is not sent again. A program that keeps sending inside a sequence is not
+  silent: a join then waits for its end. If a join cannot reach a quiescent point within
+  the tap's own wait (3 s by default), because its twin has fallen behind for example, or
+  no seed can be built, the tap logs why, answers `error{busy}` and closes. The client
+  retries; kb-server's relay is that client for the browser (up to 4 opens, 150 ms
+  doubling backoff) and the browser never sees the busy frame unless the retries run
+  out.
+- **A join prefers silence but does not insist on it.** It first waits for 50 ms
+  without output. A program that never pauses that long is joined after 250 ms, as
+  soon as all the other conditions hold. The seed is just as exact then.
+- **The seed is sent at the viewer's pace,** in 64 KiB steps that stop while the
+  socket is full and go on when it drains. Markers and live bytes wait behind it.
+  The seed does not count as lag, and until the viewer has caught up after it the
+  tap lets it fall up to 24 MiB behind the head instead of the usual 8 MiB. A viewer
+  that falls further behind gets `error{too-far-behind}` and the tap closes its
+  socket, so the client reconnects.
+- **The seed says which markers it covers:** `seed.mseq` is the newest marker
+  sequence whose effect is already in it. A client stores it as its own `mseq`, or
+  its first resume would replay every old grid change. It is absent from older taps.
 - **Every binary frame starts with an 8-byte big-endian absolute offset.** Text
   frames are JSON with a `t` tag.
 - **Resume:** the browser reconnects with `?from=<offset>&epoch=<epoch>` (and
@@ -373,7 +390,35 @@ seed was taken at.
   viewer too far behind gets a full join (a seed) instead. An offset ahead of the
   stream is an `offset-ahead` error followed by a full join. The client dedupes
   by offset, treats an offset above what it applied as a gap and rejoins in
-  full.
+  full. Replayed markers arrive at their own offset, between the bytes before and
+  after them.
+- **Park and unpark:** a viewer nobody looks at can keep its socket without
+  receiving output. A tap that supports it says `park: true` in `hello`; an older
+  one ignores the frames, so a client sends them only after seeing the bit.
+  - `{"t":"park"}` stops output, markers and clipboard writes for that viewer. It
+    can no longer fall too far behind. `ping` is still answered. There is no reply.
+    Parked while its seed is still being sent, the viewer gets no more of that
+    seed. Parked before its first screen, it gets `hello` and `profile` at once and
+    no screen. A second park changes nothing.
+  - `{"t":"unpark"}` starts output again. A viewer that missed little (1 MiB, or
+    256 KiB while the program is on the alternate screen) gets the missed bytes and
+    markers and nothing else, so one that missed nothing gets no frame at all. Any
+    other viewer, and one that never had its whole seed, gets the current screen:
+    `resize` with the current grid (`seq: 0`), one `imagedef` per picture
+    (`seq: 0`), then a `seed` with about 2,000 lines of history and
+    `partial: true`. `partial` means older history exists that this terminal does
+    not have; a full join brings it. An unpark without a park does nothing.
+  - The current screen waits for the same quiescent point as a join. If that is not
+    reached the tap answers `error{busy}` and closes, and the client resumes by
+    offset. A park during that wait returns to silence.
+  - A grid change while parked reaches the viewer with the unpark, in its place in
+    the replay or as the `resize` ahead of the screen. Clipboard writes made while
+    parked are not delivered later.
+  - A `resumefrom` from a parked viewer ends the park and is answered like any
+    other.
+  - When the program ends, a parked viewer is unparked by the tap: it gets what it
+    missed, then `exit` (see **Program end** below). A park that arrives while that
+    `exit` is still on its way is ignored.
 - **Writes are batched in the browser.** The panel hands xterm one batch at a
   time. Stream payloads that arrive while a write is in flight are collected and
   written back to back, in order and without copying, as the next batch (at most
@@ -392,6 +437,16 @@ seed was taken at.
   no frame back in 2.5 s it closes the socket and rejoins by resume from the
   applied offset (no re-seed, no grid change). A tap without the capability is never
   probed, so an older tap is never reconnect-looped.
+- **Slow link:** the relay waits up to 30 s for each frame to reach the browser and
+  starts a new wait with every frame it delivers, so a stall of a few seconds loses
+  nothing and does not restart the seed. While it waits it keeps at most 64 frames
+  and then stops reading from the tap. Typing still works during the wait: keys,
+  Ctrl-C included, go to the terminal at once. A frame that is not delivered in 30 s
+  closes the socket with 1013. The other direction keeps a short limit: if the
+  runner takes no input for 2 s while 64 frames wait for it, the socket closes. When
+  the tap drops a viewer that fell too far behind (`too-far-behind`), the relay
+  forwards that error and then closes 1013, so the browser rejoins instead of
+  showing a frozen screen.
 - **Hidden release:** a tab hidden for 3 minutes closes its socket (1000, no
   reconnect caption) to free a viewer slot and rejoins by resume when shown.
 - **Kept terminals:** a terminal you leave for another one, or for another page, stays
@@ -429,29 +484,51 @@ seed was taken at.
   at 2 s), captures the pane twice around a `capture-pane -p -e -J` in one write,
   retries if output interleaved (up to 5 attempts), feeds the capture to the
   twin, restores modes, then replays the output that arrived after the second
-  capture.
+  capture. Output the capture already shows is not fed again.
+- **No watchdog runs.** The tap does not warn about its own lag and does not
+  restart when the tmux server grows. The code for such checks exists with its tests
+  (`crates/kb-term/tap/src/watchdog.ts`), but the tap does not start it; the pause
+  above is the only limit on a stalled tap.
 - **Program end:** a terminal is ended when every pane of its session is dead or the
   session itself is gone. tmux sends nothing when a program ends in a pane that
   `remain-on-exit` keeps, so the tap subscribes to the panes' `pane_dead` and
   `pane_dead_status` (`refresh-client -B`, which tmux checks once a second) and sends
   one `exit` frame with the exit code, or `code: null` when a signal ended the program
   or the session was removed. The panel then shows "ended" and the daemon emits
-  `term.ended`. The dead screen stays readable for viewers that join later; they get no
-  second frame. A pane that runs again arms the next one. tmux drops output its control
-  client has not taken yet when a pane closes, so text printed in the last instant can
-  be missing from the stream (`capture-pane` still has it). A `%exit` that names a
-  reason other than a lost server (`too far behind`, `access not allowed`) is a dropped
-  control client, not an end: the tap exits with an error and systemd starts a new one,
-  which the viewers rejoin.
-- **Watchdogs** warn on an event-loop lag over 3 s or a `%extended-output` age
-  over 3 s, and re-tap if the tmux server's resident size passes 512 MiB.
+  `term.ended`. First the tap fetches the last output: tmux drops what its control
+  client has not taken yet when a pane closes, so the tap compares the dead pane with
+  its twin and adds what is missing to the stream (at most 10,000 history lines).
+  When the screens agree it adds nothing, unless the stream stopped inside a
+  character, a sequence or a frame: then it sends the screen again, so that the
+  stream ends cleanly. It waits 3 s at most for that; what it finds later still
+  enters the stream, behind the `exit`. The `exit` then goes to every viewer connected
+  at that moment, after everything it missed: a viewer that waits for a screen gets it
+  after the seed. The dead screen stays readable for viewers that join later; they get
+  no second frame. A resume whose `mseq` is older than the `exit` gets it too, after the
+  replay or after the seed that takes its place. A pane that runs again arms the next
+  one; a viewer still waiting for a screen then gets that of the running program and no
+  `exit`, and no later resume replays the old one. If the pane runs again before the
+  `exit` went out, nobody gets that `exit`. A `%exit` that
+  names a reason other than a lost server (`too far behind`, `access not allowed`), or
+  a control client that dies without any `%exit`, is a lost control client, not an end:
+  the tap exits with an error and its supervisor starts a new one (systemd, or the
+  direct supervisor after 1, 2, 4, 8 and 16 s), which the viewers rejoin.
+- **Tap restart:** a tap that starts beside a pane already in use reseeds its twin from
+  tmux, history included, before it answers the first join, so viewers see the screen
+  at once and not only after the program prints again. Until then every join waits, and
+  answers `error{busy}` at the usual 3 s. The new tap has a new stream
+  epoch: a viewer that comes back with its old offset gets a full join. The pane of a
+  new terminal is blank and is not captured.
 
 The server-to-client text frames are `hello`, `profile`, `imagedef`, `seed`,
 `resize`, `sizechanged`, `gfxreset`, `exit`, `clipboard`, `error` and `pong` (the
 tap's answer to a client `ping`, sent to that viewer only); the
-client-to-server frames are `resumefrom`, `takesize`, `input` and `ping` (unknown
-fields are rejected). `hello` may carry `pong: true`, the capability bit. The golden JSON files of the kb-term crate are the
-contract.
+client-to-server frames are `resumefrom`, `takesize`, `input`, `ping`, `park` and
+`unpark` (unknown fields are rejected). `hello` may carry the capability bits
+`pong: true` and `park: true`, and `seed` may carry `mseq` and `partial`; readers
+must accept their absence. The golden JSON files of the kb-term crate are the
+contract for the frames both languages use; `park`, `unpark` and `pong` are known to
+the tap and the browser only, and the runner and the daemon pass them on unread.
 
 ## Grid policy
 
@@ -2422,7 +2499,13 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
 - **A WebSocket needs a single-use ticket**: minted by an authenticated POST,
   returned only in the response body, bound to the terminal and the caller,
   valid for `ticket_ttl_secs` (30 by default), consumed at the upgrade, never
-  logged, and gone after a restart. At most 16 terminal sockets are open at once.
+  logged, and gone after a restart. At most 48 terminal sockets are open at once in
+  the whole daemon, enough for several browser windows that each keep a few hidden
+  terminals connected; one more is refused with 503 and keeps its ticket. An idle
+  socket costs the daemon well under 1 MiB. A stalled one can hold about 4 MiB of
+  terminal output (the slow link rule under
+  [Seed, late join, resume](#seed-late-join-resume)), so the worst case with all 48
+  stalled at once is about 200 MiB.
   The SPA may mint a ticket a moment early: when the operator presses a control
   that opens another terminal (a hub row, a mark or row of the terminals
   column, a row of the header switcher, the hover preview, an Alt chord, `[` `]`
