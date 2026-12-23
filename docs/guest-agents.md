@@ -71,6 +71,11 @@ it lasts 30 days unless you pass `--expires` (never more than 90). Do not paste
 the key into a chat. Agent platforms keep keys in a credential store you type
 it into.
 
+`issue`, `list`, `revoke` and `connector` work on the daemon's own files, not
+over HTTP. If the daemon runs in a container, run them there
+(`docker exec <container> kb guest issue ...`): a key written by a `kb` on the
+host is unknown to it. The other verbs talk to the daemon and run anywhere.
+
 Then print the provider documentation to give to the platform:
 
 ```bash
