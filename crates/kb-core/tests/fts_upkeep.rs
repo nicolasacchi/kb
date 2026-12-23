@@ -554,6 +554,7 @@ async fn full_text_index_upkeep() {
     );
     let mut reference: Vec<Hits> = Vec::new();
     let mut shipped = f32::MAX;
+    let mut same_hits = false;
     for way in Way::ALL {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(base.path(), dir.path());
@@ -562,10 +563,17 @@ async fn full_text_index_upkeep() {
         let (hits, times) = answers(dir.path(), &queries).await;
         if way == Way::Train {
             reference = hits.clone();
+            assert!(
+                reference.iter().any(|hits| !hits.is_empty()),
+                "no query found anything"
+            );
         }
         let agreement = agreement(&reference, &hits);
         if way == Way::Shipped {
             shipped = agreement.score;
+            // Scores are compared for the hits both answers hold, so a lost one
+            // has to be looked for by itself.
+            same_hits = hits.iter().map(Vec::len).eq(reference.iter().map(Vec::len));
         }
         writeln!(
             report,
@@ -585,6 +593,7 @@ async fn full_text_index_upkeep() {
         .unwrap();
     }
     publish(&report);
+    assert!(same_hits, "the shipped update lost or gained hits");
     assert!(
         shipped < 1e-4,
         "the shipped update moved a score by {shipped}, it must move none"

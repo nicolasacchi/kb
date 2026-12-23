@@ -78,8 +78,9 @@ subtly at runtime.
    **An update never trains a full-text index again because a row changed.**
    `refresh_fts_index` drops the entries of rows that are gone and tokenizes
    the new fragments only, which leaves exactly what training over the whole
-   table would give, scores included. Only an index that cannot be read, or
-   that covers nothing the table still has, is trained whole. Do not swap the
+   table would give, scores included. Only an index that cannot be read, that
+   covers nothing the table still has, or that was built with other analyzer
+   settings is trained whole. Do not swap the
    refresh for lance's `optimize`: that keeps counting a row deleted inside a
    surviving fragment, so BM25 scores would drift with every edit.
    `tests/fts_upkeep.rs` (ignored; the `perf-fts` workflow) measures the ways
@@ -172,6 +173,10 @@ subtly at runtime.
    - *Older damage:* the first start on V0050 looks once for documents an
      older binary left half done (`follow_ups_add_unfinished`) and leaves them
      to the reconcile pass.
+   - *Two limits:* a review file that cannot be read, or a stale-anchor sidecar
+     that cannot be written, is logged and does not keep the note. And
+     `synchronous=NORMAL` lets a power cut (not a crash of the process) drop the
+     newest notes while the lance rows survive.
 
 ## v0.44 notes (docs-facing)
 

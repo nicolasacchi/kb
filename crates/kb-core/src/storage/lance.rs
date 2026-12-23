@@ -1100,7 +1100,9 @@ impl Storage {
     /// divides by the number of documents and their length, so leaving them in
     /// would make scores depend on how often a document had been edited. The
     /// text of the whole table is read only when there is no index to start
-    /// from. The scalar columns are small, so theirs is simply trained again.
+    /// from, or a removed row shows up in one built with other analyzer
+    /// settings. The scalar columns are small, so theirs is simply trained
+    /// again.
     pub async fn update_fts_index(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
         if !self.fts_needs_build.load(Ordering::Relaxed)
@@ -1172,6 +1174,10 @@ impl Storage {
     /// fragment stays counted. The merge underneath takes an exact list of the
     /// rows to keep, so this calls it directly.
     ///
+    /// The merge also keeps the analyzer settings of the old index, so one
+    /// built with others than [`crate::boundary_search::fts_index_params`] is
+    /// an error here and the caller trains it.
+    ///
     /// Boxed, so that callers do not have to see through lance's futures.
     fn refresh_fts_index<'a>(
         &'a self,
@@ -1183,6 +1189,7 @@ impl Storage {
         use lance::dataset::index::LanceIndexStoreExt;
         use lance::index::{DatasetIndexExt, DatasetIndexInternalExt, IndexSegment};
         use lance_index::metrics::NoOpMetricsCollector;
+        use lance_index::pbold::InvertedIndexDetails;
         use lance_index::scalar::inverted::InvertedIndex;
         use lance_index::scalar::lance_format::LanceIndexStore;
         use lance_index::scalar::OldIndexDataFilter;
@@ -1205,6 +1212,9 @@ impl Storage {
                 .load_indices_by_name(name)
                 .await
                 .map_err(refresh_failed)?;
+            let settings =
+                InvertedIndexDetails::try_from(&crate::boundary_search::fts_index_params())
+                    .map_err(refresh_failed)?;
             let mut old = Vec::with_capacity(segments.len());
             let mut covered: HashSet<u32> = HashSet::new();
             for segment in &segments {
@@ -1219,6 +1229,13 @@ impl Storage {
                     .as_any()
                     .downcast_ref::<InvertedIndex>()
                     .ok_or_else(|| refresh_failed(format!("{name} is not a full-text index")))?;
+                let built_with =
+                    InvertedIndexDetails::try_from(index.params()).map_err(refresh_failed)?;
+                if built_with != settings {
+                    return Err(refresh_failed(format!(
+                        "{name} was built with other analyzer settings"
+                    )));
+                }
                 old.push(Arc::new(index.clone()));
             }
 
@@ -8008,9 +8025,11 @@ mod tests {
             }
             // Typo tolerance looks words up in the dictionary of the index.
             let typo = |s: Vec<DocSummary>| s.into_iter().map(|d| d.id).collect::<Vec<_>>();
+            let want = typo(fresh.bm25_query("lantirn", 50, true).await.unwrap());
+            assert!(!want.is_empty(), "round {round}");
             assert_eq!(
                 typo(s.bm25_query("lantirn", 50, true).await.unwrap()),
-                typo(fresh.bm25_query("lantirn", 50, true).await.unwrap()),
+                want,
                 "round {round}"
             );
         }
@@ -8020,6 +8039,39 @@ mod tests {
         let s = Storage::open(tmp.path(), None).await.unwrap();
         assert_eq!(s.index_update_wait(), None);
         assert_eq!(s.count_rows().await.unwrap(), rows.len() as u64);
+    }
+
+    /// A refresh keeps the analyzer settings of the index it starts from, so
+    /// one built with others is trained again. Without that, a change of the
+    /// settings would never reach a corpus that already has an index.
+    #[tokio::test]
+    async fn an_index_with_other_analyzer_settings_is_replaced_after_an_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[
+            fixture_doc("a", "Borrow Checkers", "lifetime conflicts"),
+            fixture_doc("b", "Garbage Collector", "tracing pauses"),
+        ])
+        .await
+        .unwrap();
+        for col in FTS_COLUMNS {
+            let unstemmed = crate::boundary_search::fts_index_params().stem(false);
+            s.table
+                .create_index(&[col], Index::FTS(unstemmed))
+                .execute()
+                .await
+                .unwrap();
+        }
+        assert!(all_current(&fts_coverage(&s).await));
+        assert!(scored(&s, "checker").await.is_empty(), "not stemmed");
+
+        s.upsert_docs(&[fixture_doc("b", "Reference Counting", "no pauses")])
+            .await
+            .unwrap();
+        s.update_fts_index().await.unwrap();
+        assert_eq!(s.fts_training_count(), FTS_COLUMNS.len() as u64);
+        assert!(all_current(&fts_coverage(&s).await));
+        assert_eq!(scored(&s, "checker").await.len(), 1);
     }
 
     /// An index whose files cannot be read is trained again, as every edit used

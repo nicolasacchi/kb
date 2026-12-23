@@ -1155,7 +1155,8 @@ left half finished. The next reconcile pass finishes the ones it finds. It canno
 recognise every case: a file whose work was cut off in the middle, and a session
 capture that was indexed before and then changed, can look complete. If links or
 session data are missing for such a file, run `kb reindex <kb>`. It writes all of
-it again and embeds nothing that did not change.
+it again and embeds nothing that did not change. The same command helps after a
+power cut, which can lose the newest entries of the table.
 
 A file that fails three times in a row is no longer tried. It shows up as an open
 error that starts with `follow-up:` and in the quarantine list. Fix the cause,
