@@ -73,6 +73,17 @@ describe("blockedTermCount", () => {
       ]),
     ).toBe(2);
   });
+
+  it("a stale blocked row (its holder does not answer) is ended, not waiting on the operator", () => {
+    expect(
+      blockedTermCount([
+        row("a", { blocked: true }),
+        row("b", { blocked: true, stale: true }),
+        row("c", { blocked: true, stale: true, pane_dead: true }),
+      ]),
+    ).toBe(1);
+    expect(blockedTermCount([row("b", { blocked: true, stale: true })])).toBe(0);
+  });
 });
 
 describe("useNavState", () => {

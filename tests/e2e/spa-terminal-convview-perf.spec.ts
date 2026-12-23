@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";
+import { openReader, seedReaderMode } from "./fixtures/reader";
 
 // CVPERF - the Conversation view opens on a small newest window and loads older turns when the
 // operator scrolls toward the top. A LONG synthetic session (400 turns) is served by a mocked
@@ -112,22 +113,6 @@ async function lastLine(page: Page): Promise<string> {
   });
 }
 
-async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void> {
-  const screen = (await page.locator(".xterm-screen").boundingBox())!;
-  await page.mouse.move(screen.x + screen.width / 2, screen.y + 40);
-  for (let i = 0; i < rep; i += 1) {
-    await page.mouse.wheel(0, deltaY);
-    await page.waitForTimeout(40);
-  }
-}
-
-async function openByWheel(page: Page): Promise<void> {
-  await wheelOverTerm(page, -30);
-  await page.waitForTimeout(600);
-  await wheelOverTerm(page, -300, 4);
-  await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-}
-
 const turnSpecs = (seen: Seen): string[] =>
   seen.views
     .map((q) => new URLSearchParams(q))
@@ -138,13 +123,15 @@ test.describe("CVPERF desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
   test("a 400-turn session opens on one small window and loads older turns when scrolled toward the top", async ({ page }) => {
+    // In the pane: the row and node budgets below were measured for that box (the full-screen window shows more rows).
+    await seedReaderMode(page, "pane");
     await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX });
     const seen = await mockView(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await expect.poll(() => lastLine(page), { timeout: 20_000 }).toContain("mode line");
     await awaitFitSettled(page);
-    await openByWheel(page);
+    await openReader(page);
 
     // The first paint needs only the newest small window.
     await expect.poll(() => page.locator(TURN).count()).toBeGreaterThan(0);

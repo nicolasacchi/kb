@@ -44,6 +44,36 @@ function unboundEnded(r: AttnRow, p: AttnRow): boolean {
 }
 
 /**
+ * The snapshot to judge and to keep as the next baseline, given the terminals
+ * whose holder did not answer this read (`stale`, pane not known dead). The
+ * runner calls a holder stale after ONE missed 2 s probe and the next read may
+ * find it alive again, so a stale read says nothing new about the terminal: it
+ * stands in as the row it was in `prev`, unchanged. Whatever happened across
+ * the gap is then judged once, against the last real row, when a real row
+ * returns (blocked across the gap still asks; already asked does not ask
+ * twice). A terminal never seen before is left out until it answers.
+ */
+export function holdStale(
+  prev: readonly AttnRow[] | null,
+  next: readonly AttnRow[],
+  stale: ReadonlySet<string>,
+): readonly AttnRow[] {
+  if (stale.size === 0) return next;
+  const before = new Map<string, AttnRow>();
+  if (prev !== null) for (const r of prev) if (!before.has(r.termId)) before.set(r.termId, r);
+  const out: AttnRow[] = [];
+  for (const r of next) {
+    if (!stale.has(r.termId)) {
+      out.push(r);
+      continue;
+    }
+    const was = before.get(r.termId);
+    if (was !== undefined) out.push(was);
+  }
+  return out;
+}
+
+/**
  * `prev === null` (first snapshot, or a reset after a resync/error) never
  * emits. A transition is judged per terminal id between the two snapshots, so
  * the same state seen again emits nothing.
