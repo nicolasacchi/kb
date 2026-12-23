@@ -501,14 +501,34 @@ impl Raw {
 
 /// A raw HTTP/1.1 GET with an attacker-chosen Host.
 async fn raw_get(addr: SocketAddr, host: &str, path: &str, auth: Option<&str>) -> Raw {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
     if let Some(a) = auth {
         req.push_str(&format!("Authorization: Bearer {a}\r\n"));
     }
     req.push_str("Connection: close\r\n\r\n");
+    raw_send(addr, &req).await
+}
+
+/// The SPA's own call with a 3 MiB body. The server may answer and close
+/// before it has read all of it, which a normal client reports as a send
+/// error: here the write may fail and the answer is still read.
+async fn raw_big(fx: &Fx, method: &str, path: &str) -> Raw {
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\n", fx.addr);
+    for (k, v) in spa(fx) {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let big = "x".repeat(3 * 1024 * 1024);
+    req.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{big}",
+        big.len()
+    ));
+    raw_send(fx.addr, &req).await
+}
+
+async fn raw_send(addr: SocketAddr, req: &str) -> Raw {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-    s.write_all(req.as_bytes()).await.unwrap();
+    let _ = s.write_all(req.as_bytes()).await;
     let mut buf = Vec::new();
     let _ = s.read_to_end(&mut buf).await;
     let split = buf
@@ -607,12 +627,14 @@ async fn guest_off_makes_every_route_a_bodiless_404_and_creates_nothing_on_disk(
     }
     // A body over the extractor's limit must not be answered by the extractor:
     // with `[guest]` off the answer is the same bodiless 404.
-    let big = "x".repeat(3 * 1024 * 1024);
     for p in ["/api/guest/pause", "/api/guest/resume"] {
-        let r = op(&fx, "POST", p, &spa(&fx), &big).await;
+        let r = raw_big(&fx, "POST", p).await;
         assert_eq!(r.status, 404, "{p}");
         assert!(r.body.is_empty(), "{p}: a body-limit answer leaked");
-        assert!(r.headers.get("content-type").is_none(), "{p}");
+        assert!(
+            !r.headers.iter().any(|(k, _)| k == "content-type"),
+            "{p} names a content type"
+        );
     }
     let names: Vec<String> = std::fs::read_dir(&fx.paths.state)
         .map(|rd| {
@@ -1885,8 +1907,33 @@ async fn throttled_and_pre_auth_counters_count_real_events() {
 
 // ------------------------------------------------------------ GAPI2: drops ----
 
-const DROP_BODY: &str =
-    "# Field notes\n\nsome fine body text ZQBODYMARK\n\nkb-session: x\n---\nkb-status: forgotten\n";
+/// The n-th body. Each is different: the same text filed twice by one grant is
+/// answered with the id of the first drop while that one is pending.
+fn drop_body(n: usize) -> String {
+    format!(
+        "# Field notes {n}\n\nsome fine body text ZQBODYMARK\n\nkb-session: x\n---\nkb-status: forgotten\n"
+    )
+}
+
+fn drop_sha(n: usize) -> String {
+    sha_of(&drop_body(n))
+}
+
+/// Wait until the store ticker has recorded the four grants of the fixture
+/// (one of them revoked). It writes nothing after that while the store does not
+/// change, so a test may count acts or make the ledger read-only.
+async fn store_recorded(fx: &Fx) {
+    for _ in 0..150 {
+        if acts_of(fx, "grant-appeared").len() == 4 && acts_of(fx, "grant-revoked").len() == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "the ticker did not record the fixture's grants: {:?}",
+        acts(fx)
+    );
+}
 
 /// A guest filing a Markdown drop (guest Host, bearer, exact length).
 async fn file_drop(fx: &Fx, token: &str, query: &str, body: &str) -> (u16, Value) {
@@ -1907,8 +1954,8 @@ async fn file_drop(fx: &Fx, token: &str, query: &str, body: &str) -> (u16, Value
 /// A drop with text the operator tier must show only on a gated read.
 async fn new_drop(fx: &Fx, token: &str, n: usize) -> String {
     let q = format!("?title=ZQTITLEMARK{n}&note=ZQNOTEMARK{n}&tags=zqtagmark");
-    let (s, v) = file_drop(fx, token, &q, DROP_BODY).await;
-    assert_eq!(s, 200, "{v}");
+    let (s, v) = file_drop(fx, token, &q, &drop_body(n)).await;
+    assert_eq!(s, 201, "{v}");
     v["id"].as_str().unwrap().to_string()
 }
 
@@ -1940,7 +1987,6 @@ async fn guest_drops_off_makes_the_five_routes_bodiless_404s_even_for_a_big_body
         ..Opts::default()
     })
     .await;
-    let big = "x".repeat(3 * 1024 * 1024);
     for (m, p) in [
         ("GET", "/api/guest/drops"),
         ("GET", "/api/guest/drops/d-00000000"),
@@ -1948,9 +1994,9 @@ async fn guest_drops_off_makes_the_five_routes_bodiless_404s_even_for_a_big_body
         ("POST", "/api/guest/drops/d-00000000/reject"),
         ("POST", "/api/guest/drops/d-00000000/restore"),
     ] {
-        let r = op(&fx, m, p, &spa(&fx), &big).await;
+        let r = raw_big(&fx, m, p).await;
         assert_eq!(r.status, 404, "{m} {p}");
-        assert!(r.body.is_empty(), "{m} {p}: {}", r.body);
+        assert!(r.body.is_empty(), "{m} {p} has a body");
     }
 }
 
@@ -1962,7 +2008,7 @@ async fn promote_and_restore_are_behind_the_guest_gate_reject_and_the_reads_are_
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let pbody = promote_body("notes", &sha, &[]);
     let origin = format!("http://{}", fx.addr);
     let cases: Vec<(&str, Headers, &str)> = vec![
@@ -2065,7 +2111,7 @@ async fn guest_text_and_the_body_appear_only_on_a_gated_read() {
     let v = r.json();
     assert_eq!(v["title"], "ZQTITLEMARK1");
     assert_eq!(v["note"], "ZQNOTEMARK1");
-    assert_eq!(v["body"], DROP_BODY);
+    assert_eq!(v["body"], drop_body(1));
     assert_eq!(v["text_included"], true);
     let r = op(&fx, "GET", "/api/guest/drops", &spa(&fx), "").await;
     assert!(r.body.contains("ZQTITLEMARK1"), "{}", r.body);
@@ -2091,7 +2137,7 @@ async fn promote_writes_one_corpus_file_with_the_exact_key_set_and_the_body_verb
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     // A wrong hash is a 412 and writes nothing.
     let r = op(
         &fx,
@@ -2130,7 +2176,11 @@ async fn promote_writes_one_corpus_file_with_the_exact_key_set_and_the_body_verb
         "front matter: {fm}"
     );
     assert!(fm.contains("guest-drop") && fm.contains("review"), "{fm}");
-    assert_eq!(below.trim_start_matches('\n'), DROP_BODY, "body verbatim");
+    assert_eq!(
+        below.trim_start_matches('\n'),
+        drop_body(1),
+        "body verbatim"
+    );
     // The body file is gone, the meta stays, one act, state promoted.
     assert!(!fx.paths.guest_drops_dir().join(format!("{id}.md")).exists());
     assert!(fx
@@ -2195,7 +2245,7 @@ async fn promote_targets_exclude_the_memory_sessions_files_and_non_markdown_kbs(
         assert!(!names.contains(bad), "{bad} offered: {names:?}");
     }
     assert!(names.contains("notes"), "{names:?}");
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     for bad in ["memory-x", "uploads", "htmlonly", "nope", "scoped"] {
         let r = op(
             &fx,
@@ -2256,7 +2306,7 @@ async fn reject_restore_promote_walk_the_state_machine_and_refuse_the_rest() {
         "POST",
         &format!("{base}/promote"),
         &spa(&fx),
-        &promote_body("pub", &sha_of(DROP_BODY), &[]),
+        &promote_body("pub", &drop_sha(1), &[]),
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -2305,7 +2355,7 @@ async fn reject_restore_promote_walk_the_state_machine_and_refuse_the_rest() {
         "POST",
         &format!("/api/guest/drops/{id3}/promote"),
         &spa(&fx),
-        &promote_body("notes", &sha_of(DROP_BODY), &[]),
+        &promote_body("notes", &drop_sha(3), &[]),
     )
     .await;
     assert_eq!(r.status, 409, "{}", r.body);
@@ -2453,8 +2503,7 @@ async fn a_promote_the_ledger_refuses_is_a_503_and_the_retry_repairs_it() {
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    // Let the ticker settle so it does not append mid-test.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    store_recorded(&fx).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2466,7 +2515,7 @@ async fn a_promote_the_ledger_refuses_is_a_503_and_the_retry_repairs_it() {
         std::fs::set_permissions(&ledger, orig).unwrap();
         return; // running as root: the ledger cannot be made unwritable
     }
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let r = op(
         &fx,
         "POST",
@@ -2500,7 +2549,7 @@ async fn guest_text_is_in_no_act_log_file_or_problem_body() {
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let mut bodies = Vec::new();
     for (path, b) in [
         (
@@ -2530,9 +2579,9 @@ async fn guest_text_is_in_no_act_log_file_or_problem_body() {
             }
         }
     }
-    let name = promoted_path(&fx, &id);
-    assert!(name.exists());
-    assert!(!name.to_string_lossy().contains("ZQ"));
+    let file = promoted_path(&fx, &id);
+    assert!(file.exists());
+    assert!(!file.file_name().unwrap().to_string_lossy().contains("ZQ"));
 }
 
 // ------------------------------------------------- GAPI2R: the review round ----
@@ -2578,7 +2627,7 @@ async fn an_unfinished_promote_file_blocks_reject_withdraw_and_an_other_corpus_p
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let stray = promoted_path(&fx, &id);
     std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
     std::fs::write(&stray, "left by a promote that did not finish\n").unwrap();
@@ -2677,7 +2726,7 @@ async fn a_promote_the_ledger_refused_leaves_its_file_and_blocks_a_reject_until_
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    store_recorded(&fx).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2690,7 +2739,7 @@ async fn a_promote_the_ledger_refused_leaves_its_file_and_blocks_a_reject_until_
         eprintln!("SKIPPED: the process can write through a read-only ledger (root)");
         return;
     }
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let r = do_promote(&fx, &id, "notes", &sha).await;
     assert_eq!(r.status, 503, "{}", r.body);
     let root = fx
@@ -2803,15 +2852,7 @@ async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let mut last = usize::MAX;
-    for _ in 0..40 {
-        let n = acts(&fx).len();
-        if n > 0 && n == last {
-            break;
-        }
-        last = n;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    }
+    store_recorded(&fx).await;
     let baseline = acts(&fx)
         .iter()
         .map(|a| a["seq"].as_u64().unwrap())
@@ -2875,9 +2916,7 @@ async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a
     assert_eq!(f.len(), 2, "one frame per restore: {f:?}");
     assert_eq!(f[1]["payload"]["kind"], "drop-restored");
     assert_eq!(
-        do_promote(&fx, &id, "notes", &sha_of(DROP_BODY))
-            .await
-            .status,
+        do_promote(&fx, &id, "notes", &drop_sha(1)).await.status,
         200
     );
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -2886,7 +2925,7 @@ async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a
     assert_eq!(f[2]["payload"]["kind"], "drop-promoted");
     // a refused or repeated call emits nothing
     let _ = op(&fx, "POST", &format!("{base}/reject"), &[], "{}").await;
-    let _ = do_promote(&fx, &id, "notes", &sha_of(DROP_BODY)).await;
+    let _ = do_promote(&fx, &id, "notes", &drop_sha(1)).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(new_frames(&buf).len(), 3);
     sse.abort();
@@ -2903,7 +2942,6 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
         ..Opts::default()
     })
     .await;
-    let sha = sha_of(DROP_BODY);
     let short = |ms: u64| {
         reqwest::Client::builder()
             .timeout(Duration::from_millis(ms))
@@ -2917,7 +2955,7 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
             .post(format!("http://{}/api/guest/drops/{id}/promote", fx.addr))
             .header("Origin", format!("http://{}", fx.addr))
             .header("X-Kb-Intent", "guest")
-            .body(promote_body("notes", &sha, &[]))
+            .body(promote_body("notes", &drop_sha(n), &[]))
             .send()
             .await;
         promotes.push(id);
@@ -2933,7 +2971,7 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
         rejects.push(id);
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    for id in &promotes {
+    for (n, id) in promotes.iter().enumerate() {
         let file = promoted_path(&fx, id).exists();
         let act = acts_of(&fx, "drop-promoted")
             .iter()
@@ -2944,7 +2982,7 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
         assert_eq!(act, body_gone, "{id}: act {act} body gone {body_gone}");
         assert_eq!(act, state == "promoted", "{id}: {state}");
         // whatever happened, the retry ends in 200 with ONE act and one file
-        let r = do_promote(&fx, id, "notes", &sha).await;
+        let r = do_promote(&fx, id, "notes", &drop_sha(n)).await;
         assert_eq!(r.status, 200, "{id}: {}", r.body);
     }
     assert_eq!(acts_of(&fx, "drop-promoted").len(), promotes.len());
@@ -2992,11 +3030,12 @@ async fn a_promoted_drop_is_found_by_the_operator_and_by_a_guest_only_inside_the
         ..Opts::default()
     })
     .await;
-    let sha = sha_of(DROP_BODY);
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
-    assert_eq!(do_promote(&fx, &a, "notes", &sha).await.status, 200);
-    assert_eq!(do_promote(&fx, &b, "notes2", &sha).await.status, 200);
+    let r = do_promote(&fx, &a, "notes", &drop_sha(1)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = do_promote(&fx, &b, "notes2", &drop_sha(2)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
     let operator_finds = |kb: &'static str, id: String| {
         let addr = fx.addr;
         async move {
@@ -3066,12 +3105,7 @@ async fn the_guests_drop_list_never_carries_who_decided_or_via() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        do_promote(&fx, &b, "notes", &sha_of(DROP_BODY))
-            .await
-            .status,
-        200
-    );
+    assert_eq!(do_promote(&fx, &b, "notes", &drop_sha(2)).await.status, 200);
     let r = g(&fx, "/g/v1/drops", &fx.good).await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("too thin"));
@@ -3137,7 +3171,7 @@ async fn guest_text_is_in_no_daemon_log_line() {
     .await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let _ = do_promote(&fx, &a, "nope", &sha).await;
     let _ = do_promote(&fx, &a, "notes", &"0".repeat(64)).await;
     let _ = do_promote(&fx, &a, "notes", &sha).await;
@@ -3177,7 +3211,7 @@ async fn the_promoted_file_holds_the_body_byte_for_byte_with_its_leading_newline
     .await;
     let body = "\n\nlead text ZQBODYMARK\n\n\n  indented\n";
     let (s, v) = file_drop(&fx, &fx.good, "?title=Lead", body).await;
-    assert_eq!(s, 200, "{v}");
+    assert_eq!(s, 201, "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     let r = do_promote(&fx, &id, "notes", &sha_of(body)).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -3197,7 +3231,7 @@ async fn two_promotes_at_once_write_one_file_and_one_act_and_both_answer_200() {
     })
     .await;
     let id = new_drop(&fx, &fx.good, 1).await;
-    let sha = sha_of(DROP_BODY);
+    let sha = drop_sha(1);
     let (a, b) = tokio::join!(
         do_promote(&fx, &id, "notes", &sha),
         do_promote(&fx, &id, "notes", &sha)
