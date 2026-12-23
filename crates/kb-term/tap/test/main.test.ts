@@ -68,6 +68,10 @@ class FakeSpawn {
 }
 
 // ----------------------------------------------------------------- helpers
+/** The reply block to the pane-state subscription, the last line the tap
+ * writes at attach (after the pause-after line, block 1). */
+const SUBSCRIBED = '%begin 1001 1 1\n%end 1001 1 1\n';
+
 async function waitUntil(cond: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!cond()) {
@@ -148,6 +152,7 @@ test('default_attach_target_is_the_runner_tmux_session_kb', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const t = fake.argv.indexOf('-t');
@@ -177,6 +182,7 @@ test('seam_control_to_viewer_end_to_end', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -257,6 +263,7 @@ test('seam_sync_stuck_yields_busy_and_close', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -307,6 +314,7 @@ test('seam_image_chunks_inside_a_sync_frame_keep_it_open_until_the_producer_goes
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -353,6 +361,7 @@ test('seam_mid_sequence_waits_for_strip_pending_to_clear', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -391,6 +400,7 @@ test('seam_media_stub_advances_offsets_and_counts', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -493,6 +503,7 @@ test('seam_reseed_handover_feeds_post_B_bytes_exactly_once_post_withhold', async
   const starting = stack.start();
   fake.stdout.push(block(0, []));
   fake.stdout.push(block(1, []));
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const cap = capture();
@@ -589,6 +600,7 @@ test('seam_overlapping_pause_serializes_reseeds', async () => {
   const starting = stack.start();
   fake.stdout.push(block(0, []));
   fake.stdout.push(block(1, []));
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     fake.stdout.push(octal('%0', 'PRE'));
@@ -818,6 +830,7 @@ test('seam_take_size_resizes_the_twin_marks_live_viewers_and_seeds_late_joiners_
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -893,6 +906,7 @@ test('seam_sync_grid_adopts_the_size_tmux_reports_after_a_restart', async () => 
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -936,6 +950,7 @@ test('seam_sync_alt_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', as
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     expect(stack.server.withholder.alt).toBe(false);
@@ -976,6 +991,7 @@ test('seam_sync_alt_leaves_a_main_screen_pane_and_a_bad_reply_alone', async () =
     const starting = stack.start();
     fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
     fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+    fake.stdout.push(SUBSCRIBED);
     await starting;
     try {
       const sync = stack.syncAlt();
@@ -1008,6 +1024,7 @@ test('seam_sync_grid_retries_a_null_reply_and_adopts_the_next_real_size', async 
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const sync = stack.syncGrid();
@@ -1041,6 +1058,7 @@ test('seam_sync_grid_gives_up_after_bounded_attempts_with_one_stderr_line_and_ne
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   const logged: string[] = [];
   const realError = console.error;
@@ -1082,6 +1100,7 @@ test('seam_a_grid_change_on_an_idle_pane_reaches_a_caught_up_live_viewer_without
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -1119,6 +1138,7 @@ test('seam_sync_grid_drops_a_reply_older_than_a_layout_change_that_landed_while_
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const sync = stack.syncGrid();
@@ -1136,4 +1156,132 @@ test('seam_sync_grid_drops_a_reply_older_than_a_layout_change_that_landed_while_
     stack.stop();
     rmSync(runDir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// The program's end: one exit frame, and what a lost control client is not
+// ---------------------------------------------------------------------------
+
+const report = (value: string): string => `%subscription-changed kb-panes $0 - - - : ${value}\n`;
+
+interface ExitText {
+  t: 'exit';
+  seq: number;
+  code: number | null;
+  offset: number;
+}
+const exitsOf = (cap: Captured): ExitText[] => cap.texts.filter((t) => t.includes('"t":"exit"')).map((t) => JSON.parse(t) as ExitText);
+
+/** A started stack with one live viewer, and `settle`: resolves once every
+ * line pushed before it was handled. */
+async function endStack(session: string, run: (h: { fake: FakeSpawn; stack: ReturnType<typeof createTapStack>; cap: Captured; lost: string[]; settle(): Promise<void> }) => Promise<void>): Promise<void> {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt-end-'));
+  const fake = new FakeSpawn();
+  const lost: string[] = [];
+  const stack = createTapStack({
+    session,
+    runDir,
+    harness: 'claude',
+    cols: 80,
+    rows: 24,
+    epoch: 'a'.repeat(32),
+    spawn: fake.fn,
+    quiesceMs: 0,
+    joinWaitMs: 2000,
+    onClientLost: (reason) => lost.push(reason),
+  });
+  const starting = stack.start();
+  fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+  fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
+  await starting;
+  const cap = capture();
+  const socket = await openViewer(stack.server.sockPath, cap);
+  await waitUntil(() => cap.texts.some((t) => t.includes('"t":"seed"')), 'seed');
+  let n = 0;
+  const settle = async (): Promise<void> => {
+    // A resize marker is delivered in order behind anything already queued.
+    const cols = 100 + n++;
+    fake.stdout.push(`%layout-change @0 a9fd,${cols}x30,0,0,0 a9fd,${cols}x30,0,0,0 *\n`);
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"resize"') && t.includes(`"cols":${cols},`)), 'settled');
+  };
+  try {
+    await run({ fake, stack, cap, lost, settle });
+  } finally {
+    socket.destroy();
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+}
+
+test('seam_a_dead_program_sends_one_exit_frame_with_its_code_after_its_last_bytes', async () => {
+  await endStack('progend01', async ({ fake, stack, cap, settle }) => {
+    fake.stdout.push(report('%0 0 ;') + octal('%0', 'bye') + report('%0 1 3;'));
+    // Nothing follows on a dead pane: the frame must not wait for a byte.
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame with no further output');
+    expect(Buffer.from(concat(cap.binaries)).toString('utf-8')).toContain('bye');
+    expect(exitsOf(cap)).toEqual([{ t: 'exit', seq: 1, code: 3, offset: 3 }]);
+    // The marker takes no room in the byte stream.
+    expect(stack.server.head).toBe(3);
+    // The report again, then the session removed: the end was already told.
+    fake.stdout.push(report('%0 1 3;'));
+    fake.stdout.push('%exit\n');
+    await settle();
+    expect(exitsOf(cap).length).toBe(1);
+    // The screen stays readable for a viewer that joins later.
+    const late = capture();
+    const socket = await openViewer(stack.server.sockPath, late);
+    await waitUntil(() => late.binaries.length > 0, 'late seed');
+    expect(Buffer.from(concat(late.binaries)).toString('utf-8')).toContain('bye');
+    socket.destroy();
+  });
+});
+
+test('seam_a_program_ended_by_a_signal_sends_an_exit_frame_with_no_code', async () => {
+  await endStack('progend02', async ({ fake, cap }) => {
+    fake.stdout.push(report('%0 1 ;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(exitsOf(cap)[0]?.code).toBeNull();
+  });
+});
+
+test('seam_a_respawned_program_arms_the_exit_frame_again', async () => {
+  await endStack('progend03', async ({ fake, cap, settle }) => {
+    fake.stdout.push(report('%0 1 3;') + report('%0 0 ;'));
+    await settle();
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([3]);
+    fake.stdout.push(report('%0 1 4;'));
+    await settle();
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([3, 4]);
+  });
+});
+
+test('seam_a_pane_that_dies_beside_a_live_one_sends_no_exit_frame', async () => {
+  await endStack('progend04', async ({ fake, cap, settle }) => {
+    fake.stdout.push(report('%0 0 ;%1 0 ;') + report('%0 0 ;%1 1 6;'));
+    await settle();
+    expect(exitsOf(cap)).toEqual([]);
+    fake.stdout.push(report('%0 1 5;%1 1 6;'));
+    await settle();
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([5]);
+  });
+});
+
+test('seam_a_killed_session_sends_an_exit_frame_on_an_idle_pane', async () => {
+  await endStack('progend05', async ({ fake, cap, lost }) => {
+    fake.stdout.push('%exit\n');
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(exitsOf(cap)[0]?.code).toBeNull();
+    expect(lost).toEqual([]);
+  });
+});
+
+test('seam_a_control_client_tmux_dropped_is_no_end_of_the_program', async () => {
+  await endStack('progend06', async ({ fake, cap, lost, settle }) => {
+    fake.stdout.push(octal('%0', 'still running') + '%exit too far behind\n');
+    await waitUntil(() => lost.length > 0, 'client reported lost');
+    expect(lost).toEqual(['too far behind']);
+    await settle();
+    expect(exitsOf(cap)).toEqual([]);
+  });
 });

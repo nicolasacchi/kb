@@ -657,6 +657,14 @@ export class TapServer {
     for (const viewer of this.viewers.values()) this.serviceViewer(viewer);
   }
 
+  /** The program ended: stamp the `exit` marker at the current head (`code`
+   * null: unknown) and service every live viewer now, as in setGrid: a dead
+   * pane sends no further byte that would carry the marker. */
+  recordExit(code: number | null): void {
+    this.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code, offset }));
+    for (const viewer of this.viewers.values()) this.serviceViewer(viewer);
+  }
+
 
   // ---------------------------------------------------------- join / resume
 

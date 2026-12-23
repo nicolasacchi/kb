@@ -1,7 +1,7 @@
 // Control-mode client tests (T5 tests 6-8). Unit level: a fake spawn whose
 // stdout is pushed by hand, so no tmux runs.
 import { test, expect } from 'bun:test';
-import { Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitNeedsReseed, parseGridReply, parseLayoutChange, parsePaneStateReply, pauseCommand, type SpawnedProcess } from '../src/control.ts';
+import { Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitEndsSession, PANES_SUBSCRIPTION, parseGridReply, parseLayoutChange, parsePaneStateReply, parseProgramState, pauseCommand, type ProgramState, type SpawnedProcess } from '../src/control.ts';
 import { PAUSE_AFTER_SECS } from '../src/control.ts';
 
 class FakeStdout implements AsyncIterable<Uint8Array> {
@@ -63,9 +63,11 @@ async function start(fake: FakeSpawn): Promise<Control> {
   const starting = c.start();
   // pause-after is written at spawn (control mode emits %begin/%end only for
   // client-issued commands; there is no attach ack). Mirror real tmux
-  // numbering: the attach block (num 0) and the pause-after block (num 1).
+  // numbering: the attach block (num 0), the pause-after block (num 1) and
+  // the pane-state subscription's block.
   fake.stdout.push(enc('%begin 1000 0 0\n%end 1000 0 0\n'));
   fake.stdout.push(enc('%begin 1000 1 1\n%end 1000 1 1\n'));
+  fake.stdout.push(enc('%begin 1001 1 1\n%end 1001 1 1\n'));
   await starting;
   return c;
 }
@@ -122,7 +124,8 @@ test('attach_reports_theme_colours_right_after_pause_after', async () => {
   expect(fake.writes.join('')).toBe(
     'refresh-client -f pause-after=20\n' +
       `refresh-client -r '%0:${esc}]10;rgb:d4d4/d4d4/d4d4${bel}'\n` +
-      `refresh-client -r '%0:${esc}]11;rgb:1e1e/1e1e/1e1e${bel}'\n`,
+      `refresh-client -r '%0:${esc}]11;rgb:1e1e/1e1e/1e1e${bel}'\n` +
+      `${PANES_SUBSCRIPTION}\n`,
   );
   c.stop();
 });
@@ -242,9 +245,77 @@ test('pause_sends_quoted_pause', () => {
   expect(line).not.toContain('refresh-client -A %0:pause');
 });
 
-test('exit_too_far_behind_needs_reseed', () => {
-  expect(exitNeedsReseed('too far behind')).toBe(true);
-  expect(exitNeedsReseed('normal exit')).toBe(false);
+test('exit_reasons_tell_a_gone_session_from_a_dropped_client', () => {
+  for (const gone of ['', 'server exited unexpectedly', 'server exited']) expect(exitEndsSession(gone)).toBe(true);
+  for (const dropped of ['too far behind', 'access not allowed']) expect(exitEndsSession(dropped)).toBe(false);
+});
+
+// ---------------------------------------------------------------------------
+// The program's end: reports recorded from tmux 3.7c and 3.8a (the same bytes)
+// ---------------------------------------------------------------------------
+
+const report = (value: string): string => `%subscription-changed kb-panes $0 - - - : ${value}`;
+
+test('parse_program_state_reads_dead_with_a_code_dead_by_a_signal_and_alive', () => {
+  expect(parseProgramState(report('%0 0 ;'))).toEqual({ dead: false });
+  expect(parseProgramState(report('%0 1 3;'))).toEqual({ dead: true, code: 3 });
+  expect(parseProgramState(report('%0 1 0;'))).toEqual({ dead: true, code: 0 });
+  // kill -9: tmux has no exit status.
+  expect(parseProgramState(report('%0 1 ;'))).toEqual({ dead: true, code: null });
+});
+
+test('parse_program_state_one_live_pane_keeps_the_terminal_alive', () => {
+  expect(parseProgramState(report('%0 0 ;%1 1 6;'))).toEqual({ dead: false });
+  expect(parseProgramState(report('%0 1 5;%1 1 6;%2 0 ;'))).toEqual({ dead: false });
+  // All dead: the code of the pane the terminal was launched with, whatever
+  // the layout order and however many digits its id has.
+  expect(parseProgramState(report('%10 1 6;%9 1 5;'))).toEqual({ dead: true, code: 5 });
+});
+
+test('parse_program_state_ignores_every_other_line', () => {
+  for (const line of [
+    '',
+    '%subscription-changed other $0 - - - : %0 1 3;',
+    '%subscription-changed kb-panes $0 - - - : ',
+    '%subscription-changed kb-panes $0 - - -',
+    report('%0 1 3'),
+    report('%0 2 3;'),
+    report('%0 1 3;junk'),
+    report('junk%0 1 3;'),
+    '%window-renamed @0 sleep',
+  ]) {
+    expect(parseProgramState(line)).toBeNull();
+  }
+});
+
+test('program_reports_reach_on_program_when_split_across_chunks', async () => {
+  const fake = new FakeSpawn();
+  const c = await start(fake);
+  const seen: ProgramState[] = [];
+  c.onProgram((s) => seen.push(s));
+  fake.stdout.push(enc('%output %0 bye\n%subscription-chan'));
+  fake.stdout.push(enc('ged kb-panes $0 - - - : %0 '));
+  fake.stdout.push(enc('1 3'));
+  fake.stdout.push(enc(';\n'));
+  await waitFor(() => seen.length > 0);
+  expect(seen).toEqual([{ dead: true, code: 3 }]);
+  c.stop();
+});
+
+test('a_tmux_that_refuses_the_subscription_still_starts', async () => {
+  const fake = new FakeSpawn();
+  const c = new Control({ tmuxBin: '/fake/tmux-3.7c', socketPath: '/tmp/s.sock', sessionName: 's1', spawn: fake.fn });
+  const starting = c.start();
+  fake.stdout.push(enc('%begin 1000 1 1\n%end 1000 1 1\n'));
+  fake.stdout.push(enc('%begin 1000 2 1\ncommand refresh-client: unknown flag -B\n%error 1000 2 1\n'));
+  await starting;
+  await waitFor(() => c.lastError !== null);
+  expect(c.lastError?.message).toContain('unknown flag -B');
+  // The refused line kept its own reply block: the next command gets its own.
+  const next = c.cmd('display-message -p x');
+  fake.stdout.push(enc('%begin 1000 3 1\nx\n%end 1000 3 1\n'));
+  expect(await next).toEqual(['x']);
+  c.stop();
 });
 
 test('control_fire_and_forget_block_does_not_steal_tracked_pending', async () => {
@@ -425,6 +496,7 @@ test('a_flags_0_block_is_never_paired_with_a_pending_command', async () => {
   const q = c.queryGrid();
   fake.stdout.push(enc('%begin 1000 0 0\n%end 1000 0 0\n'));
   fake.stdout.push(enc('%begin 1000 1 1\n%end 1000 1 1\n'));
+  fake.stdout.push(enc('%begin 1001 1 1\n%end 1001 1 1\n'));
   fake.stdout.push(enc('%begin 1000 2 1\n201 48\n%end 1000 2 1\n'));
   await starting;
   expect(await q).toEqual({ cols: 201, rows: 48 });
