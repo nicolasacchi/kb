@@ -2931,7 +2931,8 @@ empty. The run state every terminal surface shows is still the daemon's rows
 named by one vocabulary; no cache entry or store holds a state read off screen
 text. The terminal's
 text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
-size and window mode (`kb-term-convview-font`, `kb-term-convview-full`) are
+size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
+looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load. The
 reader still reads only the capture-scoped keys named above, mounted only

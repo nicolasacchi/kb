@@ -59,6 +59,7 @@ vi.mock("../../hooks/useConvFind", async (orig) => ({
   useConvFind: () => ({ status: "ok", q: "", result: { kind: "ok", find: { q: "", scope: "all", total_matches: 0, truncated: false, matches: [] } } }),
 }));
 
+import { __resetLooked, readMark, watchLooking } from "../looked";
 import { ConvView } from "./ConvView";
 
 const id = (n: number) => `t-${n.toString(16).padStart(12, "0")}`;
@@ -352,4 +353,41 @@ describe("scrolling with the live tail", () => {
     await settle();
     expect(tops.get(scroller(container))).toBe(700);
   });
+});
+
+it("the turn still being written is not seen: the mark names the one before it, and the turn itself once it is done", async () => {
+  window.localStorage.clear();
+  const real = Date.now;
+  let ahead = 0;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  __resetLooked();
+  let stop = (): void => {};
+  const lookAndLeave = async (): Promise<void> => {
+    focus.mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    // The view says what it shows once its list has come to rest.
+    await act(() => new Promise<void>((done) => setTimeout(done, 250)));
+    ahead += 2_000;
+    focus.mockReturnValue(false);
+    act(() => void window.dispatchEvent(new Event("blur")));
+  };
+  try {
+    fake.row = working;
+    fake.tail = { state: "ok", result: result([wire(3, "closed live answer"), wire(4, "still being written", { provisional: true })]) };
+    const { rerender } = render(<ConvView {...props(false)} />);
+    act(() => {
+      stop = watchLooking("t1", "sid-1", () => false);
+    });
+    await lookAndLeave();
+    expect(readMark("sid-1")?.turn).toBe(id(3));
+    fake.tail = { state: "ok", result: result([wire(3, "closed live answer"), wire(4, "written to its end")]) };
+    rerender(<ConvView {...props(false)} />);
+    await lookAndLeave();
+    expect(readMark("sid-1")?.turn).toBe(id(4));
+  } finally {
+    act(() => stop());
+    clock.mockRestore();
+    focus.mockRestore();
+  }
 });
