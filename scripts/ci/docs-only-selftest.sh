@@ -71,10 +71,15 @@ docs_head="$(git rev-parse HEAD)"
 echo y >> crates/x.rs
 git commit -qam code
 code_head="$(git rev-parse HEAD)"
+git mv crates/x.rs docs/research/x.rs
+git commit -qm "move a crate file into an allowlisted directory"
+moved_head="$(git rev-parse HEAD)"
 run() { GITHUB_OUTPUT= EVENT_NAME="$1" BASE_SHA="$2" HEAD_SHA="$3" "$sut"; }
 chk() { if [ "$2" = "$1" ]; then echo "ok: $3 ($2)"; else echo "SELFTEST FAIL: $3: want $1, got $2" >&2; fail=1; fi; }
 chk run=false "$(run pull_request "$base" "$docs_head")" "PR, docs-only range"
 chk run=true  "$(run pull_request "$base" "$code_head")" "PR, mixed range"
+# a rename lists the path it moved FROM (git's rename detection would list only docs/research/x.rs)
+chk run=true  "$(run pull_request "$code_head" "$moved_head")" "PR, consumed file moved into an allowlisted directory"
 chk run=true  "$(run push "$base" "$docs_head")" "push never skips"
 chk run=true  "$(run workflow_dispatch "$base" "$docs_head")" "dispatch never skips"
 chk run=true  "$(run "" "$base" "$docs_head")" "unknown event never skips"
