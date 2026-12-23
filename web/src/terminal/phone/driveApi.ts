@@ -102,9 +102,16 @@ export async function postKey(d: Drive, key: KeyName): Promise<void> {
   if (ev) lineFact.feed(d.termId, ev);
 }
 
+/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it got its answer; only a part of what it asks about is shown; somebody types there; it cannot be read. */
+export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";
+export const PROMPT_ANSWERED_TYPE = "urn:kb:errors:term-prompt-answered";
+export const PROMPT_ABRIDGED_TYPE = "urn:kb:errors:term-prompt-abridged";
+export const JUST_TYPED_TYPE = "urn:kb:errors:term-just-typed";
+export const SCREEN_UNREAD_TYPE = "urn:kb:errors:term-screen-unread";
+
 /** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */
-export async function postKeys(d: Drive, keys: readonly KeyName[]): Promise<void> {
-  await postJson(d.termId, "keys", withViewer({ keys: [...keys] }, d.viewer));
+export async function postKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<void> {
+  await postJson(d.termId, "keys", withViewer({ keys: [...keys], ...(prompt === undefined ? {} : { prompt }) }, d.viewer));
   for (const key of keys) {
     const ev = keyLineEvent(key);
     if (ev) lineFact.feed(d.termId, ev);
@@ -141,13 +148,16 @@ export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
   return { kind: "sent" };
 }
 
-/** Send several keys in one request. The guard asks about each key first; declining sends nothing. */
-export async function sendKeys(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
+/**
+ * Send several keys in one request. The guard asks about each key first; declining sends nothing. With
+ * `prompt` (the token of `TermPrompt`) the keys go only while that prompt is on the screen.
+ */
+export async function sendKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<SendKeyResult> {
   for (const key of keys) {
     const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
     if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
   }
-  await postKeys(d, keys);
+  await postKeys(d, keys, prompt);
   return { kind: "sent" };
 }
 

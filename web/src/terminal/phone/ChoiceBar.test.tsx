@@ -6,22 +6,24 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveStatusRow } from "../../api/sessions";
 import { ChoiceBar } from "./ChoiceBar";
-import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
+import { SETTLE_MS } from "../pressGuards";
+import { byId, maybeById, mkDrive, mount, press, rigAnswers, settle, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
-
-// OMPKEYS: a press re-reads the live row first; here it reads the same `rows` the bar rendered from.
-vi.mock("../../api/sessions", () => ({ fetchLiveStatus: async () => rows }));
 
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows, loading: false }),
 }));
 
+/** What every blocked row says: whose question it is and since when. */
+const ASKS = { session_id: "s1", term: "abcd1234", blocked: true, blocked_since_unix: 500 };
+
 let m: Mounted | null = null;
-let rig: FetchRig;
+let rig: AnswerRig;
 
 beforeEach(() => {
-  rig = rigFetch();
+  vi.useFakeTimers();
+  rig = rigAnswers();
   rows = [];
 });
 
@@ -29,6 +31,7 @@ afterEach(() => {
   m?.unmount();
   m = null;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 // OMPKEYS: these are the Claude bar's tests (the digits and y/n are Claude's keys); omp is in ChoiceBar.omp.test.tsx.
@@ -36,6 +39,11 @@ const show = (over: Partial<ReturnType<typeof mkDrive>> = {}): Mounted => {
   m = mount(<ChoiceBar drive={mkDrive({ harness: "claude", ...over })} />);
   return m;
 };
+/** The prompt was read, and the bar has stood still for a while. */
+async function ready(): Promise<void> {
+  await settle(12);
+  act(() => void vi.advanceTimersByTime(SETTLE_MS));
+}
 
 describe("ChoiceBar", () => {
   it("renders nothing, and takes no layout, when no row is bound to the terminal", () => {
@@ -50,54 +58,92 @@ describe("ChoiceBar", () => {
     expect(m!.host.innerHTML).toBe("");
   });
 
-  it("shows the caption and buttons 1-4 while blocked, and issues no request of its own", () => {
-    rows = [{ term: "abcd1234", blocked: true, blocked_tool: "Bash" }];
+  it("shows the caption and buttons 1-4 while blocked, and sends nothing by itself", () => {
+    rows = [{ ...ASKS, blocked_tool: "Bash" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: Bash");
     for (const k of ["1", "2", "3", "4"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
     expect(maybeById(m!.host, "kb-drive-choice-5")).toBeNull();
-    expect(rig.calls).toHaveLength(0);
+    expect(rig.sent()).toEqual([]);
   });
 
   it("names what it is waiting on: tool, else reason, else a prompt", () => {
-    rows = [{ term: "abcd1234", blocked: true, detail_reason: "plan approval" }];
+    rows = [{ ...ASKS, detail_reason: "plan approval" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: plan approval");
     m!.unmount();
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: a prompt");
   });
 
   it("discloses 5-9 behind a button", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-more"));
     for (const k of ["5", "6", "7", "8", "9"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
   });
 
-  it("each button sends exactly its key name, with the viewer", async () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+  it("each button sends exactly its key name to its terminal, with the viewer and the prompt it was read from", async () => {
+    const question = (n: number): string[] => [
+      ` Question ${n}?`,
+      ...Array.from({ length: 9 }, (_, i) => `${i === 0 ? " \u276f" : "  "} ${i + 1}. Option`),
+    ];
+    rows = [ASKS];
+    rig.shows(question(0));
     show();
+    await ready();
     press(byId(m!.host, "kb-drive-choice-more"));
-    const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Enter", "Esc", "Up", "Down"];
-    for (const k of names) press(byId(m!.host, `kb-drive-choice-${k}`));
-    await settle(12);
-    expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
-    expect(rig.calls.map((c) => c.json?.keys)).toEqual(names.map((k) => [k]));
-    for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");
+    const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Esc"];
+    for (const [i, k] of names.entries()) {
+      // Every answer brings the next question of the prompt.
+      rig.shows(question(i + 1));
+      press(byId(m!.host, `kb-drive-choice-${k}`));
+      await ready();
+    }
+    expect(rig.sent()).toEqual(names.map((k, i) => ({ keys: [k], prompt: rig.token(question(i)), viewer: "ws-abc1234567" })));
+    expect(rig.urls().filter((u) => !u.endsWith("/read")).every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
   });
 
-  it("answers Enter with the key, not the enter op (the server refuses that one while blocked)", async () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+  it("a press before the prompt was read, or just after the bar appeared, sends nothing", async () => {
+    rows = [ASKS];
     show();
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle();
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await settle(12);
+    expect(byId(m!.host, "kb-drive-choice-1").getAttribute("aria-disabled")).toBe("false");
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await settle(12);
+    expect(rig.sent()).toEqual([]);
+  });
+
+  it("a digit the prompt has no option for is not there", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    for (const k of ["1", "2", "y", "n", "Esc"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`), k).not.toBeNull();
+    for (const k of ["3", "4", "more"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`), k).toBeNull();
+  });
+
+  it("an answered prompt takes no second key; the caption says that it was answered", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await settle(12);
+    expect(rig.sent()).toHaveLength(1);
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Answer sent.");
+  });
+
+  it("every option has its digit, so there is no Enter, Up or Down here (the key bar has them)", () => {
+    rows = [ASKS];
+    show();
+    for (const k of ["Enter", "Up", "Down", "hint"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).toBeNull();
   });
 
   it("disappears when the row stops being blocked (the live query flipped)", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     expect(maybeById(m!.host, "kb-drive-choicebar")).not.toBeNull();
     rows = [{ term: "abcd1234", blocked: false }];
@@ -106,7 +152,7 @@ describe("ChoiceBar", () => {
   });
 
   it("never takes focus on press", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     byId(m!.host, "kb-drive-choice-1").dispatchEvent(ev);
@@ -115,24 +161,18 @@ describe("ChoiceBar", () => {
   });
 
   // PHUI-TERM: ONE 52 px row; the caption ellipsizes visually but stays whole in the DOM and is the group's description.
-  it("the whole caption is the group's accessible description, and the mover keys are icons with a name and title", () => {
-    rows = [{ term: "abcd1234", blocked: true, blocked_tool: "Bash" }];
+  it("the whole caption is the group's accessible description", () => {
+    rows = [{ ...ASKS, blocked_tool: "Bash" }];
     show();
     const group = byId(m!.host, "kb-drive-choicebar");
     const cap = byId(m!.host, "kb-drive-choice-caption");
     expect(group.getAttribute("aria-describedby")).toBe(cap.id);
     expect(cap.getAttribute("role")).toBe("status");
-    for (const k of ["Enter", "Up", "Down"]) {
-      const b = byId(m!.host, `kb-drive-choice-${k}`);
-      expect(b.textContent, k).toBe("");
-      expect(b.querySelector("svg"), k).not.toBeNull();
-      expect(b.getAttribute("title"), k).toBe(b.getAttribute("aria-label"));
-    }
     expect(byId(m!.host, "kb-drive-choice-Esc").textContent).toBe("Esc");
   });
 
   it("the 5-9 disclosure shows a Minus icon (not a unicode minus) once open", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-more"));
     const more = byId(m!.host, "kb-drive-choice-more");

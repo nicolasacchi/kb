@@ -3,7 +3,7 @@
 // form) and Delete, which asks first. The arrow keys walk the rows, and only one
 // row is a tab stop. A row that cannot start now (a launch under way, no room for
 // another terminal) keeps its focus and its actions. What does not count as a
-// press on a row is in rowGuards.ts.
+// press on a row is in rowGuards.ts and pressGuards.ts.
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactElement, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
@@ -11,8 +11,9 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { pressOf, type Press } from "../focusIntent";
 import { TermLimitNote, useAtCap } from "../hub/TermLimitNote";
+import { ignoreHeldPress } from "../pressGuards";
 import type { TermLaunch } from "./launchesApi";
-import { ignoreHeldPress, useSettledClick } from "./rowGuards";
+import { useSettledClick } from "./rowGuards";
 import { useLaunchActions, writeRefusal } from "./useLaunches";
 import "./launches.css";
 

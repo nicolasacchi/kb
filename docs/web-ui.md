@@ -587,6 +587,13 @@ and the divider between them is dragged or moved with the arrow keys
 shows one under a switch; a phone shows the left one. See
 [kb-term.md](kb-term.md#two-terminals-side-by-side).
 
+A terminal that asks (a permission, a question) is **answered from the list**:
+its row on `/terminals`, on desktop and phone, and its hover card show what is
+asked, the prompt on its screen and the answer keys, without opening it. An answer
+goes only while that whole prompt is on the screen, and once; a command of which the
+program shows only a part can be refused there, not approved (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
+
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of
@@ -636,18 +643,28 @@ options as text with "Answer this in the terminal".
 
 | Harness and prompt | Buttons (one press = one request) |
 |---|---|
-| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
-| omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
-| omp, ask form | Up, Down, Enter only; the options are listed as text |
+| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
+| omp, tool approval | Deny (Esc), Up, Down, and Enter with the words of the option the terminal marks ("Approve", or the answer for the session once Down has marked it) |
+| omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text |
 | omp plan review | none in the bar: read-only text and the hint. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
 | no request on the beat, any other harness | none: read-only text and the hint |
 
 omp ignores digits and `y` on its prompts, so none are offered. Under omp's
 `approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
 not one of the relayable key names), and the bar cannot see that setting, so
-Approve may have no effect there. A press first re-reads the live session row and
-sends only if the request the bar was rendered from is still the current one;
-otherwise nothing is sent, the bar refreshes and a toast says the prompt changed.
+Enter may have no effect there.
+
+Enter takes whatever the program has marked, so it carries the words of the option
+the prompt on the screen marks: with a draft in omp's composer the mark is on Deny,
+and Enter says so. Every key but Up and Down names the prompt it answers, and the
+daemon looks at the screen again in the request that writes the key (`prompt` on
+`POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
+nothing is sent and a toast says so. When no prompt is found on the screen, or not all
+of it fits there, there are no keys, and the bar says to answer in the terminal; of a
+command that the program itself shortens only the refusal is there. A digit that the
+prompt has no option for is not shown. A prompt with several questions is answered here
+one question after the other; its last step, which sends the answers, is a question
+like the others.
 
 ## Stale-anchors dashboard
 

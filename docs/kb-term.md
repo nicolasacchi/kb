@@ -947,6 +947,54 @@ moves it up the order and puts a pin beside its name.
   looked says so, on the phone too (see [New since you
   looked](#new-since-you-looked)). Resting the pointer on a row shows
   [the hover preview](#the-hover-preview).
+- **Answer from the list.** While a terminal asks (a permission, a question), its
+  row has a second part: what is asked in words, the prompt as the terminal's
+  screen shows it, from the question to the last option (read twice per question
+  and after each key, never polled) and answer keys, the phone's choice bar's for
+  that harness. The hover preview of a terminal that asks has the same prompt and
+  keys, for the pointer (the row on the Terminals page is not previewed then: it
+  says more). An answer never opens the terminal. A row that asks nothing does not
+  change.
+  - **Only the prompt you see.** What a session reports can be minutes old: Claude
+    has no report for "it was answered", its block clears when the approved tool
+    has ended. So the daemon hands out the prompt with a token made from exactly
+    the lines that are shown, every key but Up and Down carries the token back, and
+    the daemon reads the screen again and compares in the request that writes the
+    key (`prompt` on `POST /api/terms/{id}/keys` in [http-api.md](http-api.md)).
+    When the prompt changed, or the screen cannot be read, nothing is sent: the
+    page says so and shows what is asked now. For claude, one prompt is not told from
+    a later one with the very same words.
+  - **All of it, or no approval.** Whoever sees only the end of a command must not
+    approve it. A prompt whose top is off the screen, or that has more than 40 lines
+    or 500 characters in one, has no keys, and the row says to answer in the terminal.
+    When the program itself shows only a part (omp shows the first line of a command
+    and "…", claude counts the lines it left out), the key that refuses is the only
+    one. A character that has no width or that turns the order of the text round shows
+    as a "�".
+  - **Once.** An answer from another device, from the phone or from the Dispatch
+    board takes the same lock on the terminal, and a prompt that has its answer
+    takes no second one while the program still draws it. After an answer the keys
+    stay off until the screen shows another prompt or the session asks something
+    else. After 10 s without news the row says that the agent has not reported
+    back yet; a prompt that is still there after 31 s did not take the key, and can
+    be answered again. Keys typed into the terminal itself take no lock, but for 1 s
+    after one the daemon sends no answer: the screen may be about to change.
+  - **Enter says what it takes.** Enter confirms whatever the program has marked, and
+    somebody may move that from another device. Where every option has its digit
+    (claude) the row therefore has no Enter, Up or Down. Elsewhere (omp) the Enter
+    key carries the words of the marked option; the mark is a part of the prompt,
+    so a selection that moved is a prompt that changed.
+  - **Never blind.** The keys work once the screen was read, and there are none when
+    no prompt is found on it. A press counts only when the answers on the page have
+    stood still for 0.7 s, and the repeats of a held key count for nothing: what
+    has just come under the finger is not answered. A digit that the prompt has no
+    option for is not shown. There are also no keys
+    for a harness whose prompts were never observed (its options are shown as
+    text), for a terminal whose session is not verified, or while the Dispatch
+    board holds the session (an open act addressed to it, or its own permission
+    request waiting there).
+  - A notification or a toast never carries an answer. The question and the screen
+    are held in memory only.
 - **A stale row.** The daemon lists a stale terminal with every runner fact
   null (harness, directory, start time, pane pid, grid size) and without its
   label, pin and title. The list read
@@ -1044,7 +1092,7 @@ moves it up the order and puts a pin beside its name.
   again. On desktop the button beside **New session** opens the same list as a
   menu, each with its harness and folder; it is there only while something is
   saved. In both the arrow keys move and Enter starts; a held Enter does not
-  repeat, and a tap on a row that appeared or moved less than half a second ago
+  repeat, and a tap on a row that appeared or moved less than 0.7 s ago
   starts nothing. While a launch waits for its answer the page says
   "Launching…", and neither New session nor a saved launch can be started; closing
   the launcher ends that wait, not the launch on the host. A saved launch goes through the same `POST /api/terms`, the same
@@ -1396,7 +1444,9 @@ saying how old that text is.
   or less) keeps its card; a row that moved while it is still hovered or
   focused and in sight takes the card along (never over it); otherwise the
   card hides. The card is
-  a tooltip that never takes the focus: the keyboard's way to that terminal is
+  a tooltip (a group while it has the answer keys of a terminal that asks, see
+  "Answer from the list" under [The Terminals hub](#the-terminals-hub)) that never
+  takes the focus: the keyboard's way to that terminal is
   the row or the mark itself, which names the card as its details
   (`aria-details`) while the card shows.
 - **What it reads.** Everything but the screen comes from the rows the SPA
@@ -3282,7 +3332,11 @@ composer stay and Fit to phone floats over the pane.
     stored as plaintext in the browser's localStorage (`kb.term.draft.<id>`); expired
     ones are swept whenever a composer mounts.
   - The choice bar appears only while a bound session is blocked on the operator,
-    which is known from beats alone.
+    which is known from beats alone. Its keys go the way of
+    [an answer from the list](#the-terminals-hub), under the same rules: they name
+    the prompt the daemon read off the screen, and without one there are none (the
+    key bar below has every key, and compares nothing). The keys per harness are in
+    [web-ui.md](web-ui.md#choice-bar-keys-per-harness).
   - Guards for the claude harness (the `backgroundGuard` capability; omp has none): every message that is exactly `/bg` asks for
     confirmation first, and so does `Left`, but only when the line may be empty. The browser keeps, per terminal and in memory, a
     "line may be non-empty" fact from what this client sent since the last submit (text, paste, composer send without Enter, an
@@ -3708,12 +3762,12 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Tap pipeline | `term-tap` | the stripper goldens, differential and fuzz tests against a reference implementation, the stripper mutation check, graphics extraction and image store, ring and resume, viewers and quiescent joins, the seed and the twin compatibility matrix, reseed, withhold; the synthetic fixture generators and the mirror stand-in unit tests; the compiled tap binary runs | `term-tap` |
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness, the search over all terminals included (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
-| Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
-| SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |
@@ -3726,6 +3780,13 @@ Specific pins cited by this page:
 - Exact Origin and the intent header on every route:
   `terms_gate.rs::every_terms_route_enforces_intent_and_origin`; loopback does not
   bypass: `terms_gate.rs::loopback_caller_without_origin_is_refused`.
+- An answer goes to the prompt it was read from and to no other, although the
+  session still reports the old question:
+  `terms.rs::an_answered_question_whose_block_has_not_cleared_takes_no_key`,
+  `terms.rs::enter_goes_to_no_other_prompt_that_marks_the_same_word` and
+  `terms.rs::the_second_report_of_a_prompt_neither_changes_nor_reopens_it`; of two
+  at once one is written: `terms.rs::of_two_answers_at_once_one_is_written` and
+  `dispatch_keys.rs::an_answer_from_the_list_and_a_tap_at_once_write_one_key`.
 - Ticket single use: `terms_ws.rs::ws_ticket_single_use`; close 1012 on restart:
   `terms_ws.rs::ws_shutdown_sends_close_1012_and_releases_the_connection`; the busy
   join retry: `terms_ws.rs::ws_busy_join_is_retried_and_the_browser_never_sees_it`.

@@ -122,8 +122,8 @@ for (const vp of [
       const rows = page.locator(id("launch-saved-row"));
       await expect(rows).toHaveCount(2);
       expect(posted).toEqual([]);
-      // A click on rows that have only just appeared starts nothing (500 ms).
-      await page.waitForTimeout(600);
+      // A click on rows that have only just appeared starts nothing (700 ms).
+      await page.waitForTimeout(1_000);
       await rows.nth(1).click();
       await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
       expect(posted).toEqual([{ harness: "claude", cwd: TESTS.cwd }]);

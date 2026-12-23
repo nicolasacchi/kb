@@ -2100,11 +2100,12 @@ impl DeliveryService {
     /// DISPFIX3 dirty set is deliberately NOT consulted (the key is not
     /// text, and typing nothing into the line cannot append to it).
     ///
-    /// Order: spend the `(session, blocked_since)` slot (a second attempt
-    /// is [`KeySend::AlreadyAnswered`], even after a failed write), open the
-    /// viewer, run `recheck` (a SYNCHRONOUS re-read of the registry: `false`
-    /// = the dialog changed, nothing is sent), then the one `Keys` call with
-    /// no await in between.
+    /// The caller has opened the viewer ([`Self::open_viewer`]) before it read
+    /// the screen, so nothing slow lies between that read and the key. Order:
+    /// spend the `(session, blocked_since)` slot (a second attempt is
+    /// [`KeySend::AlreadyAnswered`], even after a failed write), run `recheck`
+    /// (a SYNCHRONOUS re-read of the registry: `false` = the dialog changed,
+    /// nothing is sent), then the one `Keys` call with no await in between.
     pub async fn send_answer_key(
         &self,
         term: &str,
@@ -2116,7 +2117,6 @@ impl DeliveryService {
         if !self.spend_key_slot(session, blocked_since) {
             return KeySend::AlreadyAnswered;
         }
-        self.open_viewer(term).await;
         if !recheck() {
             return KeySend::Stale;
         }
@@ -2160,7 +2160,7 @@ impl DeliveryService {
     }
 
     /// The hidden viewer, best effort and idempotent.
-    async fn open_viewer(&self, term: &str) {
+    pub async fn open_viewer(&self, term: &str) {
         let _ = self
             .runner
             .call(&RunnerRequest::ViewerOpen {
@@ -4823,14 +4823,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_key_opens_the_viewer_then_sends_exactly_one_key_once_per_block() {
+    async fn an_answer_key_is_exactly_one_key_once_per_block() {
         let r = rig();
         let out = r
             .svc
             .send_answer_key("t1", "s-1", 100, named("1"), || true)
             .await;
         assert_eq!(out, KeySend::Sent);
-        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        assert_eq!(r.runner.ops(), ["keys"]);
         assert_eq!(keys_calls(&r), [named("1")]);
         // The same block again, with the other key: nothing reaches the runner.
         let again = r
@@ -4838,7 +4838,7 @@ mod tests {
             .send_answer_key("t1", "s-1", 100, named("Esc"), || true)
             .await;
         assert_eq!(again, KeySend::AlreadyAnswered);
-        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        assert_eq!(r.runner.ops(), ["keys"]);
         // A later block of the same session is a new slot.
         let next = r
             .svc

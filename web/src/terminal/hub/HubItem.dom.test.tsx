@@ -3,9 +3,9 @@
 // TERMUI — one Terminals page row through the real component, on rows joined the
 // way the page joins them: an unknown fact renders nothing.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { replaceEqualDeep } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, replaceEqualDeep } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 
@@ -109,6 +109,67 @@ describe("HubItem", () => {
       expect(spoken(row)).toContain("finished 12m ago, not looked at here since");
       act(() => writeMark("s-a", { at: (NOW_S - 700) * 1000, turn: null }));
       expect(news()).toBeNull();
+    });
+  });
+
+  describe("a terminal that asks", () => {
+    const asking = (over: Partial<LiveStatusRow> = {}) =>
+      joinHub(
+        [mkTerm("a")],
+        [mkLive("s-a", { term: "a", blocked: true, blocked_since_unix: 100, request: { kind: "permission", tool: "Bash", summary: "cargo test" }, ...over })],
+        { labels: { a: "Build" }, pins: new Set() },
+      )[0];
+    function Where() {
+      return <output data-testid="where">{useLocation().pathname}</output>;
+    }
+    const page = (row: ReturnType<typeof asking>, phone: boolean) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <ul>
+            <HubItem row={row} now={1_000_000_000_000} phone={phone} onBusy={() => {}} />
+          </ul>
+          <Where />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([false, true])("is answered under its row, which still opens it and an answer does not (phone: %s)", async (phone) => {
+      const posts: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST") posts.push(url);
+          if (url.startsWith("/api/dispatch")) return new Response(null, { status: 404 });
+          const prompt = { lines: [" \u276f 1. Yes", "   2. No"], token: "ab12" };
+          return new Response(JSON.stringify({ text: prompt.lines.join("\n"), truncated: false, prompt }), { status: 200 });
+        }),
+      );
+      render(page(asking(), phone));
+      const one = await screen.findByRole("button", { name: "1. Yes, Build" });
+      const link = screen.getByTestId("hub-row");
+      expect(link.contains(one)).toBe(false);
+      expect(screen.getByTestId("hub-item").contains(one)).toBe(true);
+      expect(screen.getByTestId("hub-item").className).toContain("kb-hub__item--asks");
+      await waitFor(() => expect(one.getAttribute("aria-disabled")).toBe("false"));
+      // Pressed again and again: it counts once the answers have stood still, and only once.
+      await waitFor(
+        () => {
+          fireEvent.click(one);
+          expect(posts).toEqual(["/api/terms/a/keys"]);
+        },
+        { timeout: 5_000 },
+      );
+      expect(screen.getByTestId("where").textContent).toBe("/terminals");
+      fireEvent.click(link);
+      expect(screen.getByTestId("where").textContent).toBe("/terminals/a");
+    });
+
+    it("one that asks nothing has the same row as before: the link and its actions", () => {
+      render(page(asking({ blocked: false }), false));
+      const item = screen.getByTestId("hub-item");
+      expect(item.className).toBe("kb-hub__item");
+      expect([...item.children]).toEqual([screen.getByTestId("hub-row")]);
     });
   });
 

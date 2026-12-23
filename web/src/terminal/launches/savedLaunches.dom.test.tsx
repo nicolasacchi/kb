@@ -19,9 +19,9 @@ import { __resetToasts, peekToasts } from "../../lib/toast";
 import { dropFocusIntent } from "../focusIntent";
 import { resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash";
 import { LaunchDialog } from "../hub/LaunchDialog";
+import { SETTLE_MS } from "../pressGuards";
 import { SavedLaunchMenu } from "./SavedLaunchMenu";
 import { TERM_LAUNCHES_KEY, type TermLaunch } from "./launchesApi";
-import { SETTLE_MS } from "./rowGuards";
 
 interface Call {
   method: string;

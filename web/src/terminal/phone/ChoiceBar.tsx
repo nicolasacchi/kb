@@ -8,20 +8,23 @@
 // answering a blocked dialog IS pressing Enter.
 //
 // OMPKEYS: what a button sends comes from the pure per-harness map (`choiceKeys.ts`); a harness/kind pair that
-// was never observed renders the options as read-only text. A press first re-reads the live row and sends only
-// if the request this bar was rendered from is still the current one.
+// was never observed renders the options as read-only text.
+//
+// How an answer goes is the list's (`answer/useAnswer.ts`): it names the prompt the daemon read off the screen, and
+// goes only while that prompt is still there. Where the daemon sees none there is no answer key, and the bar says
+// so: the terminal is right above it, and the key bar below has every key.
 //
 // PHUI-TERM: ONE 52 px row (a 2 px warn rule, a one-line caption that ellipsizes, the 44 px keys). A truncated
 // caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
 
-import { useContext, useId, useState } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { useId, useState } from "react";
 import { Icon } from "@kb/ui/icons";
-import { fetchLiveStatus } from "../../api/sessions";
-import { LIVE_SESSIONS_KEY, useLiveSessions } from "../../hooks/useLiveSessions";
-import { toast } from "../../lib/toast";
-import { choiceKeysFor, requestKey, type ChoiceButton } from "./choiceKeys";
-import { DriveError, sendKeys, type Drive } from "./driveApi";
+import { useLiveSessions } from "../../hooks/useLiveSessions";
+import type { LiveStatusRow } from "../../api/sessions";
+import { isDigit } from "../answer/answerModel";
+import { useAnswer } from "../answer/useAnswer";
+import { requestKey, type ChoiceButton } from "./choiceKeys";
+import type { Drive } from "./driveApi";
 
 export interface ChoiceBarProps {
   drive: Drive;
@@ -29,43 +32,21 @@ export interface ChoiceBarProps {
   onTyped?: () => void;
 }
 
-export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.";
-
 export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const { rows } = useLiveSessions();
-  const qc = useContext(QueryClientContext);
+  const row = rows.find((r) => r.term === drive.termId && r.blocked);
+  return row ? <Bar drive={drive} row={row} onTyped={onTyped} /> : null;
+}
+
+function Bar({ drive, row, onTyped }: ChoiceBarProps & { row: LiveStatusRow }) {
   const [more, setMore] = useState(false);
   const captionId = useId();
-  const row = rows.find((r) => r.term === drive.termId);
-  if (!row || !row.blocked) return null;
+  const answer = useAnswer(drive, { live: row, key: requestKey(row) }, onTyped);
+  const { plan, keys } = answer;
 
-  const plan = choiceKeysFor(drive.harness, row.request);
-  const renderedFrom = requestKey(row);
-
-  const send = async (b: ChoiceButton): Promise<void> => {
-    try {
-      const fresh = await fetchLiveStatus();
-      const cur = fresh.find((r) => r.term === drive.termId);
-      if (!cur || !cur.blocked || requestKey(cur) !== renderedFrom) {
-        void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
-        toast.err(STALE_PROMPT_COPY);
-        return;
-      }
-    } catch {
-      toast.err("Could not check the prompt. Nothing was sent.");
-      return;
-    }
-    try {
-      const r = await sendKeys(drive, b.seq);
-      if (r.kind === "sent") onTyped?.();
-    } catch (e: unknown) {
-      toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
-    }
-  };
-
-  const icons = { ArrowUp: Icon.ArrowUp, ArrowDown: Icon.ArrowDown, Enter: Icon.Enter } as const;
+  const icons = { ArrowUp: Icon.ArrowUp, ArrowDown: Icon.ArrowDown } as const;
   const btn = (b: ChoiceButton) => {
-    const G = b.icon === "ArrowUp" || b.icon === "ArrowDown" || b.icon === "Enter" ? icons[b.icon] : null;
+    const G = b.icon === "ArrowUp" || b.icon === "ArrowDown" ? icons[b.icon] : null;
     return (
       <button
         key={b.id}
@@ -73,11 +54,12 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
         tabIndex={-1}
         className="kb-drive__key kb-drive__key--choice"
         data-testid={`kb-drive-choice-${b.id}`}
+        aria-disabled={answer.off}
         aria-label={b.aria}
         title={b.aria}
         onPointerDown={(e) => {
           e.preventDefault();
-          void send(b);
+          answer.press(b);
         }}
         onMouseDown={(e) => e.preventDefault()}
       >
@@ -97,8 +79,8 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
     );
 
   // The digits (and 5-9 behind the disclosure) lead; the rest follow, the same order the bar always had.
-  const lead = plan.mode === "keys" ? plan.buttons.filter((b) => /^[1-4]$/.test(b.id)) : [];
-  const rest = plan.mode === "keys" ? plan.buttons.filter((b) => !/^[1-4]$/.test(b.id)) : [];
+  const lead = keys.filter(isDigit);
+  const rest = keys.filter((b) => !isDigit(b));
   return (
     <div
       className="kb-drive__choice"
@@ -109,14 +91,14 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
       aria-describedby={captionId}
     >
       <div id={captionId} className="kb-drive__choice-caption" data-testid="kb-drive-choice-caption" role="status">
-        {`Waiting on you: ${waitingOn}`}
+        {answer.busy ? answer.note : `Waiting on you: ${waitingOn}`}
       </div>
       {plan.mode === "keys" ? (
         <>
           <div className="kb-drive__keys">
             {lead.map(btn)}
-            {more ? plan.more.map(btn) : null}
-            {plan.more.length > 0 ? (
+            {more ? answer.more.map(btn) : null}
+            {answer.more.length > 0 ? (
               <button
                 type="button"
                 tabIndex={-1}
@@ -137,6 +119,11 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
             {rest.map(btn)}
           </div>
           {optionList(plan.options)}
+          {!answer.busy && answer.note !== "" ? (
+            <p className="kb-drive__choice-hint" data-testid="kb-drive-choice-hint">
+              {answer.note}
+            </p>
+          ) : null}
         </>
       ) : (
         <div className="kb-drive__choice-readonly" data-testid="kb-drive-choice-readonly">
