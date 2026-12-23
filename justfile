@@ -86,6 +86,8 @@ ci-selfcheck:
     python3 scripts/check-posture-swallow.py
     scripts/ci/code-changed-selftest.sh
     scripts/ci/docs-only-selftest.sh
+    scripts/ci/e2e-base-test-selftest.sh
+    scripts/ci/e2e-base-test.sh
     scripts/ci/public-gate-selftest.sh
     scripts/ci/wire-gates-selftest.sh
     scripts/ci/no-cloud-stack-selftest.sh
