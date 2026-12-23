@@ -15,6 +15,7 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useDesk } from "../../hooks/useDesk";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
+import { GuestsNavRow } from "../guests/GuestsDoors";
 import { blockedCount, waitingCount } from "../../lib/liveSessionLanes";
 import { artifactHref } from "../../lib/artifactHref";
 import { cycleTheme, loadPrefs } from "../../api/prefs";
@@ -216,6 +217,8 @@ export default function NavList({
         )}
       </Link>
       <DeskRows onNavigate={onNavigate} />
+      {/* GSPA1 - the Guests board row; renders only when /api/identity says [guest] is on. */}
+      <GuestsNavRow onNavigate={onNavigate} />
       <button
         type="button"
         className="kb-navlist__row kb-navlist__row--btn"
