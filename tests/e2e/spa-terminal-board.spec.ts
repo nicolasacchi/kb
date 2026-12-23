@@ -77,7 +77,8 @@ async function admit(page: Page): Promise<void> {
 
 test.describe("RAILBOARD Board tab", () => {
   test("order, badge, and answering in place flips the ask and clears the badge", async ({ page }) => {
-    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    // The card names the project the mocked detail names (the rail reads it off the card).
+    await installFakeTerminal(page, { total: 300, seedLines: 100, project: "demo" });
     await admit(page);
     const state = { answered: false, posts: [] as unknown[] };
     await mockBoard(page, state);

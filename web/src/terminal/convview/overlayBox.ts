@@ -17,13 +17,13 @@ export interface OverlayBoxIn {
    * Rows of the strip that must stay visible (the prompt box's floor). The
    * strip beyond it is capped so the view keeps `minViewPx`; the floor itself
    * is never capped, so a floor that leaves less than `minViewPx` returns null.
-   * MANDATORY whenever a rule floor exists (CVVIEW must pass `floorRows`):
-   * without it an oversized strip is only capped and never closes the view.
+   * MANDATORY whenever the prompt's top row is known: without it an oversized
+   * strip is only capped, over the prompt.
    */
   floorRows?: number;
 }
 
-/** `{height}` of the view in px, or null when it cannot keep `minViewPx` (raw scrolling then). */
+/** `{height}` of the view in px, or null when it cannot keep `minViewPx`. */
 export function overlayBox(i: OverlayBoxIn): { height: number } | null {
   const { paneRect, screenRect, rows, minViewPx } = i;
   if (!(rows > 0) || !(screenRect.height > 0)) return null;
@@ -33,5 +33,5 @@ export function overlayBox(i: OverlayBoxIn): { height: number } | null {
   if (containerH - floorPx < minViewPx) return null;
   const stripPx = Math.min(Math.max(0, i.stripRows) * cellPx, containerH - minViewPx);
   const height = screenRect.top - paneRect.top + rows * cellPx - stripPx;
-  return height > 0 ? { height } : null;
+  return height >= minViewPx ? { height } : null;
 }

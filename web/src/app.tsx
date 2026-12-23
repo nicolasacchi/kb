@@ -24,6 +24,8 @@ import Cmdk from "./components/Cmdk";
 import CaptureSheet from "./components/CaptureSheet";
 import Toasts from "./components/Toasts";
 import NotifyHost from "./terminal/notify/NotifyHost";
+import { PulseHost } from "./terminal/pulse/PulseHost";
+import { PeekHost } from "./terminal/peek";
 import ConfirmProvider from "./components/ConfirmProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useIdentity } from "./hooks/useArtifactHost";
@@ -540,6 +542,14 @@ export default function App() {
       {/* Outside the route boundary: a throw here must not unmount the app. */}
       <ErrorBoundary resetKey={loc.pathname} fallback={null} label="notify">
         <NotifyHost />
+      </ErrorBoundary>
+      {/* TERMUI: the in-memory live-status history behind the rail charts, and the one hover-preview card.
+          App-wide hosts with no view of their own, so each gets the same guard as the notifier. */}
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="pulse">
+        <PulseHost />
+      </ErrorBoundary>
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="peek">
+        <PeekHost />
       </ErrorBoundary>
     </div>
     </ConfirmProvider>

@@ -64,17 +64,17 @@ describe("hub phone rules (HUBPHONE)", () => {
     expect(r).not.toMatch(/list-style/);
   });
 
-  it("PHUIHUB: Ended draws a rotating chevron (no CSS triangle) and Clear ended is a 44 px icon button as its sibling", () => {
+  it("PHUIHUB: Completed draws a rotating chevron (no CSS triangle) and Clear completed keeps a 44 px target in the tools row", () => {
     const actions = read("./hubActions.css");
     const block = actions.slice(actions.indexOf("@media (max-width: 860px)"));
     expect(rule(block, ".kb-hub__ended > summary")).toMatch(/display:\s*flex/);
     expect(block).not.toMatch(/summary::before/);
     expect(rule(block, ".kb-hub__ended[open] .kb-hub__chev")).toMatch(/rotate\(90deg\)/);
-    const clear = rule(block, ".kb-hub__ended-wrap > .kb-hub__clear");
-    expect(clear).toMatch(/border:\s*0/);
-    expect(clear).toMatch(/background:\s*transparent/);
-    expect(clear).toMatch(/width:\s*var\(--touch-min\)/);
-    expect(clear).toMatch(/height:\s*var\(--touch-min\)/);
+    // The button sits in the page's tools row now (a Trash and its words, no longer an icon-only
+    // square beside the summary): its touch target is the rule on the button itself.
+    const touch = actions.slice(actions.indexOf("@media (pointer: coarse), (max-width: 860px)", actions.indexOf(".kb-hub__note")));
+    expect(rule(touch, ".kb-hub__clear")).toMatch(/min-height:\s*44px/);
+    expect(rule(touch, ".kb-hub__ended > summary")).toMatch(/min-height:\s*44px/);
   });
 
   it("PHUIHUB: the filter strip is one 44 px line that scrolls sideways, chips are 44 px cells with a 32 px pill", () => {

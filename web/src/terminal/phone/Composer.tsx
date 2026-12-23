@@ -89,8 +89,8 @@ export interface ComposerProps {
   bound: boolean;
   caption: string | null;
   onCaption: (text: string | null) => void;
-  /** `submit` is true when the send also pressed Enter (CVTYPE: only that closes the Conversation view). */
-  onTyped?: (submit?: boolean) => void;
+  /** Something was written to the session: a message, a paste or a picture's path. */
+  onTyped?: () => void;
   /** PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only. */
   onSent?: () => void;
   /**
@@ -192,8 +192,7 @@ export function Composer(props: ComposerProps) {
       const r = await sendText(drive, plan.text, { enter });
       if (r.kind === "declined") return;
       if (override === undefined) setText("");
-      if (enter) onTyped?.(true);
-      else onTyped?.();
+      onTyped?.();
       onSent?.();
       if (r.kind === "pasted-not-sent") {
         // The text IS in the pane: clear it, say so, and offer no resend.

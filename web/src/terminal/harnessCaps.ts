@@ -3,8 +3,8 @@
 // add a cell here instead. Pure: no React, no xterm.
 
 export type HarnessCaps = {
-  /** Scrolling up (desktop wheel, phone drag) may open the Conversation view by itself. */
-  convAutoOpen: boolean;
+  /** The harness has a conversation the reader (the Conversation view) can show. */
+  conversation: boolean;
   /** `/bg` and Left hand the conversation to the harness's background supervisor: confirm first. */
   backgroundGuard: boolean;
   /**
@@ -20,11 +20,11 @@ export type HarnessCaps = {
 };
 
 const TABLE: Record<string, HarnessCaps & { name: string }> = {
-  claude: { convAutoOpen: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude" },
-  omp: { convAutoOpen: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp" },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude" },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp" },
 };
 
-const UNKNOWN: HarnessCaps & { name: string } = { convAutoOpen: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent" };
+const UNKNOWN: HarnessCaps & { name: string } = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent" };
 
 function row(harness: string): HarnessCaps & { name: string } {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -32,13 +32,13 @@ function row(harness: string): HarnessCaps & { name: string } {
 
 /**
  * `renderer` (FSR2) is the terminal's own renderer: a `"fullscreen"` Claude
- * runs on the alternate screen, where there is no scroll-back for the
- * Conversation view to take over, so it never auto-opens. Everything else
- * (classic, absent) is the harness row as before.
+ * runs on the alternate screen, where the prompt is not a box at the bottom
+ * the Conversation view can leave visible, so it is not offered there.
+ * Everything else (classic, absent) is the harness row.
  */
 export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
-  const { convAutoOpen, backgroundGuard, expandKey, bangShell } = row(harness);
-  return { convAutoOpen: convAutoOpen && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
+  const { conversation, backgroundGuard, expandKey, bangShell } = row(harness);
+  return { conversation: conversation && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
 }
 
 /** The name the UI uses for the running agent. */

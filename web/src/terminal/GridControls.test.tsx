@@ -5,7 +5,8 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GridControls } from "./GridControls";
+import { useConfirm } from "../components/ConfirmProvider";
+import { useGridActions, type GridControlsProps } from "./GridControls";
 import type { ConfirmFn } from "./phone/driveApi";
 import { byId, click, maybeById, mount, rigFetch, settle, type FetchRig, type Mounted } from "./phone/driveTestkit";
 
@@ -39,6 +40,17 @@ afterEach(() => {
 const MEASURE = { width: 1400, height: 800, cellW: 0.6, cellH: 1.3 };
 
 const owners: Array<string | null> = [];
+
+/** The two grid verbs as plain buttons over the hook, with the test ids the title bar gives its icons. */
+function GridControls(props: GridControlsProps) {
+  const { fit, release, busy, canRelease } = useGridActions(props, useConfirm());
+  return (
+    <>
+      <button type="button" data-testid="kb-term-fit" disabled={busy} onClick={() => void fit()} />
+      {canRelease ? <button type="button" data-testid="kb-term-release" disabled={busy} onClick={() => void release()} /> : null}
+    </>
+  );
+}
 
 function controls(owner: string | null, measure: () => typeof MEASURE | null = () => MEASURE) {
   m = mount(

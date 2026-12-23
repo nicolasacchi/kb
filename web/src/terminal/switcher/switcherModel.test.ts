@@ -50,6 +50,26 @@ describe("buildSwitcher", () => {
     expect(m.count).toBe(3);
   });
 
+  it("a terminal whose holder does not answer is not live: not listed, not counted, not a needs-you", () => {
+    const t = [
+      ...terms,
+      term("gone", { cwd: "/work/p", started_unix: 50, stale: true, state: "working" }),
+      term("gone-asking", { cwd: "/work/q", started_unix: 5, stale: true, blocked: true }),
+    ];
+    const m = buildSwitcher(t, live, NO_PREFS, {}, "a");
+    expect(m.flat.map((r) => r.id)).toEqual(["b", "a", "c"]);
+    expect(m.groups.flatMap((g) => g.rows.map((r) => r.id))).toEqual(["b", "a", "c"]);
+    expect(m.count).toBe(3);
+    expect(m.needs).toBe(0);
+    // Open on the stale terminal itself: its project still decides the grouping, and it is not a row.
+    const open = buildSwitcher(t, live, NO_PREFS, {}, "gone");
+    expect(open.groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
+      ["project", ["b", "a"]],
+      ["everywhere", ["c"]],
+    ]);
+    expect(open.flat.some((r) => r.current)).toBe(false);
+  });
+
   it("puts the needs-you row first inside its group and counts it", () => {
     const t = [...terms.slice(0, 3)];
     t[0] = term("a", { cwd: "/work/p", started_unix: 10, blocked: true });
@@ -57,6 +77,29 @@ describe("buildSwitcher", () => {
     expect(m.groups[0].rows.map((r) => r.id)).toEqual(["a", "b"]);
     expect(m.groups[0].rows[0]).toMatchObject({ asks: true, finished: false, tier: "needs" });
     expect(m.needs).toBe(1);
+  });
+
+  it("each row carries the hub row's run state and its headline (a pin is an order, not a state)", () => {
+    const t = [
+      term("a", { cwd: "/work/p", started_unix: 10, state: "working" }),
+      term("b", { cwd: "/work/p", started_unix: 20, blocked: true }),
+      term("c", { cwd: "/work/q", started_unix: 30, session_id: null }),
+      term("e", { cwd: "/work/q", started_unix: 40, state: "stalled" }),
+    ];
+    const rows: LiveStatusRow[] = [
+      { session_id: "s-a", state: "working", blocked: false, last_tool: "Bash", since_unix: 5 } as LiveStatusRow,
+    ];
+    const prefs: HubPrefs = { labels: {}, pins: new Set(["a"]) };
+    const m = buildSwitcher(t, rows, prefs, {}, "b");
+    const r = (id: string) => m.flat.find((x) => x.id === id)!;
+    expect(r("a")).toMatchObject({ tier: "pinned", run: "working", headline: "Last tool started: Bash" });
+    expect(r("b")).toMatchObject({ run: "needs", headline: "Waiting for you" });
+    expect(r("c")).toMatchObject({ run: "starting" });
+    expect(r("e")).toMatchObject({ run: "stalled" });
+    for (const row of m.flat) {
+      expect(row.run).toBe(row.hub.run);
+      expect(row.headline).toBe(row.hub.activity.headline);
+    }
   });
 
   it("an asks mark from the attention store flags the row but never re-sorts or badges", () => {

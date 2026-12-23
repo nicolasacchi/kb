@@ -11,7 +11,23 @@ const detailMock = vi.hoisted(() => vi.fn());
 const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
 vi.mock("../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
-vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
+// One confirm function for the whole run, as the real provider's context value is.
+const confirmFn = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => confirmFn }));
+// The real ResendActions, with its renders logged: every row renders exactly one, so these are the rows' renders.
+const rowRenders = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("./resend/ResendActions", async (orig) => {
+  const real = await orig<typeof import("./resend/ResendActions")>();
+  type P = Parameters<typeof real.ResendActions>[0];
+  return {
+    ...real,
+    // Called as a function: the real component's hooks run as this component's own.
+    ResendActions: (p: P) => {
+      rowRenders.ids.push(p.row.id);
+      return real.ResendActions(p);
+    },
+  };
+});
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveMock.rows, loading: false }) }));
 vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoading: false, isError: false }) }));
 
@@ -305,6 +321,39 @@ describe("ConversationRail", () => {
     await screen.findAllByTestId("conv-row");
     // The project comes from the session card then the detail: it lands a tick after the rows.
     await waitFor(() => expect(screen.getAllByTestId("conv-save-queue")).toHaveLength(3));
+  });
+});
+
+describe("ConversationRail memoised rows", () => {
+  it("the freshness tick redraws the caption and re-renders no row", async () => {
+    const timers = vi.spyOn(window, "setInterval");
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    await act(async () => {});
+    expect(screen.getByTestId("conv-fresh").textContent).toBe("As of last capture, 5 min ago");
+    const ticks = timers.mock.calls.filter((c) => c[1] === 30_000).map((c) => c[0] as unknown as () => void);
+    expect(ticks.length).toBeGreaterThan(0);
+
+    rowRenders.ids = [];
+    vi.mocked(Date.now).mockReturnValue((NOW + 120) * 1000);
+    act(() => ticks.forEach((tick) => tick()));
+    expect(screen.getByTestId("conv-fresh").textContent).toBe("As of last capture, 7 min ago");
+    expect(rowRenders.ids).toEqual([]);
+  });
+
+  it("a find keystroke re-renders only the rows whose match mark changed", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    await act(async () => {});
+    rowRenders.ids = [];
+    openSearch();
+    expect(rowRenders.ids).toEqual([]);
+    // Only the second turn's prompt says "second".
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "second" } });
+    expect(screen.getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"))).toEqual([null, "current", null]);
+    expect(rowRenders.ids).toEqual(["t-bbbbbbbbbbbb"]);
   });
 });
 

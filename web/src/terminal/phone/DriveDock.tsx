@@ -11,6 +11,7 @@
 // owner of any other class), and Release gives the grid back.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
@@ -45,12 +46,8 @@ export interface DriveDockProps {
   grid?: { cols: number; rows: number } | null;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
-  /**
-   * The operator typed (the client half of the OSC 52 typing clock). CVTYPE: `submit` is true only when
-   * the call SENT a line (composer Send with Enter, a REST Enter, a choice pick); typing and Fit to phone
-   * leave it absent, and only a submit closes the Conversation view.
-   */
-  onTyped?: (submit?: boolean) => void;
+  /** The operator typed, sent, answered or fitted (the client half of the OSC 52 typing clock). */
+  onTyped?: () => void;
   /**
    * The owner the runner last named in a take/release answer, when it is newer than
    * the list row (`{owner: null}` = released). Absent: the row's `grid_owner` rules.
@@ -119,11 +116,16 @@ export function DriveDock(props: DriveDockProps) {
   }, [sheetOpen]);
   // The landscape key bar's reply host, and the portrait slots above the key bar (replies, guard line).
   // Direct typing has no composer to hold a key's answer: the dock shows it for a few seconds, then lets go.
+  // An accepted fit's own line ("Grid set to 57x50.") lets go the same way with the composer too: the line is
+  // in flow above the keys, so while it shows the view is one line shorter than the one the grid was just
+  // fitted to. A refusal stays, as every other answer of the composer does.
+  const said = useRef<string | null>(null);
+  const [fitLine, setFitLine] = useState<string | null>(null);
   useEffect(() => {
-    if (!directEffective || caption === null) return;
+    if (caption === null || !(directEffective || caption === fitLine)) return;
     const t = window.setTimeout(() => setCaption(null), GUARD_LINE_MS);
     return () => window.clearTimeout(t);
-  }, [directEffective, caption]);
+  }, [directEffective, caption, fitLine]);
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
   const [repliesSlot, setRepliesSlot] = useState<HTMLElement | null>(null);
   const [guardSlot, setGuardSlot] = useState<HTMLElement | null>(null);
@@ -141,7 +143,10 @@ export function DriveDock(props: DriveDockProps) {
     () => ({
       drive,
       owner,
-      say: setCaption,
+      say: (message) => {
+        said.current = message;
+        setCaption(message);
+      },
       owned: onOwner,
       refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
     }),
@@ -151,15 +156,19 @@ export function DriveDock(props: DriveDockProps) {
   // The shared take helper owns the ruling (no confirm for a free, web or
   // local-attach owner; one for any other class) and says every outcome.
   const fit = async (): Promise<void> => {
+    // The view is measured as it is at rest: without the line of an earlier answer, which is about to go.
+    flushSync(() => setCaption(null));
     const dims = fitDims(measure());
     if (dims === null) {
       setCaption("Cannot measure the screen yet.");
       return;
     }
     setFitting(true);
-    setCaption(null);
     try {
-      if (await takeGrid(grid, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) onTyped?.();
+      if (await takeGrid(grid, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) {
+        setFitLine(said.current);
+        onTyped?.();
+      }
     } finally {
       setFitting(false);
     }
@@ -185,7 +194,7 @@ export function DriveDock(props: DriveDockProps) {
   );
 
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
-  const composer = (host: HTMLElement | null, typed: ((submit?: boolean) => void) | undefined, sent?: () => void) => (
+  const composer = (host: HTMLElement | null, typed: (() => void) | undefined, sent?: () => void) => (
     <Composer
       drive={drive}
       bracketPaste={row?.bracket_paste_flag ?? null}

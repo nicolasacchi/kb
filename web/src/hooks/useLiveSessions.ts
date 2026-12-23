@@ -17,9 +17,16 @@
 // existing #23 exception — but adds the bridge wiring that hook explicitly
 // opts out of (presence has no corresponding SSE event to react to;
 // `session.state` does).
+//
+// The answer is shared structurally by `shareLiveRows`: the server recomputes
+// `since_secs` on every read, so the default sharing would hand every consumer
+// a new array every ~10 s although nothing they show changed. A row that
+// differs only in `since_secs` keeps its previous object (and so its previous
+// `since_secs`): NOTHING may display `since_secs` off these rows. Elapsed time
+// is `since_unix` against the client clock (`useNowTick`).
 
 import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import { fetchLiveStatus, type LiveStatusRow } from "../api/sessions";
 import { blockedCount } from "../lib/liveSessionLanes";
 import { isSnoozed, snoozeDeadline, type SnoozeEntry } from "../lib/snooze";
@@ -33,6 +40,44 @@ export const LIVE_SESSIONS_KEY = ["sessions", "live"] as const;
 
 const POLL_MS = 10_000;
 const EMPTY: LiveStatusRow[] = [];
+
+/** `b` is `a` passed through `replaceEqualDeep`, so equal values are identical: true when only `since_secs` differs. */
+function onlyElapsedMoved(a: LiveStatusRow, b: LiveStatusRow): boolean {
+  const ra: Record<string, unknown> = a;
+  const rb: Record<string, unknown> = b;
+  for (const k in rb) if (k !== "since_secs" && rb[k] !== ra[k]) return false;
+  for (const k in ra) if (k !== "since_secs" && !(k in rb)) return false;
+  return true;
+}
+
+/**
+ * The query's structural sharing. A row (matched by `session_id`) whose every
+ * field but `since_secs` is deep-equal to the previous answer's is the previous
+ * OBJECT; when every row is reused in the same order the result is the previous
+ * ARRAY, so an unchanged poll re-renders no subscriber. A changed row still
+ * shares its unchanged nested values.
+ */
+export function shareLiveRows(prev: LiveStatusRow[] | undefined, next: LiveStatusRow[]): LiveStatusRow[] {
+  if (prev === undefined) return next;
+  let bySid: Map<string, LiveStatusRow> | null = null;
+  let same = prev.length === next.length;
+  const out = next.map((row, i) => {
+    let was: LiveStatusRow | undefined = prev[i];
+    if (was?.session_id !== row.session_id) {
+      // Out of place: find it by id (built once, only for an answer that moved).
+      bySid ??= new Map(prev.map((r): [string, LiveStatusRow] => [r.session_id, r]));
+      was = bySid.get(row.session_id);
+    }
+    let keep = row;
+    if (was !== undefined) {
+      const merged = replaceEqualDeep(was, row);
+      keep = merged === was || onlyElapsedMoved(was, merged) ? was : merged;
+    }
+    if (keep !== prev[i]) same = false;
+    return keep;
+  });
+  return same ? prev : out;
+}
 
 export function useLiveSessions(): {
   rows: LiveStatusRow[];
@@ -49,6 +94,7 @@ export function useLiveSessions(): {
     queryFn: ({ signal }) => fetchLiveStatus(signal),
     staleTime: POLL_MS,
     refetchInterval: POLL_MS,
+    structuralSharing: (prev, next) => shareLiveRows(prev as LiveStatusRow[] | undefined, next as LiveStatusRow[]),
   });
   const rows = q.data ?? EMPTY;
   // FUTERMATTN: the blocked count rides this ONE cached query into the tab

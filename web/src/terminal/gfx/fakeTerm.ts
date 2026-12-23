@@ -1,10 +1,13 @@
 // Test support for the placeholder renderer / attach facade: a scripted
-// xterm stand-in (buffer lines, markers, decorations, event listeners).
+// xterm stand-in (buffer lines, markers, decorations, event listeners) that
+// also counts what a scroll must not multiply: writes to the contrast option,
+// cell strings built, and the full refreshes xterm would owe for a decoration.
 // Not imported by production code (the `lazy.test.ts` walk skips *.test.*
 // only, and this file is under terminal/gfx so it is inside the allowed tree).
 
 import { DIAC, PH } from "./diacritics";
 import type {
+  GfxCell,
   GfxDecorationOptions,
   GfxDisposable,
   GfxMarker,
@@ -32,6 +35,45 @@ export interface FakeDecoration extends GfxDisposable {
 export const ph = (row: number, col: number): string =>
   String.fromCodePoint(PH) + String.fromCodePoint(DIAC[row]) + String.fromCodePoint(DIAC[col]);
 
+/**
+ * An animation-frame queue driven by hand: `run()` is one frame (the
+ * callbacks queued before it began, in order; one queued during it waits for
+ * the next).
+ */
+export class FakeFrames {
+  private queue: Array<{ id: number; cb: () => void }> = [];
+  private next = 1;
+  readonly request = (cb: () => void): number => {
+    const id = this.next;
+    this.next += 1;
+    this.queue.push({ id, cb });
+    return id;
+  };
+  readonly cancel = (id: number): void => {
+    this.queue = this.queue.filter((f) => f.id !== id);
+  };
+
+  get pending(): number {
+    return this.queue.length;
+  }
+
+  run(): void {
+    const batch = this.queue;
+    this.queue = [];
+    for (const f of batch) f.cb();
+  }
+
+  /** Frames until nothing is queued (at most `max`); the number that ran. */
+  settle(max = 10): number {
+    let n = 0;
+    while (this.queue.length > 0 && n < max) {
+      this.run();
+      n += 1;
+    }
+    return n;
+  }
+}
+
 export class FakeTerm {
   readonly element: HTMLElement;
   readonly screen: HTMLElement;
@@ -42,8 +84,19 @@ export class FakeTerm {
   markers: FakeMarker[] = [];
   decorations: FakeDecoration[] = [];
   selection = false;
-  options = { minimumContrastRatio: 1 };
-  private readonly listeners = { render: new Set<() => void>(), scroll: new Set<() => void>(), resize: new Set<() => void>() };
+  /** Assignments to `options.minimumContrastRatio` (each one costs xterm its glyph atlas). */
+  optionWrites = 0;
+  /** `getChars()` calls (a string per call in xterm). */
+  charReads = 0;
+  /** `getCell()` calls. */
+  cellReads = 0;
+  /** Decorations registered or disposed while live: xterm owes a full refresh for each. */
+  refreshes = 0;
+  /** xterm renders in the next frame; set this to fire the render from inside `registerDecoration`. */
+  renderOnDecoration = false;
+  readonly options: { minimumContrastRatio: number };
+  private contrast = 1;
+  private readonly listeners = { render: new Set<() => void>(), resize: new Set<() => void>() };
 
   constructor(public cols = 20, public rows = 10) {
     this.element = document.createElement("div");
@@ -51,14 +104,28 @@ export class FakeTerm {
     this.screen.className = "xterm-screen";
     this.element.appendChild(this.screen);
     document.body.appendChild(this.element);
+    const self = this;
+    this.options = {
+      get minimumContrastRatio(): number {
+        return self.contrast;
+      },
+      set minimumContrastRatio(v: number) {
+        self.optionWrites += 1;
+        self.contrast = v;
+      },
+    };
   }
 
   get listenerCount(): number {
-    return this.listeners.render.size + this.listeners.scroll.size + this.listeners.resize.size;
+    return this.listeners.render.size + this.listeners.resize.size;
   }
 
   get liveDecorations(): number {
     return this.decorations.filter((d) => !d.disposed).length;
+  }
+
+  get liveMarkers(): number {
+    return this.markers.filter((m) => !m.isDisposed).length;
   }
 
   asTerm(): GfxTerm & { hasSelection(): boolean } {
@@ -67,6 +134,22 @@ export class FakeTerm {
       set.add(cb);
       return { dispose: () => void set.delete(cb) };
     };
+    const cellOf = (c: FakeCell): GfxCell => ({
+      // xterm: the code point of a single character, the last UTF-16 unit of a combined string.
+      getCode: () => {
+        if (c.ch === "") return 0;
+        const first = c.ch.codePointAt(0) ?? 0;
+        return String.fromCodePoint(first).length === c.ch.length ? first : c.ch.charCodeAt(c.ch.length - 1);
+      },
+      getChars: () => {
+        self.charReads += 1;
+        return c.ch;
+      },
+      isFgRGB: () => c.fg !== undefined,
+      isFgPalette: () => false,
+      getFgColor: () => c.fg ?? 0,
+    });
+    const blank: FakeCell = { ch: "" };
     return {
       element: self.element,
       get rows() {
@@ -95,26 +178,15 @@ export class FakeTerm {
             if (line === undefined) return undefined;
             return {
               getCell: (x: number) => {
-                const c = line[x] ?? { ch: "" };
-                return {
-                  getChars: () => c.ch,
-                  isFgRGB: () => c.fg !== undefined,
-                  isFgPalette: () => false,
-                  getFgColor: () => c.fg ?? 0,
-                };
+                self.cellReads += 1;
+                return cellOf(line[x] ?? blank);
               },
             };
           },
-          getNullCell: () => ({
-            getChars: () => "",
-            isFgRGB: () => false,
-            isFgPalette: () => false,
-            getFgColor: () => 0,
-          }),
+          getNullCell: () => cellOf(blank),
         },
       },
       onRender: sub(self.listeners.render),
-      onScroll: sub(self.listeners.scroll),
       onResize: sub(self.listeners.resize),
       registerMarker: (offset?: number) => {
         const m = new FakeMarker(self.baseY + self.cursorY + (offset ?? 0));
@@ -126,18 +198,27 @@ export class FakeTerm {
           opts,
           disposed: false,
           dispose() {
+            if (!d.disposed) self.refreshes += 1;
             d.disposed = true;
           },
         };
         self.decorations.push(d);
+        self.refreshes += 1;
+        if (self.renderOnDecoration) self.fire("render");
         return d;
       },
       hasSelection: () => self.selection,
     };
   }
 
-  fire(kind: "render" | "scroll" | "resize"): void {
+  fire(kind: "render" | "resize"): void {
     for (const cb of [...this.listeners[kind]]) cb();
+  }
+
+  /** A user scroll: the viewport moves and xterm repaints (its render event). */
+  scrollTo(viewportY: number): void {
+    this.viewportY = viewportY;
+    this.fire("render");
   }
 
   /** Write a `cols x rows` picture of placeholder cells at (absLine, col). */

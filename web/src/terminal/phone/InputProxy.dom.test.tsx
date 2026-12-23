@@ -91,6 +91,31 @@ describe("the proxy element", () => {
     expect(el.style.top).toBe("50px");
   });
 
+  it("follows the cursor cell when the viewport or the grid changes size, with nothing written (the soft keyboard)", () => {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly cb: () => void) {}
+        observe(el: Element): void {
+          watched.set(el, this.cb);
+        }
+        disconnect(): void {}
+      },
+    );
+    const term = fakeTerm();
+    const { el, viewport } = mount(DEFAULT_VARIANT, undefined, term);
+    // The viewport loses the 122 px it was stretched by above the grid.
+    viewport.getBoundingClientRect = () => ({ left: 10, top: 45, width: 500, height: 178 }) as DOMRect;
+    act(() => watched.get(viewport)?.());
+    expect(el.style.top).toBe("45px");
+    const screen = term.element!.querySelector<HTMLElement>(".xterm-screen")!;
+    screen.getBoundingClientRect = () => ({ left: 30, top: 50, width: 800, height: 400 }) as DOMRect;
+    act(() => watched.get(screen)?.());
+    expect(el.style.top).toBe("85px");
+    expect(el.style.left).toBe("80px");
+  });
+
   it("makes a static viewport positioned and gives it back on unmount", () => {
     const { viewport } = mount(DEFAULT_VARIANT);
     expect(viewport.style.position).toBe("relative");
@@ -256,6 +281,23 @@ describe("PHIN1 InputProxy", () => {
     });
     return ev;
   };
+
+  it("F6 leaves the input for the title bar's More and is not sent; the input says so", () => {
+    const { el, send } = mountWith({});
+    expect(el.getAttribute("aria-description")).toContain("F6");
+    const more = document.createElement("button");
+    more.setAttribute("data-testid", "kb-term-phone-more");
+    host!.appendChild(more);
+    el.focus();
+    const ev = keydown(el, { key: "F6", keyCode: 117 });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(more);
+    expect(send).not.toHaveBeenCalled();
+    // A chord with F6 is not the reader's key: the focus stays in the input.
+    el.focus();
+    keydown(el, { key: "F6", keyCode: 117, shiftKey: true });
+    expect(document.activeElement).toBe(el);
+  });
 
   it("reports focus and blur, and false again when it unmounts focused", () => {
     const seen: boolean[] = [];

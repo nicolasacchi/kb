@@ -26,7 +26,7 @@ vi.mock("./session", () => ({
   },
 }));
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./phone/PhoneTerminal", async () => {
   const { PhoneTitleBar } = await import("./phone/PhoneTitleBar");
   return {

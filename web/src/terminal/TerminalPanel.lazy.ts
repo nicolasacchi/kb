@@ -36,7 +36,7 @@ export interface TerminalPanelProps {
   binding?: ReactNode;
   /** PHUI-TERM, phone only: the host's End-with-confirm (More sheet, last row). Absent: no End row. */
   onRequestEnd?: () => void;
-  /** DK-TERM-A, desktop: the End row of the More menu says "Remove" (a stale or ended terminal) instead of "End". */
+  /** DK-TERM-A, desktop: the End row of the More menu says "Remove" (a pane reported dead) instead of "End". */
   endRemove?: boolean;
   /** DK-TERM-A, desktop: the host's End is in flight; the More menu's End row is disabled meanwhile. */
   endPending?: boolean;
@@ -48,4 +48,10 @@ export interface TerminalPanelProps {
    * re-sent on reconnect, remount or re-render with the same text.
    */
   initialInput?: string;
+  /**
+   * FUTERMFIT: this terminal was launched from this window just now. Its grid is
+   * fitted to the window ONCE, by itself, when the stream first goes live and the
+   * terminal really is new (`GridControls.tsx`). Desktop only.
+   */
+  fitOnOpen?: boolean;
 }

@@ -8,6 +8,8 @@ import { TermShell } from "./TermShell";
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: vi.fn() }));
 vi.mock("./rail/registerTabs", () => ({}));
 vi.mock("./needs/NeedsYouBanner", () => ({ NeedsYouBanner: () => null }));
+// The mini strip's own facts (a query consumer) are pinned in rail/mini; here only its tab names and counts.
+vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => [] }));
 import { registerRailTab, resetRailTabs } from "./rail/registry";
 
 afterEach(() => {
@@ -57,5 +59,23 @@ describe("rail tab names and badges", () => {
     expect(badge.classList.contains("kb-termshell__badge--inline")).toBe(true);
     expect(label.nextElementSibling).toBe(badge);
     expect(badge.getAttribute("aria-label")).toBe("1 pending");
+  });
+
+  it("the mini strip names each tab 'Open Label' with the same count, and the tab it opens carries that count", () => {
+    registerRailTab({ id: "board", label: "Board", useBadge: () => 1, node: <div /> });
+    registerRailTab({ id: "files", label: "Files", badge: 2, node: <div /> });
+    render(shell());
+    // The shrink control is never one of the tabs: the strip's names are unchanged with it present.
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Board, 1 pending" })).toBe(screen.getByTestId("mini-tab-board"));
+    expect(screen.getByRole("button", { name: "Open Files, 2 pending" })).toBe(screen.getByTestId("mini-tab-files"));
+    expect(screen.getByTestId("mini-tab-changes").getAttribute("aria-label")).toBe("Open Changes");
+    fireEvent.click(screen.getByTestId("mini-tab-files"));
+    const files = screen.getByTestId("term-tab-files");
+    expect(files.getAttribute("aria-selected")).toBe("true");
+    expect(files.getAttribute("aria-label")).toBe("Files, 2 pending");
+    expect(files.querySelector(".kb-termshell__badge--inline")?.textContent).toBe("2");
   });
 });

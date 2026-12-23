@@ -32,6 +32,11 @@
   grid-template-columns: minmax(0, 1fr) 0;
   gap: 0;
 }
+/* Mini: the rail is a 44 px strip (rail/mini/miniRail.css draws it). */
+.kb-termshell[data-rail="mini"] .kb-termshell__body {
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: var(--pad-2);
+}
 .kb-termshell__pane {
   min-width: 0;
 }
@@ -60,12 +65,45 @@
   min-width: 0;
   white-space: nowrap;
 }
+/* The selected tab starts from its label's width and takes only an equal share of
+ * what is left, so the six icon tabs keep their width beside the shrink control. */
 .kb-termshell__tabs > .kb-termshell__tab[aria-selected="true"] {
-  flex: 2.5 1 auto;
+  flex: 1 1 auto;
+}
+/* Desktop rail: the tablist plus one trailing control ("Shrink panels") that is
+ * not a tab. The strip owns the rule under both; the control sits behind its own
+ * divider so it never reads as an eighth tab. */
+.kb-termshell__strip {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  min-width: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.kb-termshell__strip > .kb-termshell__tabs {
+  flex: 1 1 0;
+  border-bottom: 0;
+}
+.kb-termshell__strip-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: var(--pad-1);
+  border-left: 1px solid var(--rule);
+}
+/* Shares the tabs' card look (the group rule below); only its box differs. */
+.kb-termshell__strip-end > .kb-termshell__shrink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 32px;
+  padding: var(--pad-1);
 }
 .kb-termshell__tab,
 .kb-termshell__toggle,
-.kb-termshell__handle {
+.kb-termshell__handle,
+.kb-termshell__shrink {
   background: var(--bg-card);
   color: var(--ink);
   border: 1px solid var(--rule-hi);
@@ -103,19 +141,24 @@
 }
 .kb-termshell__tab:hover,
 .kb-termshell__toggle:hover,
-.kb-termshell__handle:hover {
+.kb-termshell__handle:hover,
+.kb-termshell__shrink:hover {
   border-color: var(--accent);
 }
-/* The count overlays the icon's corner. */
+/* The count overlays the icon's corner. Its colours are the run-state pill's recipe on the warn
+ * tone (hub/runBadge.css: the digit mixed towards the ink, on the tint, inside the border); the
+ * tint is mixed into the panel, not into transparent, because the count covers the icon.
+ * hub/runBadge.contrast.test.ts holds the shares to the pill's and measures them per theme. */
 .kb-termshell__badge {
   position: absolute;
   top: calc(var(--pad-2) * -1);
   right: calc(var(--pad-2) * -1);
   min-width: var(--pad-3);
   padding: 0 var(--pad-1);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
+  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
   font-size: var(--fs-xs);
   line-height: var(--lh-tight);
   text-align: center;
@@ -222,7 +265,14 @@
 .kb-termshell__tab:focus-visible,
 .kb-termshell__toggle:focus-visible,
 .kb-termshell__handle:focus-visible,
+.kb-termshell__shrink:focus-visible,
 .kb-termshell__panel:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+/* The selected tab already wears an accent border, so an inset accent ring on it reads as
+ * no ring at all. Its ring stands off the border instead, with the strip showing between
+ * the two (ring and gap fit inside the strip's own padding, so the rail never clips it). */
+.kb-termshell__tab[aria-selected="true"]:focus-visible {
+  outline-offset: 1px;
 }

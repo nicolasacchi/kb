@@ -4,7 +4,10 @@
 // (a row of the More sheet, never a title-bar button), the state mark, the name block and the status line.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PhoneTerminal } from "./PhoneTerminal";
+import { loadPrefs } from "../hub/termPrefs";
+import { TermRailContext } from "../rail/context";
 
 const base = {
   term: null,
@@ -121,6 +124,20 @@ describe("PhoneTerminal title bar slots", () => {
     const cap = q(container, "kb-term-caption")!;
     expect(cap.textContent).toBe("reconnecting in 3s");
     expect(cap.className).toContain("kb-term__sr");
+  });
+
+  it("TERMUI: the program's own title reaches the header, which remembers it for the terminal; the bar does not show it", () => {
+    window.localStorage.clear();
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TermRailContext.Provider value={{ termId: "abcd1234", harness: "omp" }}>
+          <PhoneTerminal {...base} harness="omp" progTitle="Deploy the hub" />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(loadPrefs().names.abcd1234?.osc).toBe("Deploy the hub");
+    expect(q(container, "kb-term-phone-bar")!.textContent).not.toContain("Deploy the hub");
+    window.localStorage.clear();
   });
 
   it("shows no chips element until the status line opens", () => {

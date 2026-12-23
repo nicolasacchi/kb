@@ -4,8 +4,10 @@
 // the page behind a terminal is pinned (terminalScrollLock). So a wheel over the
 // column's chrome (bars, status line, gaps) would do nothing: this module routes
 // it to the active terminal's `scrollLines`, with the same carried-remainder
-// idea as the phone scroller. Everything decidable without a real terminal is
-// pure here; `registerWheelPanel` is the one DOM seam.
+// idea as the phone scroller. The same wheel travels the same distance over the
+// chrome as over the grid: the distance is xterm's own (`xtermWheelPx`), never
+// a second scale. Everything decidable without a real terminal is pure here;
+// `registerWheelPanel` is the one DOM seam.
 
 import { accumulateLines } from "./phone/scrollerCore";
 import { sgrWheel, wantsWheelReports, type AltState } from "./altState";
@@ -31,6 +33,40 @@ const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
 /** Used until the first measured cell height (a glyph row at the default font). */
 export const FALLBACK_CELL_PX = 16;
+/** CSS px xterm 6 scrolls per wheel tick (120 `wheelDelta` units) at `scrollSensitivity` 1. */
+export const XTERM_PX_PER_TICK = 50;
+
+/**
+ * The distance xterm's own wheel handler scrolls for this event, in CSS px
+ * (positive = towards the latest line): ticks from the browser's `wheelDeltaY`,
+ * 50 px a tick, each event rounded away from zero. Null when the event carries
+ * no `wheelDeltaY` (the caller then goes by `deltaY`).
+ */
+export function xtermWheelPx(e: { readonly deltaY: number; readonly wheelDeltaY?: number }): number | null {
+  const w = e.wheelDeltaY;
+  if (typeof w !== "number" || !Number.isFinite(w) || w === 0) return null;
+  const px = (-w / 120) * XTERM_PX_PER_TICK;
+  return px < 0 ? Math.floor(px) : Math.ceil(px);
+}
+
+/**
+ * SCROLLKEYS - Shift+Home / Shift+End name the two ends of the scroll-back
+ * (xterm binds Shift+PageUp / Shift+PageDown itself, and nothing for the
+ * ends). Only the chord is decided here: the caller leaves the key to the
+ * program when there is nothing to scroll (the alternate screen, no
+ * scroll-back).
+ */
+export function scrollKey(ev: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
+}): "top" | "bottom" | null {
+  if (!ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return null;
+  if (ev.key === "Home") return "top";
+  return ev.key === "End" ? "bottom" : null;
+}
 
 /**
  * Whole lines for one wheel event; the fractional remainder is carried. Pixel
@@ -170,7 +206,9 @@ export function onDocumentWheel(e: WheelEvent): void {
     e.preventDefault();
     return;
   }
-  const r = routeWheel(e.deltaY, e.deltaMode, term.rows, cellPxOf(term), panel.remainder);
+  // xterm's distance for this event, as pixels; an event without `wheelDeltaY` goes by its own delta.
+  const px = xtermWheelPx(e);
+  const r = routeWheel(px ?? e.deltaY, px === null ? e.deltaMode : 0, term.rows, cellPxOf(term), panel.remainder);
   panel.remainder = r.remainder;
   if (r.lines !== 0) term.scrollLines(r.lines);
   e.preventDefault();

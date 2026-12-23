@@ -16,7 +16,7 @@ const confirmMock = vi.fn(async () => true);
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 
-const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cellWidth: 7.2, cellHeight: 17 };
+const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cell: { w: 7.2, h: 17, dpr: 1 } };
 const row = { id: "abcd1234", harness: "omp", bracket_paste_flag: true, grid_owner: null, session_id: "sid-1" } as unknown as TermRow;
 
 let m: Mounted | null = null;

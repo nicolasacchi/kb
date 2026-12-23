@@ -204,25 +204,34 @@ test.describe("TERMLEFT: Left asks only when needed", () => {
 });
 
 test.describe("T18 phone Drive: Fit to phone", () => {
-  test("sends exactly one take-size with the cols and rows the page measures", async ({ page }) => {
+  test("sends exactly one take-size, for the grid that fills the visible Watch area: under one cell is left on each axis", async ({ page }) => {
     const stats = await openDrive(page, { bracketPaste: true });
-    const want = await page.evaluate(() => {
+    // The view the grid is planned for, and one cell as the screen on show renders it (the phone keeps its own font).
+    const view = await page.evaluate(() => {
       const vp = document.querySelector("[data-kb-term-viewport]") as HTMLElement;
       const wrap = vp.parentElement as HTMLElement;
       const watch = wrap.parentElement as HTMLElement;
-      const screen = document.querySelector(".xterm-screen") as HTMLElement;
-      const box = screen.getBoundingClientRect();
-      const cols = Number(vp.getAttribute("data-kb-term-cols"));
-      const rows = Number(vp.getAttribute("data-kb-term-rows"));
+      const box = (document.querySelector(".xterm-screen") as HTMLElement).getBoundingClientRect();
       return {
-        cols: Math.floor(wrap.clientWidth / (box.width / cols)),
-        rows: Math.floor(watch.clientHeight / (box.height / rows)),
+        width: wrap.clientWidth,
+        height: watch.clientHeight,
+        cellW: box.width / Number(vp.getAttribute("data-kb-term-cols")),
+        cellH: box.height / Number(vp.getAttribute("data-kb-term-rows")),
       };
     });
     // PHUI-TERM: "Fit to phone" is a row of the More sheet (the dock has no head row any more).
     await tapMoreRow(page, "fit");
     await expect.poll(() => ops(stats)).toEqual(["take-size"]);
-    expect(stats.drive[0].json).toEqual({ ...want, viewer: VIEWER });
+    const asked = stats.drive[0].json as { cols: number; rows: number; viewer: string };
+    expect(asked.viewer).toBe(VIEWER);
+    // The whole grid is inside the view and one more cell would not be. A cell read back from the screen is
+    // off by up to half a CSS px over the grid, hence the 1 px of tolerance on a whole axis.
+    const left = { w: view.width - asked.cols * view.cellW, h: view.height - asked.rows * view.cellH };
+    const note = JSON.stringify({ asked, view, left });
+    expect(left.w, note).toBeGreaterThanOrEqual(-1);
+    expect(left.w, note).toBeLessThan(view.cellW + 1);
+    expect(left.h, note).toBeGreaterThanOrEqual(-1);
+    expect(left.h, note).toBeLessThan(view.cellH + 1);
     await page.waitForTimeout(400);
     expect(ops(stats)).toEqual(["take-size"]);
   });

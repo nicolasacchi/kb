@@ -1,37 +1,28 @@
-// HUBSWITCH — the frame around one terminal's page: on desktop a collapsible
-// switcher column beside the shell; on a phone no column (the phone switcher
-// lives in the panel's own chrome). HubFrame sits OUTSIDE
-// `<TermShell key={termId}>`, so switching terminals keeps the column mounted
-// (and its scroll position) while the shell remounts.
+// HUBSWITCH — the frame around one terminal's page: on desktop a switcher
+// column beside the shell, either the open list or a mini rail of state marks
+// (never hidden: the terminals stay in sight and one click away); on a phone
+// no column (the phone switcher lives in the panel's own chrome). HubFrame
+// sits OUTSIDE `<TermShell key={termId}>`, so switching terminals keeps the
+// column mounted (and its scroll position) while the shell remounts.
 
 import { useCallback, useId, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
-import { StateMark, STATE_MARK_LABELS } from "@kb/ui/StateMark";
 import { usePhonePanel } from "../../hooks/useIsMobile";
+import { HubRail } from "./HubRail";
 import { HubSwitcher } from "./HubSwitcher";
+import { announceLayout } from "../layoutSignal";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { useSwitchKeys } from "./useSwitchKeys";
 import { useSwitchRows } from "./useSwitchRows";
 import "../../styles/hubSwitcher.css";
 
-/**
- * Three states. A stored choice ("1" open list, "0" closed handle) always wins. With no stored choice a wide
- * window (1600 and up) shows a narrow rail of state marks instead of the full column; a narrower one stays a
- * closed icon handle. The rail never writes storage: only a click on it does (and stores "1").
- */
-export const SWITCH_AUTO_OPEN_MIN_WIDTH = 1600;
-
-type SwitchMode = "open" | "closed" | "rail";
-
-function readMode(): SwitchMode {
+/** Two modes. A stored "1" is the open list; "0", nothing stored or no storage is the mini rail, at every width. */
+function readOpen(): boolean {
   try {
-    const v = window.localStorage.getItem(SWITCH_OPEN_KEY);
-    if (v === "1") return "open";
-    if (v === "0") return "closed";
+    return window.localStorage.getItem(SWITCH_OPEN_KEY) === "1";
   } catch {
-    // fall through to the width default
+    return false;
   }
-  return window.innerWidth >= SWITCH_AUTO_OPEN_MIN_WIDTH ? "rail" : "closed";
 }
 
 function writeOpen(open: boolean): void {
@@ -56,17 +47,17 @@ function SwitchKeys({ termId }: { termId: string | null }): null {
  */
 export function HubFrame({ termId, children }: { termId: string | null; children: ReactNode }): ReactElement {
   const phone = usePhonePanel();
-  const [mode, setMode] = useState<SwitchMode>(readMode);
+  const [open, setOpen] = useState<boolean>(readOpen);
   const panelId = useId();
-  const open = mode === "open";
-  const rail = mode === "rail";
+  const rail = !open && !phone;
   const toggle = useCallback(() => {
-    setMode((m) => {
-      const next = m === "open" ? "closed" : "open";
-      writeOpen(next === "open");
-      return next;
+    announceLayout("left-column");
+    setOpen((o) => {
+      writeOpen(!o);
+      return !o;
     });
   }, []);
+  const handle = open ? "Collapse terminals" : "Expand terminals";
   return (
     <div
       className="kb-hubframe"
@@ -83,13 +74,13 @@ export function HubFrame({ termId, children }: { termId: string | null; children
             data-testid="hub-switch-toggle"
             aria-expanded={open}
             aria-controls={panelId}
-            aria-label={open ? "Hide terminals" : "Terminals"}
-            title={open ? "Hide terminals" : "Terminals"}
+            aria-label={handle}
+            title={handle}
             onClick={toggle}
           >
-            <Icon.TerminalHub aria-hidden="true" />
+            <Icon.PanelLeft aria-hidden="true" />
           </button>
-          {rail ? <HubRail currentId={termId} onOpen={toggle} /> : null}
+          {rail ? <HubRail currentId={termId} /> : null}
           <div id={panelId} className="kb-hubframe__panel" hidden={!open}>
             {open ? <HubSwitcher currentId={termId} /> : null}
           </div>
@@ -97,41 +88,6 @@ export function HubFrame({ termId, children }: { termId: string | null; children
       )}
       <div className="kb-hubframe__main">{children}</div>
       {phone ? null : <SwitchKeys termId={termId} />}
-    </div>
-  );
-}
-
-/**
- * The 44 px rail: one state mark per terminal (needs-you first, as the list orders them), the name in a tooltip,
- * and a needs-you count on the handle's column. A click anywhere on it opens the full list and stores that choice.
- */
-function HubRail({ currentId, onOpen }: { currentId: string | null; onOpen: () => void }): ReactElement {
-  const rows = useSwitchRows();
-  const needs = rows.filter((r) => r.tier === "needs").length;
-  return (
-    <div className="kb-hubrail" data-testid="hub-rail" role="group" aria-label="Terminals">
-      {needs > 0 ? (
-        <span className="kb-hubrail__needs" data-testid="hub-rail-needs" title={`${needs} need you`}>
-          {needs}
-          <span className="kb-hubrail__sr"> need you</span>
-        </span>
-      ) : null}
-      {rows.map((r) => (
-        <button
-          key={r.term.id}
-          type="button"
-          className="kb-hubrail__mark"
-          data-testid="hub-rail-mark"
-          data-term={r.term.id}
-          data-tier={r.tier}
-          aria-current={r.term.id === currentId ? "page" : undefined}
-          aria-label={`${r.title}, ${STATE_MARK_LABELS[r.tier]}`}
-          title={r.title}
-          onClick={onOpen}
-        >
-          <StateMark state={r.tier} />
-        </button>
-      ))}
     </div>
   );
 }

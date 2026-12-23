@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // CVVIEW - the Conversation view wired into the desktop panel, with the xterm
 // engine, the session machine and the data hooks faked (the real engine's
-// onScroll sequencing is the e2e spec's job). Real here: the panel, the trigger,
-// the pin, the geometry math, the view and its DOM.
+// onScroll sequencing is the e2e spec's job). Real here: the panel, the pin, the
+// geometry math, the view and its DOM.
 
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -21,6 +21,8 @@ interface Fake {
   viewportY: number;
   baseY: number;
   cursorY: number;
+  /** The active buffer's type: "normal" or "alternate". */
+  type: string;
   lines: Map<number, string>;
   scrollCbs: Array<() => void>;
   keyHandler?: (ev: Record<string, unknown>) => boolean;
@@ -28,6 +30,8 @@ interface Fake {
   focus: ReturnType<typeof vi.fn>;
   scrollToBottom: ReturnType<typeof vi.fn>;
   fireScroll(): void;
+  /** A write was parsed (the panel measures the prompt again). */
+  fireWrite(): void;
 }
 const terms: Fake[] = [];
 
@@ -44,11 +48,14 @@ vi.mock("@xterm/xterm", () => ({
     viewportY = 0;
     baseY = 0;
     cursorY = 0;
+    type = "normal";
     lines = new Map<number, string>();
     scrollCbs: Array<() => void> = [];
+    writeCbs: Array<() => void> = [];
     keyHandler: ((ev: Record<string, unknown>) => boolean) | undefined;
     onDataCb: ((d: string) => void) | undefined;
     focus = vi.fn();
+    input = vi.fn((text: string) => this.onDataCb?.(text));
     clearTextureAtlas = vi.fn();
     scrollToBottom = vi.fn(() => {
       this.viewportY = this.baseY;
@@ -65,7 +72,9 @@ vi.mock("@xterm/xterm", () => ({
       const t = this;
       return {
         active: {
-          type: "normal",
+          get type() {
+            return t.type;
+          },
           get viewportY() {
             return t.viewportY;
           },
@@ -100,12 +109,15 @@ vi.mock("@xterm/xterm", () => ({
       this.scrollCbs.push(cb);
       return { dispose: () => void (this.scrollCbs = this.scrollCbs.filter((c) => c !== cb)) };
     }
-    onWriteParsed(): void {}
+    fireWrite(): void {
+      for (const cb of [...this.writeCbs]) cb();
+    }
+    onWriteParsed(cb: () => void): { dispose(): void } {
+      this.writeCbs.push(cb);
+      return { dispose: () => void (this.writeCbs = this.writeCbs.filter((c) => c !== cb)) };
+    }
     onBell(): void {}
     onTitleChange(): void {}
-    onCursorMove(): { dispose(): void } {
-      return { dispose() {} };
-    }
     onResize(): { dispose(): void } {
       return { dispose() {} };
     }
@@ -196,7 +208,7 @@ vi.mock("./session", () => ({
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
 let termRows: Array<Record<string, unknown>> = [];
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: termRows, isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: termRows, isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ cellW: 0.6, cellH: 1.32 }) }));
 vi.mock("./fonts", async (orig) => ({
   ...(await orig<typeof import("./fonts")>()),
@@ -206,22 +218,22 @@ vi.mock("./theme", () => ({ readTheme: () => ({ background: "#111111" }) }));
 vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true, useConfirmOptional: () => async () => true }));
 const toastErr = vi.fn();
 const toastInfo = vi.fn();
-vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: (m: string) => toastInfo(m) } }));
+const toastOk = vi.fn();
+vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: (m: string) => toastOk(m), info: (m: string) => toastInfo(m) } }));
 
-// The conversation reads: eligibility and the turn windows.
-const conversationSids: Array<string | undefined> = [];
-let conversation: { kind: "ok" | "none" } = { kind: "ok" };
-// CVMIN: while true the eligibility read has not answered yet.
-let conversationLate = false;
+// The conversation read of a press: the request is faked, the query and its cache are the real ones.
+const conversationSids: string[] = [];
+let conversation: { kind: "ok" | "none" | "fails" } = { kind: "ok" };
+/** While set, the request waits for it. */
+let conversationLate: Promise<void> | null = null;
 const GEN = "1700000000-6";
-vi.mock("../hooks/useConversation", () => ({
-  useConversation: (sid: string | undefined) => {
+vi.mock("../api/sessions", async (orig) => ({
+  ...(await orig<typeof import("../api/sessions")>()),
+  fetchConversation: async (sid: string) => {
     conversationSids.push(sid);
-    if (!sid || conversationLate) return { data: undefined, isFetched: false };
-    return {
-      data: conversation.kind === "ok" ? { kind: "ok", kb: "k", conversation: { capture_gen: GEN } } : { kind: "none" },
-      isFetched: true,
-    };
+    if (conversationLate) await conversationLate;
+    if (conversation.kind === "fails") throw new Error("conversation fetch failed: 500");
+    return conversation.kind === "ok" ? { kind: "ok", kb: "k", conversation: { capture_gen: GEN } } : { kind: "none" };
   },
 }));
 let turnValue: { total: number; captureGen: string; windows: Array<{ from: number; to: number; turns: Turn[] }> } | undefined;
@@ -250,16 +262,19 @@ vi.mock("../hooks/useSessionRefs", () => ({
   },
   useSessionCommits: () => ({ data: undefined }),
 }));
-// SUBAG: the strip's reads are isolated like the other conversation reads (its key builds on the
-// faked useConversation module); these sessions have no subagents.
+// SUBAG: the strip's reads are isolated like the other conversation reads; these sessions have no subagents.
 vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: null }) }));
 
 import { TerminalPanel } from "./TerminalPanel";
 import { TermRailContext } from "./rail/context";
+import { RUN_STATE_TITLE } from "./convview/ConvRun";
 import { clearConvPlaces } from "./convview/ConvView";
 import { resetPrefsSnapshotForTests } from "./convview/convViewPrefs";
-import { CONV_HINT_TEXT, CONV_NO_ROOM_TEXT } from "./convview/useConvViewPanel";
+import { CONV_HINT_TEXT, CONV_READ_FAILED_TEXT, READER_ALT_SCREEN_TEXT, READER_NO_ROOM_TEXT } from "./convview/useConvViewPanel";
+import { rememberReader } from "./convview/readerMemory";
+import { onLayout } from "./layoutSignal";
 import { rigFetch, settle } from "./phone/driveTestkit";
+import { __resetTermFont, writeTermFont } from "./termFont";
 
 // ---------------------------------------------------------------- harness
 
@@ -275,6 +290,9 @@ let host: HTMLElement | null = null;
 let root: Root | null = null;
 let rail: TermRailContextValue;
 let harness = "claude";
+let client: QueryClient;
+/** The pane's height (px); the screen is 510 px, so a lower pane crops it. */
+let paneH = 700;
 let origRect: typeof Element.prototype.getBoundingClientRect;
 
 const turn = (ordinal: number, role: "human" | "assistant", items: Turn["items"], over: Partial<Turn> = {}): Turn =>
@@ -317,13 +335,18 @@ beforeEach(() => {
   window.localStorage.clear();
   resetPrefsSnapshotForTests();
   clearConvPlaces();
+  rememberReader("abcd1234", false);
+  __resetTermFont();
   terms.length = 0;
   lastSession = null;
   sendInputMock.mockReset();
   toastErr.mockReset();
   toastInfo.mockReset();
-  conversationLate = false;
+  toastOk.mockReset();
+  conversationLate = null;
   conversationSids.length = 0;
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  paneH = 700;
   turnsEnabled = [];
   filesEnabled = [];
   conversation = { kind: "ok" };
@@ -337,8 +360,12 @@ beforeEach(() => {
   Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
     const box = (top: number, height: number): DOMRect =>
       ({ top, height, bottom: top + height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON() {} }) as DOMRect;
-    if (this.classList.contains("xterm-screen")) return box(0, ROWS * CELL);
-    if (this.classList.contains("kb-term__pane")) return box(0, 700);
+    // The screen moves with its element's transform and its host's scroll offset, as in a browser.
+    if (this.classList.contains("xterm-screen")) {
+      const el = this.parentElement as HTMLElement;
+      return box((parseFloat(el.style.transform.slice("translateY(".length)) || 0) - el.parentElement!.scrollTop, ROWS * CELL);
+    }
+    if (this.classList.contains("kb-term__pane")) return box(0, paneH);
     return origRect.call(this);
   };
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1400 });
@@ -363,7 +390,7 @@ afterEach(() => {
 });
 
 const tree = () => (
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={client}>
     <TermRailContext.Provider value={rail}>
       <TerminalPanel termId="abcd1234" sid="s1" harness={harness} />
     </TermRailContext.Provider>
@@ -386,12 +413,13 @@ async function mountPanel(): Promise<Fake> {
   for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, `output ${r}`);
   term.lines.set(term.baseY + RULE_ROW, "─".repeat(60));
   term.cursorY = RULE_ROW + 1;
-  // Let every scroll listener (the trigger's last-seen position above all) see the live bottom.
   act(() => term.fireScroll());
   return term;
 }
 
+/** Render again with what the faked hooks say now: a new client reaches the memoised view too. */
 async function rerender(): Promise<void> {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() => root!.render(tree()));
   await settle(2);
 }
@@ -400,27 +428,61 @@ const q = (sel: string): HTMLElement | null => host!.querySelector<HTMLElement>(
 const view = (): HTMLElement | null => q("[data-kb-convview]");
 const tid = (id: string): HTMLElement | null => q(`[data-testid="${id}"]`);
 
-// DK-TERM-A: Conversation and Raw terminal are rows of the More menu (a popover that closes after each press).
+// The view opens by the title bar's icon, or by its row of the More menu (a popover that closes after a press).
+async function openByIcon(): Promise<void> {
+  act(() => tid("kb-term-bar-conversation")!.click());
+  await settle(3);
+}
 async function openManual(): Promise<void> {
   act(() => tid("kb-term-more")!.click());
   act(() => tid("kb-term-conversation")!.click());
   await settle(3);
 }
 
-function wheelUp(target: Element, deltaY = -120): void {
+const chord = (key: string): Record<string, unknown> => ({ type: "keydown", key, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false, preventDefault: vi.fn() });
+
+function wheel(target: Element, deltaY: number): void {
   target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
 }
 
 // ------------------------------------------------------------------ tests
 
 describe("open and close", () => {
-  it("is not rendered at all while closed, and More > Conversation opens it", async () => {
-    await mountPanel();
+  it("is not rendered at all while closed; the title bar's icon opens it, says so, and closes it again", async () => {
+    const term = await mountPanel();
     expect(view()).toBeNull();
-    await openManual();
+    expect(conversationSids).toEqual([]);
+    await openByIcon();
     expect(view()).not.toBeNull();
     expect(view()!.getAttribute("role")).toBe("region");
     expect(view()!.hasAttribute("data-kb-wheel-own")).toBe(true);
+    expect(tid("kb-term-bar-conversation")!.getAttribute("aria-pressed")).toBe("true");
+    term.focus.mockClear();
+    act(() => tid("kb-term-bar-conversation")!.click());
+    expect(view()).toBeNull();
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("the More row is the same action", async () => {
+    await mountPanel();
+    await openManual();
+    expect(view()).not.toBeNull();
+    await openManual();
+    expect(view()).toBeNull();
+  });
+
+  it("no scroll of the terminal opens it or reads the conversation: wheel, keys and scrollbar are xterm's", async () => {
+    const term = await mountPanel();
+    for (let i = 0; i < 5; i += 1) act(() => wheel(q("[data-kb-term]")!, -300));
+    act(() => {
+      term.viewportY = 20;
+      term.fireScroll();
+    });
+    expect(term.keyHandler!(chord("PageUp"))).toBe(true);
+    await settle(3);
+    expect(view()).toBeNull();
+    expect(term.viewportY).toBe(20);
+    expect(conversationSids).toEqual([]);
   });
 
   it("sizes the view to the strip: the bottom edge is a row boundary and the strip keeps the prompt box", async () => {
@@ -442,148 +504,147 @@ describe("open and close", () => {
     expect(view()!.parentElement).toBe(overlay!.parentElement);
   });
 
-  it("Back to live closes it and hands the keyboard back to the terminal", async () => {
+  it("Close closes it and hands the keyboard back to the terminal", async () => {
     const term = await mountPanel();
     await openManual();
     term.focus.mockClear();
-    act(() => tid("convview-back")!.click());
+    act(() => tid("convview-close")!.click());
     expect(view()).toBeNull();
     expect(term.focus).toHaveBeenCalled();
   });
 
-  it("Esc on the terminal closes it AND is not consumed: it still reaches xterm and the agent", async () => {
+  it("Enter and Esc typed in the terminal are the agent's and close nothing", async () => {
     const term = await mountPanel();
     await openManual();
-    const hostEl = q("[data-kb-term]")!;
-    const seenByXterm = vi.fn((e: Event) => {
-      // Stands in for xterm's own key handling, which turns Esc into onData.
-      if ((e as KeyboardEvent).key === "Escape") term.onDataCb?.("\u001b");
-    });
-    hostEl.addEventListener("keydown", seenByXterm);
     const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    act(() => void hostEl.dispatchEvent(ev));
-    expect(view()).toBeNull();
+    act(() => void q("[data-kb-term]")!.dispatchEvent(ev));
     expect(ev.defaultPrevented).toBe(false);
-    expect(seenByXterm).toHaveBeenCalled();
-    expect(sendInputMock).toHaveBeenCalledWith("\u001b");
-  });
-
-  it('a bare "\\r" closes it, a pasted "a\\r" does not', async () => {
-    const term = await mountPanel();
-    await openManual();
-    act(() => term.onDataCb!("a\r"));
-    expect(view()).not.toBeNull();
-    expect(sendInputMock).toHaveBeenCalledWith("a\r");
+    act(() => term.onDataCb!("\u001b"));
     act(() => term.onDataCb!("\r"));
-    expect(view()).toBeNull();
+    expect(sendInputMock.mock.calls.map((c) => c[0])).toEqual(["\u001b", "\r"]);
+    expect(view()).not.toBeNull();
   });
 
-  it("the terminal Find bar starting closes it", async () => {
+  it("Esc with the keyboard inside it closes it; an open find takes its own Esc first and keeps the keyboard inside", async () => {
     await mountPanel();
     await openManual();
-    act(() => tid("kb-term-find-toggle")!.click());
+    act(() => tid("convview-find-input")!.focus());
+    await settle(1);
+    const esc = (el: Element): void => act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    esc(document.activeElement!);
+    expect(view()).not.toBeNull();
+    expect(document.activeElement).toBe(tid("convview-scroll"));
+    esc(document.activeElement!);
     expect(view()).toBeNull();
+    expect(sendInputMock).not.toHaveBeenCalled();
   });
 
-  it("a live row going blocked closes it (the NeedsYouBanner is the explanation); a manual open while blocked stays", async () => {
+  it("a wheel past either end closes nothing", async () => {
+    await mountPanel();
+    await openManual();
+    for (const dy of [600, 600, 600, -600, -600]) {
+      act(() => wheel(tid("convview-scroll")!, dy));
+      act(() => wheel(q(".xterm-screen")!, dy));
+    }
+    expect(view()).not.toBeNull();
+  });
+
+  it("a permission question closes nothing; the footer names it", async () => {
     await mountPanel();
     await openManual();
     liveRows = [{ session_id: "s1", holder: "agent", state: "working", blocked: true, since_unix: 1_700_000_100 }];
     await rerender();
-    expect(view()).toBeNull();
-    await openManual();
-    expect(view()).not.toBeNull();
     expect(tid("convview-footer")!.textContent).toBe("Claude is waiting for you in the terminal");
   });
 
-  it("Raw terminal on closes it; the manual Conversation entry still works while Raw is on", async () => {
+  it("the panel's Find is the view's own while it is open, and the terminal's while it is closed", async () => {
     await mountPanel();
-    await openManual();
-    act(() => tid("kb-term-more")!.click());
-    act(() => tid("kb-term-raw")!.click());
-    expect(view()).toBeNull();
-    act(() => tid("kb-term-more")!.click());
-    expect(tid("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
-    act(() => tid("kb-term-more")!.click());
-    await openManual();
+    act(() => tid("kb-term-find-toggle")!.click());
+    expect(tid("kb-term-find-input")).not.toBeNull();
+    await openByIcon();
+    // Opening the view ends the terminal's find.
+    expect(tid("kb-term-find-input")).toBeNull();
+    act(() => tid("kb-term-find-toggle")!.click());
+    await settle(1);
     expect(view()).not.toBeNull();
+    expect(tid("kb-term-find-input")).toBeNull();
+    expect(document.activeElement).toBe(tid("convview-find-input"));
   });
 
-  it("Raw scrollback closes it", async () => {
+  it("a lost binding does not close it, and offers no Run there: the session it reads may be another terminal's", async () => {
+    turnValue!.windows[0].turns[3].items = [{ item: "Prose", text: "answer two\n\n```bash\nnpm test\n```" }];
+    liveRows = [{ session_id: "s1", holder: "human", state: "waiting", blocked: false, since_unix: 1_700_000_100 }];
     await mountPanel();
     await openManual();
-    act(() => tid("convview-raw-scrollback")!.click());
-    expect(view()).toBeNull();
+    expect(tid("convmd-run")!.hasAttribute("aria-disabled")).toBe(false);
+    rail = { ...rail, sid: undefined };
+    await rerender();
+    expect(view()!.textContent).toContain("answer two");
+    expect(tid("convmd-run")!.getAttribute("aria-disabled")).toBe("true");
+    expect(tid("convmd-run")!.title).toBe(RUN_STATE_TITLE.unknown);
   });
 });
 
-describe("auto-open", () => {
-  async function scrollUpGesture(term: Fake, to: number): Promise<void> {
-    const target = q("[data-kb-term]")!;
-    // Back at the live bottom first, so every gesture starts from the same place.
-    act(() => {
-      term.viewportY = term.baseY;
-      term.fireScroll();
-    });
-    act(() => wheelUp(target));
-    act(() => {
-      term.viewportY = to;
-      term.fireScroll();
-    });
+describe("full screen", () => {
+  const mode = (): string | null => tid("kb-terminal")!.getAttribute("data-kb-reader");
+
+  it("is how it opens: the panel wears the box, no full screen of its own, and no grid is taken", async () => {
+    const net = rigFetch();
+    await mountPanel();
+    await openManual();
+    const before = net.calls.length;
+    expect(mode()).toBe("full");
+    expect(view()!.hasAttribute("data-full")).toBe(true);
+    expect(tid("kb-terminal")!.classList.contains("kb-term--max")).toBe(false);
+    expect(tid("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(false);
+    // The bar says what the hidden title bar said: a state in words, and a name.
+    expect(tid("convview-head")!.textContent).toMatch(/idle/);
     await settle(3);
+    expect(net.calls.slice(before).filter((c) => /take-size/.test(c.url))).toEqual([]);
+  });
+
+  it("one button switches to the pane; the choice is remembered and the layout is announced once per leave", async () => {
+    const heard = vi.fn();
+    const stop = onLayout(heard);
+    try {
+      await mountPanel();
+      await openManual();
+      act(() => tid("convview-full")!.click());
+      expect(mode()).toBe("pane");
+      expect(tid("convview-head")).toBeNull();
+      expect(heard.mock.calls).toEqual([["reader"]]);
+      expect(window.localStorage.getItem("kb-term-convview-full")).toBe("0");
+      act(() => tid("convview-close")!.click());
+      expect(mode()).toBeNull();
+      await openByIcon();
+      expect(mode()).toBe("pane");
+      // Closing from the pane leaves no full screen: nothing to announce.
+      expect(heard).toHaveBeenCalledTimes(1);
+      act(() => tid("convview-full")!.click());
+      act(() => tid("convview-close")!.click());
+      expect(heard).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe("coming back", () => {
+  async function remount(): Promise<Fake> {
+    act(() => root!.unmount());
+    host!.remove();
+    terms.length = 0;
+    return mountPanel();
   }
 
-  it("reads nothing before the first scroll intent, then reads the conversation and opens on a long scroll up, pinning the xterm", async () => {
-    const term = await mountPanel();
-    expect(conversationSids.every((s) => s === undefined)).toBe(true);
-    expect(view()).toBeNull();
-    await scrollUpGesture(term, 150);
-    expect(conversationSids).toContain("s1");
+  it("a terminal left with it open has it open again, without a press; one that was closed does not", async () => {
+    await mountPanel();
+    await openManual();
+    await remount();
     expect(view()).not.toBeNull();
-    expect(term.scrollToBottom).toHaveBeenCalled();
-    expect(term.viewportY).toBe(term.baseY);
-  });
-
-  it("one notch (fewer lines than the threshold) never opens", async () => {
-    const term = await mountPanel();
-    await scrollUpGesture(term, 195);
+    act(() => tid("convview-close")!.click());
+    await remount();
     expect(view()).toBeNull();
-  });
-
-  it("Raw terminal on for this terminal turns auto-open (and the eligibility read) off", async () => {
-    window.localStorage.setItem("kb-term-convview-raw", JSON.stringify({ abcd1234: true }));
-    const term = await mountPanel();
-    await scrollUpGesture(term, 100);
-    expect(view()).toBeNull();
-    expect(conversationSids.every((s) => s === undefined)).toBe(true);
-  });
-
-  it("never auto-opens for a harness without the convAutoOpen capability", async () => {
-    harness = "codex";
-    const term = await mountPanel();
-    await scrollUpGesture(term, 100);
-    await scrollUpGesture(term, 100);
-    expect(view()).toBeNull();
-    expect(conversationSids.every((s) => s === undefined)).toBe(true);
-  });
-
-  it("FSR2: a full-screen Claude never auto-opens the view and starts no eligibility read", async () => {
-    termRows = [{ id: "abcd1234", renderer: "fullscreen" }];
-    const term = await mountPanel();
-    await scrollUpGesture(term, 100);
-    await scrollUpGesture(term, 100);
-    expect(view()).toBeNull();
-    expect(conversationSids.every((s) => s === undefined)).toBe(true);
-  });
-
-  it("a 404 conversation keeps plain scrolling and says so ONCE per browser", async () => {
-    conversation = { kind: "none" };
-    const term = await mountPanel();
-    await scrollUpGesture(term, 100);
-    await scrollUpGesture(term, 100);
-    expect(view()).toBeNull();
-    expect(tid("kb-term-status")!.textContent).toContain("not available yet");
-    expect(window.localStorage.getItem("kb-term-convview-hint-seen")).toBe("true");
   });
 });
 
@@ -690,27 +751,9 @@ describe("footer and banner", () => {
     expect(f.textContent).toContain("Live capture may be off");
   });
 
-  it("stale (human-held, capture older than the turn's end by > 120 s): warning-styled; auto-open is off, manual still opens", async () => {
+  it("stale (human-held, capture older than the turn's end by > 120 s): warning-styled, and it opens all the same", async () => {
     liveRows = [{ session_id: "s1", holder: "human", state: "waiting", blocked: false, since_unix: NOW_S + 300 }];
-    const term = await mountPanel();
-    // Auto-open: refused while stale.
-    act(() => wheelUp(q("[data-kb-term]")!));
-    act(() => {
-      term.viewportY = 100;
-      term.fireScroll();
-    });
-    await settle(3);
-    act(() => {
-      term.viewportY = 200;
-      term.fireScroll();
-    });
-    act(() => wheelUp(q("[data-kb-term]")!));
-    act(() => {
-      term.viewportY = 100;
-      term.fireScroll();
-    });
-    await settle(3);
-    expect(view()).toBeNull();
+    await mountPanel();
     await openManual();
     const f = tid("convview-footer")!;
     expect(f.getAttribute("data-state")).toBe("stale");
@@ -768,6 +811,62 @@ describe("focus and copy", () => {
     const handled = term.keyHandler!({ type: "keydown", key: "c", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault: vi.fn() });
     expect(handled).toBe(true);
   });
+
+  it("a printable key pressed over a selection is typed into the prompt once, and gives the terminal the keyboard; the page never hears it", async () => {
+    const term = await mountPanel();
+    await openManual();
+    const page = vi.fn();
+    document.addEventListener("keydown", page);
+    const range = document.createRange();
+    range.selectNodeContents(view()!.querySelector(".kb-convview__item")!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    term.focus.mockClear();
+    const ev = new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+    act(() => void tid("convview-scroll")!.dispatchEvent(ev));
+    document.removeEventListener("keydown", page);
+    expect(term.focus).toHaveBeenCalledTimes(1);
+    // Prevented: the browser must not type it a second time into what has the keyboard now.
+    expect(ev.defaultPrevented).toBe(true);
+    expect(sendInputMock.mock.calls.map((c) => c[0])).toEqual(["/"]);
+    expect(page).not.toHaveBeenCalled();
+  });
+
+  it("Copy conversation copies every loaded turn and says that older ones are missing", async () => {
+    turnValue = { ...turnValue!, windows: [{ ...turnValue!.windows[0], from: 2 }] };
+    await mountPanel();
+    await openManual();
+    await act(async () => tid("convview-copy-all")!.click());
+    expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).toBe(
+      "**You**\n\nfirst question about parser\n\n**Claude**\n\nanswer one\n\n**You**\n\nsecond question\n\n**Claude**\n\nanswer two\n",
+    );
+    expect(toastOk).toHaveBeenCalledWith("Copied 4 turns. Older turns are not loaded, so they are not in it.");
+  });
+});
+
+describe("text size", () => {
+  const size = (): string => view()!.style.getPropertyValue("--kbcv-font-size");
+
+  it("is the size chosen for the terminal until the reader picks one, and the readout goes back to it", async () => {
+    act(() => void writeTermFont(16));
+    await mountPanel();
+    await openManual();
+    expect([size(), tid("convview-font-size")!.textContent]).toEqual(["16px", "16 px"]);
+    act(() => tid("convview-font-up")!.click());
+    act(() => tid("convview-font-up")!.click());
+    expect([size(), window.localStorage.getItem("kb-term-convview-font")]).toEqual(["18px", "18"]);
+    act(() => tid("convview-font-size")!.click());
+    expect([size(), window.localStorage.getItem("kb-term-convview-font")]).toEqual(["16px", null]);
+  });
+
+  it("stops at 28 px: the button says so and does nothing", async () => {
+    window.localStorage.setItem("kb-term-convview-font", "28");
+    await mountPanel();
+    await openManual();
+    expect(tid("convview-font-up")!.getAttribute("aria-disabled")).toBe("true");
+    act(() => tid("convview-font-up")!.click());
+    expect(size()).toBe("28px");
+  });
 });
 
 describe("wheel and geometry", () => {
@@ -784,6 +883,28 @@ describe("wheel and geometry", () => {
     expect(reachedXterm).not.toHaveBeenCalled();
     // The strip's delta lands on the view's scroller (jsdom keeps the assigned offset).
     expect(scroller.scrollTop).toBe(before + 40);
+  });
+
+  it("the terminal's scroll chords move the view, and are not the agent's", async () => {
+    const term = await mountPanel();
+    await openManual();
+    const scroller = tid("convview-scroll")!;
+    scroller.scrollTop = 5000;
+    expect(term.keyHandler!(chord("PageUp"))).toBe(false);
+    expect(scroller.scrollTop).toBeLessThan(5000);
+    expect(term.keyHandler!(chord("Home"))).toBe(false);
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("Ctrl and the wheel over the strip is the browser's zoom, and scrolls nothing", async () => {
+    await mountPanel();
+    await openManual();
+    const scroller = tid("convview-scroll")!;
+    const before = scroller.scrollTop;
+    const ev = new WheelEvent("wheel", { deltaY: 40, ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => void q(".xterm-screen")!.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(false);
+    expect(scroller.scrollTop).toBe(before);
   });
 
   it("while closed the wheel is left alone", async () => {
@@ -805,119 +926,265 @@ describe("wheel and geometry", () => {
     expect(term.scrollToBottom).toHaveBeenCalled();
   });
 
-  it("closes (raw scrolling) when the prompt box leaves less than the minimum view", async () => {
-    const term = await mountPanel();
-    await openManual();
-    expect(view()).not.toBeNull();
-    // A box that needs 26 of 30 rows: floor > rows - 4.
+  /** The prompt box takes 28 of the 30 rows. */
+  const tallPrompt = (term: Fake): void => {
     term.lines.set(term.baseY + RULE_ROW, `output ${RULE_ROW}`);
-    term.lines.set(term.baseY + 3, "─".repeat(60));
-    term.cursorY = 5;
-    // Re-measure via a strip drag (a pref change recomputes).
-    window.localStorage.setItem("kb-term-convview-strip", "6");
-    window.dispatchEvent(new StorageEvent("storage", { key: "kb-term-convview-strip" }));
-    await settle(3);
-    expect(view()).toBeNull();
-  });
-});
-
-describe("CVMIN cold first open", () => {
-  const wheelAndScroll = async (term: Fake, to: number): Promise<void> => {
-    act(() => wheelUp(q("[data-kb-term]")!));
-    act(() => {
-      term.viewportY = to;
-      term.fireScroll();
-    });
-    // The gesture continues (a deferral needs more than one notch).
-    act(() => wheelUp(q("[data-kb-term]")!));
-    await settle(3);
+    term.lines.set(term.baseY + 2, "─".repeat(60));
+    term.cursorY = 4;
   };
-  const xtermEl = (term: Fake): HTMLElement => (term as unknown as { element: HTMLElement }).element;
-
-  it("ONE scroll gesture opens the view when the eligibility answer lands later, with no fetch before the scroll", async () => {
-    conversationLate = true;
-    const term = await mountPanel();
-    expect(conversationSids.every((s) => s === undefined)).toBe(true);
-    await wheelAndScroll(term, 150);
-    expect(conversationSids).toContain("s1"); // the scroll started the read
-    expect(view()).toBeNull(); // not answered yet
-    conversationLate = false;
-    await rerender(); // the answer lands; no second wheel
-    expect(view()).not.toBeNull();
-    expect(term.viewportY).toBe(term.baseY);
-  });
-
-  it("a key typed into the terminal before the answer cancels the open", async () => {
-    conversationLate = true;
-    const term = await mountPanel();
-    await wheelAndScroll(term, 150);
-    act(() => xtermEl(term).dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true })));
-    conversationLate = false;
-    await rerender();
-    expect(view()).toBeNull();
-  });
-
-  it("scrolling back to the bottom before the answer cancels the open", async () => {
-    conversationLate = true;
-    const term = await mountPanel();
-    await wheelAndScroll(term, 150);
-    act(() => {
-      term.viewportY = term.baseY;
-      term.fireScroll();
+  const normalPrompt = (term: Fake): void => {
+    term.lines.set(term.baseY + 2, "output 2");
+    term.lines.set(term.baseY + RULE_ROW, "─".repeat(60));
+    term.cursorY = RULE_ROW + 1;
+  };
+  const written = async (term: Fake): Promise<void> => {
+    await act(async () => {
+      term.fireWrite();
+      await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
     });
-    conversationLate = false;
-    await rerender();
-    expect(view()).toBeNull();
+  };
+
+  it("without room above the prompt it folds to its bar with a sentence, stays open, and comes back by itself", async () => {
+    const term = await mountPanel();
+    await openManual();
+    const list = tid("convview-scroll")!;
+    tallPrompt(term);
+    await written(term);
+    expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+    expect(tid("convview-collapsed")!.textContent).toBe(READER_NO_ROOM_TEXT);
+    expect(tid("kb-term-bar-conversation")!.getAttribute("aria-pressed")).toBe("true");
+    // The same list, mounted: it keeps its place.
+    expect(tid("convview-scroll")).toBe(list);
+    // The terminal scrolls by itself while only the bar shows.
+    const ev = new WheelEvent("wheel", { deltaY: -40, bubbles: true, cancelable: true });
+    act(() => void q(".xterm-screen")!.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(false);
+    normalPrompt(term);
+    await written(term);
+    expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+    expect(tid("convview-scroll")).toBe(list);
+  });
+
+  it("the same for a program on the alternate screen", async () => {
+    const term = await mountPanel();
+    await openManual();
+    term.type = "alternate";
+    await written(term);
+    expect(tid("convview-collapsed")!.textContent).toBe(READER_ALT_SCREEN_TEXT);
+    term.type = "normal";
+    await written(term);
+    expect(tid("convview-collapsed")).toBeNull();
+  });
+
+  it("no grid is fitted while it is collapsed in the pane, and the grid follows once when it comes back", async () => {
+    window.localStorage.setItem("kb-term-convview-full", "0");
+    const heard = vi.fn();
+    const stop = onLayout(heard);
+    try {
+      const term = await mountPanel();
+      await openManual();
+      tallPrompt(term);
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+      expect(heard).not.toHaveBeenCalled();
+      const net = rigFetch();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      act(() => void window.dispatchEvent(new Event("resize")));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
+      vi.useRealTimers();
+      expect(net.calls.filter((c) => /take-size/.test(c.url))).toEqual([]);
+      normalPrompt(term);
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+      expect(heard.mock.calls).toEqual([["reader"]]);
+      act(() => tid("convview-close")!.click());
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      stop();
+    }
+  });
+
+  it("collapsed in the pane, the title bar's text size still works: the step is the reader's own click, not an automatic fit", async () => {
+    window.localStorage.setItem("kb-term-convview-full", "0");
+    try {
+      const term = await mountPanel();
+      await openManual();
+      tallPrompt(term);
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+      const up = (): HTMLButtonElement => tid("kb-term-bar-fontUp") as HTMLButtonElement;
+      expect(up().disabled).toBe(false);
+      expect((tid("kb-term-bar-fontDown") as HTMLButtonElement).disabled).toBe(false);
+      const net = rigFetch();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      act(() => up().click());
+      // The readout moves at once ...
+      expect(up().title).toBe("Larger text, now 15 px");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
+      vi.useRealTimers();
+      // ... and its one take goes out, though the automatic fit is held.
+      expect(net.calls.filter((c) => /take-size/.test(c.url))).toHaveLength(1);
+      expect(up().title).toBe("Larger text, now 15 px");
+    } finally {
+      vi.useRealTimers();
+      window.localStorage.removeItem("kb-term-font");
+      __resetTermFont();
+    }
+  });
+
+  describe("a grid taller than its pane", () => {
+    /** The pane crops the 510 px screen to `h`. */
+    const crop = (h: number): HTMLElement => {
+      paneH = h;
+      const box = q("[data-kb-term]")!;
+      Object.defineProperty(box, "clientHeight", { configurable: true, get: () => paneH });
+      Object.defineProperty(q(".xterm")!, "offsetHeight", { configurable: true, get: () => ROWS * CELL });
+      return box;
+    };
+
+    it("stands at its bottom under the view; collapsed, the reader scrolls it to its first row", async () => {
+      const term = await mountPanel();
+      const box = crop(400);
+      await openManual();
+      expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+      expect(box.scrollTop).toBe(ROWS * CELL - 400);
+      term.type = "alternate";
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+      box.scrollTop = 0;
+      act(() => void box.dispatchEvent(new Event("scroll")));
+      await written(term);
+      expect(box.scrollTop).toBe(0);
+    });
+
+    it("a prompt that stands high is in sight when the view folds, and when it closes", async () => {
+      const term = await mountPanel();
+      const box = crop(400);
+      for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, r < 4 || r > 6 ? "" : "─".repeat(60));
+      term.lines.set(term.baseY + 5, "> ");
+      term.cursorY = 5;
+      await openManual();
+      expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+      expect(box.scrollTop).toBe(110);
+      paneH = 220;
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+      expect(box.scrollTop).toBe(0);
+      paneH = 400;
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+      act(() => tid("convview-close")!.click());
+      expect(box.scrollTop).toBe(0);
+    });
+  });
+
+  it("empty rows under the prompt are the view's: the terminal moves down by them, follows output, and goes back when the view closes", async () => {
+    const term = await mountPanel();
+    for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, "");
+    const draw = (at: number): void => {
+      term.lines.set(term.baseY + at, "─".repeat(60));
+      term.lines.set(term.baseY + at + 1, "> ");
+      term.lines.set(term.baseY + at + 2, "─".repeat(60));
+      term.cursorY = at + 1;
+    };
+    draw(4); // the last used row is 6: 23 empty ones
+    await openManual();
+    const xterm = q(".xterm")!;
+    expect(xterm.style.transform).toBe(`translateY(${23 * CELL}px)`);
+    expect(view()!.hasAttribute("data-collapsed")).toBe(false);
+    term.lines.set(term.baseY + 4, "output");
+    draw(10);
+    await written(term);
+    expect(xterm.style.transform).toBe(`translateY(${17 * CELL}px)`);
+    act(() => tid("convview-close")!.click());
+    expect(xterm.style.transform).toBe("");
   });
 });
 
-describe("CVMIN manual open feedback", () => {
-  it("says so when the prompt box leaves no room (the view stays closed)", async () => {
-    window.localStorage.setItem("kb-term-convview-strip", "6");
-    const term = await mountPanel();
-    term.lines.set(term.baseY + RULE_ROW, `output ${RULE_ROW}`);
-    term.lines.set(term.baseY + 3, "─".repeat(60));
-    term.cursorY = 5;
-    await openManual();
-    expect(view()).toBeNull();
-    expect(toastInfo).toHaveBeenCalledWith(CONV_NO_ROOM_TEXT);
-    expect(CONV_NO_ROOM_TEXT).toBe("Not enough room above the prompt for the conversation view");
-  });
-
-  it("says the not-available hint on every click even when the once-per-browser caption was seen", async () => {
-    conversation = { kind: "none" };
-    window.localStorage.setItem("kb-term-convview-hint-seen", "true");
+describe("open feedback", () => {
+  it("opens when the read answers later; a second press before that calls it off", async () => {
+    let answer = (): void => {};
+    conversationLate = new Promise((r) => (answer = r));
     await mountPanel();
-    await openManual();
-    expect(toastInfo).toHaveBeenCalledWith(CONV_HINT_TEXT);
-    toastInfo.mockClear();
-    await openManual();
-    expect(toastInfo).toHaveBeenCalledWith(CONV_HINT_TEXT);
+    await openByIcon();
+    expect(conversationSids).toEqual(["s1"]);
     expect(view()).toBeNull();
-  });
-
-  it("a successful manual open gives no toast; an auto-open decline stays silent", async () => {
-    await mountPanel();
-    await openManual();
-    expect(view()).not.toBeNull();
-    expect(toastInfo).not.toHaveBeenCalled();
-  });
-
-  it("auto-open declined (no conversation) shows a status caption only, never a toast", async () => {
-    conversation = { kind: "none" };
-    const term = await mountPanel();
-    act(() => wheelUp(q("[data-kb-term]")!));
-    act(() => {
-      term.viewportY = 100;
-      term.fireScroll();
-    });
+    await openByIcon();
+    answer();
     await settle(3);
     expect(view()).toBeNull();
+    conversationLate = new Promise((r) => (answer = r));
+    await openByIcon();
+    answer();
+    await settle(3);
+    expect(view()).not.toBeNull();
     expect(toastInfo).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["none", CONV_HINT_TEXT],
+    ["fails", CONV_READ_FAILED_TEXT],
+  ] as const)("a press asks again after an answer of %s: it says why each time, and opens once there is a conversation", async (kind, text) => {
+    conversation = { kind };
+    await mountPanel();
+    for (const presses of [1, 2]) {
+      await openManual();
+      expect(conversationSids).toHaveLength(presses);
+      expect(toastInfo.mock.calls).toEqual(Array.from({ length: presses }, () => [text]));
+      expect(view()).toBeNull();
+    }
+    conversation = { kind: "ok" };
+    await openManual();
+    expect(view()).not.toBeNull();
+    // The held answer opens it at once from then on.
+    await openManual();
+    await openManual();
+    expect(view()).not.toBeNull();
+    expect(conversationSids).toHaveLength(3);
+  });
+
+  it("the not-available sentence clears itself after 8 s: no chip stays on the view", async () => {
+    conversation = { kind: "none" };
+    await mountPanel();
+    const timers = vi.spyOn(window, "setTimeout");
+    const clears = (): Array<() => void> => timers.mock.calls.filter((c) => c[1] === 8000).map((c) => c[0] as () => void);
+    try {
+      await openManual();
+      expect(tid("kb-term-status")!.textContent).toBe(CONV_HINT_TEXT);
+      // The whole sentence is also the element's title (the chip cuts a long one after three lines).
+      expect(tid("kb-term-status")!.getAttribute("title")).toBe(CONV_HINT_TEXT);
+      expect(clears()).toHaveLength(1);
+      act(() => clears()[0]());
+      expect(tid("kb-term-status")!.textContent).toBe("");
+      expect(tid("kb-term-status")!.hasAttribute("title")).toBe(false);
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
+  it("the same for a terminal with no session at all (the sentence is said at the click)", async () => {
+    rail = { termId: "abcd1234", harness: "claude", sid: "" };
+    await mountPanel();
+    const timers = vi.spyOn(window, "setTimeout");
+    const clears = (): Array<() => void> => timers.mock.calls.filter((c) => c[1] === 8000).map((c) => c[0] as () => void);
+    try {
+      await openManual();
+      expect(tid("kb-term-status")!.textContent).toBe(CONV_HINT_TEXT);
+      // A second click says it again and restarts the clock: the newest timer is the one that clears it.
+      const before = clears().length;
+      await openManual();
+      expect(clears().length).toBe(before + 1);
+      act(() => clears()[clears().length - 1]());
+      expect(tid("kb-term-status")!.textContent).toBe("");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
 });
 
-describe("CVMIN footer honesty", () => {
+describe("footer honesty", () => {
   const NOW_S = 1_700_000_000;
 
   it("stalled: no banner, no 'In progress', the rail's stalled wording", async () => {

@@ -2,23 +2,22 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   FOLD_WORK_KEY,
-  HINT_SEEN_KEY,
+  FONT_KEY,
+  FULL_KEY,
   KINDS_KEY,
-  MAX_RAW,
-  RAW_KEY,
   STRIP_KEY,
   getFoldWork,
-  getHintSeen,
+  getFont,
+  getFull,
   getKinds,
   getPrefsSnapshot,
-  getRaw,
   getStrip,
   prefs,
   resetPrefsSnapshotForTests,
   setFoldWork,
-  setHintSeen,
+  setFont,
+  setFull,
   setKinds,
-  setRaw,
   setStrip,
   type StorageLike,
 } from "./convViewPrefs";
@@ -45,38 +44,32 @@ const throwing: StorageLike = {
   },
 };
 
-describe("raw toggle", () => {
-  it("round-trips and clears", () => {
+describe("text size", () => {
+  it("is a whole px from 10 to 28; null clears it", () => {
     const s = mem();
-    expect(getRaw("t1", s)).toBe(false);
-    setRaw("t1", true, s);
-    expect(getRaw("t1", s)).toBe(true);
-    setRaw("t1", false, s);
-    expect(getRaw("t1", s)).toBe(false);
-    expect(s.data.has(RAW_KEY)).toBe(false);
+    setFont(18, s);
+    expect(s.data.get(FONT_KEY)).toBe("18");
+    for (const bad of [9, 29, 14.5, Number.NaN]) setFont(bad, s);
+    expect(getFont(s)).toBe(18);
+    setFont(null, s);
+    expect(s.data.has(FONT_KEY)).toBe(false);
   });
 
-  it("is bounded to 64 ids, oldest evicted", () => {
+  it("a stored value outside that reads as absent", () => {
+    for (const bad of ["9", "29", "14.5", "\"18\"", "{", "null"]) expect(getFont(mem({ [FONT_KEY]: bad })), bad).toBeNull();
+  });
+});
+
+describe("full screen", () => {
+  it("is the default, and the choice is stored as 1 or 0", () => {
     const s = mem();
-    for (let i = 0; i < MAX_RAW + 5; i += 1) setRaw(`t-${String.fromCharCode(97 + (i % 26))}${Math.floor(i / 26)}x`, true, s);
-    const stored = Object.keys(JSON.parse(s.data.get(RAW_KEY) ?? "{}") as object);
-    expect(stored).toHaveLength(MAX_RAW);
-    expect(getRaw("t-a0x", s)).toBe(false);
-    expect(getRaw("t-f2x", s)).toBe(true);
-  });
-
-  it("ignores ids outside the grammar and drops them on read", () => {
-    const s = mem({ [RAW_KEY]: JSON.stringify({ "../x": true, Good: true, ok1: true, ok2: "yes" }) });
-    setRaw("../x", true, s);
-    setRaw("a b", true, s);
-    expect(getRaw("../x", s)).toBe(false);
-    expect(getRaw("ok1", s)).toBe(true);
-    expect(getRaw("ok2", s)).toBe(false);
-  });
-
-  it("corrupt JSON and a non-object read as empty", () => {
-    expect(getRaw("t1", mem({ [RAW_KEY]: "{nope" }))).toBe(false);
-    expect(getRaw("t1", mem({ [RAW_KEY]: "[\"t1\"]" }))).toBe(false);
+    expect(getFull(s)).toBe(true);
+    setFull(false, s);
+    expect(s.data.get(FULL_KEY)).toBe("0");
+    expect(getFull(s)).toBe(false);
+    setFull(true, s);
+    expect(s.data.get(FULL_KEY)).toBe("1");
+    expect(getFull(mem({ [FULL_KEY]: "{nope" }))).toBe(true);
   });
 });
 
@@ -123,19 +116,6 @@ describe("strip", () => {
   });
 });
 
-describe("hint seen", () => {
-  it("is a boolean", () => {
-    const s = mem();
-    expect(getHintSeen(s)).toBe(false);
-    setHintSeen(true, s);
-    expect(getHintSeen(s)).toBe(true);
-    expect(s.data.get(HINT_SEEN_KEY)).toBe("true");
-    setHintSeen(false, s);
-    expect(getHintSeen(s)).toBe(false);
-    expect(getHintSeen(mem({ [HINT_SEEN_KEY]: "\"true\"" }))).toBe(false);
-  });
-});
-
 describe("fold work", () => {
   it("is on when absent, round-trips, and stores only the off state", () => {
     const s = mem();
@@ -163,16 +143,15 @@ describe("fold work", () => {
 describe("storage failures degrade silently", () => {
   it("reads and writes never throw", () => {
     expect(() => {
-      setRaw("t1", true, throwing);
       setKinds({ a: "b" }, throwing);
       setStrip(10, throwing);
-      setHintSeen(true, throwing);
+      setFont(18, throwing);
+      setFull(false, throwing);
     }).not.toThrow();
-    expect(getRaw("t1", throwing)).toBe(false);
     expect(getKinds(throwing)).toEqual({});
     expect(getStrip(throwing)).toBeNull();
-    expect(getHintSeen(throwing)).toBe(false);
-    expect(getRaw("t1", null)).toBe(false);
+    expect(getFont(throwing)).toBeNull();
+    expect(getFull(throwing)).toBe(true);
   });
 });
 

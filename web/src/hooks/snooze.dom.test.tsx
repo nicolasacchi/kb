@@ -138,8 +138,10 @@ describe("snooze and the attention surfaces", () => {
     await waitFor(() => expect(document.title).toBe("(1) Sessions · kb"));
     act(() => addSnooze({ ...makeSnooze(a, "1h", Date.now()), baseline: snoozeBaseline(a) }));
     await waitFor(() => expect(document.title).toBe("Sessions · kb"));
-    setRows([{ ...a, since_secs: 30 }]);
-    await waitFor(() => expect(qc.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.[0].since_secs).toBe(30));
+    // The same request, a poll later. `since_secs` alone is not a new row any more (the shared live rows keep
+    // their identity across it), so a field outside the snoozed view moves too: the snooze is judged against a new row.
+    setRows([{ ...a, since_secs: 30, last_line: "still asking" }]);
+    await waitFor(() => expect(qc.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.[0].last_line).toBe("still asking"));
     expect(screen.queryByTestId("header-waiting")).toBeNull();
     setRows([{ ...a, request: { kind: "permission", tool: "Bash", summary: "second" } }]);
     await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy());

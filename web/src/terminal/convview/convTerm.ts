@@ -1,5 +1,5 @@
-// CVTRIG - the structural slice of an xterm Terminal the Conversation view's
-// trigger, pin and strip math read. Structural on purpose: terminal/ imports no
+// The structural slice of an xterm Terminal the Conversation view's pin and
+// strip math read. Structural on purpose: terminal/ imports no
 // `@xterm/*` outside the lazy panel (no-static-xterm.test.ts), and a fake term
 // in a test is a plain object.
 
@@ -31,17 +31,4 @@ export interface Rect {
   height: number;
   left?: number;
   width?: number;
-}
-
-/** Any of raw / ineligible / blocked / stale true, or harnessOk false, turns auto-open off. */
-export interface ConvGates {
-  raw: boolean;
-  ineligible: boolean;
-  blocked: boolean;
-  stale: boolean;
-  harnessOk: boolean;
-}
-
-export function gatesAllowAutoOpen(g: ConvGates): boolean {
-  return !g.raw && !g.ineligible && !g.blocked && !g.stale && g.harnessOk;
 }

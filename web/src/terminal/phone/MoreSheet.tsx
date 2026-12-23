@@ -20,7 +20,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { refocusTermInput } from "../commands/palette/CommandList";
-import { ICON_GUIDE } from "./iconGuide";
+import { phoneIconGuide } from "./iconGuide";
 import { kbdPlatform } from "./inputProxy";
 import { useMoreActionsState, type MoreActionsStore } from "./moreActions";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
@@ -34,6 +34,8 @@ export interface MoreSheetProps {
   cropped: boolean;
   font: { size: number; canDown: boolean; canUp: boolean; down: () => void; up: () => void };
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
+  /** Read mode, where the title bar's reading slot holds the Conversation view; absent = it is in the bar. */
+  readMode?: { on: boolean; toggle: () => void } | undefined;
   onRequestEnd?: (() => void) | undefined;
   menuItems?: readonly MoreItem[] | undefined;
   /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
@@ -84,7 +86,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, onRequestEnd, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onRequestEnd, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -134,7 +136,7 @@ export function MoreSheet(props: MoreSheetProps) {
           <div className="kb-term-more__list" data-testid="kb-term-icon-guide">
             <Row testId="kb-term-icon-guide-back" icon={<Icon.ArrowLeft />} label="Icon guide" sub="Back to More" onSelect={() => setView("menu")} />
             <ul className="kb-term-more__guide">
-              {ICON_GUIDE.map((g) => {
+              {phoneIconGuide(readMode ? "conversation" : "read").map((g) => {
                 const G = Icon[g.icon];
                 return (
                   <li key={g.name} className="kb-term-more__guide-row">
@@ -200,6 +202,16 @@ export function MoreSheet(props: MoreSheetProps) {
                 <Icon.Plus aria-hidden="true" />
               </button>
             </div>
+            {readMode ? (
+              <Row
+                testId="kb-term-more-read"
+                icon={<Icon.BookOpen />}
+                label="Read mode"
+                sub="Select the terminal's text"
+                pressed={readMode.on}
+                onSelect={finish(readMode.toggle)}
+              />
+            ) : null}
             {state.replies ? (
               <Row testId="kb-term-more-replies" icon={<Icon.Pen />} label="Edit quick replies" onSelect={finish(state.replies)} />
             ) : null}
@@ -258,10 +270,18 @@ export function MoreSheet(props: MoreSheetProps) {
   );
 }
 
-/** Where focus goes when More closes: the proxy while direct typing is on, else the More button (only if focus was inside). */
-export function restoreFocusAfterMore(moreButton: HTMLElement | null): void {
+/**
+ * Where focus goes when More closes. Opened with the keyboard on the More button (`fromButton`): back
+ * to that button. Otherwise the proxy while direct typing is on (a tap never took the focus from it),
+ * else the More button (only if focus was inside).
+ */
+export function restoreFocusAfterMore(moreButton: HTMLElement | null, fromButton = false): void {
   const proxy = document.querySelector<HTMLElement>("[data-kb-term-input]");
   const ae = document.activeElement;
+  if (fromButton && moreButton) {
+    moreButton.focus({ preventScroll: true });
+    return;
+  }
   if (proxy) {
     refocusTermInput();
     return;

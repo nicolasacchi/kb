@@ -1,374 +1,444 @@
-// CVVIEW - the Conversation view's wiring into the desktop terminal panel.
+// CVVIEW - the Conversation view's wiring into the desktop terminal panel: the reader window.
 //
-// Scrolling the terminal up opens a read view of the session over the upper part
-// of the pane; the live strip (the agent's prompt box and footer) stays visible
-// and typeable underneath. The xterm is never resized, refitted or transformed:
-// the view is an absolutely positioned sibling of `.kb-term__view`.
+// It opens and closes by the reader's own act only: the title bar's Conversation icon (or its More
+// row), the view's own Close button, Esc while the keyboard is inside it. A terminal whose reader was
+// open when it left the screen gets it back with the terminal (`readerMemory.ts`). No scroll, key typed
+// in the terminal, question, capture state or lack of room opens or closes it.
 //
-// This module imports no `@xterm/*` (the structural `PanelTerm` below is all it
-// reads); the panel owns the Terminal and the events that need it (keys, data,
-// wheel) and reads the open flag through `openRef`.
+// While it is open the live strip (the agent's prompt box, or the whole question it asks) stays visible
+// and typeable underneath: the view takes what is left above it. With too little left, or a full-screen
+// program on the alternate screen, the view is collapsed to its bar and comes back by itself.
+// Empty rows under the prompt (a young session) are not part of the strip: the terminal is moved down by
+// them, past the edge of its box, so the prompt stands at the bottom and the room is the view's.
+//
+// Full screen is the panel's own box maximised by CSS (`data-kb-reader="full"` on the panel root), not
+// the Fullscreen API and not `useFullscreen`: no grid is taken for it. The xterm is never resized: the
+// view is an absolutely positioned sibling of `.kb-term__view`, and only the font is refitted to the new
+// box. While the terminal's box is not its own (`fitHeldRef`: the view is full screen, or its collapsed
+// bar takes a part of the pane) the automatic fit is off; the end of that announces a layout change
+// once, so a window resized meanwhile is followed then.
+//
+// This module imports no `@xterm/*` (the structural `PanelTerm` below is all it reads); the panel owns
+// the Terminal and the handlers that need it (keys, wheel) and reads `coversRef`.
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { harnessCaps } from "../harnessCaps";
+import { announceLayout } from "../layoutSignal";
 import { useTermRail } from "../rail/context";
-import type { ConvGates, ConvTerm } from "./convTerm";
+import { useTermFont } from "../termFont";
+import type { ConvTerm } from "./convTerm";
 import { convRunState, useConvRunHost } from "./ConvRun";
-import { isStaleCapture } from "./convState";
-import { prefs as convPrefs, useConvViewPrefs } from "./convViewPrefs";
+import type { ConvViewHandle, ConvViewProps } from "./ConvView";
+import { getFull, prefs as convPrefs, setFull as storeFull, useConvViewPrefs } from "./convViewPrefs";
 import { overlayBox } from "./overlayBox";
-import { findRuleRow, MIN_VIEW_ROWS, stripRowsFor } from "./stripRows";
+import { readerWasOpen, rememberReader } from "./readerMemory";
+import { blankRowsBelow, MIN_STRIP_ROWS, promptTopRow, stripRowsFor } from "./stripRows";
 import { useConvViewPin } from "./useConvViewPin";
-import { useConvViewTrigger } from "./useConvViewTrigger";
 
-/** The Conversation view keeps at least this much height above the strip (px). */
-export const CONV_MIN_VIEW_PX = 120;
-/** The "not available yet" caption stays this long in the status line. */
-export const CONV_HINT_MS = 8_000;
+/** The view shows while it has this much height (px): its bar, its footer and about five lines. */
+export const CONV_MIN_VIEW_PX = 200;
 export const CONV_HINT_TEXT = "Conversation view: not available yet (no capture for this terminal)";
-/** A manual open that the geometry declines (the prompt box leaves under CONV_MIN_VIEW_PX). */
-export const CONV_NO_ROOM_TEXT = "Not enough room above the prompt for the conversation view";
+export const CONV_READ_FAILED_TEXT = "Could not read the conversation. Try again.";
+/**
+ * Rows that fill are followed in the same frame; rows that empty only once they stayed empty this long
+ * (ms): a program that repaints its screen in two writes clears them for a moment.
+ */
+const BLANK_SETTLE_MS = 150;
+/** Why only the bar shows. */
+export const READER_ALT_SCREEN_TEXT = "A full-screen program has the terminal. The conversation comes back when it ends.";
+export const READER_NO_ROOM_TEXT = "The prompt needs the room. The conversation comes back when there is space above it.";
+export const READER_QUESTION_TEXT = "The question needs the room. The conversation comes back after you answer.";
 
-export type ConvCloseWhy = "back" | "esc" | "enter" | "find" | "raw" | "blocked" | "geometry" | "peek" | "undo" | "mobile";
-
-/** What the panel's Terminal offers beyond the trigger's structural slice. */
+/** What the panel's Terminal offers beyond the pin's structural slice. */
 export interface PanelTerm extends ConvTerm {
   focus(): void;
-  onCursorMove(cb: () => void): { dispose(): void };
+  /** Send text to the program as if it was typed. */
+  input(text: string): void;
+  /** After every parsed write, at most once per frame: a prompt or a question may have changed its height. */
+  onWriteParsed(cb: () => void): { dispose(): void };
   onResize(cb: () => void): { dispose(): void };
 }
 
-export interface ConvGeometry {
+interface Geometry {
   height: number;
   stripRows: number;
   cellPx: number;
   maxStrip: number;
+  /** The empty rows at the bottom the terminal is moved down by. */
+  blankRows: number;
+  collapsed: string | null;
 }
+
+/** The host offset at which a grid taller than its box (cropped, it scrolls inside) shows its last row; 0 when it fits. */
+const bottomOffset = (term: PanelTerm, host: HTMLElement): number => Math.max(0, (term.element?.offsetHeight ?? 0) - host.clientHeight);
+
+const GEOMETRY_KEYS = ["height", "stripRows", "cellPx", "maxStrip", "blankRows", "collapsed"] as const;
 
 export interface ConvPanelOpts {
   termRef: RefObject<PanelTerm | null>;
   hostRef: RefObject<HTMLElement | null>;
   paneRef: RefObject<HTMLElement | null>;
-  panelEl: HTMLElement | null;
-  /** The Terminal instance (state): a change re-binds the trigger and the pin. */
+  /** The Terminal instance (state): a change re-binds the listeners. */
   termInst: unknown;
   isMobile: boolean;
   harness: string;
-  /** FSR2: the terminal's renderer; a `"fullscreen"` Claude never auto-opens the view. */
-  renderer?: "fullscreen";
   termId: string;
-  gridRows: number;
   liveRows: readonly LiveStatusRow[];
-  setStatus: Dispatch<SetStateAction<string | null>>;
-  /** Shared with the panel's terminal handlers, which are created once per Terminal. */
-  openRef: { current: boolean };
-  closeRef: { current: (why: ConvCloseWhy) => void };
+  /** What the view's bar says of the terminal while the title bar is out of sight. */
+  phase: string;
+  needsYou: boolean;
+  working: boolean;
+  /** The panel's one status sentence path (a chip over the view that clears itself). */
+  say: (message: string) => void;
+  /** The view just opened by the reader's own act. */
+  onOpened: () => void;
+  handleRef: RefObject<ConvViewHandle | null>;
+  /** The view covers the terminal's upper part now (open and not collapsed): read by handlers created once per Terminal. */
+  coversRef: { current: boolean };
+  /** The terminal's box is not its own now (full screen, or collapsed): no automatic fit. */
+  fitHeldRef: { current: boolean };
 }
 
 export function useConvViewPanel(o: ConvPanelOpts) {
   const rail = useTermRail();
-  const convSid = rail.sid || undefined;
-  const convSavedPrefs = useConvViewPrefs();
-  const rawOn = convSavedPrefs.raw.has(o.termId);
-  const convStripRef = useRef<number | null>(null);
-  convStripRef.current = convSavedPrefs.strip;
-  const { termRef, hostRef, paneRef, panelEl, termInst, isMobile, setStatus, liveRows } = o;
-  const convOpenRef = o.openRef;
-  const [convOpen, setConvOpen] = useState(false);
-  const [convGeo, setConvGeo] = useState<ConvGeometry | null>(null);
-  // Eligibility is lazy: no conversation read happens before the first scroll intent.
-  const [convProbe, setConvProbe] = useState(false);
-  const convProbeRef = useRef(false);
-  const probeConv = useCallback((): void => {
-    if (convProbeRef.current) return;
-    convProbeRef.current = true;
-    setConvProbe(true);
-  }, []);
-  const convQuery = useConversation(convProbe ? convSid : undefined);
-  const convResult = convQuery.data;
-  const convEligible = convResult?.kind === "ok";
-  const convGen = convResult?.kind === "ok" ? convResult.conversation.capture_gen : undefined;
-  const convLive = convSid ? liveRows.find((r) => r.session_id === convSid) : undefined;
-  const convBlocked = !!convLive?.blocked;
-  const convStale = isStaleCapture(convLive, convGen);
-  // RUN: null unless the harness runs a `!` line as a shell command; a presumed binding is never ready.
-  const convRun = useConvRunHost({ termId: o.termId, harness: o.harness, state: convRunState(convLive, !!convSid && !rail.presumed) });
-  const convGatesRef = useRef<ConvGates>({ raw: false, ineligible: true, blocked: false, stale: false, harnessOk: false });
-  convGatesRef.current = {
-    raw: rawOn,
-    ineligible: !convEligible,
-    blocked: convBlocked,
-    stale: convStale,
-    harnessOk: harnessCaps(o.harness, o.renderer).convAutoOpen,
-  };
-  const convTermRef = termRef;
+  const boundSid = rail.sid || undefined;
+  // A binding that is lost while the view is open does not close it: it keeps the session it reads.
+  const lastSid = useRef(boundSid);
+  if (boundSid) lastSid.current = boundSid;
+  const sid = boundSid ?? lastSid.current;
+  const { termRef, hostRef, paneRef, termInst, isMobile, say, handleRef, termId, harness } = o;
+  const strip = useConvViewPrefs().strip;
+  // The text follows the size the reader chose for the terminal, not the font a fit made of it: that one
+  // is another in the pane and full screen.
+  const termFontPx = useTermFont();
 
-  /** The geometry the view would have right now, or null (raw scrolling then). */
-  const measureConv = (): ConvGeometry | null => {
+  // "asked": the reader pressed the icon and the conversation read has not answered yet.
+  const [state, setState] = useState<"closed" | "asked" | "open">(() => (!isMobile && readerWasOpen(termId) ? "open" : "closed"));
+  const [full, setFull] = useState(getFull);
+  // The phone layout takes the terminal over: the desktop reader is over, and does not come back with it.
+  if (isMobile && state !== "closed") {
+    setState("closed");
+    rememberReader(termId, false);
+  }
+  const open = state === "open" && !isMobile && termInst !== null && sid !== undefined;
+
+  const live = sid ? o.liveRows.find((r) => r.session_id === sid) : undefined;
+  const blocked = live?.blocked === true;
+  // RUN: null unless the harness runs a `!` line as a shell command; a presumed or a lost binding is never
+  // ready: the row of the session the view still reads may be another terminal's.
+  const run = useConvRunHost({ termId, harness, state: convRunState(live, !!boundSid && !rail.presumed) });
+
+  /** How far the terminal is moved down now (px), on the element of the Terminal that wears it. */
+  const shift = useRef<{ el: HTMLElement; px: number } | null>(null);
+  const shiftTo = (px: number): void => {
+    const el = termRef.current?.element;
+    if (shift.current && (shift.current.el !== el || px === 0)) {
+      shift.current.el.style.transform = "";
+      shift.current = null;
+    }
+    if (!el || px === 0 || shift.current?.px === px) return;
+    el.style.transform = `translateY(${px}px)`;
+    shift.current = { el, px };
+  };
+  // The least number of empty rows seen since they grew, and when that is believed.
+  const emptied = useRef<{ rows: number; timer: number } | null>(null);
+  const settleBlank = (seen: number, was: number | null): number => {
+    if (was === null || seen <= was) {
+      if (emptied.current) window.clearTimeout(emptied.current.timer);
+      emptied.current = null;
+      return seen;
+    }
+    if (emptied.current === null) {
+      const timer = window.setTimeout(() => {
+        const rows = emptied.current?.rows ?? 0;
+        emptied.current = null;
+        recomputeRef.current({ believed: rows });
+      }, BLANK_SETTLE_MS);
+      emptied.current = { rows: seen, timer };
+    } else emptied.current.rows = Math.min(emptied.current.rows, seen);
+    return was;
+  };
+
+  /** The geometry the view has right now. `was` = the one it had; kept while the terminal is not laid out. */
+  const measure = (was: Geometry | null, believed: number | null): Geometry | null => {
     const term = termRef.current;
     const pane = paneRef.current;
-    const screen = hostRef.current?.querySelector<HTMLElement>(".xterm-screen");
-    if (!term || !pane || !screen) return null;
+    const host = hostRef.current;
+    const screen = host?.querySelector<HTMLElement>(".xterm-screen");
+    if (!term || !pane || !host || !screen) return was;
+    const { rows } = term;
+    const paneRect = pane.getBoundingClientRect();
+    const shown = screen.getBoundingClientRect();
+    if (!(rows > 0) || !(paneRect.height > 0) || !(shown.height > 0)) return was;
+    // Where the screen stands without the shift, with the host at its bottom.
+    const screenRect = { top: shown.top - (shift.current?.px ?? 0) + host.scrollTop - bottomOffset(term, host), height: shown.height };
     const buf = term.buffer.active;
-    if (buf.type !== "normal") return null;
-    const rows = term.rows;
-    // The prompt box's top rule decides the strip floor; no rule found = the cursor formula.
-    const ruleRow = findRuleRow(buf, rows);
-    const strip = stripRowsFor({
-      rows,
-      cursorY: buf.cursorY,
-      ruleRow,
-      dragged: convStripRef.current,
-      floorOn: ruleRow !== null,
-    });
-    if (strip === null) return null;
-    const screenRect = screen.getBoundingClientRect();
+    const collapse = (why: string): Geometry =>
+      was
+        ? { ...was, blankRows: 0, collapsed: why }
+        : { height: paneRect.height / 2, stripRows: MIN_STRIP_ROWS, cellPx: screenRect.height / rows, maxStrip: rows, blankRows: 0, collapsed: why };
+    if (buf.type !== "normal") return collapse(READER_ALT_SCREEN_TEXT);
+    // The collapsed bar takes its height from the terminal, whose font is smaller for it. What counts is
+    // the room there will be once the bar gives that back: the cell can grow by as much as its host does.
+    const folded = was !== null && was.collapsed !== null;
+    const cellPx = (screenRect.height / rows) * (folded && host.clientHeight > 0 ? paneRect.height / host.clientHeight : 1);
+    const seen = blankRowsBelow(buf, rows);
+    // The least count of one wait may be older than the last write: what is still more waits once more.
+    const blankRows = settleBlank(seen, believed ?? (was && !folded ? was.blankRows : null));
+    // The strip is counted up from the last row in use: the ones under it are out of sight.
+    const used = rows - blankRows;
+    const topRow = promptTopRow(buf, used, blocked);
+    const floorRows = topRow === null ? 0 : used - topRow;
+    const stripRows = stripRowsFor({ rows: used, cursorY: buf.cursorY, topRow, dragged: strip, minViewRows: 0 }) ?? used;
     const box = overlayBox({
-      paneRect: pane.getBoundingClientRect(),
-      screenRect,
+      paneRect,
+      // Folded, the terminal has moved down under the bar: it will stand at the pane's bottom again.
+      screenRect: folded ? { top: paneRect.top + paneRect.height - rows * cellPx, height: rows * cellPx } : screenRect,
       rows,
-      stripRows: strip,
+      stripRows,
       minViewPx: CONV_MIN_VIEW_PX,
-      floorRows: ruleRow !== null ? rows - ruleRow : 0,
+      // One row more to come back than to stay, so a box at the limit does not flicker.
+      floorRows: floorRows + (folded ? 1 : 0),
     });
-    if (!box) return null;
-    const half = Math.floor(rows / 2);
+    if (!box) return collapse(blocked ? READER_QUESTION_TEXT : READER_NO_ROOM_TEXT);
+    const fits = Math.floor((paneRect.height - CONV_MIN_VIEW_PX) / cellPx);
     return {
       height: box.height,
-      stripRows: strip,
-      cellPx: screenRect.height / rows,
-      maxStrip: Math.min(rows - MIN_VIEW_ROWS, Math.max(half, strip)),
+      stripRows,
+      cellPx,
+      maxStrip: Math.max(stripRows, Math.min(Math.floor(used / 2), fits)),
+      blankRows,
+      collapsed: null,
     };
   };
-
-  const closeConv = (why: ConvCloseWhy): void => {
-    if (!convOpenRef.current) return;
-    convOpenRef.current = false;
-    setConvOpen(false);
-    setConvGeo(null);
-    convTrigger.noteClosed();
-    // The Raw scrollback peek keeps auto-open off until the operator scrolls back to the
-    // bottom themselves; every other close is satisfied at once, because the pin left the
-    // xterm at the bottom (the trigger only sees a bottom onScroll when the xterm moves).
-    if (why !== "peek") {
-      const b = termRef.current?.buffer.active;
-      if (b && b.viewportY >= b.baseY) convTrigger.noteAtBottom();
-    }
-    termRef.current?.focus();
-  };
-  o.closeRef.current = closeConv;
-
-  /** Open the view; false = declined (no geometry, no session, already open). */
-  const openConv = (): boolean => {
+  const [geo, setGeo] = useState<Geometry | null>(null);
+  const geoRef = useRef<Geometry | null>(null);
+  /**
+   * Measure and apply. `sync`: from an animation frame, so the view and the terminal move in the frame
+   * that draws the rows that made them. `believed`: the empty rows that stayed empty.
+   */
+  const recompute = (how: { sync?: boolean; believed?: number } = {}): void => {
+    const was = geoRef.current;
+    const next = measure(was, how.believed ?? null);
+    const host = hostRef.current;
     const term = termRef.current;
-    if (!term || isMobile || !convSid || convOpenRef.current) return false;
-    const geo = measureConv();
-    if (!geo) return false;
-    convOpenRef.current = true;
-    setConvGeo(geo);
-    setConvOpen(true);
-    // A scroll issued inside xterm's own onScroll handler is overwritten by the outer
-    // scroll, so the first pin is deferred as well.
-    queueMicrotask(() => convTrigger.noteProgrammatic(() => termRef.current?.scrollToBottom()));
-    return true;
-  };
-
-  const convTrigger = useConvViewTrigger({
-    termRef: convTermRef,
-    scopeEl: panelEl ? ((panelEl.closest(".kb-termshell") as HTMLElement | null) ?? panelEl) : null,
-    enabled: !isMobile && termInst !== null,
-    onOpen: () => openConv(),
-    onUndo: () => o.closeRef.current("undo"),
-    gates: () => {
-      // A gesture that would otherwise open it starts the eligibility read (harnesses with convAutoOpen).
-      if (harnessCaps(o.harness, o.renderer).convAutoOpen && !rawOn) probeConv();
-      return convGatesRef.current;
-    },
-    bindKey: termInst,
-  });
-  useConvViewPin(convTermRef, convOpen, convTrigger.noteProgrammatic, termInst);
-
-  // The (lazy) eligibility answer landed: a scroll that was refused only for want of it
-  // opens now, so ONE continuous gesture on a cold terminal is enough.
-  useEffect(() => {
-    if (convEligible) convTrigger.resume();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convEligible]);
-
-  // The first deliberate upward wheel over the panel starts the (lazy) eligibility read.
-  useEffect(() => {
-    if (!panelEl || isMobile || rawOn || !harnessCaps(o.harness, o.renderer).convAutoOpen) return;
-    const onWheel = (e: WheelEvent): void => {
-      if (e.deltaY >= 0 || e.ctrlKey) return;
-      const t = e.target instanceof Node ? e.target : null;
-      const scope = (panelEl.closest(".kb-termshell") as HTMLElement | null) ?? panelEl;
-      if (t && scope.contains(t)) probeConv();
-    };
-    document.addEventListener("wheel", onWheel, { capture: true, passive: true });
-    return () => document.removeEventListener("wheel", onWheel, true);
-  }, [panelEl, isMobile, rawOn, o.harness, o.renderer, probeConv]);
-
-  // The one-per-browser caption when there is nothing to show yet.
-  const convUnavailable = convProbe && (!convSid || (convQuery.isFetched && !convEligible));
-  const convHintTimer = useRef<number | null>(null);
-  useEffect(() => {
-    if (!convUnavailable || convSavedPrefs.hintSeen) return;
-    convPrefs.setHintSeen(true);
-    setStatus(CONV_HINT_TEXT);
-    convHintTimer.current = window.setTimeout(() => {
-      convHintTimer.current = null;
-      setStatus((cur) => (cur === CONV_HINT_TEXT ? null : cur));
-    }, CONV_HINT_MS);
-  }, [convUnavailable, convSavedPrefs.hintSeen]);
-
-  // A manual open waits for the eligibility read.
-  const [convWantManual, setConvWantManual] = useState(false);
-  useEffect(() => {
-    if (!convWantManual) return;
-    if (convEligible) {
-      setConvWantManual(false);
-      if (openConv()) termRef.current?.focus();
-      else if (termRef.current && !convOpenRef.current) toast.info(CONV_NO_ROOM_TEXT);
-    } else if (convUnavailable) {
-      setConvWantManual(false);
-      setStatus(CONV_HINT_TEXT);
-      toast.info(CONV_HINT_TEXT);
+    // While the view covers it, the terminal stands at its bottom. Any other offset is the browser's (it
+    // brings the text cursor into view) and would hide a part of the strip. Collapsed, it is the reader's.
+    if (host && term && next && next.collapsed === null) {
+      const top = bottomOffset(term, host);
+      if (Math.abs(host.scrollTop - top) >= 1) host.scrollTop = top;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convWantManual, convEligible, convUnavailable]);
-  const openConvManual = (): void => {
-    if (convOpenRef.current) return;
-    probeConv();
-    if (!convSid) {
-      setStatus(CONV_HINT_TEXT);
-      toast.info(CONV_HINT_TEXT);
-      return;
-    }
-    setConvWantManual(true);
+    shiftTo(next && next.collapsed === null ? Math.round(next.blankRows * next.cellPx) : 0);
+    if (was && next && GEOMETRY_KEYS.every((k) => was[k] === next[k])) return;
+    geoRef.current = next;
+    if (how.sync) flushSync(() => setGeo(next));
+    else setGeo(next);
   };
-
-  // Close paths that are state, not events.
-  useEffect(() => {
-    if (rawOn) o.closeRef.current("raw");
-  }, [rawOn]);
-  useEffect(() => {
-    if (isMobile) o.closeRef.current("mobile");
-  }, [isMobile]);
-  const prevBlockedRef = useRef(false);
-  useEffect(() => {
-    if (convBlocked && !prevBlockedRef.current) o.closeRef.current("blocked");
-    prevBlockedRef.current = convBlocked;
-  }, [convBlocked]);
+  const recomputeRef = useRef(recompute);
+  recomputeRef.current = recompute;
+  const shiftToRef = useRef(shiftTo);
+  shiftToRef.current = shiftTo;
   useEffect(
     () => () => {
-      if (convHintTimer.current !== null) window.clearTimeout(convHintTimer.current);
+      if (emptied.current) window.clearTimeout(emptied.current.timer);
     },
     [],
   );
 
-  // While open the box follows every refit, font change, fullscreen toggle and the
-  // prompt box growing upward (cursor moves); a null measurement closes (raw scrolling).
-  const recomputeConv = (): void => {
-    if (!convOpenRef.current) return;
-    const geo = measureConv();
-    if (!geo) {
-      closeConv("geometry");
-      return;
+  const collapsed = geo?.collapsed ?? null;
+  const covers = open && geo !== null && collapsed === null;
+  o.coversRef.current = covers;
+  useConvViewPin(termRef, covers, termInst);
+  const fitHeld = open && (full || collapsed !== null);
+  o.fitHeldRef.current = fitHeld;
+  // The grid may follow the window again: nothing else tells it that the box it has now is the page's.
+  const fitWasHeld = useRef(false);
+  useLayoutEffect(() => {
+    if (fitWasHeld.current && !fitHeld) announceLayout("reader");
+    fitWasHeld.current = fitHeld;
+  }, [fitHeld]);
+
+  // Measured before the first paint, and again once the panel wears its new box (`shown`: the first
+  // measure is what renders the view, and with it the attribute that maximises the panel).
+  const shown = geo !== null;
+  useLayoutEffect(() => {
+    if (open) recomputeRef.current();
+    else {
+      if (emptied.current) window.clearTimeout(emptied.current.timer);
+      emptied.current = null;
+      shiftToRef.current(0);
+      geoRef.current = null;
+      setGeo(null);
     }
-    setConvGeo((prev) =>
-      prev && prev.height === geo.height && prev.stripRows === geo.stripRows && prev.cellPx === geo.cellPx && prev.maxStrip === geo.maxStrip
-        ? prev
-        : geo,
-    );
-  };
-  const recomputeRef = useRef(recomputeConv);
-  recomputeRef.current = recomputeConv;
+  }, [open, full, shown, strip, blocked, termInst]);
+  // Uncovered, a terminal taller than its box is still at its bottom: where a young session has only
+  // empty rows. Its last row in use is brought to the bottom once; from there the reader scrolls it.
+  const covered = useRef(false);
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    const term = termRef.current;
+    if (covered.current && !covers && host && term && term.buffer.active.type === "normal") {
+      const emptyPx = (blankRowsBelow(term.buffer.active, term.rows) * (term.element?.offsetHeight ?? 0)) / term.rows;
+      host.scrollTop = Math.max(0, bottomOffset(term, host) - emptyPx);
+    }
+    covered.current = covers;
+  }, [covers, hostRef, termRef]);
+  // While open the box follows every refit, font change and window change, and the prompt or the
+  // question growing and shrinking under it.
   useEffect(() => {
     // `termInst` is the re-bind key; the Terminal itself is read from the ref.
     const term = termRef.current;
-    if (!convOpen || !term || isMobile) return;
-    const pane = paneRef.current;
-    const screen = hostRef.current?.querySelector<HTMLElement>(".xterm-screen");
+    if (!open || !term) return;
     let raf = 0;
     const schedule = (): void => {
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
-        recomputeRef.current();
+        recomputeRef.current({ sync: true });
       });
     };
     const ro = new ResizeObserver(schedule);
+    const screen = hostRef.current?.querySelector<HTMLElement>(".xterm-screen");
     if (screen) ro.observe(screen);
-    if (pane) ro.observe(pane);
-    const cursor = term.onCursorMove(schedule);
-    const resize = term.onResize(schedule);
-    schedule();
+    if (hostRef.current) ro.observe(hostRef.current);
+    if (paneRef.current) ro.observe(paneRef.current);
+    const host = hostRef.current;
+    host?.addEventListener("scroll", schedule, { passive: true });
+    const parsed = term.onWriteParsed(schedule);
+    const resized = term.onResize(schedule);
     return () => {
       ro.disconnect();
-      cursor.dispose();
-      resize.dispose();
+      host?.removeEventListener("scroll", schedule);
+      parsed.dispose();
+      resized.dispose();
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [convOpen, termInst, isMobile]);
-  useEffect(() => {
-    recomputeRef.current();
-  }, [convSavedPrefs.strip]);
+  }, [open, termInst, termRef, hostRef, paneRef]);
 
-  return {
-    close: closeConv,
-    openManual: openConvManual,
-    /** RUN: the value of `ConvRunContext` around `<ConvView>` (null = Run is not offered). */
-    run: convRun,
-    /** The props of `<ConvView>` while it is open, else null. */
-    view:
-      convOpen && convGeo && convSid
+  // Every press asks again, unless a conversation is held already: only the answer to this press opens
+  // the view or says why not (an earlier "none" or failure says nothing of now).
+  const asking = state === "asked" && termInst !== null;
+  const query = useConversation(asking ? sid : undefined);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const { onOpened } = o;
+  useEffect(() => {
+    if (!asking) return;
+    let live = true;
+    const show = (): void => {
+      setState("open");
+      rememberReader(termId, true);
+      onOpened();
+      termRef.current?.focus();
+    };
+    const { data, refetch } = queryRef.current;
+    if (data?.kind === "ok") show();
+    else
+      // Joins the read this press may have started already.
+      void refetch({ cancelRefetch: false }).then((r) => {
+        if (!live) return;
+        if (!r.isError && r.data?.kind === "ok") {
+          show();
+          return;
+        }
+        const why = r.isError ? CONV_READ_FAILED_TEXT : CONV_HINT_TEXT;
+        setState("closed");
+        say(why);
+        toast.info(why);
+      });
+    return () => {
+      live = false;
+    };
+  }, [asking, sid, termId, onOpened, say, termRef]);
+
+  const close = (): void => {
+    if (state === "closed") return;
+    setState("closed");
+    rememberReader(termId, false);
+    termRef.current?.focus();
+  };
+  const toggle = (): void => {
+    if (state !== "closed") {
+      close();
+      return;
+    }
+    if (!sid) {
+      say(CONV_HINT_TEXT);
+      toast.info(CONV_HINT_TEXT);
+      return;
+    }
+    setFull(getFull());
+    setState("asked");
+  };
+  const switchFull = (next: boolean): void => {
+    setFull(next);
+    storeFull(next);
+  };
+  const openFind = (): void => {
+    if (collapsed !== null) say(collapsed);
+    else handleRef.current?.openFind();
+  };
+
+  // The view's props keep their identity while their inputs do: the panel re-renders on every terminal
+  // state change, and a new object or callback each time would defeat the memo on `<ConvView>`. The
+  // callbacks go through a ref that always holds the current render's.
+  const acts = useRef({ close, switchFull });
+  acts.current = { close, switchFull };
+  const onStripRows = useCallback((n: number): void => convPrefs.setStrip(n), []);
+  const onClose = useCallback((): void => acts.current.close(), []);
+  const onFull = useCallback((next: boolean): void => acts.current.switchFull(next), []);
+  const onFocusTerm = useCallback((): void => termRef.current?.focus(), [termRef]);
+  const onType = useCallback(
+    (text: string): void => {
+      termRef.current?.focus();
+      termRef.current?.input(text);
+    },
+    [termRef],
+  );
+  const presumed = !!rail.presumed;
+  const { phase, needsYou, working } = o;
+  const view = useMemo<ConvViewProps | null>(
+    () =>
+      open && geo && sid
         ? {
-            sid: convSid,
-            presumed: !!rail.presumed,
-            harness: o.harness,
-            termId: o.termId,
-            rows: o.gridRows,
-            stripRows: convGeo.stripRows,
-            onStripRows: (n: number): void => convPrefs.setStrip(n),
-            onClose: (): void => closeConv("back"),
-            height: convGeo.height,
-            cellPx: convGeo.cellPx,
-            maxStripRows: convGeo.maxStrip,
-            onRawScrollback: (): void => closeConv("peek"),
-            onFocusTerm: (): void => termRef.current?.focus(),
+            sid,
+            presumed,
+            harness,
+            termId,
+            height: geo.height,
+            collapsed: geo.collapsed,
+            termFontPx,
+            stripRows: geo.stripRows,
+            cellPx: geo.cellPx,
+            maxStripRows: geo.maxStrip,
+            onStripRows,
+            full,
+            onFull,
+            phase,
+            needsYou,
+            working,
+            onClose,
+            onFocusTerm,
+            onType,
           }
         : null,
-    /** The two More-menu entries: the manual open and the Raw terminal switch. */
-    menu: (
-      <>
-        <button
-          type="button"
-          className="kb-term__btn kb-term__btn--menu"
-          data-testid="kb-term-conversation"
-          onClick={(e) => {
-            e.currentTarget.closest("details")?.removeAttribute("open");
-            openConvManual();
-          }}
-        >
-          Conversation
-        </button>
-        <label className="kb-convview-menuitem" data-testid="kb-term-raw-label" title="This terminal, this browser">
-          <input
-            type="checkbox"
-            data-testid="kb-term-raw"
-            checked={rawOn}
-            onChange={(e) => {
-              convPrefs.setRaw(o.termId, e.target.checked);
-              if (e.target.checked) closeConv("raw");
-            }}
-          />
-          Raw terminal
-          <span className="kb-convview-menuitem__hint">This terminal, this browser</span>
-        </label>
-      </>
-    ),
+    [open, geo, sid, presumed, harness, termId, termFontPx, full, phase, needsYou, working, onStripRows, onFull, onClose, onFocusTerm, onType],
+  );
+
+  return {
+    /** The reader is open (collapsed included). */
+    open,
+    /** The Conversation icon and its More row: open it, or close it. */
+    toggle,
+    close,
+    /** The panel's Find while the reader is open: the reader's own find. */
+    openFind,
+    /** RUN: the value of `ConvRunContext` around `<ConvView>` (null = Run is not offered). */
+    run,
+    /** The props of `<ConvView>` while it is open, else null. */
+    view,
   };
 }

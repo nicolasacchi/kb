@@ -3,12 +3,16 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { touchDrag } from "./fixtures/touch-drag";
 import { BOX, mockView } from "./fixtures/convview-phone";
+import { enterReadMode } from "./fixtures/phone-more";
+import { PHONE_CONVERSATION, READER_CLOSE, openPhoneReader } from "./fixtures/reader";
 
-// CVPHONE - the Conversation view on the phone (390x844, touch): a one-finger drag down the
-// terminal opens it over the upper part of the watch box; the strip, the prompt box and the Drive
-// dock stay usable; four close paths bring the live terminal back. The daemon's `/view` read is
-// mocked with SYNTHETIC turns; the xterm, the phone scroller, the sheet and the geometry are real.
-// CHROMIUM only (the real Android Back is the operator's by-hand check).
+// CVPHONE - the Conversation view on the phone (390x844, touch): the title bar's Conversation icon
+// opens it over the upper part of the watch box (a drag of any length is the terminal's own history
+// and never opens it); the strip, the prompt box and the Drive dock stay usable; it closes by its
+// Close button, the same icon, Back and Read mode, and by nothing else (not a drag at either end,
+// not a send). The daemon's `/view` read is mocked with SYNTHETIC turns; the xterm, the phone
+// scroller, the sheet and the geometry are real. CHROMIUM only (the real Android Back is the
+// operator's by-hand check).
 
 interface Stats {
   inputs: string[];
@@ -61,12 +65,21 @@ async function androidBack(page: Page): Promise<void> {
 test.describe("CVPHONE phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("a drag down opens the view over the upper part; the strip, the prompt box and the dock stay clear", async ({ page }) => {
+  test("a drag down only scrolls the terminal; the icon opens the view over the upper part; the strip, the prompt box and the dock stay clear", async ({ page }) => {
     await openPhone(page);
     await expect(page.locator(CONV)).toHaveCount(0);
+    // The slot of a terminal with a conversation is the Conversation icon, not pressed while closed.
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "false");
     await dragTerminal(page);
-    const conv = page.locator(CONV);
-    await expect(conv).toBeVisible();
+    await expect.poll(async () => {
+      const v = await viewport(page);
+      return v.vy < v.base;
+    }).toBe(true);
+    await page.waitForTimeout(600);
+    await expect(page.locator(CONV)).toHaveCount(0);
+
+    await openPhoneReader(page);
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("[data-kb-convview]")).toBeVisible();
     // The pin leaves the live xterm at the bottom.
     await expect.poll(async () => {
@@ -113,10 +126,9 @@ test.describe("CVPHONE phone 390x844", () => {
     expect(m.touchAction).toBe("pan-y");
   });
 
-  test("a finger drag inside the view scrolls the view, not the page or the live terminal", async ({ page }) => {
+  test("a finger drag inside the view scrolls the view, not the page or the live terminal, and a drag past either end closes nothing", async ({ page }) => {
     await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     const sc = page.locator(SCROLL);
     const b = (await sc.boundingBox())!;
     const before = await sc.evaluate((e) => e.scrollTop);
@@ -126,23 +138,42 @@ test.describe("CVPHONE phone 390x844", () => {
     expect(await page.evaluate(() => (document.scrollingElement as HTMLElement).scrollTop)).toBe(0);
     const v = await viewport(page);
     expect(v.vy).toBe(v.base);
+
+    // At the very end a finger pushing further (up), and at the very top a finger pulling further (down):
+    // the list has nowhere to go, the view stays, the page and the live terminal do not move.
+    await sc.evaluate((e) => {
+      e.scrollTop = e.scrollHeight;
+    });
+    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + b.height - 20), Math.round(b.y + 20));
+    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + b.height - 20), Math.round(b.y + 20));
+    await expect(page.locator(CONV)).toBeVisible();
+    await sc.evaluate((e) => {
+      e.scrollTop = 0;
+    });
+    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + 20), Math.round(b.y + b.height - 20));
+    await touchDrag(page, Math.round(b.x + b.width / 2), Math.round(b.y + 20), Math.round(b.y + b.height - 20));
+    await page.waitForTimeout(300);
+    await expect(page.locator(CONV)).toBeVisible();
+    expect(await page.evaluate(() => (document.scrollingElement as HTMLElement).scrollTop)).toBe(0);
+    const end = await viewport(page);
+    expect(end.vy).toBe(end.base);
   });
 
-  test("Back to live closes it and a later drag opens it again", async ({ page }) => {
+  test("Close closes it, the icon opens it again, and the same icon closes it", async ({ page }) => {
     await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
-    await page.locator('[data-testid="convview-back"]').click();
+    await openPhoneReader(page);
+    await page.locator(READER_CLOSE).click();
     await expect(page.locator(CONV)).toHaveCount(0);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "false");
+    await openPhoneReader(page);
+    await page.locator(PHONE_CONVERSATION).click();
+    await expect(page.locator(CONV)).toHaveCount(0);
   });
 
   test("Android Back closes the view first and the sheet second", async ({ page }) => {
     await openPhone(page);
     const sheetOnly = await liveWatchers(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     expect(await liveWatchers(page)).toBe(sheetOnly + 1);
     await androidBack(page);
     await expect(page.locator(CONV)).toHaveCount(0);
@@ -153,39 +184,44 @@ test.describe("CVPHONE phone 390x844", () => {
     await expect.poll(() => liveWatchers(page)).toBe(sheetOnly - 1);
   });
 
-  // CVTYPE: typing keeps the view open (a Tab does not close it, see spa-terminal-convview-type); a SEND closes it.
-  test("sending Enter closes the view", async ({ page }) => {
+  // CVTYPE: typing keeps the view open (see spa-terminal-convview-type), and so does a SEND.
+  test("sending Enter reaches the agent and keeps the view open", async ({ page }) => {
     const stats = await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     await page.locator('[data-testid="kb-drive-key-Enter"]').click();
-    await expect(page.locator(CONV)).toHaveCount(0);
     await expect.poll(() => stats.inputs.length).toBeGreaterThan(0);
+    await page.waitForTimeout(400);
+    await expect(page.locator(CONV)).toBeVisible();
   });
 
-  test("Read mode closes the view", async ({ page }) => {
+  test("Read mode is a More row here (the slot is Conversation) and going to it closes the view", async ({ page }) => {
     await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
-    await page.locator('[data-testid="kb-term-phone-mode"]').click();
+    await expect(page.locator('[data-testid="kb-term-phone-mode"]')).toHaveCount(0);
+    await openPhoneReader(page);
+    await enterReadMode(page);
     await expect(page.locator(CONV)).toHaveCount(0);
     await expect(page.locator('[data-testid="kb-term-read"]')).toBeVisible();
   });
 
-  test("the soft keyboard shrinking the viewport re-clamps the view: no overlap with the dock, or it closes", async ({ page }) => {
+  test("the soft keyboard shrinking the viewport re-clamps the view: no overlap with the dock; with no room it gives way without closing", async ({ page }) => {
     await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     await page.setViewportSize({ width: 390, height: 420 });
     await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
     await expect
       .poll(async () => {
-        if ((await page.locator(CONV).count()) === 0) return true;
+        // Out of sight (not even its bar fits) is one honest outcome; a drawn box must clear the dock.
+        if (!(await page.locator(CONV).isVisible())) return true;
         const c = (await page.locator(CONV).boundingBox())!;
         const d = (await page.locator(".kb-drive").boundingBox())!;
         const w = (await page.locator(WATCH).boundingBox())!;
         return c.y + c.height <= d.y + 1 && c.height <= w.height + 1;
       })
       .toBe(true);
+    // It did not close: its icon stays pressed, and the room coming back brings the view back.
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
   });
 });

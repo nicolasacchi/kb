@@ -329,6 +329,28 @@ export async function killTerm(termId: string, signal?: AbortSignal): Promise<vo
 }
 
 /**
+ * TERMUI: the pane's visible screen as plain text, `GET /api/terms/{id}/read`.
+ * One runner call per request, no viewer slot, never cached (`no-store`).
+ * The text is terminal bytes: the caller keeps it out of TanStack Query (the
+ * peek card's module store holds it). Non-2xx throws `TermsApiError`; a reply
+ * without a string `text` is a 502.
+ */
+export async function readTermScreen(
+  termId: string,
+  signal?: AbortSignal,
+): Promise<{ text: string; truncated: boolean }> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/read`, {
+    headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) throw await termsError(res);
+  const body = (await res.json().catch(() => null)) as { text?: unknown; truncated?: unknown } | null;
+  if (typeof body?.text !== "string") throw new TermsApiError(502, null, "bad read reply");
+  return { text: body.text, truncated: body.truncated === true };
+}
+
+/**
  * The WebSocket URL for a panel. `ws:`/`wss:` is derived from
  * `currentDaemonBase()` (or `location` for a same-origin daemon);
  * `from` is the resume offset, included only when `from > 0`; `epoch`

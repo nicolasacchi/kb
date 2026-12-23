@@ -3,10 +3,12 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";
 import { touchDrag } from "./fixtures/touch-drag";
+import { openPhoneReader, openReader, PHONE_CONVERSATION, turnsSettled } from "./fixtures/reader";
 
-// CVTYPE - the Conversation view stays open while the operator types (desktop and phone) and closes on
-// SEND. The phone cases model the soft keyboard with CDP `Emulation.setDeviceMetricsOverride` (the layout
-// and visual viewport shrink, the SCREEN keeps its size): `page.setViewportSize` alone is not a keyboard.
+// CVTYPE - the Conversation view stays open while the operator types AND sends (desktop and phone): it
+// opens and closes only by its own controls. The phone cases model the soft keyboard with CDP
+// `Emulation.setDeviceMetricsOverride` (the layout and visual viewport shrink, the SCREEN keeps its
+// size): `page.setViewportSize` alone is not a keyboard.
 // The `/view` read is mocked with SYNTHETIC turns; the xterm, the phone scroller, the geometry and the fake
 // tap's recorded input are real. CHROMIUM only (real Android is the operator's by-hand pass).
 
@@ -195,14 +197,15 @@ async function geometry(page: Page): Promise<Record<string, number>> {
 test.describe("CVTYPE phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("the view stays open while typing with the keyboard up, keeps its scroll, and a send closes it", async ({ page }) => {
+  test("the view stays open while typing with the keyboard up, keeps its scroll, and stays open through a send", async ({ page }) => {
     const stats = await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     const sc = page.locator(SCROLL);
     await sc.evaluate((e) => {
       e.scrollTop = 120;
     });
+    // Near its top the list loads older turns above and keeps the place: the position is read after that.
+    await turnsSettled(page);
     const before = await sc.evaluate((e) => e.scrollTop);
     expect(before).toBeGreaterThan(0);
     const down = await geometry(page);
@@ -246,64 +249,99 @@ test.describe("CVTYPE phone 390x844", () => {
     const v = await viewport(page);
     expect(v.vy).toBe(v.base);
 
+    // A send is not a reason to close: Enter reaches the agent and the view stays.
     await page.keyboard.press("Enter");
-    await expect(page.locator(CONV)).toHaveCount(0);
-    expect(typed(stats)).toContain("\r");
+    await expect.poll(() => typed(stats)).toContain("\r");
+    await page.waitForTimeout(400);
+    await expect(page.locator(CONV)).toBeVisible();
   });
 
-  test("Tab on the key bar (typing, not a send) keeps the view open; Enter on the key bar closes it", async ({ page }) => {
+  test("Tab and Enter on the key bar both reach the agent and keep the view open", async ({ page }) => {
     const stats = await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     await page.locator('[data-testid="kb-drive-key-Tab"]').click();
     await expect.poll(() => stats.inputs.length).toBeGreaterThan(0);
     await expect(page.locator(CONV)).toBeVisible();
+    const sent = stats.inputs.length;
     await page.locator('[data-testid="kb-drive-key-Enter"]').click();
-    await expect(page.locator(CONV)).toHaveCount(0);
+    await expect.poll(() => stats.inputs.length).toBeGreaterThan(sent);
+    await page.waitForTimeout(400);
+    await expect(page.locator(CONV)).toBeVisible();
   });
 
-  test("a cold short drag opens the view when the eligibility answer lands, with no second drag", async ({ page }) => {
-    // CVPHONE2: the read is warmed at mount now, so it is the read itself that is slow (3 s), not the first drag.
+  test("a drag never opens the view, however long; one press of the icon does, also while the read is slow", async ({ page }) => {
+    // The read itself is slow (3 s): the press is not repeated.
     await openPhone(page, 3000);
-    await dragTerminal(page, 220);
-    // The answer has not landed when the finger lifts: raw scrolling, no view yet.
+    await dragTerminal(page, 300);
+    // The drag is the terminal's own history: the live terminal left the bottom and nothing opened.
+    await expect.poll(async () => {
+      const v = await viewport(page);
+      return v.vy < v.base;
+    }).toBe(true);
+    await page.waitForTimeout(3600);
     await expect(page.locator(CONV)).toHaveCount(0);
-    await expect(page.locator(CONV)).toBeVisible({ timeout: 6_000 });
+    await page.locator(PHONE_CONVERSATION).click();
+    await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
   });
 
   // PHUI-TERM: the phone chrome shrank by 148 px (258 to 110 with direct typing), so the viewport that leaves the
   // old ~30 px of room is 148 px shorter than the 400 px this case used to raise.
   const NO_ROOM_VVH = 252;
-  test(`with the keyboard up and no room for even the reduced view (a ${NO_ROOM_VVH} px viewport leaves ~30 px): raw scroll, ONE hint`, async ({ page }) => {
-    await openPhone(page);
-    // Prime the lazy eligibility read (a tiny drag below the threshold), then raise the keyboard.
-    await dragTerminal(page, 30);
-    await page.waitForTimeout(800);
+  test(`with the keyboard up and no room (a ${NO_ROOM_VVH} px viewport leaves ~30 px) the view gives way without closing, says nothing, and comes back at the same place`, async ({ page }) => {
+    const stats = await openPhone(page);
+    await openPhoneReader(page);
+    const sc = page.locator(SCROLL);
+    await sc.evaluate((e) => {
+      e.scrollTop = 120;
+    });
+    await turnsSettled(page);
+    const before = await sc.evaluate((e) => e.scrollTop);
     await page.locator(PROXY).focus();
     await keyboard(page, NO_ROOM_VVH);
     await diag(page, "keyboard-no-room");
-    const hint = page.getByText(KB_NO_ROOM);
-    await dragTerminal(page, 200, 5);
-    await diag(page, "after-drag-no-room");
-    await expect(page.locator(CONV)).toHaveCount(0);
-    await expect(hint).toHaveCount(1);
-    // Raw scrolling went on: the live terminal left the bottom.
-    await expect.poll(async () => {
-      const v = await viewport(page);
-      return v.vy < v.base;
-    }).toBe(true);
-    // Once per terminal per page load: after the toast expires a second drag says nothing.
-    await expect(hint).toHaveCount(0, { timeout: 8_000 });
-    await dragTerminal(page, 200, 5);
     await page.waitForTimeout(600);
-    await expect(hint).toHaveCount(0);
+    // Collapsed to its bar, or out of sight when not even the bar fits: never a list, never over the prompt or the dock.
+    const state = await page.evaluate((sel) => {
+      const view = document.querySelector("[data-kb-convview]");
+      const conv = document.querySelector(sel.conv)?.getBoundingClientRect() ?? null;
+      const dock = document.querySelector(".kb-drive")!.getBoundingClientRect();
+      const screen = document.querySelector(".xterm-screen")!.getBoundingClientRect();
+      const rows = Number(document.querySelector(sel.vp)!.getAttribute("data-kb-term-rows"));
+      return {
+        collapsed: view?.hasAttribute("data-collapsed") ?? false,
+        convH: conv ? conv.height : 0,
+        convBottom: conv && conv.height > 0 ? conv.bottom : null,
+        dockTop: dock.top,
+        boxTop: screen.bottom - 5 * (screen.height / rows),
+      };
+    }, { conv: CONV, vp: VP });
+    test.info().annotations.push({ type: "no-room-state", description: JSON.stringify(state) });
+    await expect(sc, "no list is drawn in a room that cannot hold one").toBeHidden();
+    // What is left of it is its one 44 px bar at most, above the dock and above the prompt box.
+    expect(state.convH, JSON.stringify(state)).toBeLessThanOrEqual(46);
+    if (state.convBottom !== null) {
+      expect(state.convBottom, JSON.stringify(state)).toBeLessThanOrEqual(state.dockTop + 1);
+      expect(state.convBottom, JSON.stringify(state)).toBeLessThanOrEqual(state.boxTop + 2);
+    }
+    // It is still the open view to its icon, and no toast came with the keyboard.
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText(KB_NO_ROOM)).toHaveCount(0);
+    // The prompt is typeable the whole time.
+    await page.keyboard.insertText("x");
+    await expect.poll(() => typed(stats)).toContain("x");
+
+    // The keyboard goes: the view is back by itself, at the place it was read at.
+    await keyboard(page, 844);
+    await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
+    await expect.poll(async () => Math.abs((await sc.evaluate((e) => e.scrollTop)) - before)).toBeLessThanOrEqual(2);
   });
 });
 
 test.describe("CVTYPE desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
-  test("typing, Backspace, arrows and a multi-line paste keep the view open; a bare Enter closes it", async ({ page }) => {
+  test("typing, Backspace, arrows, a multi-line paste and a bare Enter all reach the agent and keep the view open", async ({ page }) => {
     const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX })) as Stats;
     await mockView(page, 24);
     await page.goto(`${BASE}/term/${TERM_ID}`);
@@ -311,18 +349,7 @@ test.describe("CVTYPE desktop 1280x720", () => {
     await awaitFitSettled(page);
     await page.waitForTimeout(400);
 
-    const g = await page.evaluate(() => {
-      const b = document.querySelector(".xterm-screen")!.getBoundingClientRect();
-      return { x: b.x + b.width / 2, y: b.y + 40 };
-    });
-    await page.mouse.move(g.x, g.y);
-    await page.mouse.wheel(0, -30);
-    await page.waitForTimeout(600);
-    for (let i = 0; i < 4; i += 1) {
-      await page.mouse.wheel(0, -300);
-      await page.waitForTimeout(40);
-    }
-    await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
+    await openReader(page);
 
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.type("hello");
@@ -342,6 +369,8 @@ test.describe("CVTYPE desktop 1280x720", () => {
     await expect(page.locator(VIEW)).toBeVisible();
 
     await page.keyboard.press("Enter");
-    await expect(page.locator(VIEW)).toHaveCount(0);
+    await expect.poll(() => typed(stats)).toContain("\r");
+    await page.waitForTimeout(300);
+    await expect(page.locator(VIEW)).toBeVisible();
   });
 });

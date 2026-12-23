@@ -150,14 +150,14 @@ describe("KeyBar", () => {
     expect(onCaption).toHaveBeenLastCalledWith(CAPTION.enterRefused("output never went quiet"));
   });
 
-  it("CVTYPE: a REST Enter reports submit (it closes the Conversation view), a REST Tab does not", async () => {
+  it("a REST Enter and a REST Tab both report that something was typed", async () => {
     const { onTyped } = bar(mkDrive());
     press(byId(m!.host, "kb-drive-key-Enter"));
     await settle();
-    expect(onTyped).toHaveBeenLastCalledWith(true);
+    expect(onTyped).toHaveBeenCalledTimes(1);
     press(byId(m!.host, "kb-drive-key-Tab"));
     await settle();
-    expect(onTyped).toHaveBeenLastCalledWith();
+    expect(onTyped).toHaveBeenCalledTimes(2);
   });
 
   it("a failed key is a toast, never a silent catch", async () => {

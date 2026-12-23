@@ -56,16 +56,12 @@ describe("attachConvViewPin", () => {
     expect(term.scrollToBottomCalls).toBe(1);
   });
 
-  it("runs the re-pin inside the programmatic wrapper", async () => {
+  it("a terminal that is scrolled up when the view comes is brought to its bottom", async () => {
     const term = new FakeTerm(24, 200);
-    let wrapped = 0;
-    attachConvViewPin(term, (fn) => {
-      wrapped += 1;
-      fn();
-    });
     term.scrollLines(-30);
+    attachConvViewPin(term);
     await Promise.resolve();
-    expect(wrapped).toBe(1);
+    expect(term.viewportY).toBe(200);
   });
 
   it("holds the pin while output arrives scrolled up", async () => {

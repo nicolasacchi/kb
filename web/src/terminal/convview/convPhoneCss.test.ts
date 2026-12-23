@@ -21,7 +21,8 @@ describe("convphone.css", () => {
     for (const rule of css.split("}")) {
       const sel = rule.split("{")[0].trim();
       if (sel === "" || sel.startsWith("@")) continue;
-      for (const one of sel.split(",")) expect(one.trim(), one).toContain("[data-phone]");
+      // A comma inside :is() or :not() does not start another selector.
+      for (const one of sel.split(/,(?![^()]*\))/)) expect(one.trim(), one).toContain("[data-phone]");
     }
   });
 
@@ -56,7 +57,7 @@ describe("convphone.css", () => {
     expect(chip).toContain("flex: 0 1 48px");
     expect(chip).toContain("min-width: var(--touch-min)");
     expect(chip).not.toMatch(/min-width:\s*\d/);
-    // Only the chip strip gives way; Find and Raw scrollback never narrow.
+    // Only the chip strip gives way; the buttons never narrow.
     expect(block(".kb-convview[data-phone] .kb-convview__chips")).toContain("flex: 0 1 auto");
     expect(block(".kb-convview[data-phone] .kb-convview__findslot")).toContain("flex: 1 0 auto");
     const buttons = 3 * TOUCH;

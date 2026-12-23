@@ -25,7 +25,6 @@ vi.mock("./ConvViewList", () => ({
       scrollToEnd: () => undefined,
       scrollByPx: () => undefined,
       isAtEnd: () => true,
-      scroller: () => null,
     }));
     return <div data-testid="convview-scroll" className="kb-convview__scroll">some turn text</div>;
   }),
@@ -55,16 +54,11 @@ function mount(over: { height?: number; phone?: boolean } = {}) {
       presumed={false}
       harness="claude"
       termId="t1"
-      rows={30}
-      stripRows={8}
-      onStripRows={() => undefined}
+      termFontPx={14}
+      {...(over.phone ? { phone: true } : { stripRows: 8, cellPx: 17, maxStripRows: 20, onStripRows: () => undefined })}
       onClose={() => undefined}
       height={over.height ?? 300}
-      cellPx={17}
-      maxStripRows={20}
-      onRawScrollback={() => undefined}
       onFocusTerm={() => undefined}
-      {...(over.phone ? { phone: true } : {})}
     />,
   );
 }
@@ -119,8 +113,8 @@ describe("the mousedown guard (a tap must not blur the typing proxy)", () => {
   });
   it("buttons, inputs and links keep their default", () => {
     const { getByTestId, container } = mount({ phone: true });
-    // Back to live prevents focus moves itself (keepFocus); the guard must not double-handle or throw.
-    expect(() => down(getByTestId("convview-back"))).not.toThrow();
+    // The close button prevents focus moves itself (keepFocus); the guard must not double-handle or throw.
+    expect(() => down(getByTestId("convview-close"))).not.toThrow();
     const input = container.querySelector("input") as HTMLInputElement;
     expect(down(input)).toBe(true);
     const a = document.createElement("a");

@@ -8,6 +8,9 @@ const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 const detailMock = vi.hoisted(() => ({ detail: null as unknown }));
 const phone = vi.hoisted(() => ({ on: false }));
 const confirmMock = vi.hoisted(() => ({ fn: vi.fn(async () => true) }));
+/** The shared terminals list the Send gate reads: this rail's terminal is `t1`. */
+const termsMock = vi.hoisted(() => ({ terms: [] as unknown[], isLoading: false, isError: false }));
+vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: termsMock.isLoading, isError: termsMock.isError }) }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.on }));
@@ -99,6 +102,9 @@ beforeEach(() => {
   nextId = 1;
   srv = { rev: 0, items: [], calls: [], stale: 0 };
   live.rows = [{ session_id: "sid-1", blocked: false }];
+  termsMock.terms = [{ id: "t1", pane_dead: false, stale: false }];
+  termsMock.isLoading = false;
+  termsMock.isError = false;
   detailMock.detail = { project_slug: "demo" };
   phone.on = false;
   confirmMock.fn = vi.fn(async () => true);
@@ -274,6 +280,90 @@ describe("NowQueueSeam", () => {
     fireEvent.click(screen.getByTestId("queue-send"));
     await act(async () => {});
     expect(apiCalls("/paste")).toHaveLength(0);
+  });
+
+  // The same gate and the same sentences as the Conversation tab's resend (resend/useSendGate.ts).
+  it.each([
+    ["stale (its holder does not answer)", { id: "t1", pane_dead: false, stale: true }],
+    ["ended (its pane is dead)", { id: "t1", pane_dead: true, stale: false }],
+  ])("a terminal that is %s disables Send, says it is not running and pastes nothing", async (_what, term) => {
+    termsMock.terms = [term];
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Terminal is not running");
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await act(async () => {});
+    expect(apiCalls("/paste")).toHaveLength(0);
+    // The rest of the queue still works beside a terminal that is gone.
+    expect((screen.getByTestId("queue-edit") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("not running outranks blocked, and a terminal that answers again enables Send", async () => {
+    live.rows = [{ session_id: "sid-1", blocked: true }];
+    termsMock.terms = [{ id: "t1", pane_dead: false, stale: true }];
+    seed("go");
+    const view = render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Terminal is not running");
+
+    live.rows = [{ session_id: "sid-1", blocked: false }];
+    termsMock.terms = [{ id: "t1", pane_dead: false, stale: false }];
+    view.rerender(mount());
+    expect(screen.queryByTestId("queue-blocked")).toBeNull();
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(apiCalls("/paste")).toHaveLength(1));
+  });
+
+  // A terminal the list does not name is UNKNOWN, not gone: it is live in front of the reader.
+  it.each([
+    ["the terminals list could not be read", { terms: [] as unknown[], isError: true }],
+    ["the terminal is not listed yet (just launched)", { terms: [{ id: "t-other", pane_dead: false, stale: false }], isError: false }],
+  ])("when %s, Send stays enabled, says nothing and pastes", async (_what, list) => {
+    termsMock.terms = list.terms;
+    termsMock.isError = list.isError;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.queryByTestId("queue-blocked")).toBeNull();
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(apiCalls("/paste")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("queue-done-text").textContent).toBe("go"));
+  });
+
+  it("an unknown terminal that really is gone is answered by the daemon, and that answer is shown", async () => {
+    termsMock.terms = [];
+    termsMock.isError = true;
+    srv.pasteStatus = 409;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(screen.getByTestId("queue-note").textContent).toBe("pane busy"));
+    expect(texts()).toEqual(["go"]);
+  });
+
+  it("an unknown terminal whose session is waiting on the operator is still blocked", async () => {
+    termsMock.terms = [];
+    live.rows = [{ session_id: "sid-1", blocked: true }];
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Session is waiting on you; answer it first");
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("while the terminals list is still loading Send waits and says so, never that the terminal is gone", async () => {
+    termsMock.terms = [];
+    termsMock.isLoading = true;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Loading terminal...");
   });
 
   it("an unbound terminal, or a session with no valid project, makes no request", async () => {

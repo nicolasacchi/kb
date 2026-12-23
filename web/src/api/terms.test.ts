@@ -8,6 +8,7 @@ import {
   getTermsLimit,
   mintTicket,
   normalizeTermRow,
+  readTermScreen,
   type TermRow,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
@@ -304,5 +305,47 @@ describe("terms API", () => {
     );
     await expect(killTerm("a/b")).rejects.toMatchObject({ name: "TermsApiError", status: 404 });
     expect(calls[0].url).toBe("/api/terms/a%2Fb/kill");
+  });
+
+  it("readTermScreen GETs /api/terms/{id}/read uncached with the intent header", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { text: "$ ls\nsrc\n", truncated: true }));
+    await expect(readTermScreen("a/b")).resolves.toEqual({ text: "$ ls\nsrc\n", truncated: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/a%2Fb/read");
+    expect(calls[0].init?.method).toBeUndefined();
+    expect(calls[0].init?.cache).toBe("no-store");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(header(calls[0].init, "Authorization")).toBeUndefined();
+    expect(header(calls[0].init, "X-Kb-Token")).toBeUndefined();
+  });
+
+  it("readTermScreen defaults truncated to false and keeps an empty screen", async () => {
+    mockFetch(() => jsonResponse(200, { text: "" }));
+    await expect(readTermScreen("t1")).resolves.toEqual({ text: "", truncated: false });
+  });
+
+  it("readTermScreen refuses a reply without a string text as a 502", async () => {
+    for (const body of [{}, { text: 7 }, { text: null, truncated: true }, null, ["x"]]) {
+      mockFetch(() => jsonResponse(200, body));
+      await expect(readTermScreen("t1")).rejects.toMatchObject({
+        name: "TermsApiError",
+        status: 502,
+        type: null,
+        message: "bad read reply",
+      });
+    }
+    mockFetch(() => new Response("<html>", { status: 200 }));
+    await expect(readTermScreen("t1")).rejects.toMatchObject({ name: "TermsApiError", status: 502 });
+  });
+
+  it("readTermScreen throws TermsApiError with the problem type on a non-2xx", async () => {
+    mockFetch(() =>
+      jsonResponse(404, { type: "urn:kb:errors:terminal-not-found", title: "Not Found", detail: "gone" }),
+    );
+    await expect(readTermScreen("t1")).rejects.toMatchObject({
+      name: "TermsApiError",
+      status: 404,
+      type: "urn:kb:errors:terminal-not-found",
+    });
   });
 });

@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { FakeTerm } from "./fakeTerm.testkit";
-import { findRuleRow, stripRowsFor } from "./stripRows";
+import { blankRowsBelow, promptTopRow, stripRowsFor } from "./stripRows";
 
-function box(rows: number, typed: 1 | 3 | 8): { term: FakeTerm; ruleRow: number | null } {
+const RULE = "─".repeat(60);
+const DASHED = "╌".repeat(60);
+
+function box(rows: number, typed: 1 | 3 | 8): { term: FakeTerm; topRow: number | null } {
   const term = new FakeTerm(rows, 100);
   term.promptBox(typed);
-  return { term, ruleRow: findRuleRow(term.buffer.active, rows) };
+  return { term, topRow: promptTopRow(term.buffer.active, rows, false) };
 }
 
-describe("findRuleRow", () => {
+/** A screen that shows `lines` from its top; the cursor is on the last one unless said. */
+function screen(rows: number, lines: readonly string[], cursorY = lines.length - 1): FakeTerm {
+  const term = new FakeTerm(rows, 100);
+  lines.forEach((l, r) => term.lines.set(100 + r, l));
+  term.cursorY = cursorY;
+  return term;
+}
+const top = (term: FakeTerm, blocked: boolean): number | null => promptTopRow(term.buffer.active, term.rows, blocked);
+const put = (lines: readonly string[], row: number, line: string): string[] => lines.map((l, r) => (r === row ? line : l));
+const output = (n: number): string[] => Array.from({ length: n }, (_, i) => `output ${i}`);
+
+describe("promptTopRow: the prompt box", () => {
   it.each([
     [40, 1, 33],
     [40, 3, 32],
@@ -16,45 +30,86 @@ describe("findRuleRow", () => {
     [24, 1, 17],
     [24, 3, 16],
     [24, 8, 11],
-  ] as const)("finds the top rule of a %i-row pane with %i typed lines (row %i)", (rows, typed, want) => {
-    expect(box(rows, typed).ruleRow).toBe(want);
+  ] as const)("is the top rule of a %i-row pane with %i typed lines (row %i)", (rows, typed, want) => {
+    expect(box(rows, typed).topRow).toBe(want);
   });
 
-  it("scans up from the cursor, so the bottom rule below it is never taken", () => {
-    const { term, ruleRow } = box(24, 3);
-    expect(term.cursorY).toBe(19);
-    expect(ruleRow).toBe(16);
+  it("looks at most half the screen above the cursor", () => {
+    const lines = Array.from({ length: 24 }, () => "text");
+    expect(top(screen(24, put(lines, 8, RULE), 19), false)).toBe(8);
+    expect(top(screen(24, put(lines, 7, RULE), 19), false)).toBeNull();
   });
 
-  it("bounds the scan to half the grid above the cursor", () => {
-    const term = new FakeTerm(24, 100);
-    term.cursorY = 19;
-    for (let r = 0; r < 24; r += 1) term.lines.set(100 + r, "text");
-    term.lines.set(100 + 8, "─".repeat(40)); // 11 rows above: inside
-    expect(findRuleRow(term.buffer.active, 24)).toBe(8);
-    term.lines.set(100 + 8, "text");
-    term.lines.set(100 + 7, "─".repeat(40)); // 12 rows above: outside
-    expect(findRuleRow(term.buffer.active, 24)).toBeNull();
+  it("a rule is mostly dashes, 20 at least: a titled one counts, dashes among prose do not", () => {
+    const lines = Array.from({ length: 24 }, () => "text");
+    const at = (l: string): number | null => top(screen(24, put(lines, 16, l), 19), false);
+    expect(at("─".repeat(19))).toBeNull();
+    expect(at("─".repeat(20))).toBe(16);
+    expect(at(`─── plan ${"─".repeat(40)}`)).toBe(16);
+    expect(at(`${"─".repeat(20)}          some prose text here that is long`)).toBeNull();
   });
 
-  it("needs 20 consecutive dashes", () => {
-    const term = new FakeTerm(24, 100);
-    term.cursorY = 19;
-    for (let r = 0; r < 24; r += 1) term.lines.set(100 + r, "text");
-    term.lines.set(100 + 17, "─".repeat(19));
-    expect(findRuleRow(term.buffer.active, 24)).toBeNull();
-    term.lines.set(100 + 17, "─".repeat(20));
-    expect(findRuleRow(term.buffer.active, 24)).toBe(17);
+  it("a cursor parked above the box while the agent works still finds the box, from the bottom", () => {
+    expect(top(screen(12, [...output(5), RULE, "> ", RULE, "  hint"], 1), false)).toBe(5);
   });
 
-  it("returns null when the buffer has no lines", () => {
-    expect(findRuleRow(new FakeTerm(24, 100).buffer.active, 24)).toBeNull();
+  it("is null when the buffer has no lines", () => {
+    expect(top(new FakeTerm(24, 100), false)).toBeNull();
+  });
+});
+
+describe("promptTopRow: a question shows whole", () => {
+  const CHOICES = [" Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again", "   3. No", "", " Esc to cancel"];
+
+  it("from its top rule, however tall it is, before and after the session says it is blocked", () => {
+    const term = screen(40, [...output(3), RULE, " Bash command", "", ...output(24), "", ...CHOICES]);
+    expect(top(term, false)).toBe(3);
+    expect(top(term, true)).toBe(3);
+  });
+
+  it("past a rule inside the question: the choices under it go on from the ones above it", () => {
+    const term = screen(24, [...output(4), RULE, " Which library?", "❯ 1. one", "  2. two", RULE, "  3. Chat about this", "", "Enter to select"], 6);
+    expect(top(term, true)).toBe(4);
+    term.cursorY = 9;
+    expect(top(term, true)).toBe(4);
+  });
+
+  it("past the dashed rules around a diff; with no top in sight it is the whole screen", () => {
+    expect(top(screen(24, [...output(2), RULE, " Edit file", DASHED, "+ a", DASHED, ...CHOICES]), true)).toBe(2);
+    expect(top(screen(24, ["+ a", "+ b", DASHED, ...CHOICES]), true)).toBe(0);
+  });
+
+  it("inside a box: from its top border, not the bottom border the cursor is under", () => {
+    const framed = [...output(6), RULE, " Pick one", " → alpha", "   beta", RULE, "  hint"];
+    expect(top(screen(24, framed), true)).toBe(6);
+  });
+
+  it("without a rule: the paragraph asked about and a short lead-in, never the output above them", () => {
+    const ask = ["Bash wants to run:", "    cargo test", "", "Allow?  1. Yes   2. Yes, always   3. No"];
+    expect(top(screen(40, [...output(20), "", ...ask]), true)).toBe(21);
+    expect(top(screen(40, [...output(20), "", "One thing first.", "", ...ask]), true)).toBe(21);
+  });
+
+  it("a numbered list in an answer above the prompt box is not a question", () => {
+    const term = screen(24, ["Next steps:", "1. first", "2. second", ...output(6), RULE, "> ", RULE, "  hint"], 10);
+    expect(top(term, false)).toBe(9);
+    expect(top(term, true)).toBe(9);
+  });
+});
+
+describe("blankRowsBelow", () => {
+  it("counts the rows under the last text, whatever stands above", () => {
+    expect(blankRowsBelow(screen(24, ["welcome", "", RULE, "> ", RULE, "  hint"], 3).buffer.active, 24)).toBe(18);
+    expect(blankRowsBelow(box(24, 1).term.buffer.active, 24)).toBe(0);
+  });
+
+  it("the cursor's row is in use even when it is empty", () => {
+    expect(blankRowsBelow(screen(24, ["$"], 10).buffer.active, 24)).toBe(13);
+    expect(blankRowsBelow(new FakeTerm(24, 100).buffer.active, 24)).toBe(23);
   });
 });
 
 describe("stripRowsFor", () => {
-  const base = { dragged: null, floorOn: true } as const;
-
   it.each([
     [40, 1, 10],
     [40, 3, 11],
@@ -62,54 +117,29 @@ describe("stripRowsFor", () => {
     [24, 1, 10],
     [24, 3, 11],
   ] as const)("default is the floor plus 3 (%i rows, %i lines -> %i)", (rows, typed, want) => {
-    const { term, ruleRow } = box(rows, typed);
-    expect(stripRowsFor({ ...base, rows, cursorY: term.cursorY, ruleRow })).toBe(want);
+    const { term, topRow } = box(rows, typed);
+    expect(stripRowsFor({ rows, cursorY: term.cursorY, topRow, dragged: null })).toBe(want);
   });
 
-  it("an 8-line box on 24 rows: the floor (13) beats the half-grid cap (12)", () => {
-    const { term, ruleRow } = box(24, 8);
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: term.cursorY, ruleRow })).toBe(13);
+  it("the floor beats the half-grid cap", () => {
+    const { term, topRow } = box(24, 8);
+    expect(stripRowsFor({ rows: 24, cursorY: term.cursorY, topRow, dragged: null })).toBe(13);
   });
 
-  it("the cursor formula alone would leave an 8-line box under the view", () => {
-    const { term } = box(24, 8);
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: term.cursorY, ruleRow: null })).toBeLessThan(13);
+  it("without a top row the cursor decides, between 6 rows and half the grid", () => {
+    const at = (cursorY: number): number | null => stripRowsFor({ rows: 24, cursorY, topRow: null, dragged: null });
+    expect([at(18), at(23), at(2)]).toEqual([11, 6, 12]);
   });
 
-  it("a titled rule counts, a line with a few dashes among text does not", () => {
-    const { term } = box(24, 3);
-    term.lines.set(100 + 16, "─── plan " + "─".repeat(40));
-    expect(findRuleRow(term.buffer.active, 24)).toBe(16);
-    term.lines.set(100 + 16, "─".repeat(20) + " ".repeat(10) + "some prose text here that is long");
-    expect(findRuleRow(term.buffer.active, 24)).not.toBe(16);
+  it("is null when the floor leaves fewer rows than the caller needs", () => {
+    const at = (topRow: number, minViewRows?: number): number | null => stripRowsFor({ rows: 24, cursorY: 20, topRow, dragged: null, minViewRows });
+    expect(at(3)).toBeNull();
+    expect(at(4)).toBe(20);
+    expect(at(0, 0)).toBe(24);
   });
 
-  it("falls back to the cursor formula when no rule is found", () => {
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: 18, ruleRow: null })).toBe(11);
-    expect(stripRowsFor({ ...base, rows: 40, cursorY: 34, ruleRow: null })).toBe(11);
-  });
-
-  it("the fallback is clamped to 6..half", () => {
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: 23, ruleRow: null })).toBe(6);
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: 2, ruleRow: null })).toBe(12);
-  });
-
-  it("a floor beyond rows - 4 returns null (the caller closes), at the boundary it does not", () => {
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: 20, ruleRow: 3 })).toBeNull(); // floor 21 > 20
-    expect(stripRowsFor({ ...base, rows: 24, cursorY: 20, ruleRow: 4 })).toBe(20); // floor 20
-  });
-
-  it("a dragged value wins above the floor and the floor wins below it", () => {
-    expect(stripRowsFor({ rows: 40, cursorY: 34, ruleRow: 33, dragged: 15, floorOn: true })).toBe(15);
-    expect(stripRowsFor({ rows: 40, cursorY: 34, ruleRow: 33, dragged: 5, floorOn: true })).toBe(7);
-  });
-
-  it("a dragged value is still capped at half the grid when the floor is below it", () => {
-    expect(stripRowsFor({ rows: 40, cursorY: 34, ruleRow: 33, dragged: 36, floorOn: true })).toBe(20);
-  });
-
-  it("floorOn=false ignores the rule", () => {
-    expect(stripRowsFor({ rows: 24, cursorY: 19, ruleRow: 11, dragged: null, floorOn: false })).toBe(10);
-    expect(stripRowsFor({ rows: 24, cursorY: 19, ruleRow: 11, dragged: 8, floorOn: false })).toBe(8);
+  it("a dragged value wins above the floor, up to half the grid, and the floor wins below it", () => {
+    const at = (dragged: number): number | null => stripRowsFor({ rows: 40, cursorY: 34, topRow: 33, dragged });
+    expect([at(15), at(5), at(36)]).toEqual([15, 7, 20]);
   });
 });

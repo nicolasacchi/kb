@@ -12,7 +12,7 @@
 // 6023) and never a grid resize.
 
 import { useEffect, useRef } from "react";
-import { planFollow, visibleBand, type FollowGate, type Rect, type VV } from "./cursorFollow";
+import { nextLift, planFollow, visibleBand, type FollowGate, type Rect, type VV } from "./cursorFollow";
 
 /** The slice of xterm the follow reads (a fake in tests). */
 export interface FollowTerm {
@@ -36,19 +36,16 @@ export interface CursorFollowArgs {
   enabled: boolean;
   gate: FollowGate;
   /**
-   * CVPHONE2: false while the operator is reading history (a manual drag above the bottom, a deferred
-   * Conversation view open, Raw scrollback): the follow then skips the frame entirely (no snap, no cursor
-   * correction). Absent = always snap (the pre-CVPHONE2 behaviour).
+   * False while the operator is reading history (a manual drag, until a key or a send): the follow then
+   * skips the frame entirely (no snap, no cursor correction). Absent = always snap.
    */
   shouldSnap?: (() => boolean) | undefined;
-  /** CVPHONE2: wraps the snap so the Conversation view's trigger does not read it as the operator's scroll. */
-  runSnap?: ((fn: () => void) => void) | undefined;
 }
 
 export function useCursorFollow(args: CursorFollowArgs): void {
   const { term, wrap, watch, enabled, gate } = args;
-  const snapRef = useRef({ shouldSnap: args.shouldSnap, runSnap: args.runSnap });
-  snapRef.current = { shouldSnap: args.shouldSnap, runSnap: args.runSnap };
+  const shouldSnapRef = useRef(args.shouldSnap);
+  shouldSnapRef.current = args.shouldSnap;
 
   useEffect(() => {
     if (!enabled || !term || !wrap || !watch) return;
@@ -73,10 +70,8 @@ export function useCursorFollow(args: CursorFollowArgs): void {
       const b = term.buffer.active;
       if (b.viewportY < b.baseY) {
         // The operator is reading history: leave the viewport where it is (the cursor is not on screen).
-        if (!(snapRef.current.shouldSnap?.() ?? true)) return;
-        const { runSnap } = snapRef.current;
-        if (runSnap) runSnap(() => term.scrollToBottom());
-        else term.scrollToBottom();
+        if (!(shouldSnapRef.current?.() ?? true)) return;
+        term.scrollToBottom();
       }
 
       // Reads.
@@ -93,19 +88,16 @@ export function useCursorFollow(args: CursorFollowArgs): void {
       const left = s.left + b.cursorX * cw;
       const top = s.top + b.cursorY * ch;
       const cursor: Rect = { left, top, right: left + cw, bottom: top + ch };
+      const grid: Rect = { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
       const band = visibleBand(w, view);
       if (!(band.bottom - band.top > 0) || !(band.right - band.left > 0)) return;
-      const plan = planFollow({ cursor, band, cellW: cw, cellH: ch });
-      let next = off;
-      if (plan.dy !== 0) {
-        next = off + plan.dy;
-      } else if (off !== 0) {
-        // Back to rest once the cursor would be inside the band without our offset.
-        const rest = planFollow({ cursor: { ...cursor, top: cursor.top + off, bottom: cursor.bottom + off }, band, cellW: cw, cellH: ch });
-        if (rest.dy === 0) next = 0;
-      }
+      const plan = planFollow({ cursor, band, grid, cellW: cw, cellH: ch });
+      // Where the grid and the cursor stand without our offset.
+      const atRest = (r: Rect): Rect => ({ ...r, top: r.top + off, bottom: r.bottom + off });
+      const rest = off === 0 ? plan : planFollow({ cursor: atRest(cursor), band, grid: atRest(grid), cellW: cw, cellH: ch });
       const lim = Math.max(0, wrapH - ch);
-      next = Math.round(Math.max(-lim, Math.min(lim, next)));
+      const lift = nextLift({ off, dy: plan.dy, restDy: rest.dy, grid: atRest(grid), band });
+      const next = Math.round(Math.max(-lim, Math.min(lim, lift)));
 
       // One write.
       if (plan.dx !== 0) wrap.scrollLeft += plan.dx;
@@ -127,6 +119,9 @@ export function useCursorFollow(args: CursorFollowArgs): void {
     // most direct signal; a visualViewport event is not guaranteed to accompany it.
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     ro?.observe(watch);
+    // The Conversation view moves the wrapper down (an inline style): no event says so.
+    const moved = new MutationObserver(schedule);
+    moved.observe(wrap, { attributes: true, attributeFilter: ["style"] });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
@@ -134,6 +129,7 @@ export function useCursorFollow(args: CursorFollowArgs): void {
       vv?.removeEventListener("resize", schedule);
       vv?.removeEventListener("scroll", schedule);
       ro?.disconnect();
+      moved.disconnect();
       window.removeEventListener("resize", schedule);
       if (raf !== 0) cancelAnimationFrame(raf);
       raf = 0;

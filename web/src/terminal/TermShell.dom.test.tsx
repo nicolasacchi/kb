@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 //
 // BSHELL — the shell's layout contract: slots, the desktop rail (roving tabs,
-// collapse, persistence) and the phone's non-modal bottom layer (collapsed by
-// default, content mounted only while expanded).
+// its three modes open / mini / closed, persistence) and the phone's non-modal
+// bottom layer (collapsed by default, content mounted only while expanded).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { TermShell, RAIL_OPEN_KEY, RAIL_TAB_KEY } from "./TermShell";
+import { TermShell, RAIL_MINI_KEY, RAIL_OPEN_KEY, RAIL_TAB_KEY } from "./TermShell";
+import { onLayout } from "./layoutSignal";
 const closeReq = vi.hoisted(() => vi.fn());
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
 // The real Conversation tab needs a query client; these tests pin the shell
@@ -13,6 +14,9 @@ vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
 vi.mock("./rail/registerTabs", () => ({}));
 // DISP24: the control banner (a query consumer) has its own tests; here the shell is pinned without a client.
 vi.mock("../components/dispatch/ControlBanner", () => ({ ControlBanner: () => null }));
+// The mini rail reads its terminal's row from the shared hub join (two queries); its facts have their own tests.
+const hub = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => hub.rows }));
 // CONVNEED: the banner has its own tests; here only the shell wiring is pinned.
 vi.mock("./needs/NeedsYouBanner", () => ({
   NeedsYouBanner: ({ onJump }: { onJump: () => void }) => (
@@ -36,6 +40,7 @@ function media(matches: boolean) {
 beforeEach(() => {
   window.localStorage.clear();
   media(false);
+  hub.rows = [];
 });
 afterEach(() => {
   cleanup();
@@ -220,9 +225,216 @@ describe("TermShell desktop rail", () => {
     cleanup();
     window.localStorage.setItem(RAIL_TAB_KEY, "bogus");
     window.localStorage.setItem(RAIL_OPEN_KEY, "maybe");
+    window.localStorage.setItem(RAIL_MINI_KEY, "maybe");
     render(shell());
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+  });
+});
+
+describe("TermShell tells the layout signal about the reader's own panel gestures, and about nothing else", () => {
+  const heard: string[] = [];
+  let stop: () => void = () => {};
+  beforeEach(() => {
+    heard.length = 0;
+    stop = onLayout((cause) => heard.push(cause));
+  });
+  afterEach(() => stop());
+
+  it("mounting, in any stored mode, announces nothing", () => {
+    for (const [open, mini] of [["1", "0"], ["1", "1"], ["0", "0"]]) {
+      window.localStorage.setItem(RAIL_OPEN_KEY, open);
+      window.localStorage.setItem(RAIL_MINI_KEY, mini);
+      const { unmount } = render(shell());
+      unmount();
+    }
+    expect(heard).toEqual([]);
+  });
+
+  it("the toggle, Shrink, Expand, a mini tab and Hide each announce once, as the right panel", () => {
+    render(shell());
+    fireEvent.click(screen.getByTestId("term-rail-toggle"));
+    fireEvent.click(screen.getByTestId("term-rail-toggle"));
+    expect(heard).toEqual(["right-panel", "right-panel"]);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(heard).toHaveLength(4);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    expect(heard).toHaveLength(6);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-hide"));
+    expect(heard).toHaveLength(8);
+    expect(heard.every((cause) => cause === "right-panel")).toBe(true);
+  });
+
+  it("choosing a tab in the open panel moves nothing and announces nothing", () => {
+    render(shell());
+    fireEvent.click(screen.getAllByRole("tab")[1]);
+    expect(heard).toEqual([]);
+  });
+});
+
+describe("TermShell rail modes: open, mini, closed", () => {
+  const root = (): HTMLElement => screen.getByTestId("term-shell");
+  const mode = (): string | null => root().getAttribute("data-rail");
+
+  it("starts open with nothing stored, and the shrink control is not a tab and sits outside the tablist", () => {
+    render(shell());
+    expect(mode()).toBe("open");
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    const shrink = screen.getByTestId("term-rail-shrink");
+    expect(shrink.tagName).toBe("BUTTON");
+    expect(shrink.getAttribute("aria-label")).toBe("Shrink panels");
+    expect(shrink.getAttribute("role")).toBeNull();
+    const tablist = screen.getByRole("tablist");
+    expect(tablist.contains(shrink)).toBe(false);
+    expect(tablist.compareDocumentPosition(shrink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shrink.compareDocumentPosition(screen.getByRole("tabpanel")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The tablist still holds exactly the seven tabs, and its keys ignore the control.
+    expect(Array.from(tablist.children).every((c) => c.getAttribute("role") === "tab")).toBe(true);
+    fireEvent.keyDown(shrink, { key: "End" });
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shrink turns the rail into the mini strip: stored, no tab body mounted, and it survives a remount", () => {
+    registerRailTab({ id: "conversation", label: "Conversation", node: <div data-testid="conv-body" /> });
+    const { unmount } = render(shell());
+    expect(screen.getByTestId("conv-body")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    expect(mode()).toBe("mini");
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("1");
+    expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBe("1");
+    expect(screen.getByTestId("term-rail-mini").getAttribute("aria-label")).toBe("Terminal panels, compact");
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByTestId("conv-body")).toBeNull();
+    expect(root().querySelector(".kb-termshell__rail")).toBeNull();
+    expect(screen.queryByTestId("term-rail-shrink")).toBeNull();
+    // Mini is a visible mode: the toggle still says so, and still names a mounted element.
+    const toggle = screen.getByTestId("term-rail-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Hide panels");
+    expect(toggle.getAttribute("aria-controls")).toBe(screen.getByTestId("term-rail-mini").id);
+    unmount();
+    render(shell());
+    expect(mode()).toBe("mini");
+    expect(screen.getByTestId("term-rail-mini")).toBeTruthy();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+  });
+
+  it("the mini strip stands where the rail stood: after the pane, inside the body", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(shell());
+    const pane = screen.getByTestId("pane");
+    const strip = screen.getByTestId("term-rail-mini");
+    expect(strip.parentElement).toBe(root().querySelector(".kb-termshell__body"));
+    expect(pane.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("expand brings the full rail back on the tab it had, and stores it", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    window.localStorage.setItem(RAIL_TAB_KEY, "files");
+    render(shell());
+    expect(mode()).toBe("mini");
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(mode()).toBe("open");
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("0");
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    expect(screen.getByRole("tabpanel")).toBeTruthy();
+    expect(screen.getByTestId("rail-placeholder-files")).toBeTruthy();
+    expect(screen.getByTestId("term-tab-files").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("a mini tab icon opens the full rail on that tab, and stores both", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(shell());
+    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    expect(mode()).toBe("open");
+    expect(screen.getByTestId("rail-placeholder-board")).toBeTruthy();
+    expect(screen.getByTestId("term-tab-board").getAttribute("aria-selected")).toBe("true");
+    expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("0");
+  });
+
+  it("the mini strip shows the badge its tab shows", () => {
+    registerRailTab({ id: "board", label: "Board", useBadge: () => 4, node: <div /> });
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(shell());
+    expect(screen.getByTestId("mini-tab-board").textContent).toBe("4");
+    expect(screen.getByTestId("mini-tab-files").textContent).toBe("");
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(screen.getByTestId("term-tab-board").querySelector(".kb-termshell__badge")?.textContent).toBe("4");
+  });
+
+  it("hide closes the rail from mini, and the toggle returns to mini: the last visible mode", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    const { unmount } = render(shell());
+    fireEvent.click(screen.getByTestId("term-rail-hide"));
+    expect(mode()).toBe("closed");
+    expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBe("0");
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("1");
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    const rail = root().querySelector("aside") as HTMLElement;
+    expect(rail.hidden).toBe(true);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const toggle = screen.getByTestId("term-rail-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe(rail.id);
+    // Closed survives a remount, and so does which mode comes back.
+    unmount();
+    render(shell());
+    expect(mode()).toBe("closed");
+    fireEvent.click(screen.getByTestId("term-rail-toggle"));
+    expect(mode()).toBe("mini");
+    expect(screen.getByTestId("term-rail-mini")).toBeTruthy();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBe("1");
+  });
+
+  it("the toggle from closed returns to the full rail when that was the last visible mode", () => {
+    render(shell());
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    const toggle = screen.getByTestId("term-rail-toggle");
+    fireEvent.click(toggle);
+    expect(mode()).toBe("closed");
+    fireEvent.click(toggle);
+    expect(mode()).toBe("open");
+    expect(screen.getByRole("tabpanel")).toBeTruthy();
+    // And the toggle hides the mini strip as it hides the full rail.
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(toggle);
+    expect(mode()).toBe("closed");
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+  });
+
+  it("a control that replaces itself hands focus to its counterpart", () => {
+    render(shell());
+    const shrink = screen.getByTestId("term-rail-shrink");
+    shrink.focus();
+    fireEvent.click(shrink);
+    expect(document.activeElement).toBe(screen.getByTestId("term-rail-expand"));
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(document.activeElement).toBe(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("mini-tab-changes"));
+    expect(document.activeElement).toBe(screen.getByTestId("term-tab-changes"));
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-hide"));
+    expect(document.activeElement).toBe(screen.getByTestId("term-rail-toggle"));
+  });
+
+  it("the toggle itself never moves focus into the rail", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    window.localStorage.setItem(RAIL_OPEN_KEY, "0");
+    render(shell());
+    const toggle = screen.getByTestId("term-rail-toggle");
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("term-rail-mini")).toBeTruthy();
+    expect(document.activeElement).toBe(toggle);
   });
 });
 
@@ -237,6 +449,25 @@ describe("TermShell phone layer", () => {
     expect(screen.getByTestId("term-sheet-handle").getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.queryByTestId("rail-placeholder-conversation")).toBeNull();
+  });
+
+  it("has no mini strip and no shrink control, whatever desktop mode is stored, collapsed or expanded", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(shell());
+    const root = screen.getByTestId("term-shell");
+    expect(root.getAttribute("data-rail")).toBeNull();
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    expect(screen.queryByTestId("term-rail-shrink")).toBeNull();
+    expect(root.querySelector("aside")).toBeNull();
+    fireEvent.click(screen.getByTestId("term-sheet-handle"));
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    expect(screen.getByRole("tabpanel")).toBeTruthy();
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    expect(screen.queryByTestId("term-rail-shrink")).toBeNull();
+    expect(screen.queryByTestId("term-rail-expand")).toBeNull();
+    // The sheet's tablist is the sheet body's own first child, as it always was (no desktop strip wrapper).
+    expect(screen.getByRole("tablist").parentElement?.classList.contains("kb-termshell__sheet-body")).toBe(true);
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("1");
   });
 
   it("registers a close request only while expanded, and invoking it collapses", () => {
@@ -339,6 +570,72 @@ describe("TermShell needs-you banner", () => {
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     expect(hasPendingJump()).toBe(true);
+  });
+
+  it("jump (desktop) from the mini strip, or from a closed rail whose last mode was mini, opens the FULL rail", () => {
+    window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(shell());
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("mini");
+    fireEvent.click(screen.getByTestId("needs-you-jump"));
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+    expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
+    expect(window.localStorage.getItem(RAIL_MINI_KEY)).toBe("0");
+    expect(hasPendingJump()).toBe(true);
+    cleanup();
+    resetPendingJumpForTests();
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    window.localStorage.setItem(RAIL_OPEN_KEY, "0");
+    render(shell());
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("closed");
+    fireEvent.click(screen.getByTestId("needs-you-jump"));
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+    expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
+    expect(hasPendingJump()).toBe(true);
+  });
+
+  describe("from the mini strip's own 'Go to the request'", () => {
+    // The strip's button is this terminal's blocked row; it is gone once the full rail replaces the strip.
+    const blocked = {
+      term: { id: "t1" },
+      run: "needs",
+      activity: { run: "needs", since: null, contextPct: null, costUsd: null, background: 0 },
+    };
+
+    it("opens the full rail on Conversation and lands focus on that tab, never on the page body", () => {
+      hub.rows = [blocked];
+      window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      const go = screen.getByTestId("mini-state");
+      go.focus();
+      fireEvent.click(go);
+      expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+      const tab = screen.getByTestId("term-tab-conversation");
+      expect(tab.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tab);
+      expect(hasPendingJump()).toBe(true);
+    });
+
+    it("leaves focus with the Conversation tab's own content when that took it (the pending row)", () => {
+      hub.rows = [blocked];
+      registerRailTab({ id: "conversation", label: "Conversation", node: <button type="button" autoFocus data-testid="pending-row" /> });
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      fireEvent.click(screen.getByTestId("mini-state"));
+      expect(document.activeElement).toBe(screen.getByTestId("pending-row"));
+    });
+
+    it("the banner's jump keeps focus on the banner (its button is still there)", () => {
+      hub.rows = [blocked];
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      const jump = screen.getByTestId("needs-you-jump");
+      jump.focus();
+      fireEvent.click(jump);
+      expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+      expect(document.activeElement).toBe(jump);
+    });
   });
 
   it("jump (phone) expands the sheet on the conversation tab", () => {
@@ -469,6 +766,37 @@ describe("DK-TERM-A: the shell bar is gone exactly when the title bar hosts the 
     expect(rail.hidden).toBe(true);
     expect(root.getAttribute("data-rail")).toBe("closed");
     expect(window.localStorage.getItem(RAIL_OPEN_KEY)).toBe("0");
+  });
+
+  it("railToggle.open is true in mini (a visible mode); toggle hides the strip and brings the same mode back", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(withProbe({ toolbarInHeader: true }));
+    const root = screen.getByTestId("term-shell");
+    const t = screen.getByTestId("probe-toggle");
+    expect(root.getAttribute("data-rail")).toBe("mini");
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    expect(t.getAttribute("aria-controls")).toBe(screen.getByTestId("term-rail-mini").id);
+    fireEvent.click(t);
+    expect(root.getAttribute("data-rail")).toBe("closed");
+    expect(t.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("term-rail-mini")).toBeNull();
+    expect(t.getAttribute("aria-controls")).toBe((root.querySelector("aside") as HTMLElement).id);
+    fireEvent.click(t);
+    expect(root.getAttribute("data-rail")).toBe("mini");
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    // Expanding from the strip keeps the rail visible: the title bar's button never flips.
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(root.getAttribute("data-rail")).toBe("open");
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("the mini strip's hide hands focus to the title bar's toggle", () => {
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    render(withProbe({ toolbarInHeader: true }));
+    fireEvent.click(screen.getByTestId("term-rail-hide"));
+    expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("closed");
+    expect(document.activeElement).toBe(screen.getByTestId("probe-toggle"));
   });
 
   it("phone panel with toolbarInHeader: today's bar stays, no toggle anywhere, no railToggle in the context", () => {

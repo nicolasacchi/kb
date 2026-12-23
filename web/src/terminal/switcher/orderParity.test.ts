@@ -50,6 +50,18 @@ const CASES: Case[] = [
     cur: "b",
   },
   {
+    name: "a terminal whose holder does not answer never appears, whatever it was doing",
+    terms: [
+      mkTerm("a", { cwd: "/w/p1", stale: true, state: "working", started_unix: 40 }),
+      mkTerm("b", { cwd: "/w/p1", started_unix: 10 }),
+      mkTerm("c", { cwd: "/w/p2", stale: true, blocked: true, started_unix: 5 }),
+      mkTerm("d", { cwd: "/w/p2", started_unix: 20 }),
+      mkTerm("e", { cwd: "/w/p1", stale: true, started_unix: 30 }),
+    ],
+    cur: "b",
+    pins: ["e"],
+  },
+  {
     name: "null current: no project group",
     terms: [mkTerm("a", { cwd: "/w/p1" }), mkTerm("b", { cwd: "/w/p2", blocked: true }), mkTerm("c", { cwd: "/w/p1" })],
     cur: null,

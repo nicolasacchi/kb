@@ -3,11 +3,11 @@
  * part of `.kb-term__pane` (a sibling of `.kb-term__view`, mounted BEFORE the
  * state overlay: both sit at --z-float, so DOM order decides). It owns its own
  * wheel (`data-kb-wheel-own`). The panel sets `height` from the xterm screen
- * rect so the bottom edge lies on a row boundary; the host box is never touched. */
+ * rect so the bottom edge lies on a row boundary. */
 
 /* CVLOOK - the view is the readable twin of the terminal it covers: the terminal's own
- * face (set inline from TERM_FONT_FAMILY) and size (--kbcv-font-size, the xterm's real
- * size) on the terminal's own colours. `--kbcv-*` is the palette: convTheme.ts overrides
+ * face (set inline from TERM_FONT_FAMILY) and size (--kbcv-font-size, or the one the reader chose
+ * for the view) on the terminal's own colours. `--kbcv-*` is the palette: convTheme.ts overrides
  * the defaults below inline with `readTheme(null)` (the same function the panel hands
  * xterm) and re-reads on a theme change, so light and dark both follow. Everything else
  * derives from those. Chrome (bar, chips, buttons, captions) keeps the app's UI face. */
@@ -47,9 +47,6 @@
   --kbcv-dot-top: calc(0.75em - var(--kbcv-dot) / 2);
   --kbcv-tint-2: color-mix(in srgb, var(--kbcv-fg) 10%, var(--kbcv-bg));
   --kbcv-zebra: color-mix(in srgb, var(--kbcv-fg) 4%, var(--kbcv-bg));
-  /* The row under the list: the Latest pill or the return hint. It is the clearance the pill needs. */
-  --kbcv-latest-clear: 2.25rem;
-  --kbcv-hit: 32px;
   /* PHUICONV: the list's side padding; the phone view narrows it (convphone.css). */
   --kbcv-side: var(--pad-3);
   position: absolute;
@@ -68,6 +65,79 @@
   line-height: 1.5;
   border-bottom: 1px solid var(--kbcv-hair);
   animation: kb-convview-in 120ms ease-out;
+}
+
+/* The desktop bar folds by the view's own width, whatever the window's is. */
+.kb-convview:not([data-phone]) {
+  container: kb-reader / inline-size;
+}
+
+/* The root takes the keyboard only from a press on its chrome: the ring belongs to what is in it. */
+.kb-convview:focus {
+  outline: none;
+}
+
+.kb-convview__scroll:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+/* Everything under the bar. */
+.kb-convview__body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Collapsed: the bar alone, in the pane's flow so it covers no row of the terminal (which refits its
+ * font to what is left). The body keeps its last height, out of sight and out of reach, so the list
+ * stays laid out and placed. */
+.kb-convview[data-collapsed] {
+  overflow: hidden;
+}
+
+.kb-convview[data-collapsed]:not([data-phone]) {
+  position: relative;
+  order: -1;
+  flex: none;
+}
+
+.kb-convview[data-collapsed] .kb-convview__body {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  visibility: hidden;
+}
+
+/* The terminal under the open view stands at the bottom of its box, so whatever height its grid does
+ * not use is the view's, not a band under the prompt. Full screen it is centred like the text above it. */
+.kb-term[data-kb-reader] .kb-term__view:has(+ .kb-convview:not([data-collapsed])) {
+  display: flex;
+  flex-direction: column;
+}
+
+.kb-term[data-kb-reader] .kb-term__view:has(+ .kb-convview:not([data-collapsed])) .xterm {
+  flex: none;
+  margin-top: auto;
+}
+
+.kb-term[data-kb-reader="full"] .kb-term__view:has(+ .kb-convview:not([data-collapsed])) .xterm {
+  margin-inline: auto;
+}
+
+/* The ring that says the terminal has the keyboard (terminal.css) goes around the strip, not around the
+ * text above it. */
+.kb-term[data-kb-reader] .kb-term__pane:has(> .kb-convview:not([data-collapsed]))::after {
+  top: var(--kb-reader-h);
+}
+
+/* Full screen the view's own bar says what the panel's title bar says. */
+.kb-term[data-kb-reader="full"] .kb-term__bar {
+  display: none;
 }
 
 @keyframes kb-convview-in {
@@ -121,10 +191,65 @@
 
 .kb-convview__findslot {
   display: flex;
-  flex: 1 1 8ch;
   align-items: center;
   gap: var(--pad-1);
   min-width: 0;
+  margin-left: auto;
+}
+
+/* The find field takes what the rest of the bar leaves, so it gives way before a chip or the name does. */
+.kb-convview:not([data-phone]) .kb-convview__findslot {
+  flex: 1 1 0;
+  min-width: 8rem;
+  max-width: 24rem;
+}
+
+/* The bar's tools are its own flex items; collapsed they leave it together. */
+.kb-convview__tools {
+  display: contents;
+}
+
+.kb-convview__tools[hidden] {
+  display: none;
+}
+
+.kb-convview__group {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+/* The terminal's state and name (full screen only). The name is cut before a chip is. */
+.kb-convview__head {
+  display: flex;
+  flex: 0 9999 auto;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  max-width: 40%;
+}
+
+.kb-convview__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--kbcv-fg);
+}
+
+/* Why only the bar shows. */
+.kb-convview__why {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--kbcv-fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .kb-convview__btn,
@@ -148,22 +273,43 @@
 
 .kb-convview__btn:focus-visible,
 .kb-convview__chip:focus-visible,
-.kb-convview__linkbtn:focus-visible,
 .kb-convview__fold:focus-visible,
 .kb-convview__divider:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.kb-convview__btn--primary {
-  border-color: var(--kbcv-accent);
-  color: var(--kbcv-accent);
+/* The bar's buttons: a glyph in one control's box, and the text size between its two steps. */
+.kb-convview:not([data-phone]) .kb-convview__btn--icon,
+.kb-convview:not([data-phone]) .kb-convview__size {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: var(--ctl-h);
+  padding: 0;
+  border-color: transparent;
 }
 
-.kb-convview__btn--quiet {
+.kb-convview:not([data-phone]) .kb-convview__btn--icon {
+  width: var(--ctl-h);
+}
+
+.kb-convview:not([data-phone]) .kb-convview__btn--icon:not([aria-disabled]):hover,
+.kb-convview:not([data-phone]) .kb-convview__size:hover {
   border-color: transparent;
-  background: transparent;
-  color: var(--kbcv-dim);
+  background: var(--kbcv-tint-2);
+}
+
+.kb-convview__size {
+  min-width: 6ch;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-convview .kb-convview__btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .kb-convview__chip--kind {
@@ -187,26 +333,12 @@
   background: var(--kbcv-tint);
 }
 
-.kb-convview__ico {
-  display: none;
-}
-
-.kb-convview__btn--raw {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.kb-convview__btn--primary {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
 .kb-convview__count {
   color: var(--kbcv-dim);
 }
 
 /* DK-TERM-B: the desktop toolbar speaks the phone's grammar. A kind chip is the kind's icon plus a count
- * badge drawn from `data-count`; Raw scrollback is its icon alone. The words stay in the DOM, visually
+ * badge drawn from `data-count`. The words stay in the DOM, visually
  * hidden (never display:none), so a screen reader and a text match still find them. These classes are
  * emitted only by the desktop branch, so the phone rules above and in convphone.css are untouched. */
 .kb-convview__sr {
@@ -260,15 +392,35 @@
   background: var(--kbcv-tint);
 }
 
-.kb-convview:not([data-phone]) .kb-convview__btn--raw {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+/* What folds as the pane narrows, first to last: the counts on the kind chips, the find field (to an
+ * icon, convFind.css), then, under the narrowest pane the page lays out, the work toggle and the size
+ * readout. The window buttons never do. */
+@container kb-reader (max-width: 760px) {
+  .kb-convview__count--badge {
+    display: none;
+  }
 }
 
-.kb-convview:not([data-phone]) .kb-convview__btn--raw .kb-convview__ico {
-  display: block;
+@container kb-reader (max-width: 640px) {
+  .kb-convview__bar {
+    gap: var(--pad-1);
+  }
+
+  .kb-convview__chip--icon {
+    padding-inline: var(--pad-1);
+  }
+
+  .kb-convview:not([data-phone]) .kb-convview__findslot {
+    flex: none;
+    min-width: 0;
+  }
+}
+
+@container kb-reader (max-width: 420px) {
+  .kb-convview__chip--work,
+  .kb-convview__size {
+    display: none;
+  }
 }
 
 .kb-convview__banner {
@@ -279,16 +431,6 @@
   color: var(--kbcv-ansi-3);
   border-bottom: 1px solid var(--kbcv-hair);
   flex: 0 0 auto;
-}
-
-.kb-convview__linkbtn {
-  background: none;
-  border: 0;
-  padding: 0;
-  color: var(--kbcv-accent);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
 }
 
 .kb-convview__card {
@@ -874,19 +1016,61 @@
   outline: 2px solid var(--kbcv-ansi-3);
 }
 
-.kb-convview__tail {
-  flex: 0 0 auto;
+/* Full screen: one centred column of a readable measure (100ch and the role gutter). Code, tables and
+ * figures start with the text and may run on to the right, into the free half of the window. */
+.kb-convview[data-full] .kb-convview__body > .kb-convview__scroll {
+  container: kb-reader-list / inline-size;
+}
+
+.kb-convview[data-full] .kb-convview__body > .kb-convview__scroll > * {
+  --kbcv-wide: clamp(0px, calc((100cqi - 100ch - var(--kbcv-gutter)) / 2), 40ch);
+  max-width: calc(100ch + var(--kbcv-gutter));
+  margin-inline: auto;
+}
+
+.kb-convview[data-full] .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap) {
+  width: max-content;
+  min-width: 100%;
+  max-width: calc(100% + var(--kbcv-wide));
+}
+
+/* The code sets the box's width. The line Run and Run here add under the head only takes it (a long
+ * command wraps), so arming never moves the button from under the pointer. */
+.kb-convview[data-full] .kb-cvmd__codebox > .kb-cvmd__runstatus {
+  contain: inline-size;
+}
+
+.kb-convview[data-full] .kb-cvmd > .kb-cvmd__fig {
+  width: calc(100% + var(--kbcv-wide));
+  max-width: none;
+}
+
+/* The row under the list: what the capture knows, and Latest while the list is not at its end. Tall
+ * enough for Latest in both states. */
+.kb-convview__foot {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: center;
-  min-height: var(--kbcv-latest-clear);
-  padding: 0 var(--pad-2);
+  gap: var(--pad-2);
+  min-height: var(--ctl-h);
+  padding-right: var(--pad-2);
+  border-top: 1px solid var(--kbcv-hair);
+}
+
+.kb-convview__foot .kb-convview__footer {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The terminal's own "Jump to latest" look (card, rule, xs text), as a slim pill. */
 .kb-convview__latest {
   position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 0.4em;
   background: var(--bg-card);
@@ -915,16 +1099,12 @@
   outline-offset: 2px;
 }
 
-/* One caption style: the "Showing the last N of M turns" note and the return hint. */
+/* The "Showing the last N of M turns" note. */
 .kb-convview__caption {
   margin: 0;
   font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
   color: var(--kbcv-dim);
-}
-
-.kb-convview__hint {
-  text-align: center;
 }
 
 /* Where a link goes, after a label that does not say so. inline-block so the parent's underline
@@ -970,29 +1150,8 @@
   pointer-events: none;
 }
 
-/* The two More-menu entries (the header's own .kb-term__sr is a visually-hidden
- * rule, so the Raw terminal switch has a class of its own). */
-.kb-convview-menuitem {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-1);
-  font-size: var(--fs-sm);
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.kb-convview-menuitem__hint {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-
-/* CVLOOK2: a phone (or any narrow window) gets ONE compact toolbar row: the pill strip scrolls,
- * Find and Raw scrollback are icons, and Back to live stays a labelled button. */
+/* CVLOOK2: a touch screen gets ONE toolbar row as tall as a finger. */
 @media (hover: none), (pointer: coarse) {
-  .kb-convview {
-    --kbcv-hit: 44px;
-  }
-
   .kb-convview__chip--kind {
     min-height: 0;
   }
@@ -1011,49 +1170,12 @@
   .kb-convview__chips {
     flex: 1 1 0;
   }
-
-  .kb-convview__findslot {
-    flex: 0 0 auto;
-  }
-
-  .kb-convview__btn--raw {
-    min-width: var(--kbcv-hit);
-    min-height: var(--kbcv-hit);
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-color: transparent;
-  }
-
-  .kb-convview__btn--raw .kb-convview__ico {
-    display: block;
-  }
-
-  .kb-convview__btn--raw .kb-convview__lbl {
-    display: none;
-  }
-
-  .kb-convview__btn--primary {
-    min-height: var(--kbcv-hit);
-    padding-inline: var(--pad-2);
-  }
-}
-
-/* CVPHONE2: touch cannot feed the wheel-only over-scroll gate (overscrollGate.ts), so the "keep
- * scrolling to return to live" hint would promise a gesture that does not exist. The row keeps its
- * height (the Latest pill uses it); only the sentence goes. */
-@media (pointer: coarse) {
-  .kb-convview__hint {
-    visibility: hidden;
-  }
 }
 
 /* CVPHONE2: a PHONE view under CONV_COMPACT_BELOW_PX (the soft keyboard up) is compact: one 32 px toolbar
- * row, no Latest row, no working banner, no footer, so the list keeps at least two lines. The sizes are
+ * row, no Latest, no working banner, no footer, so the list keeps at least two lines. The sizes are
  * CONV_COMPACT_BAR_PX / CONV_COMPACT_LIST_PAD_PX in convState.ts. */
 .kb-convview[data-compact] {
-  --kbcv-hit: 28px;
   overflow: hidden;
 }
 
@@ -1068,14 +1190,11 @@
   min-height: 0;
 }
 
-.kb-convview[data-compact] .kb-convview__btn,
-.kb-convview[data-compact] .kb-convview__btn--raw,
-.kb-convview[data-compact] .kb-convview__btn--primary {
+.kb-convview[data-compact] .kb-convview__btn {
   min-height: 0;
   max-height: 28px;
 }
 
-.kb-convview[data-compact] .kb-convview__tail,
 .kb-convview[data-compact] .kb-convview__footer,
 .kb-convview[data-compact] .kb-convview__banner {
   display: none;

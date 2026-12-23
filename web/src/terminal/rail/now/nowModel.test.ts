@@ -283,6 +283,17 @@ describe("siblings", () => {
     expect(s.map((x) => x.id)).toEqual(["t2"]);
     expect(s[0]).toMatchObject({ harness: "omp", mark: "asks", state: "working" });
   });
+  it("a stale terminal (its holder does not answer) is not a live sibling, blocked or not", () => {
+    const withStale = [
+      ...terms,
+      term("t5", { cwd: "/e/proj", stale: true, state: "working" }),
+      term("t6", { cwd: "/f/proj", stale: true, blocked: true }),
+      term("t7", { cwd: "/g/proj", blocked: true }),
+    ];
+    const s = sec(buildNow(base({ terms: withStale })), "siblings")!.siblings;
+    expect(s.map((x) => x.id)).toEqual(["t2", "t7"]);
+    expect(s[1].blocked).toBe(true);
+  });
   it("is dropped when the terminal list could not be read", () => {
     expect(sec(buildNow(base({ terms, termsOk: false })), "siblings")).toBeUndefined();
   });

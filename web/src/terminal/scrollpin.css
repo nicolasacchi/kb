@@ -86,6 +86,11 @@ html[data-kb-scrollpin] body {
   overscroll-behavior: contain;
 }
 
+/* A closed rail stays closed: the rule above outranks termShell.css's `[hidden]`. */
+.view[data-kb-scrollpin] .kb-termshell__rail[hidden] {
+  display: none;
+}
+
 .view[data-kb-scrollpin] .kb-termshell__panel {
   flex: 1 1 auto;
   min-height: 0;

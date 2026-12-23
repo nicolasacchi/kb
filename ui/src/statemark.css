@@ -8,19 +8,34 @@
   line-height: 0;
 }
 
+/* The box per size; the drawing fills it. `sm` is the default. */
 .kb-statemark {
   width: 12px;
   height: 12px;
 }
+.kb-statemark[data-size="md"] {
+  width: 16px;
+  height: 16px;
+}
+.kb-statemark[data-size="lg"] {
+  width: 20px;
+  height: 20px;
+}
 
-.kb-statemark--needs {
+.kb-statemark--needs,
+.kb-statemark--stalled {
   color: var(--warn);
 }
-.kb-statemark--working,
+/* `--ok` is the app's alias of the theme's `--green`; the fallback keeps the
+   mark coloured where only the theme tokens are loaded. */
+.kb-statemark--working {
+  color: var(--ok, var(--green));
+}
 .kb-statemark--pinned {
   color: var(--accent);
 }
 .kb-statemark--idle,
+.kb-statemark--starting,
 .kb-statemark--ended {
   color: var(--ink-mute);
 }
@@ -32,43 +47,65 @@
   color: var(--accent);
 }
 
+/* The needs ring is its own svg, laid exactly over the dot's. */
+.kb-statemark--needs {
+  position: relative;
+}
+.kb-statemark__pulse {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* Only needs and working move. Idle, stalled, starting and ended never do,
+   and neither does a mark the caller asked to keep still.
+
+   Moving marks must cost the page nothing, however many there are:
+   - What moves is always a whole svg box, and only by transform and opacity,
+     so the compositor runs it. Never animate a shape inside a drawing.
+   - One iteration holds MANY cycles (20 pulses of 1.6s, 300 turns of 2s).
+     The page is woken at every iteration end of every running animation (it
+     has to offer an animationiteration event), and each wake-up restyles all
+     of them; a 1.6s iteration did that several times a second.
+
+   Nothing is drawn outside the box, moving or still: the needs ring swells
+   from the dot to the edge of the box and no further. */
 @media (prefers-reduced-motion: no-preference) {
-  .kb-statemark--needs .kb-statemark__ring {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: kb-statemark-pulse 1.6s ease-out infinite;
+  .kb-statemark--needs:not([data-still]) > .kb-statemark__pulse {
+    animation: kb-statemark-pulse 32s linear infinite;
   }
-  .kb-statemark--working .kb-statemark__core {
-    animation: kb-statemark-breathe 2s ease-in-out infinite;
+  .kb-statemark--working:not([data-still]) > svg {
+    animation: kb-statemark-orbit 600s linear infinite;
   }
 }
 
-/* Reduced motion: nothing moves; the needs ring is a static 2px outline. */
-@media (prefers-reduced-motion: reduce) {
-  .kb-statemark--needs {
-    outline: 2px solid var(--warn);
-    outline-offset: 1px;
-    border-radius: 50%;
-  }
-}
+/* Reduced motion: nothing moves and nothing is added around the box. The
+   still drawings are already distinct: needs is a dot in a closed ring,
+   working a solid disc inside two arcs. */
 
+/* 20 pulses: each starts on a multiple of 5%, eases out to the box edge
+   while it fades, holds for the last 0.01%, and snaps back. */
 @keyframes kb-statemark-pulse {
-  0% {
+  0%, 5%, 10%, 15%, 20%, 25%, 30%, 35%, 40%, 45%,
+  50%, 55%, 60%, 65%, 70%, 75%, 80%, 85%, 90%, 95% {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(0.62);
+    animation-timing-function: ease-out;
   }
-  100% {
-    opacity: 0;
-    transform: scale(1.7);
+  4.99%, 9.99%, 14.99%, 19.99%, 24.99%, 29.99%, 34.99%, 39.99%, 44.99%, 49.99%,
+  54.99%, 59.99%, 64.99%, 69.99%, 74.99%, 79.99%, 84.99%, 89.99%, 94.99%, 99.99%, 100% {
+    opacity: 0.15;
+    transform: scale(1.13);
+    animation-timing-function: step-end;
   }
 }
 
-@keyframes kb-statemark-breathe {
-  0%,
-  100% {
-    opacity: 1;
+/* 300 turns. */
+@keyframes kb-statemark-orbit {
+  from {
+    transform: rotate(0deg);
   }
-  50% {
-    opacity: 0.45;
+  to {
+    transform: rotate(108000deg);
   }
 }

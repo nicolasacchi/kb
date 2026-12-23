@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { joinHub, type HubRow } from "./termHub";
-import { isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
+import { clearCompletedPlan, isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
 
 const term = (o: Partial<TermRow> = {}): TermRow => ({
   id: "t1",
@@ -25,6 +25,43 @@ const term = (o: Partial<TermRow> = {}): TermRow => ({
 const row = (o: Partial<TermRow> = {}): HubRow =>
   joinHub([term(o)], [], { labels: {}, pins: new Set() })[0];
 
+describe("clearCompletedPlan", () => {
+  const rows = (ts: TermRow[]): HubRow[] => joinHub(ts, [], { labels: {}, pins: new Set() });
+
+  it("removes what the runner reported as ended, never a terminal that is only not answering", () => {
+    const plan = clearCompletedPlan(
+      rows([
+        term({ id: "live1" }),
+        term({ id: "dead1", pane_dead: true }),
+        term({ id: "gone1", stale: true }),
+        term({ id: "dead2", pane_dead: true, exit_code: 1 }),
+        term({ id: "both", pane_dead: true, stale: true }),
+      ]),
+    );
+    expect(plan.targets).toEqual(["dead1", "dead2", "both"]);
+    expect(plan.title).toBe("Remove 3 ended terminals");
+  });
+
+  it("offers nothing when every completed row is only not answering", () => {
+    const all = rows([term({ id: "live1" }), term({ id: "gone1", stale: true }), term({ id: "gone2", stale: true })]);
+    // Both are filed under Completed, and neither may be ended in bulk.
+    expect(all.filter(isEndedRow).map((r) => r.term.id)).toEqual(["gone1", "gone2"]);
+    expect(clearCompletedPlan(all).targets).toEqual([]);
+  });
+
+  it("the confirm says what stays, in the singular and the plural, and nothing when nothing stays", () => {
+    const base = "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.";
+    const dead = term({ id: "dead1", pane_dead: true });
+    expect(clearCompletedPlan(rows([dead]))).toMatchObject({ title: "Remove 1 ended terminal", body: base });
+    expect(clearCompletedPlan(rows([dead, term({ id: "g1", stale: true })])).body).toBe(
+      `${base} 1 terminal that is not answering stays: end it with its own End.`,
+    );
+    expect(
+      clearCompletedPlan(rows([dead, term({ id: "g1", stale: true }), term({ id: "g2", stale: true })])).body,
+    ).toBe(`${base} 2 terminals that are not answering stay: end each with its own End.`);
+  });
+});
+
 describe("rowActions", () => {
   it("a live row can be ended and duplicated, never removed or restarted", () => {
     const a = rowActions(row({ session_id: "s-1" }));
@@ -42,11 +79,20 @@ describe("rowActions", () => {
     expect(a.restart).toEqual({ ok: true, sid: "s-1" });
   });
 
-  it("a stale row counts as ended", () => {
+  it("a stale row is filed as ended and can be restarted, but its kill is End, asked with the truth", () => {
     const r = row({ stale: true, resume_sid: "s-2" });
     expect(isEndedRow(r)).toBe(true);
-    expect(rowActions(r).remove).toBe(true);
-    expect(rowActions(r).restart).toEqual({ ok: true, sid: "s-2" });
+    const a = rowActions(r);
+    expect(a.restart).toEqual({ ok: true, sid: "s-2" });
+    // It may be alive: never "Remove", and every action that kills it asks first.
+    expect([a.end, a.remove, a.unanswering]).toEqual([true, false, true]);
+  });
+
+  it("only a row that is stale and not reported dead is unanswering", () => {
+    expect(rowActions(row()).unanswering).toBe(false);
+    expect(rowActions(row({ pane_dead: true })).unanswering).toBe(false);
+    const both = rowActions(row({ pane_dead: true, stale: true }));
+    expect([both.end, both.remove, both.unanswering]).toEqual([false, true, false]);
   });
 
   it("session_id wins over resume_sid", () => {

@@ -42,6 +42,19 @@ function rule(css: string, sel: string): string {
   return stripped.slice(i, stripped.indexOf("}", i));
 }
 
+describe("the phone grid keeps its last columns", () => {
+  it("xterm's own scrollbar (an overlay over the grid's right edge) is not drawn in the phone view", () => {
+    expect(rule(FILES.phone, "[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar")).toContain("display: none");
+  });
+});
+
+describe("the browser cannot scroll the phone grid up or down to show the input's caret", () => {
+  it("the watch and the viewport clip: a hidden box would still scroll, and nothing would scroll it back", () => {
+    expect(rule(FILES.phone, ".kb-term-phone__watch")).toMatch(/overflow: hidden;\s*overflow: clip;/);
+    expect(rule(FILES.phone, "\n[data-kb-term-viewport]")).toContain("overflow-y: clip");
+  });
+});
+
 describe("BPHONE stylesheets: no literals, every var() resolves", () => {
   for (const [name, css] of Object.entries(FILES)) {
     it(`${name}: no hex colour and no px/rem font-size literal`, () => {

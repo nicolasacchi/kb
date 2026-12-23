@@ -150,19 +150,23 @@ for (const size of SIZES) {
       }
       const texts = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".kb-term-phone__ib")].map((b) => (b.textContent ?? "").trim()));
       expect(texts).toEqual(texts.map(() => ""));
-      await expect(page.locator(id("kb-term-phone-mode"))).toHaveAttribute("aria-label", "Read mode");
-      await expect(page.locator(id("kb-term-phone-mode"))).toHaveAttribute("aria-pressed", "false");
+      // A bound Claude session: the reading slot is Conversation, and Read mode is a More row instead.
+      await expect(page.locator(id("kb-term-phone-conv-btn"))).toHaveAttribute("aria-label", "Conversation");
+      await expect(page.locator(id("kb-term-phone-conv-btn"))).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator(id("kb-term-phone-mode"))).toHaveCount(0);
+      // Never a fifth button in the bar (the switcher, where the page has one, is the fourth).
+      expect(await page.locator(".kb-term-phone__bar button").count()).toBeLessThanOrEqual(4);
       await expect(page.locator(id("kb-term-close"))).toHaveAttribute("aria-label", "Hide panel");
     });
 
     test("a long press on an icon-only control shows its name", async ({ page }) => {
       await openTerm(page, size, { direct: false });
-      const b = (await page.locator(id("kb-term-phone-mode")).boundingBox())!;
+      const b = (await page.locator(id("kb-term-phone-conv-btn")).boundingBox())!;
       const cdp = await page.context().newCDPSession(page);
       const pt = [{ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }];
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
       await page.waitForTimeout(700);
-      await expect(page.locator(".kb-longlabel")).toHaveText("Read mode");
+      await expect(page.locator(".kb-longlabel")).toHaveText("Conversation");
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     });
 

@@ -6,7 +6,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MoreSheet, restoreFocusAfterMore, type MoreSheetProps } from "./MoreSheet";
 import { createMoreActions, type MoreActionsStore } from "./moreActions";
-import { ICON_GUIDE } from "./iconGuide";
+import { phoneIconGuide } from "./iconGuide";
 import { mount, press, type Mounted } from "./driveTestkit";
 import { PHONE_SUGGEST_KEY, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest, setPhoneDirectPref } from "./phoneDirectPref";
 
@@ -204,12 +204,28 @@ describe("MoreSheet rows", () => {
     click("kb-term-more-guide");
     const guide = must("kb-term-icon-guide");
     const names = [...guide.querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
-    expect(names).toEqual(ICON_GUIDE.map((g) => g.name));
+    const guided = phoneIconGuide("read");
+    expect(names).toEqual(guided.map((g) => g.name));
     expect(names).toEqual(expect.arrayContaining(["Terminals", "Read mode", "More", "Hide panel", "Send", "Enter"]));
-    expect(guide.querySelectorAll(".kb-term-more__guide-row svg")).toHaveLength(ICON_GUIDE.length);
+    expect(names).not.toContain("Conversation");
+    expect(guide.querySelectorAll(".kb-term-more__guide-row svg")).toHaveLength(guided.length);
     click("kb-term-icon-guide-back");
     expect(q("kb-term-icon-guide")).toBeNull();
     expect(q("kb-term-more-guide")).not.toBeNull();
+  });
+
+  it("where the bar's reading slot is the conversation, Read mode is a row here and the guide names the slot's icon", () => {
+    const toggle = vi.fn();
+    const p = show(props({ readMode: { on: false, toggle } }));
+    click("kb-term-more-guide");
+    const names = [...must("kb-term-icon-guide").querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
+    expect(names).toContain("Conversation");
+    expect(names).not.toContain("Read mode");
+    click("kb-term-icon-guide-back");
+    expect(must("kb-term-more-read").getAttribute("aria-pressed")).toBe("false");
+    click("kb-term-more-read");
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
   });
 
   it("an owner that registers later (or unregisters) updates the rows live", () => {
@@ -297,6 +313,23 @@ describe("restoreFocusAfterMore", () => {
     btn.focus();
     restoreFocusAfterMore(btn);
     expect(document.activeElement).toBe(proxy);
+  });
+
+  it("opened with the keyboard on the More button, it closes back to that button, direct typing or not", () => {
+    const proxy = document.createElement("textarea");
+    proxy.setAttribute("data-kb-term-input", "");
+    const btn = document.createElement("button");
+    const panel = document.createElement("div");
+    panel.className = "kb-term-more";
+    panel.tabIndex = -1;
+    document.body.append(proxy, btn, panel);
+    panel.focus();
+    restoreFocusAfterMore(btn, true);
+    expect(document.activeElement).toBe(btn);
+    proxy.remove();
+    panel.focus();
+    restoreFocusAfterMore(btn, true);
+    expect(document.activeElement).toBe(btn);
   });
 
   it("returns focus to the More button when focus was inside the sheet (or nowhere), and leaves an outside owner alone", () => {

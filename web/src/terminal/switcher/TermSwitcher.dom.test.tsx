@@ -4,12 +4,35 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { __resetMarks, setMarks } from "../notify/attention";
+import { setLabel } from "../hub/termPrefs";
 
 const m = vi.hoisted(() => ({
   admitted: true as boolean | null,
   terms: [] as unknown[],
+  live: [] as unknown[],
   isLoading: false,
   isError: false,
+}));
+type PeekOpts = { disabled?: boolean; side?: string } | undefined;
+const x = vi.hoisted(() => ({
+  premint: vi.fn(),
+  peekArgs: [] as Array<[string | null, PeekOpts]>,
+  peekEnter: vi.fn(),
+  peekLeave: vi.fn(),
+}));
+// The peek card and the ticket stash are other units: only the wiring is under test here.
+vi.mock("../ticketStash", () => ({ premintTicket: x.premint }));
+vi.mock("../peek", () => ({
+  usePeekTrigger: (id: string | null, opts: PeekOpts) => {
+    x.peekArgs.push([id, opts]);
+    const on = opts?.disabled !== true;
+    return {
+      onPointerEnter: () => void (on && x.peekEnter(id, opts?.side)),
+      onPointerLeave: () => void (on && x.peekLeave(id)),
+      onFocus: () => {},
+      onBlur: () => {},
+    };
+  },
 }));
 vi.mock("../../hooks/useArtifactHost", () => ({
   useIdentity: () => (m.admitted === null ? null : { terminal_admitted: m.admitted }),
@@ -18,10 +41,10 @@ vi.mock("../useTerms", () => ({
   useTerms: () => ({ terms: m.terms, isLoading: m.isLoading, isError: m.isError }),
 }));
 vi.mock("../../hooks/useLiveSessions", () => ({
-  useLiveSessions: () => ({ rows: [], loading: false }),
+  useLiveSessions: () => ({ rows: m.live, loading: false }),
 }));
 
-import TermSwitcher from "./TermSwitcher";
+import TermSwitcher, { switcherName } from "./TermSwitcher";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
   return {
@@ -65,6 +88,7 @@ function mount(currentId = "a", props: { iconOnly?: boolean; sheet?: boolean } =
 
 const where = () => screen.getByTestId("where").textContent;
 const btn = () => screen.getByTestId("kb-term-switcher-btn");
+const rowOf = (id: string): HTMLElement => screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === id)!;
 
 function chord(code: string, o: KeyboardEventInit = {}, target: Element = document.body) {
   return fireEvent.keyDown(target, { key: code, code, altKey: true, ...o });
@@ -74,6 +98,12 @@ beforeEach(() => {
   m.admitted = true;
   m.isLoading = false;
   m.isError = false;
+  m.live = [];
+  window.localStorage.clear();
+  x.premint.mockReset();
+  x.peekEnter.mockReset();
+  x.peekLeave.mockReset();
+  x.peekArgs = [];
   m.terms = [
     term("a", { cwd: "/work/p", started_unix: 10 }),
     term("b", { cwd: "/work/p", started_unix: 20 }),
@@ -102,13 +132,29 @@ describe("TermSwitcher button", () => {
     expect(btn().getAttribute("aria-haspopup")).toBe("listbox");
   });
 
-  it("a blocked sibling shows needs badge 1 with aria-label '1 need you'", () => {
+  it("a blocked sibling shows needs badge 1, and the button's name says it in words", () => {
     m.terms = [...m.terms, term("z", { blocked: true, cwd: "/work/q" })];
     mount();
     const badge = screen.getByTestId("kb-term-switcher-needs");
     expect(badge.textContent).toBe("1");
-    expect(badge.getAttribute("aria-label")).toBe("1 need you");
-    expect(badge.getAttribute("aria-hidden")).toBeNull();
+    // The digits are for the eye; the name carries both counts once.
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByRole("button", { name: "Terminals: 4 live, 1 needs you" })).toBe(btn());
+  });
+
+  it("the name counts the live terminals, and says need for more than one", () => {
+    mount();
+    expect(screen.getByRole("button", { name: "Terminals: 3 live" })).toBe(btn());
+    expect(switcherName(5, 2)).toBe("Terminals: 5 live, 2 need you");
+    expect(switcherName(0, 0)).toBe("Terminals: 0 live");
+  });
+
+  it("an open trigger names the list it controls", () => {
+    mount();
+    expect(btn().getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(btn());
+    expect(btn().getAttribute("aria-controls")).toBe(screen.getByTestId("kb-term-switcher-pop").id);
+    expect(screen.getByTestId("kb-term-switcher-pop").id).not.toBe("");
   });
 
   it("the badge counts tier-needs rows like the hub door (store asks marks do not badge)", () => {
@@ -184,6 +230,50 @@ describe("TermSwitcher popover", () => {
     expect(document.activeElement).toBe(btn());
   });
 
+  it("TERMUI: the trigger carries the mark the title bar folds it by, and a folded trigger that cannot take focus hands it to the terminal", () => {
+    mount();
+    expect(btn().getAttribute("data-bar-verb")).toBe("terminals");
+    // The terminal's own input, as the panel mounts it.
+    const paneHost = document.createElement("div");
+    paneHost.setAttribute("data-testid", "kb-terminal");
+    const input = document.createElement("textarea");
+    input.className = "xterm-helper-textarea";
+    paneHost.appendChild(input);
+    document.body.appendChild(paneHost);
+    try {
+      // The More menu's Terminals row presses the folded trigger: the same list opens.
+      act(() => btn().click());
+      expect(screen.getByRole("listbox")).toBeTruthy();
+      // What a trigger that is not drawn does in a browser: focus() is a no-op.
+      btn().focus = () => {};
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+      expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+      expect(document.activeElement).toBe(input);
+    } finally {
+      paneHost.remove();
+    }
+  });
+
+  it("a folded trigger in a title bar gives the focus back to More, where its row is, not to the terminal", () => {
+    render(
+      <MemoryRouter initialEntries={["/terminals/a"]}>
+        <div data-testid="kb-terminal">
+          <div className="kb-term__bar">
+            <TermSwitcher currentId="a" />
+            <button type="button" data-testid="kb-term-more" />
+          </div>
+          <textarea className="xterm-helper-textarea" />
+        </div>
+      </MemoryRouter>,
+    );
+    act(() => btn().click());
+    // What a trigger that is not drawn does in a browser: focus() is a no-op.
+    btn().focus = () => {};
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("kb-term-more"));
+  });
+
   it("an outside pointerdown closes it", () => {
     mount();
     fireEvent.click(btn());
@@ -215,6 +305,264 @@ describe("TermSwitcher popover", () => {
     mount();
     fireEvent.click(btn());
     expect(screen.getByText("No other terminals.")).toBeTruthy();
+  });
+});
+
+describe("TERMUI: rows say what each terminal is doing", () => {
+  beforeEach(() => {
+    m.terms = [
+      term("a", { cwd: "/work/p", started_unix: 10, session_id: "s-a" }),
+      term("b", { cwd: "/work/p", started_unix: 20, session_id: "s-b", state: "working" }),
+      term("c", { cwd: "/work/q", started_unix: 30, session_id: "s-c", blocked: true }),
+      term("d", { cwd: "/work/q", started_unix: 40, session_id: "s-d", state: "stalled" }),
+      term("e", { cwd: "/work/q", started_unix: 50 }),
+    ];
+    m.live = [
+      { session_id: "s-a", state: "waiting", blocked: false, last_line: "All 42 tests pass." },
+      { session_id: "s-b", state: "working", blocked: false, last_tool: "Bash" },
+    ];
+  });
+  const doing = (id: string): string => rowOf(id).querySelector(".kb-term-switcher__doing")!.textContent ?? "";
+  const lead = (id: string): string | null => rowOf(id).querySelector('.kb-term-switcher__lead [role="img"]')!.getAttribute("data-state");
+
+  it("the line under the title is the run word, then the headline", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(doing("a")).toBe("idle \u00b7 All 42 tests pass.");
+    expect(doing("b")).toBe("working \u00b7 Last tool started: Bash");
+    // The row that needs you already says so in its attention mark: its line is the headline alone.
+    expect(doing("c")).toBe("Waiting for you");
+    expect(doing("d")).toBe("stalled \u00b7 Working, but quiet for a while");
+    expect(doing("e")).toBe("starting \u00b7 Waiting for the session to report in");
+    expect(rowOf("b").querySelector(".kb-term-switcher__run")!.textContent).toBe("working");
+  });
+
+  it("a headline that only repeats the state word is not said twice", () => {
+    m.live = [];
+    mount("a");
+    fireEvent.click(btn());
+    expect(doing("b")).toBe("working");
+    expect(doing("a")).toBe("idle");
+  });
+
+  it("the lead mark is the run state, and needs you once the attention store says so", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(["a", "b", "c", "d", "e"].map(lead)).toEqual(["idle", "working", "needs", "stalled", "starting"]);
+    act(() => setMarks({ b: { asks: true, finishedUnseen: false } }));
+    expect(lead("b")).toBe("needs");
+    expect(doing("b")).toBe("Last tool started: Bash");
+  });
+
+  it("a row that asks for you says \"needs you\" once: in its attention mark, not again in the line", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const c = rowOf("c");
+    expect(c.getAttribute("data-mark")).toBe("asks");
+    expect(c.querySelector(".kb-term-switcher__run")).toBeNull();
+    expect(c.textContent!.match(/needs you/g)).toHaveLength(1);
+    // A row that does not carry the mark keeps its word.
+    expect(rowOf("d").querySelector(".kb-term-switcher__run")!.textContent).toBe("stalled");
+  });
+
+  it("the sheet's attention mark is a glyph, so its line keeps the word", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(rowOf("c").querySelector(".kb-attmark--asks")).not.toBeNull();
+    expect(doing("c")).toBe("needs you \u00b7 Waiting for you");
+  });
+
+  it("a rename shows at once in the open list (prefs are live, no list change needed)", () => {
+    mount("a");
+    fireEvent.click(btn());
+    act(() => setLabel("b", "build box"));
+    expect(rowOf("b").querySelector(".kb-term-switcher__title")!.textContent).toBe("build box");
+  });
+
+  it("desktop: a tally of the live terminals by state sits above the list", () => {
+    m.terms = [...m.terms, term("x", { cwd: "/work/p", pane_dead: true })];
+    mount("a");
+    fireEvent.click(btn());
+    const tally = screen.getByTestId("kb-term-switcher-tally");
+    const pop = screen.getByTestId("kb-term-switcher-pop");
+    expect(pop.contains(tally)).toBe(true);
+    expect(tally.compareDocumentPosition(screen.getByRole("listbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tally.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Live terminals by state");
+    const count = (run: string): string | null => tally.querySelector(`.kb-chart__entry[data-run="${run}"] .kb-chart__count`)?.textContent ?? null;
+    expect(["needs", "working", "stalled", "idle", "starting"].map(count)).toEqual(["1", "1", "1", "1", "1"]);
+    // An ended terminal is not in the list, so it is not in the tally either.
+    expect(count("ended")).toBeNull();
+  });
+
+  it("no tally in the phone sheet, and none over an empty list", async () => {
+    const sheet = mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(screen.queryByTestId("kb-term-switcher-tally")).toBeNull();
+    sheet.unmount();
+    await new Promise((r) => setTimeout(r, 10));
+    m.terms = [];
+    mount("a");
+    fireEvent.click(btn());
+    expect(screen.getByText("No running terminals.")).toBeTruthy();
+    expect(screen.queryByTestId("kb-term-switcher-tally")).toBeNull();
+  });
+});
+
+describe("TERMUI: the opening list keeps its tally in view", () => {
+  let scrolled: Array<[string | null, unknown]> = [];
+  beforeEach(() => {
+    scrolled = [];
+    // jsdom has no scrollIntoView: record which row asked for which scroll.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value(this: Element, arg: unknown) {
+        scrolled.push([this.getAttribute("data-term"), arg]);
+      },
+    });
+  });
+  afterEach(() => {
+    delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
+  });
+
+  it("focuses the listbox without scrolling (a scroll would carry the tally away)", () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    mount("a");
+    fireEvent.click(btn());
+    const list = screen.getByRole("listbox");
+    expect(document.activeElement).toBe(list);
+    const call = focus.mock.calls[focus.mock.contexts.indexOf(list)];
+    expect(call).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
+  });
+
+  it("brings the active row into view by the smallest scroll, on open and as the arrow keys walk", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(scrolled).toEqual([["b", { block: "nearest" }]]);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "End" });
+    expect(scrolled.map(([id]) => id)).toEqual(["b", "a", "c"]);
+    expect(scrolled.every(([, arg]) => JSON.stringify(arg) === '{"block":"nearest"}')).toBe(true);
+  });
+
+  it("never scrolls because the active row changed by DATA: its terminal ending under a wheeled list moves nothing", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const list = screen.getByRole("listbox");
+    const activeTerm = () => document.getElementById(list.getAttribute("aria-activedescendant")!)!.getAttribute("data-term");
+    expect(activeTerm()).toBe("b");
+    expect(scrolled).toHaveLength(1);
+    // The reader has wheeled down the list; then the active row's terminal ends and leaves the list.
+    m.terms = m.terms.map((t) => ((t as TermRow).id === "b" ? term("b", { cwd: "/work/p", started_unix: 20, pane_dead: true }) : t));
+    act(() => setMarks({ c: { asks: false, finishedUnseen: true } }));
+    // The active row fell back to another one, and nothing was scrolled for it.
+    expect(activeTerm()).not.toBe("b");
+    expect(scrolled).toHaveLength(1);
+    // A step of the arrow keys is the reader asking: that one scrolls.
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(scrolled).toHaveLength(2);
+    expect(scrolled[1]![0]).toBe(activeTerm());
+    // And a later change by data still scrolls nothing.
+    act(() => setMarks({}));
+    expect(scrolled).toHaveLength(2);
+  });
+
+  it("asks for no scroll while the list is closed, and none again for a row that is already active", () => {
+    mount("a");
+    expect(scrolled).toEqual([]);
+    fireEvent.click(btn());
+    // A live change that keeps the same active row scrolls nothing.
+    act(() => setMarks({ c: { asks: true, finishedUnseen: false } }));
+    expect(scrolled).toHaveLength(1);
+  });
+});
+
+describe("TERMUI: a row's title follows its text's direction", () => {
+  it("the title element is dir=auto, so a right-to-left name keeps its beginning", () => {
+    mount("a");
+    fireEvent.click(btn());
+    for (const row of screen.getAllByRole("option")) {
+      expect(row.querySelector(".kb-term-switcher__title")!.getAttribute("dir")).toBe("auto");
+    }
+  });
+});
+
+describe("TERMUI: peek and ticket wiring", () => {
+  it("every row that is not the open terminal is a peek trigger placed to the left; the current row is not", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const last = (id: string): PeekOpts => x.peekArgs.filter(([i]) => i === id).pop()?.[1];
+    expect(last("a")).toEqual({ disabled: true, side: "left" });
+    expect(last("b")).toEqual({ disabled: false, side: "left" });
+    expect(last("c")).toEqual({ disabled: false, side: "left" });
+    fireEvent.pointerEnter(rowOf("b"), { pointerType: "mouse" });
+    expect(x.peekEnter.mock.calls).toEqual([["b", "left"]]);
+    fireEvent.pointerLeave(rowOf("b"), { pointerType: "mouse" });
+    expect(x.peekLeave.mock.calls).toEqual([["b"]]);
+    fireEvent.pointerEnter(rowOf("a"), { pointerType: "mouse" });
+    expect(x.peekEnter).toHaveBeenCalledTimes(1);
+  });
+
+  it("the sheet's rows never ask for a peek card", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(x.peekArgs.length).toBeGreaterThan(0);
+    expect(x.peekArgs.every(([, o]) => o?.disabled === true)).toBe(true);
+  });
+
+  // jsdom has no PointerEvent: a plain `pointerdown` Event carrying the pointer type, which is all React reads.
+  const press = (el: Element, pointerType: string): void => {
+    const e = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "pointerType", { value: pointerType });
+    fireEvent(el, e);
+  };
+
+  it("a mouse or pen press on another terminal's row asks for its ticket before the click; a press on the current row does not", () => {
+    mount("a");
+    fireEvent.click(btn());
+    press(rowOf("c"), "mouse");
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(where()).toBe("/terminals/a");
+    press(rowOf("b"), "pen");
+    expect(x.premint.mock.calls).toEqual([["c"], ["b"]]);
+    press(rowOf("a"), "mouse");
+    expect(x.premint).toHaveBeenCalledTimes(2);
+  });
+
+  it("a touch press asks for nothing (it is how a scroll over the list starts); the tap that follows does", async () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    press(rowOf("c"), "touch");
+    press(rowOf("b"), "touch");
+    expect(x.premint).not.toHaveBeenCalled();
+    fireEvent.click(rowOf("c"));
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
+  });
+
+  it("Enter and Space on the active row ask for the ticket just before navigating", () => {
+    for (const key of ["Enter", " "]) {
+      const at: Array<string | null> = [];
+      x.premint.mockReset();
+      x.premint.mockImplementation(() => void at.push(where()));
+      const r = mount("a");
+      fireEvent.click(btn());
+      fireEvent.keyDown(screen.getByRole("listbox"), { key });
+      expect(x.premint.mock.calls, key).toEqual([["b"]]);
+      // Asked while the page was still on the old terminal, then the switch happened.
+      expect(at).toEqual(["/terminals/a"]);
+      expect(where()).toBe("/terminals/b");
+      r.unmount();
+    }
+  });
+
+  it("an Alt chord asks for the next terminal's ticket too", () => {
+    mount("a");
+    chord("ArrowDown");
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(where()).toBe("/terminals/c");
   });
 });
 
@@ -343,7 +691,6 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     expect(root.className).toBe("kb-term-switcher");
     expect(btn().className).toBe("kb-term__btn kb-term-switcher__btn");
     expect(btn().textContent).toBe("Terminals 3");
-    expect(btn().getAttribute("aria-label")).toBeNull();
     fireEvent.click(btn());
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
     expect(screen.getByTestId("kb-term-switcher-pop").className).toBe("kb-term-switcher__pop");
@@ -365,15 +712,15 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   it("iconOnly: a labelled 44 px icon button with the count badge and the same test ids", () => {
     m.terms = [...m.terms, term("z", { blocked: true, cwd: "/work/q" })];
     mount("a", { iconOnly: true });
-    expect(btn().getAttribute("aria-label")).toBe("Terminals");
+    expect(btn().getAttribute("aria-label")).toBe("Terminals: 4 live, 1 needs you");
     expect(btn().classList.contains("kb-term-switcher__btn--icon")).toBe(true);
     expect(btn().querySelector("svg")).not.toBeNull();
     expect(btn().textContent).not.toContain("Terminals");
     const count = screen.getByTestId("kb-term-switcher-count");
     expect(count.textContent).toBe("4");
-    // The warn variant when any terminal needs you; the needs element keeps its id and label.
+    // The warn variant when any terminal needs you; the needs element keeps its id.
     expect(count.classList.contains("is-needs")).toBe(true);
-    expect(screen.getByTestId("kb-term-switcher-needs").getAttribute("aria-label")).toBe("1 need you");
+    expect(screen.getByTestId("kb-term-switcher-needs").textContent).toBe("1");
   });
 
   it("iconOnly without needs: a plain count badge and no needs element", () => {

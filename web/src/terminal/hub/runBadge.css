@@ -1,0 +1,58 @@
+/* TERMUI: the run-state pill (mark + word + elapsed). Tokens only. The tint is
+   the state's own colour mixed into transparent, so the pill sits on any
+   surface; the quiet states are a plain card pill. The word is the tone mixed
+   towards the ink: on its tint it stays at 4.5:1 or better in every theme on
+   every surface a row can have, the open terminal's `--accent-bg` included
+   (runBadge.contrast.test.ts measures these percentages). The mark keeps the
+   pure tone. */
+.kb-runbadge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  flex: none;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--ink-mute);
+  background: var(--bg-card);
+}
+.kb-runbadge[data-run="working"] {
+  --kb-runbadge-tone: var(--ok);
+}
+.kb-runbadge[data-run="needs"],
+.kb-runbadge[data-run="stalled"] {
+  --kb-runbadge-tone: var(--warn);
+}
+.kb-runbadge[data-run="working"],
+.kb-runbadge[data-run="needs"],
+.kb-runbadge[data-run="stalled"] {
+  color: color-mix(in srgb, var(--kb-runbadge-tone) 25%, var(--ink));
+  background: color-mix(in srgb, var(--kb-runbadge-tone) 6%, transparent);
+  border-color: color-mix(in srgb, var(--kb-runbadge-tone) 35%, transparent);
+}
+.kb-runbadge--compact {
+  padding: 0 var(--pad-1);
+}
+.kb-runbadge__mark {
+  display: inline-flex;
+  flex: none;
+}
+.kb-runbadge__word {
+  font-weight: 600;
+}
+.kb-runbadge__age {
+  font-variant-numeric: tabular-nums;
+}
+/* Visually hidden, still read: the word in compact, the separator before the elapsed time. */
+.kb-runbadge__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -42,12 +42,16 @@ vi.mock("../hooks/useLiveSessions", async (orig) => ({
   ...(await orig<typeof import("../hooks/useLiveSessions")>()),
   useLiveSessions: () => ({ rows: live.rows, loading: false }),
 }));
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./phone/PhoneTerminal", () => ({
-  PhoneTerminal: (p: { onClose?: () => void; renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown }) => {
+  PhoneTerminal: (p: {
+    onClose?: () => void;
+    onStreamEl?: (el: HTMLElement | null) => void;
+    renderDrive?: (api: { measure: () => null; fullscreen: boolean }) => unknown;
+  }) => {
     seam.phoneProps.push(p as Record<string, unknown>);
     return (
-    <div data-testid="phone-stub">
+    <div data-testid="phone-stub" ref={p.onStreamEl}>
       <button type="button" data-testid="kb-term-close" onClick={p.onClose} />
       {p.renderDrive?.({ measure: () => null, fullscreen: false }) as never}
     </div>
@@ -195,6 +199,35 @@ describe("phone sheet", () => {
     }
     act(() => seam.onState!({ ...base, phase: "live" }));
     expect(last()).toBe(true);
+  });
+
+  // TERMPERF: the offset moves with every stream message; the panel writes it on the element the phone view
+  // hands over and renders nothing.
+  it("offset-only stream states never render the phone view; the element it handed over shows the last offset", () => {
+    seam.phoneProps.length = 0;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TerminalPanel termId="abcd1234" sid="s1" harness="omp" />
+        </QueryClientProvider>,
+      ),
+    );
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    const el = document.querySelector<HTMLElement>('[data-testid="phone-stub"]')!;
+    expect(el.getAttribute("data-kb-term-offset")).toBe("0");
+    act(() => seam.onState!(live));
+    const renders = seam.phoneProps.length;
+    for (let i = 1; i <= 50; i += 1) act(() => seam.onState!({ ...live, applied: i * 4096 }));
+    expect(el.getAttribute("data-kb-term-offset")).toBe(String(50 * 4096));
+    expect(seam.phoneProps.length).toBe(renders);
+    // A state the view shows (a reconnect) still reaches it, with the offset that came with it.
+    act(() => seam.onState!({ ...live, phase: "reconnecting", caption: "reconnecting in 1s", applied: 0 }));
+    expect(seam.phoneProps.length).toBeGreaterThan(renders);
+    expect(seam.phoneProps[seam.phoneProps.length - 1]!.stream).toMatchObject({ phase: "reconnecting" });
+    expect(el.getAttribute("data-kb-term-offset")).toBe("0");
   });
 
   // TERMEXPAND: the panel computes the Expand state and hands the phone sheet a state plus a send.

@@ -3,9 +3,10 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { touchDrag } from "./fixtures/touch-drag";
 import { BOX, mockView } from "./fixtures/convview-phone";
+import { PHONE_CONVERSATION, openPhoneReader } from "./fixtures/reader";
 
-// CVPHONE2 - the phone Conversation view, round 2 (390x844, touch, CHROMIUM): it opens reliably (a slow
-// or failed first read, output streaming while the finger drags), it spans the watch from its top down to
+// CVPHONE2 - the phone Conversation view, round 2 (390x844, touch, CHROMIUM): its icon opens it reliably (a
+// slow or failed first read, output streaming while it opens), it spans the watch from its top down to
 // the prompt box, and it works with the soft keyboard up (modelled with CDP `Emulation.setDeviceMetricsOverride`
 // keeping the screen size: `page.setViewportSize` alone is not a keyboard). The `/view` read is mocked with
 // SYNTHETIC turns; the xterm, the phone scroller, the sheet and every geometry are real. Real Android is the
@@ -62,11 +63,6 @@ async function openPhone(page: Page, o: { streaming?: boolean; before?: () => Pr
 
 /** Only the conversation read (`fields=conversation`), not the turns the open view loads. */
 const isConversationRead = (url: string): boolean => new URL(url).searchParams.get("fields") === "conversation";
-
-async function dragTerminal(page: Page, px = 300, dy = 20): Promise<void> {
-  const w = (await page.locator(WATCH).boundingBox())!;
-  await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + dy), Math.round(w.y + dy + px));
-}
 
 async function viewport(page: Page): Promise<{ vy: number; base: number }> {
   const vp = page.locator(VP);
@@ -139,7 +135,7 @@ async function geometry(page: Page): Promise<{
 test.describe("CVPHONE2 phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("a cold first drag with the conversation read delayed 4 s opens with no second drag", async ({ page }) => {
+  test("one press of the icon with the conversation read delayed 4 s opens with no second press", async ({ page }) => {
     let requested = 0;
     let answered = 0;
     const stats = await openPhone(page, {
@@ -156,8 +152,8 @@ test.describe("CVPHONE2 phone 390x844", () => {
       },
     });
     void stats;
-    await dragTerminal(page);
-    // The finger lifted before the answer: raw scrolling so far.
+    await page.locator(PHONE_CONVERSATION).click();
+    // Pressed before the answer: the one press is enough, the view comes when the read lands.
     expect(answered).toBe(0);
     await expect(page.locator(CONV)).toBeVisible({ timeout: 12_000 });
     expect(requested).toBeGreaterThan(0);
@@ -166,7 +162,7 @@ test.describe("CVPHONE2 phone 390x844", () => {
     expect(v.vy).toBe(v.base);
   });
 
-  test("a read that fails (after its own retry) is read again by the next gesture and the view opens", async ({ page }) => {
+  test("a read that fails (after its own retry) is read again by a press of the icon and the view opens", async ({ page }) => {
     let failures = 0;
     let reads = 0;
     await openPhone(page, {
@@ -188,20 +184,18 @@ test.describe("CVPHONE2 phone 390x844", () => {
     await expect.poll(() => failures).toBe(2);
     await page.waitForTimeout(500);
     await expect(page.locator(CONV)).toHaveCount(0);
-    await dragTerminal(page);
-    if ((await page.locator(CONV).count()) === 0) await dragTerminal(page, 300, 40);
+    await page.locator(PHONE_CONVERSATION).click();
     await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
     expect(reads).toBeGreaterThanOrEqual(3);
   });
 
-  test("output streaming during and right after the drag still opens the view", async ({ page }) => {
+  test("output streaming while and right after it opens: the view opens and the live terminal stays at its end", async ({ page }) => {
     const stats = await openPhone(page, { streaming: true });
     // The box is on screen and the stream is held right after it: the answer streams from here on.
     await page.waitForTimeout(600);
     const before = await viewport(page);
     stats.release();
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible({ timeout: 12_000 });
+    await openPhoneReader(page);
     // Output really arrived while the operator was reading.
     await expect.poll(async () => (await viewport(page)).base).toBeGreaterThan(before.base);
     await expect.poll(async () => {
@@ -212,8 +206,7 @@ test.describe("CVPHONE2 phone 390x844", () => {
 
   test("the view runs from the watch top down to the prompt box, keyboard down and up", async ({ page }) => {
     await openPhone(page);
-    await dragTerminal(page);
-    await expect(page.locator(CONV)).toBeVisible();
+    await openPhoneReader(page);
     const down = await geometry(page);
     test.info().annotations.push({ type: "geometry-keyboard-down", description: JSON.stringify(down) });
     expect(Math.abs(down.convTop - down.watchTop)).toBeLessThanOrEqual(1);
@@ -232,13 +225,14 @@ test.describe("CVPHONE2 phone 390x844", () => {
 
   test("with the soft keyboard up (about 300 px) the view opens, its list scrolls, and a tap on text keeps the keyboard", async ({ page }) => {
     await openPhone(page);
-    // Warm read has landed by now; raise the keyboard first, then drag.
+    // Warm read has landed by now; raise the keyboard first, then open.
     await page.waitForTimeout(800);
     await page.locator(PROXY).focus();
     await keyboard(page, KB_VV);
     await page.waitForTimeout(500);
-    await dragTerminal(page, 300, 5);
-    await expect(page.locator(CONV)).toBeVisible({ timeout: 8_000 });
+    await openPhoneReader(page);
+    // The press on the title bar is not what this case is about: typing goes on from the proxy.
+    await page.locator(PROXY).focus();
     await diag(page, "opened");
     const g = await geometry(page);
     test.info().annotations.push({ type: "geometry-keyboard-open", description: JSON.stringify(g) });

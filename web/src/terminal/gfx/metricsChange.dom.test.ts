@@ -22,7 +22,7 @@ function setup() {
     decode: () => Promise.resolve(),
     sleep: () => Promise.resolve(),
   });
-  const m: Metrics = { cw: 10, ch: 20, dpr: 2, viewportY: 0 };
+  const m: Metrics = { cw: 10, ch: 20, dpr: 2 };
   const frames: Array<() => void> = [];
   const renderer = new PlaceholderRenderer(fake.asTerm(), defs, media, {
     bg: "#000000",
@@ -100,7 +100,7 @@ describe("pictures follow a cell-metric change", () => {
       decode: () => Promise.resolve(),
       sleep: () => Promise.resolve(),
     });
-    const m: Metrics = { cw: 10, ch: 20, dpr: 2, viewportY: 0 };
+    const m: Metrics = { cw: 10, ch: 20, dpr: 2 };
     const frames: Array<() => void> = [];
     let measures = 0;
     const renderer = new PlaceholderRenderer(fake.asTerm(), defs, media, {

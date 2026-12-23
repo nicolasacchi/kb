@@ -1,0 +1,124 @@
+// TERMUI — what a terminal is doing now, as one plain-text line plus a few
+// typed facts. Pure: no React, no DOM, no clock. Every word comes from the
+// daemon's rows (the pending request, the tool the harness started, the last
+// line of the turn, the pane's exit); nothing is read off screen text. Every
+// string leaves here as a single trimmed line, for a React text node.
+
+import type { TermRow } from "../../api/terms";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import type { RunState, TermActivity } from "./runState";
+
+// eslint-disable-next-line no-control-regex
+const BREAKS_RE = /[\s\u0000-\u001f\u007f-\u009f]+/g;
+
+/** One trimmed line, or null when absent or blank. */
+function line(v: string | null | undefined): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.replace(BREAKS_RE, " ").trim();
+  return s === "" ? null : s;
+}
+
+function finite(v: number | null | undefined): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function count(v: number | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/**
+ * A terminal that does not answer and whose folder nobody learned: nothing but
+ * its id is known. It is filed under the "Not answering" heading (termHub's
+ * `UNPLACED_PROJECT`), so its own line must not say the same thing again.
+ */
+export function isUnplaced(term: TermRow): boolean {
+  return term.stale && term.cwd === "";
+}
+
+/** The line of a terminal that does not answer but is otherwise known (project, harness, name). */
+export const NOT_ANSWERING_LINE = "Not answering";
+/** The line of an unplaced one: its heading already says it is not answering. True with or without a remembered name. */
+export const NOTHING_KNOWN_LINE = "Nothing else is known about this terminal";
+
+type Headline = Pick<TermActivity, "headline" | "source">;
+
+function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null): Headline {
+  switch (run) {
+    case "ended": {
+      // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
+      if (!term.pane_dead && term.stale) {
+        return { headline: isUnplaced(term) ? NOTHING_KNOWN_LINE : NOT_ANSWERING_LINE, source: "state" };
+      }
+      const code = finite(term.exit_code);
+      const headline = code === null ? "Ended" : code === 0 ? "Exited cleanly" : `Exited with code ${code}`;
+      return { headline, source: "exit" };
+    }
+    case "needs": {
+      const blockedTool = line(live?.blocked_tool);
+      const headline =
+        line(live?.request?.summary) ??
+        line(live?.request?.question) ??
+        (blockedTool !== null ? `Permission needed: ${blockedTool}` : null) ??
+        line(live?.detail_reason) ??
+        "Waiting for you";
+      return { headline, source: "request" };
+    }
+    case "working":
+      return tool !== null
+        ? { headline: `Last tool started: ${tool}`, source: "tool" }
+        : { headline: "Working", source: "state" };
+    case "stalled":
+      return tool !== null
+        ? { headline: `Quiet since ${tool}`, source: "tool" }
+        : { headline: "Working, but quiet for a while", source: "state" };
+    case "idle": {
+      const last = line(live?.last_line);
+      if (last !== null) return { headline: last, source: "last_line" };
+      return { headline: live?.state === "waiting" ? "Waiting for your next prompt" : "Idle", source: "state" };
+    }
+    case "starting":
+      return { headline: "Waiting for the session to report in", source: "state" };
+  }
+}
+
+function sinceOf(term: TermRow, live: LiveStatusRow | null, run: RunState, needsSince: number | null): number | null {
+  switch (run) {
+    case "needs":
+      return needsSince;
+    case "working":
+    case "stalled":
+    case "idle":
+      return live === null ? null : finite(live.since_unix);
+    case "starting":
+      return term.started_unix > 0 ? term.started_unix : null;
+    case "ended":
+      return null;
+  }
+}
+
+/**
+ * `run` and `needsSince` are the row's own (see `joinHub`): this never decides
+ * a state, it only words the one it is given.
+ */
+export function describeActivity(
+  term: TermRow,
+  live: LiveStatusRow | null,
+  run: RunState,
+  needsSince: number | null,
+): TermActivity {
+  const tool = line(live?.last_tool);
+  const pct = finite(live?.status?.context_pct);
+  const bg = live?.background;
+  return {
+    run,
+    ...headlineOf(term, live, run, tool),
+    since: sinceOf(term, live, run, needsSince),
+    tool,
+    model: line(live?.status?.model) ?? line(live?.model),
+    branch: line(live?.status?.branch),
+    contextPct: pct === null ? null : Math.min(100, Math.max(0, pct)),
+    costUsd: finite(live?.status?.cost_usd),
+    background: bg === undefined ? 0 : count(bg.agent) + count(bg.shell) + count(bg.other),
+    exitCode: run === "ended" && term.pane_dead ? finite(term.exit_code) : null,
+  };
+}

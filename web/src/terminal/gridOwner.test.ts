@@ -37,6 +37,11 @@ describe("trustedOwner (FUTERMPOLISH W1)", () => {
     expect(trustedOwner({ cols: 201, rows: 48, grid_owner: null }, grid)).toBeUndefined();
     expect(trustedOwner({ cols: 120, rows: 41, grid_owner: "kb-term" }, grid)).toBeUndefined();
   });
+  it("a stale row names no owner, so it is unknown even with the live size carried onto it", () => {
+    expect(trustedOwner({ cols: 120, rows: 40, grid_owner: null, stale: true }, grid)).toBeUndefined();
+    expect(trustedOwner({ cols: 120, rows: 40, grid_owner: null, stale: true }, null)).toBeUndefined();
+    expect(trustedOwner({ cols: 120, rows: 40, grid_owner: null, stale: false }, grid)).toBeNull();
+  });
   it("before the first profile there is no live grid to contradict the row", () => {
     expect(trustedOwner({ cols: 201, rows: 48, grid_owner: "kb-term" }, null)).toBe("kb-term");
   });

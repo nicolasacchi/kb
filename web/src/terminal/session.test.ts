@@ -11,6 +11,8 @@ import {
   type SessionSocket,
   type SocketHandlers,
   type TermSink,
+  WRITE_BATCH_MAX_BYTES,
+  WRITE_BATCH_MAX_PAYLOADS,
 } from "./session";
 import { TermsApiError } from "../api/terms";
 
@@ -1151,5 +1153,187 @@ describe("FUTERMLIVE refusal captions", () => {
     expect(h.session.getState().caption).toBe("ended");
     expect(h.timers.filter((t) => !t.cleared && !t.fired)).toEqual([]);
     expect(h.calls.filter((c) => c[0] === "reset")).toHaveLength(resets);
+  });
+});
+
+// Write batching — payloads that arrive while a batch is in flight reach the
+// sink together, in queue order; a step seals the batch.
+
+/** Replace the sink's write with one that completes only when the test says so. */
+function holdWrites(h: ReturnType<typeof setup>) {
+  const writes: number[][] = [];
+  const dones: Array<() => void> = [];
+  h.sink.write = (data, done) => {
+    writes.push(Array.from(data));
+    h.calls.push(["write", Array.from(data)]);
+    dones.push(done);
+  };
+  return { writes, dones };
+}
+
+describe("write batching", () => {
+  it("payloads arriving during an in-flight write reach the sink as one batch, in order", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    s.pushBinary(105, "a");
+    await flush();
+    expect(w.writes).toEqual([[97]]);
+    s.pushBinary(106, "b");
+    s.pushBinary(107, "c");
+    s.pushBinary(108, "d");
+    await flush();
+    // Still in flight: nothing more reached the sink.
+    expect(w.writes).toEqual([[97]]);
+    w.dones[0]();
+    await flush();
+    // All three were handed over back-to-back, before any of them completed.
+    expect(w.writes).toEqual([[97], [98], [99], [100]]);
+    // The batch is in flight until its LAST write completes.
+    s.pushBinary(109, "e");
+    w.dones[1]();
+    w.dones[2]();
+    await flush();
+    expect(w.writes).toHaveLength(4);
+    w.dones[3]();
+    await flush();
+    expect(w.writes).toEqual([[97], [98], [99], [100], [101]]);
+  });
+
+  it("a step between payloads seals the batch and keeps the order", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    h.calls.length = 0;
+    s.pushBinary(105, "a");
+    await flush();
+    s.pushBinary(106, "b");
+    s.pushText({ t: "resize", seq: 1, offset: 107, cols: 80, rows: 24 });
+    s.pushBinary(107, "c");
+    s.pushBinary(108, "d");
+    await flush();
+    w.dones[0]();
+    await flush();
+    // Only "b": the resize waits for it, and "c" waits for the resize.
+    expect(h.calls).toEqual([["write", [97]], ["write", [98]]]);
+    w.dones[1]();
+    await flush();
+    expect(h.calls).toEqual([
+      ["write", [97]],
+      ["write", [98]],
+      ["resize", 80, 24],
+      ["write", [99]],
+      ["write", [100]],
+    ]);
+  });
+
+  it("applied advances by the summed length of the queued payloads, whatever the sink has completed", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    s.pushBinary(105, "a");
+    await flush();
+    s.pushBinary(106, "bc");
+    s.pushBinary(108, "def");
+    expect(h.session.getState().applied).toBe(105 + 1 + 2 + 3);
+    w.dones[0]();
+    await flush();
+    w.dones[2]();
+    await flush();
+    expect(w.writes).toEqual([[97], [98, 99], [100, 101, 102]]);
+    expect(h.session.getState().applied).toBe(111);
+    // The stream continues exactly behind the batch.
+    s.pushBinary(111, "g");
+    await flush();
+    expect(w.writes.at(-1)).toEqual([103]);
+    expect(h.session.getState().gaps).toBe(0);
+  });
+
+  it("dispose mid-batch writes nothing more and runs no queued step", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    h.calls.length = 0;
+    s.pushBinary(105, "a");
+    await flush();
+    s.pushBinary(106, "b");
+    s.pushText({ t: "resize", seq: 1, offset: 107, cols: 80, rows: 24 });
+    s.pushBinary(107, "c");
+    h.session.dispose();
+    w.dones[0]();
+    await flush();
+    expect(h.calls).toEqual([["write", [97]]]);
+  });
+
+  it("a batch holds at most WRITE_BATCH_MAX_PAYLOADS payloads; the rest follow in the next one", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    s.pushBinary(105, "a");
+    await flush();
+    const extra = WRITE_BATCH_MAX_PAYLOADS + 6;
+    for (let i = 0; i < extra; i += 1) s.pushBinary(106 + i, new Uint8Array([i]));
+    w.dones[0]();
+    await flush();
+    expect(w.writes).toHaveLength(1 + WRITE_BATCH_MAX_PAYLOADS);
+    w.dones[WRITE_BATCH_MAX_PAYLOADS]();
+    await flush();
+    expect(w.writes).toHaveLength(1 + extra);
+    expect(w.writes.slice(1).map((x) => x[0])).toEqual(Array.from({ length: extra }, (_, i) => i));
+  });
+
+  it("a batch holds at most WRITE_BATCH_MAX_BYTES bytes; a payload over the bound goes alone", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const sizes: number[] = [];
+    const dones: Array<() => void> = [];
+    h.sink.write = (data, done) => {
+      sizes.push(data.length);
+      dones.push(done);
+    };
+    s.pushBinary(105, "a");
+    await flush();
+    const third = Math.floor(WRITE_BATCH_MAX_BYTES / 3) + 1024;
+    const huge = WRITE_BATCH_MAX_BYTES + 1;
+    let off = 106;
+    for (const len of [third, third, third, huge, 1]) {
+      s.pushBinary(off, new Uint8Array(len));
+      off += len;
+    }
+    dones[0]();
+    await flush();
+    // Two fit under the bound; the third would cross it.
+    expect(sizes).toEqual([1, third, third]);
+    dones[2]();
+    await flush();
+    // The third cannot take the oversized payload along.
+    expect(sizes).toEqual([1, third, third, third]);
+    dones[3]();
+    await flush();
+    expect(sizes).toEqual([1, third, third, third, huge]);
+    dones[4]();
+    await flush();
+    expect(sizes).toEqual([1, third, third, third, huge, 1]);
+    expect(h.session.getState().applied).toBe(off);
+  });
+
+  it("a write that throws in the middle of a batch does not stall the batch or what follows it", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    const w = holdWrites(h);
+    const held = h.sink.write.bind(h.sink);
+    h.sink.write = (data, done) => {
+      if (data[0] === 99) throw new Error("synthetic sink throw");
+      held(data, done);
+    };
+    s.pushBinary(105, "a");
+    await flush();
+    s.pushBinary(106, "b");
+    s.pushBinary(107, "c"); // throws, as the LAST write of its batch
+    w.dones[0]();
+    await flush();
+    s.pushBinary(108, "d");
+    await flush();
+    expect(w.writes).toEqual([[97], [98], [100]]);
   });
 });

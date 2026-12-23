@@ -41,7 +41,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cellWidth: 7.2, cellHeight: 17 };
+const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cell: { w: 7.2, h: 17, dpr: 1 } };
 
 const row = (over: Partial<TermRow> = {}): TermRow =>
   ({
@@ -214,6 +214,50 @@ describe("DriveDock: Fit to phone", () => {
     await fit();
     expect(rig.calls).toHaveLength(0);
     expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Cannot measure the screen yet.");
+  });
+
+  it("measures the view at rest: the line of an earlier answer is gone before the screen is read", async () => {
+    // The line is in flow above the keys: a view read with it showing is one line short.
+    const lineShown: boolean[] = [];
+    let ready = false;
+    dock(row(), () => {
+      lineShown.push(maybeById(m!.host, "kb-drive-caption") !== null);
+      return ready ? MEASURE : null;
+    });
+    await fit();
+    expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Cannot measure the screen yet.");
+    ready = true;
+    rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+    await fit();
+    expect(lineShown).toEqual([false, false]);
+    expect(rig.calls[0].json).toMatchObject({ cols: 54, rows: 23 });
+  });
+
+  it("with the composer, an accepted fit's line lets go by itself (it takes a line from the fitted view); a refusal stays", async () => {
+    vi.useFakeTimers();
+    try {
+      rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+      dock(row());
+      await fit();
+      expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Grid set to 54x23.");
+      act(() => {
+        vi.advanceTimersByTime(GUARD_LINE_MS - 1);
+      });
+      expect(maybeById(m!.host, "kb-drive-caption")).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(maybeById(m!.host, "kb-drive-caption")).toBeNull();
+
+      rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+      await fit();
+      act(() => {
+        vi.advanceTimersByTime(GUARD_LINE_MS * 2);
+      });
+      expect(byId(m!.host, "kb-drive-caption").textContent).toBe("grid is owned by desk-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("nothing but the explicit action resizes: mounting, focusing and typing send no take-size or resize", async () => {

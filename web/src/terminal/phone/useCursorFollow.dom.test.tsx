@@ -304,8 +304,34 @@ describe("PHIN1 useCursorFollow: vertical follow", () => {
     f.buf.cursorY = 0; // y = 100..120, above the box
     mount(f);
     flushFrame();
-    // 100 - one row of margin = 80, 220 above the band top 300
-    expect(f.wrap.style.marginBottom).toBe("-220px");
+    // The cursor is on the grid's first row (top 100): it comes down to the band top 300, with no empty row above it.
+    expect(f.wrap.style.marginBottom).toBe("-200px");
+  });
+
+  it("no keyboard: a cursor on the last row is not lifted, and a dock line that comes and goes leaves no lift behind", () => {
+    const { vv } = installVV();
+    const f = fake();
+    geo.vvHeight = 800; // nothing covers the Watch box
+    f.buf.cursorY = 19; // the grid's last row, y = 480..500: the Watch box's own bottom
+    // The grid really moves with the wrapper's margin (the Watch box is bottom-anchored).
+    const screen = f.term.element!.querySelector<HTMLElement>(".xterm-screen")!;
+    screen.getBoundingClientRect = () => {
+      const lift = parseFloat(f.wrap.style.marginBottom || "0");
+      return rectOf(0, 100 - lift, 1000, 500 - lift)();
+    };
+    mount(f);
+    flushFrame();
+    expect(f.wrap.style.marginBottom).toBe("");
+    // A 20 px line appears in the dock: the box ends 20 px higher and the last row follows it up.
+    f.watch.getBoundingClientRect = rectOf(0, 100, 400, 480);
+    vv.dispatchEvent(new Event("resize"));
+    flushFrame();
+    expect(f.wrap.style.marginBottom).toBe("20px");
+    // The line leaves: the grid comes back down instead of keeping an empty band under it.
+    f.watch.getBoundingClientRect = rectOf(0, 100, 400, 500);
+    vv.dispatchEvent(new Event("resize"));
+    flushFrame();
+    expect(f.wrap.style.marginBottom).toBe("");
   });
 
   it("a Watch box resize alone (no visualViewport event) re-follows, and unmount disconnects", () => {
@@ -333,7 +359,7 @@ describe("PHIN1 useCursorFollow: vertical follow", () => {
       flushFrame();
       expect(made).toHaveLength(1);
       expect(made[0]!.observed).toEqual([f.watch]);
-      expect(f.wrap.style.marginBottom).toBe("-220px");
+      expect(f.wrap.style.marginBottom).toBe("-200px");
       expect(queue).toHaveLength(0);
       made[0]!.cb(); // the box changed size: one coalesced frame, no visualViewport event involved
       made[0]!.cb();
@@ -348,10 +374,11 @@ describe("PHIN1 useCursorFollow: vertical follow", () => {
 
   it("works without a visualViewport (the Watch box is the band)", () => {
     const f = fake();
-    f.buf.cursorY = 19; // y = 480..500, margin to 520 over 500
+    f.watch.getBoundingClientRect = rectOf(0, 100, 400, 460); // the box ends 40 px above the grid's bottom
+    f.buf.cursorY = 19; // the last row, y = 480..500
     mount(f);
     flushFrame();
-    expect(f.wrap.style.marginBottom).toBe("20px");
+    expect(f.wrap.style.marginBottom).toBe("40px");
   });
 });
 
@@ -404,7 +431,7 @@ describe("PHIN1 useCursorFollow: lifecycle", () => {
   });
 });
 
-describe("CVPHONE2 useCursorFollow: reading history is never snapped away", () => {
+describe("useCursorFollow: reading history is never snapped away", () => {
   it("default (no shouldSnap): a raw-scrolled viewport snaps to the bottom as before", () => {
     installVV();
     const f = fake();
@@ -424,24 +451,6 @@ describe("CVPHONE2 useCursorFollow: reading history is never snapped away", () =
     expect(f.scrollToBottom).not.toHaveBeenCalled();
     expect(f.buf.viewportY).toBe(40);
     expect(f.scrollLeftWrites).toEqual([]);
-  });
-
-  it("shouldSnap true: it snaps, through runSnap when given", () => {
-    installVV();
-    const f = fake();
-    f.buf.viewportY = 40;
-    const wrapped: string[] = [];
-    mount(f, {
-      shouldSnap: () => true,
-      runSnap: (fn) => {
-        wrapped.push("in");
-        fn();
-        wrapped.push("out");
-      },
-    });
-    flushFrame();
-    expect(f.scrollToBottom).toHaveBeenCalledTimes(1);
-    expect(wrapped).toEqual(["in", "out"]);
   });
 
   it("shouldSnap is read live (a keystroke flips it between frames)", () => {
