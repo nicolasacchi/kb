@@ -19,6 +19,11 @@
 //! reaches the gate. A preference change (`?fs=`, `?am=`) is answered with a
 //! 303 and a `Set-Cookie`, only after the gate has passed.
 //!
+//! FRAMING. No page may show the reader in a frame, unless `[reader]
+//! frame_ancestors` names its origin (an e-reader's own page that keeps a way
+//! out above the reader). `ReaderRuntime::finish` then names the origins on
+//! every answer, refusals included, and the view cookie is `SameSite=None`.
+//!
 //! SEARCH. A search answers only from text the link may read: a document is
 //! listed only when EVERY word of the query is in its title or body after the
 //! corpus `[outbound]` rules were applied, checked with the index's own
@@ -114,9 +119,23 @@ const RENDER_CACHE_MAX: usize = 64;
 /// The Content-Security-Policy on every reader response. `sandbox` is
 /// deliberately absent: on an old WebKit it can turn the search form's
 /// `form-action 'self'` into a blocked submit (opaque origin), and the
-/// server-side sanitiser, not the header, is the control.
+/// server-side sanitiser, not the header, is the control. With `[reader]
+/// frame_ancestors` set, its last directive names those origins instead.
 pub const READER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
 form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// [`READER_CSP`] with the configured origins allowed to frame the reader, or
+/// `None` when no origin is (the default). Validation accepts exact origins
+/// only, so the value is always a legal header; if it were not, the reader
+/// would stay unframeable.
+fn framed_csp(origins: &[String]) -> Option<HeaderValue> {
+    if origins.is_empty() {
+        return None;
+    }
+    let ancestors = format!("frame-ancestors {}", origins.join(" "));
+    let policy = READER_CSP.replace("frame-ancestors 'none'", &ancestors);
+    HeaderValue::from_str(&policy).ok()
+}
 
 type CacheKey = (String, String, u64, i64, u64, String);
 
@@ -133,6 +152,9 @@ pub struct ReaderRuntime {
     /// `[reader] comment_corpora` within the purged `allowed` set: where a
     /// token with the comments grant may read and add comments.
     pub comment_allowed: BTreeSet<String>,
+    /// The policy that replaces [`READER_CSP`] when `[reader]
+    /// frame_ancestors` names an origin.
+    framed_csp: Option<HeaderValue>,
     token_limiter: KeyedLimiter,
     fail_limiter: KeyedLimiter,
     comment_limiter: KeyedLimiter,
@@ -153,6 +175,26 @@ struct LastUsed {
 const LAST_USED_FLUSH: Duration = Duration::from_secs(60);
 
 impl ReaderRuntime {
+    /// May a page on another origin show the reader in a frame?
+    fn framed(&self) -> bool {
+        self.framed_csp.is_some()
+    }
+
+    /// The last step of EVERY answer of the reader surface: with `[reader]
+    /// frame_ancestors` set, name those origins in the policy and drop
+    /// `X-Frame-Options`, which knows no origins and would still forbid the
+    /// frame in a browser that honours it. Without it the answer is untouched.
+    /// Applied here and not where an answer is built, so that no refusal can
+    /// be told apart by a missing or different header.
+    fn finish(&self, mut resp: Response<Body>) -> Response<Body> {
+        if let Some(csp) = &self.framed_csp {
+            let h = resp.headers_mut();
+            h.insert(header::CONTENT_SECURITY_POLICY, csp.clone());
+            h.remove(header::X_FRAME_OPTIONS);
+        }
+        resp
+    }
+
     /// Note that token `id` was used `now`, and persist the map at most once
     /// per [`LAST_USED_FLUSH`]. Returns the map to write when a flush is due.
     fn touch(&self, id: &str, now: i64) -> Option<std::collections::BTreeMap<String, i64>> {
@@ -226,6 +268,7 @@ impl ReaderRuntime {
             cfg: r.clone(),
             allowed,
             comment_allowed,
+            framed_csp: framed_csp(&r.frame_ancestors),
             store: Arc::new(TokenStore::new(&reader_tokens::READER, dir)),
             token_limiter: KeyedLimiter::new(r.rate_per_minute, Duration::from_secs(60)),
             fail_limiter: KeyedLimiter::new(r.fail_per_minute, Duration::from_secs(60)),
@@ -254,6 +297,8 @@ pub fn redact_path(path: &str) -> Cow<'_, str> {
     }
 }
 
+/// The fixed header set of a reader answer. [`ReaderRuntime::finish`] adjusts
+/// the two framing headers when `[reader] frame_ancestors` is set.
 fn apply_headers(resp: &mut Response<Body>) {
     let h = resp.headers_mut();
     h.insert(
@@ -282,7 +327,7 @@ fn apply_headers(resp: &mut Response<Body>) {
 /// THE one refusal: an empty 404 with the fixed header set. Every denial
 /// path returns exactly this, so nothing distinguishes a wrong token from an
 /// expired one, a forbidden corpus from a missing one, or an unknown path.
-pub fn not_found() -> Response<Body> {
+fn not_found() -> Response<Body> {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::NOT_FOUND;
     apply_headers(&mut resp);
@@ -398,7 +443,8 @@ pub async fn try_serve(
     if !is_reader_host(state, headers, uri) {
         return None;
     }
-    Some(serve(state, rt, peer, method, headers, uri, body).await)
+    let resp = serve(state, rt, peer, method, headers, uri, body).await;
+    Some(rt.finish(resp))
 }
 
 /// The Host decision is `OriginConfig::boundary_of`, the one place a request
@@ -411,10 +457,21 @@ fn is_reader_host(state: &KbHandles, headers: &HeaderMap, uri: &Uri) -> bool {
 }
 
 /// Is this request addressed to the reader Host? Used by the one route that
-/// is registered before the fallback (`/healthz`), so the reader Host gets
-/// its uniform 404 there too instead of the daemon's name and kb count.
+/// is registered before the fallback (`/healthz`).
 pub fn addressed_to_reader(state: &KbHandles, headers: &HeaderMap, uri: &Uri) -> bool {
     state.reader.is_some() && is_reader_host(state, headers, uri)
+}
+
+/// The uniform 404 when the request is addressed to the reader Host, `None`
+/// otherwise: `/healthz` answers a link holder like any unknown path there,
+/// not with the daemon's name and kb count.
+pub fn refuse_on_reader_host(
+    state: &KbHandles,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Option<Response<Body>> {
+    let rt = state.reader.as_ref()?;
+    is_reader_host(state, headers, uri).then(|| rt.finish(not_found()))
 }
 
 async fn serve(
@@ -565,7 +622,8 @@ async fn serve(
                 if change.at_end {
                     loc.push_str("#kbr-view");
                 }
-                if let Some(resp) = see_other(&loc, Some(&change.apply(prefs))) {
+                let cookie = change.apply(prefs).set_cookie(rt.framed());
+                if let Some(resp) = see_other(&loc, Some(&cookie)) {
                     tracing::info!(
                         target: "kb_server::reader",
                         token_id = %rec.id,
@@ -634,19 +692,17 @@ async fn serve(
     resp
 }
 
-/// `303 See Other` to a relative `Location`, optionally setting the view
-/// cookie. `None` only when the location is not a legal header value.
-fn see_other(location: &str, set: Option<&Prefs>) -> Option<Response<Body>> {
+/// `303 See Other` to a relative `Location`, optionally with a `Set-Cookie`
+/// (the view cookie). `None` only when either is not a legal header value.
+fn see_other(location: &str, set_cookie: Option<&str>) -> Option<Response<Body>> {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::SEE_OTHER;
     apply_headers(&mut resp);
     resp.headers_mut()
         .insert(header::LOCATION, HeaderValue::from_str(location).ok()?);
-    if let Some(p) = set {
-        resp.headers_mut().append(
-            header::SET_COOKIE,
-            HeaderValue::from_str(&p.set_cookie()).ok()?,
-        );
+    if let Some(cookie) = set_cookie {
+        resp.headers_mut()
+            .append(header::SET_COOKIE, HeaderValue::from_str(cookie).ok()?);
     }
     Some(resp)
 }

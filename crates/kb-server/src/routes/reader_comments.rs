@@ -63,6 +63,10 @@ const MAX_SHOWN_SNIPPET: usize = 300;
 /// else is refused. The `Host` needs no check here: the reader only runs when
 /// the effective Host is the reader hostname.
 ///
+/// A page that `[reader] frame_ancestors` lets frame the reader needs no
+/// entry here: the form inside the frame is posted by the reader's own page,
+/// so it carries these same values, never the framing page's origin.
+///
 /// This is a second line, not the credential: the token in the path is.
 pub fn post_origin_ok(headers: &HeaderMap, reader_hostname: &str) -> bool {
     let mut sfs = headers.get_all("sec-fetch-site").iter();

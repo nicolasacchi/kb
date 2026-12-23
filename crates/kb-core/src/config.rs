@@ -204,6 +204,13 @@ pub struct ReaderSection {
     pub comment_corpora: Vec<String>,
     /// Comments one token may add per hour.
     pub comments_per_hour: u32,
+    /// Origins (`http(s)://host[:port]`, at most
+    /// [`READER_MAX_FRAME_ANCESTORS`]) whose pages may show the reader in an
+    /// `<iframe>`, such as an e-reader's own page. Empty (the default) = no
+    /// page may. Any entry also makes the view cookie `Secure;
+    /// SameSite=None`: a browser neither keeps nor sends a `Lax` one inside a
+    /// frame on another site.
+    pub frame_ancestors: Vec<String>,
 }
 
 impl Default for ReaderSection {
@@ -223,12 +230,53 @@ impl Default for ReaderSection {
             acknowledge_capture_corpora: Vec::new(),
             comment_corpora: Vec::new(),
             comments_per_hour: 20,
+            frame_ancestors: Vec::new(),
         }
     }
 }
 
 /// Hard ceiling for [`ReaderSection::max_expiry_days`], whatever is configured.
 pub const READER_MAX_EXPIRY_DAYS: u32 = 365;
+
+/// Most entries [`ReaderSection::frame_ancestors`] accepts.
+pub const READER_MAX_FRAME_ANCESTORS: usize = 4;
+
+/// Why `entry` cannot stand in `[reader] frame_ancestors`, or `None` when it
+/// is an exact origin. The accepted grammar holds no space, `;` or `,`, so an
+/// entry can be written into the reader's Content-Security-Policy as it is.
+fn frame_ancestor_refusal(entry: &str) -> Option<&'static str> {
+    if entry.contains('*') {
+        return Some("a wildcard is not accepted, write out each origin");
+    }
+    if entry.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Some("an origin is written in lower case");
+    }
+    let Some(rest) = entry
+        .strip_prefix("http://")
+        .or_else(|| entry.strip_prefix("https://"))
+    else {
+        return Some("an origin starts with http:// or https://");
+    };
+    if rest.contains(['/', '?', '#']) {
+        return Some("an origin has no path and no trailing slash");
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    let host_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
+    if host.is_empty() || !host.bytes().all(host_byte) {
+        return Some("the host must be made of letters, digits, dots and hyphens");
+    }
+    if let Some(port) = port {
+        // Compared with its own number, so `+80` and `080` are refused too.
+        let number = port.parse::<u16>().unwrap_or(0);
+        if number == 0 || number.to_string() != port {
+            return Some("the port must be a number between 1 and 65535");
+        }
+    }
+    None
+}
 
 impl ReaderSection {
     /// The expiry ceiling in days, clamped to [`READER_MAX_EXPIRY_DAYS`].
@@ -3363,6 +3411,23 @@ impl KbConfig {
                 "/reader/comments_per_hour",
                 "`comments_per_hour` must be between 1 and 600".to_string(),
             ));
+        }
+        if r.frame_ancestors.len() > READER_MAX_FRAME_ANCESTORS {
+            issues.push(ValidationIssue::hard(
+                "/reader/frame_ancestors",
+                format!("`frame_ancestors` takes at most {READER_MAX_FRAME_ANCESTORS} origins"),
+            ));
+        }
+        for (i, entry) in r.frame_ancestors.iter().enumerate() {
+            if let Some(why) = frame_ancestor_refusal(entry) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/frame_ancestors/{i}"),
+                    format!(
+                        "`{entry}` is not an exact origin for `frame_ancestors`: {why} (e.g. \
+                         http://reader.local:8765)"
+                    ),
+                ));
+            }
         }
         if r.page_size == 0 || r.page_size > 200 {
             issues.push(ValidationIssue::hard(
@@ -6772,6 +6837,79 @@ path = "/tmp/reader-gamma"
             ));
             assert!(hard(&c).is_empty());
         }
+    }
+
+    fn with_frame_ancestors(entries: &[&str]) -> KbConfig {
+        cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nframe_ancestors = {entries:?}\n"
+        ))
+    }
+
+    #[test]
+    fn reader_frame_ancestors_accept_exact_origins_only() {
+        let good = with_frame_ancestors(&[
+            "http://reader.local:8765",
+            "https://pages.example.com",
+            "http://192.0.2.7:80",
+            "http://e-reader:65535",
+        ]);
+        assert!(hard(&good).is_empty(), "{:?}", hard(&good));
+        // Each entry with the word its own refusal must contain.
+        for (bad, why) in [
+            ("*", "wildcard"),
+            ("https://*.example.com", "wildcard"),
+            ("http://reader.local:*", "wildcard"),
+            ("http://Reader.local:8765", "lower case"),
+            ("HTTP://reader.local:8765", "lower case"),
+            ("", "starts with http"),
+            ("reader.local:8765", "starts with http"),
+            ("ftp://reader.local", "starts with http"),
+            ("'self'", "starts with http"),
+            (" http://reader.local", "starts with http"),
+            ("http://reader.local:8765/", "trailing slash"),
+            ("http://reader.local/page", "path"),
+            ("http://reader.local?x=1", "path"),
+            ("http://", "the host"),
+            ("http://:8765", "the host"),
+            ("http://a.example http://b.example", "path"),
+            ("http://a.example b.example", "the host"),
+            ("http://a.example; script-src x", "the host"),
+            ("http://a.example,b.example", "the host"),
+            ("http://user@a.example", "the host"),
+            ("http://[2001:db8::1]:80", "the host"),
+            ("http://reader.local:", "the port"),
+            ("http://reader.local:0", "the port"),
+            ("http://reader.local:+80", "the port"),
+            ("http://reader.local:080", "the port"),
+            ("http://reader.local:65536", "the port"),
+            ("http://reader.local:80; script-src x", "the port"),
+        ] {
+            let h = hard(&with_frame_ancestors(&["http://reader.local:8765", bad]));
+            assert_eq!(h.len(), 1, "`{bad}`: {h:?}");
+            assert!(
+                h[0].starts_with("/reader/frame_ancestors/1: ")
+                    && h[0].contains("`frame_ancestors`")
+                    && h[0].contains(why),
+                "`{bad}`: {h:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_frame_ancestors_are_at_most_four() {
+        let all = [
+            "http://a.example",
+            "http://b.example",
+            "http://c.example",
+            "http://d.example",
+            "http://e.example",
+        ];
+        assert!(hard(&with_frame_ancestors(&all[..4])).is_empty());
+        let h = hard(&with_frame_ancestors(&all));
+        assert!(
+            h.len() == 1 && h[0].starts_with("/reader/frame_ancestors: "),
+            "{h:?}"
+        );
     }
 
     #[test]

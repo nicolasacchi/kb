@@ -146,11 +146,20 @@ impl Prefs {
     /// No `Secure`, on purpose: the value is a display preference with no
     /// authority and no secret, and `Secure` would make it vanish silently on
     /// any plain-http test rig.
-    pub fn set_cookie(&self) -> String {
+    ///
+    /// `framed` (`[reader] frame_ancestors` is set) is the exception: in a
+    /// frame on another site a `Lax` cookie is neither kept nor sent, so the
+    /// cookie is `SameSite=None`, which browsers accept only with `Secure`.
+    pub fn set_cookie(&self, framed: bool) -> String {
         format!(
-            "{}={}; Path=/r/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+            "{}={}; Path=/r/; Max-Age=31536000; HttpOnly; {}",
             Self::COOKIE,
-            self.cookie_value()
+            self.cookie_value(),
+            if framed {
+                "Secure; SameSite=None"
+            } else {
+                "SameSite=Lax"
+            }
         )
     }
 
@@ -1205,7 +1214,7 @@ mod tests {
                 size: 4,
                 article: false
             }
-            .set_cookie(),
+            .set_cookie(false),
             "kbr_view=f4a0; Path=/r/; Max-Age=31536000; HttpOnly; SameSite=Lax"
         );
     }
