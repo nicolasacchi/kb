@@ -259,7 +259,7 @@ position resolved via the SAME `resolve_for_ps_with_content` ladder
 human sees in the browser. `kb-code review findings add ID --severity S
 --category C --path P {--line N|--lines A-B|--whole-file} -m TITLE
 --rationale R [--act A] [--blocking]` (`POST /api/reviews/{id}/findings`,
-LOOPBACK-ONLY, addendum §E) lets a human author one finding directly.
+loopback, or a bearer caller when `[review] remote_mutations = true`, addendum §E) lets a human author one finding directly.
 **Finding anchors (v0.47 FA).** A finding has two positions: the saved
 claim (`location`) and the anchor of its linked annotation. A re-import or
 compose of an agent (`import`-origin) finding whose location changed now
@@ -318,7 +318,7 @@ human thread in the Room (`ReviewThreadsCard`) and the reader's Review rail
 a finding card (`origin: "manual"`, a `you` chip) in place, and the Report
 tab's derived totals gain an "authored by you: N" line. `kb-code review disposition ID
 SLUG {agree|dispute|waive|fix-later|clear} [-m NOTE]` (`PUT`/`DELETE
-/api/reviews/{id}/findings/{slug}/disposition`, LOOPBACK-ONLY) records the
+/api/reviews/{id}/findings/{slug}/disposition`, loopback, or a bearer caller when `[review] remote_mutations = true`) records the
 human's verdict on each finding. Every finding also carries `own_ps` (the
 patchset it was raised against, from its linked annotation's `ps_number`)
 and `touched_in` — V80-F3's `[{ps, hunks, overlap: "exact"|"adjacent"}]`,
@@ -400,7 +400,7 @@ when `stale_export` is true, recommending a fresh `pr-status` + `snapshot`
 before publishing. `kb-code review publish ID SLUG --url URL [--comment-id
 ID]` / `kb-code review publish ID --verdict --url URL [--review-id ID]`
 (`POST /api/reviews/{id}/findings/{slug}/published` / `.../verdict/
-published`, LOOPBACK-ONLY) is advisory-only recording, called AFTER the
+published`, loopback, or a bearer caller when `[review] remote_mutations = true`) is advisory-only recording, called AFTER the
 agent's own `gh` call succeeds — kb-code never touches GitHub's write API
 itself. `kb-code review github-threads ID` (`GET
 /api/reviews/{id}/github-threads`, bearer) reads the PR's own GitHub review
@@ -451,7 +451,7 @@ fresh against its current HEAD."
 `kb-lip` is a NEW crate/binary: a generic LSP→HTTP adapter that spawns one
 language server as a stdio child process and speaks a small closed HTTP
 surface in front of it (`/lip/identity`, `/lip/definition`, `/lip/hover`,
-`/lip/references`, `/lip/diagnostics`, `/lip/code-actions`). kb-code-server
+`/lip/references`, `/lip/symbols`, `/lip/diagnostics`, `/lip/code-actions`). kb-code-server
 is the CLIENT (`crate::lip`, configured via `[[intel.providers]]` — an
 ALLOWLIST of `(repo, lang)` pairs; an empty `repos` opts in zero repos,
 never "every repo," mirroring `[semantic]`'s own polarity); the handshake
@@ -1313,7 +1313,7 @@ Every store git/credential failure is classified from git's `LC_ALL=C`
 stderr (`review_store/classify.rs`) into one stable slug. The slug is the
 `urn:kb:errors:<slug>` problem type, the persisted `state_code`, and the
 code a `store sync` base-fetch skip carries; renaming one is a wire break.
-The Home store card renders the hint column (`lib/reviewStore.ts`'s
+The Settings store card renders the hint column (`lib/reviewStore.ts`'s
 `FAILURE_CLASS_HINTS` — keep the two in step; a unit test pins that every
 slug has a hint).
 
@@ -1342,7 +1342,7 @@ slug has a hint).
 | `failed` | anything else | |
 
 Config warnings and "store disabled" are daemon-scoped: every repo's card
-carries them, tagged `scope: "daemon"` on the wire, and the Home dashboard
+carries them, tagged `scope: "daemon"` on the wire, and the Settings page
 shows them once (on the first repo's card).
 
 ### The store CLI
@@ -1374,8 +1374,9 @@ verb's gate there, not off this list.
 codes: `store-disabled`, `config`, `store-not-registered`, `store-broken`,
 `store-absent`, `store-locked`, `base-url-key-mismatch`,
 `base-url-invalid`, `forge-unverified`, `credential-inherit`,
-`credential-broader-than-needed`, `objects-missing`, plus a refused
-registration's own code.
+`credential-broader-than-needed`, `objects-missing`,
+`store-credential-refused`, `credential-settings-conflict`,
+`remote-url-refused`, plus a refused registration's own code.
 
 ### The route gates
 
@@ -1409,6 +1410,7 @@ bearer caller when `[review] remote_mutations = true`, else a bodiless
 | `POST /reviews/{id}/findings`, `PUT`/`DELETE …/findings/{slug}/disposition`, `POST …/findings/{slug}/published`, `POST …/findings/{slug}/reanchor` (v0.47), `POST …/verdict/published`, `PUT`/`DELETE …/verdict` | review_remote | the graduated families |
 | `POST /boards/{slug}/accept`, `POST /boards/{slug}/archive`, `DELETE /boards/{slug}` | review_remote | `POST /boards/apply` and `/tours/apply` stay loopback |
 | `POST /annotations/{id}/apply`, `/annotations/apply-batch` (suggestion apply), `POST /checkout`, `/worktrees…`, `/prs/fetch`, `/scip/ingest`, `/doc-lens/sync` | loopback | the sanctioned working-tree and ref mutations |
+| `GET /search/transcripts`, `/transcripts/status`, `/session-diff`, `GET /reviews/{id}/hunks/{hunk}/turns`, `POST /claims`, `/sets/from-doc`, `/sets/from-session`, `/lanes/{lane}/ingest`, `/behavioral/backfill`, `/canvas` writes, `/recipe/new`, `/recipe/{slug}/materialise`, `/recipe/{slug}/trust`, `DELETE /recipe/{slug}`, `DELETE /tours/{slug}`, `GET`/`POST /trails`, `GET /trails/{id}`, `POST /trails/{steps,purge,state}`, `/trails/{id}/fork` | loopback | raw transcript content, the operator's movement record, or authored state |
 | `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect |
 
 No bearer route in this crate hands out a kb-internal path. Everything
@@ -1417,14 +1419,11 @@ secret-adjacent — `cred_reason`, `cred_account`, `key_fingerprint`,
 
 ### The SPA half (RS-U11)
 
-The design's "Settings gets a Review store and a Fetch credential card"
-is a per-repo **dashboard** card, not a new Settings page — `web-code` has
-no dedicated Settings surface, and inventing a route would add a
-landmark and a keyboard scope for a chips-and-cards unit. The two
-sections ride the existing Home `RepoCard`
-(`components/home/ReviewStoreSection.tsx`, mounted from `RepoCard.tsx`),
-each an independent React Query consumer that renders a quiet inline note
-when its fetch fails rather than breaking the whole card.
+The two sections sit on `/~settings` under **Review store**, one block per
+repo (`components/home/ReviewStoreSection.tsx`, mounted from
+`web-code/src/routes/Settings.tsx`), each an independent React Query consumer
+that renders a quiet inline note when its fetch fails rather than breaking the
+whole block.
 
 The two cards do not share a gate, and the gap is visible from here: the
 store card is the loopback-only row of the table above, so a remote session's
@@ -1945,7 +1944,7 @@ loopback-only HARD regardless of the flag — pinned by a one-test-per-route
 "never moves" suite. `GET /api/identity` gains additive `remote_mutations:
 bool` for capability discovery (never required reading — every route
 enforces the gate itself); the SPA renders a small "Remote review
-mutations: on/off" chip on Home when present.
+mutations: on/off" line on `/~settings` when present.
 
 **The loopback pre-probe (V80-F2, `review_mutations_admitted`).** A
 standing v0.37 deferral: `remote_mutations` above answers "is the flag
@@ -2098,7 +2097,7 @@ page shows it verbatim as `kb-code 0.0.0-dev`.
 
 kb and kb-code are one fleet, so each app can show the other's side. The only
 live call direction is still kb-code -> kb (kb-sibling/1; architecture
-invariant #2), so there are three read-only relays on kb-code and one inert
+invariant #2), so there are four read-only relays on kb-code (`/api/kb/search`, `/presence`, `/ui`, `/blocked`) and one inert
 link on kb's side.
 
 **Documents in kb-code's omnibox.** `GET /api/kb/search?q=&limit=` asks kb's
@@ -2440,17 +2439,10 @@ question 7 — every route below pre-existed; only the CLI twin is new):
 PATH --repo R [--limit N] [--before UNIX]` (`GET /api/file-history`),
 `kb-code range-diff --repo R --old RANGE --new RANGE` (`GET
 /api/range-diff`), `kb-code scopes` (`GET /api/scopes`), `kb-code doc-refs
---repo R --path P` (`GET /api/doc-refs`), `kb-code review impact ID` (`GET
+--repo R --path P` (`GET /api/doc-refs`), `kb-code review impact ID --path P` (`GET
 /api/reviews/{id}/impact`), `kb-code review findings recurrence ID` (`GET
 /api/reviews/{id}/findings/recurrence`), and `kb-code pr reviews N --repo
-R` (`GET /api/prs/{n}/reviews`). **Known gap, found while documenting this
-unit:** the shipped `review impact` verb never forwards the route's
-REQUIRED `path` query param (`ReviewImpactParams.path` is a bare `String`,
-not `Option<String>`) — `kb-code review impact ID` sends no query string at
-all, so the route 400s on every invocation; there is no test exercising
-this verb in either the A8 or the H1 gate. Use `GET
-/api/reviews/{id}/impact?path=<file>` directly (or the SPA's Reviewer
-X-ray chips, described above) until a `--path` flag is added.
+R` (`GET /api/prs/{n}/reviews`).
 
 **CLI hygiene (D20), the rest.** `kb-code doctor [--agent] [--json]`
 reports daemon reachability, sibling-protocol/schema-epoch skew against
@@ -2675,7 +2667,8 @@ is the whole posture in one line.
 **Status.** `pending` → `accepted` is a human's move (D21). `apply` may only
 ever write `pending` (the default) or `draft`; `accepted` and `archived` are
 reachable ONLY through `POST /api/boards/{slug}/accept` / `archive`, both
-loopback-only. A document naming `accepted` is refused by the lint, so the
+behind the `[review] remote_mutations` gate (loopback, or a bearer caller when
+it is on). A document naming `accepted` is refused by the lint, so the
 rule holds for a loopback caller too rather than resting on the gate. A
 CHANGED apply against an accepted board resets it to the status the document
 asked for and says `status_reset: true` — a human accepted a specific board,
@@ -2768,7 +2761,7 @@ existing `dismiss.mode` rung — no new Escape row.
 
 Add-to-board is an actions/1 row, `collect.board`, on all five target kinds.
 It is a `mut_spec`, so a caller the server has not cleared for mutations never
-sees it (rule 2: ABSENT, not disabled) — board mutations are loopback-only.
+sees it (rule 2: ABSENT, not disabled) — the `POST /api/boards/apply` it uses is loopback-only.
 The SPA composes the WHOLE next document from the board already on the wire
 plus one node (`web-code/src/lib/boardDoc.ts`; there is no partial-patch
 route), checks itself against the lint's own `coordinates` rule before
@@ -2842,8 +2835,8 @@ a count rather than approximated.
 Reads (`/api/tours`, `/api/tours/{slug}`, `…/pack`, `…/export`) are ordinary
 `auth_bearer` and are declared as `RouteContract`s in
 `kb_code_server::tours::V74_L3B_TOUR_ROUTES`. `POST /api/tours/apply` and
-`DELETE /api/tours/{slug}` ride the same loopback-only sub-router the board
-mutations do; `accepted`/`archived` stay reachable only through the BOARD
+`DELETE /api/tours/{slug}` ride the same loopback-only sub-router as
+`POST /api/boards/apply`; `accepted`/`archived` stay reachable only through the BOARD
 transition routes, so D21's pending-until-a-human-accepts rule holds
 unchanged. CLI: `kb-code tour {list,show,apply,pack,export,rm}`.
 
@@ -3056,15 +3049,6 @@ string, no migration), joined back to its source comment by live line
 surface-by-surface rationale (gutter-slot decision, mode semantics, the
 bridge's no-tracker-semantics rule, registry rows).
 
-**Track R — review unblock (D22 local-canonical): IN FLIGHT, not yet
-landed as of this writing (V70-A9D).** This section is a placeholder,
-deliberately left unfilled rather than guessed: Track R registers a real
-Rails repo on the loopback daemon with a writable checkout, repoints that
-repo's own PR-review command at it, and imports one of its open PRs end to
-end as the first real exercise of the LLM-authored review path. Update this paragraph (route/CLI surface, any
-new `review compose` verb, the artifact-linking convention) once R lands
-and its commit is on `main`.
-
 ## Understanding — kbcq/1, one matcher
 
 kb-code v7.1 grows the Search-Everywhere box's grammar and gives every
@@ -3245,10 +3229,10 @@ read-only surface paints these spans.
 paints BOTH sides whenever the daemon can supply the bytes for them. A diff
 rendered WITHOUT a `to` is not a diff with no new side: `GET /api/diff`'s
 own contract says an omitted `to` means "diff `from` against the CURRENT
-WORKING TREE" (`crates/kb-code-server/src/routes.rs:2087-2090`), mirroring
+WORKING TREE" (`crates/kb-code-server/src/routes.rs:2225-2228`), mirroring
 `GET /api/file`'s "no `ref` = working tree" default, and the reader's
-compare strip (`web-code/src/routes/Reader.tsx:4528`) and its `~diff` route's
-optional `?to=` (`web-code/src/routes/Reader.tsx:501`) mostly pass no `to` at
+compare strip (`web-code/src/routes/Reader.tsx:4534`) and its `~diff` route's
+optional `?to=` (`web-code/src/routes/Reader.tsx`) mostly pass no `to` at
 all. So the new side is read at the working tree and every ADDED line
 paints like any other. The one case with nothing to read is a DELETED file,
 which has no working-tree blob: it issues no request and paints nothing.
@@ -3285,7 +3269,7 @@ plain text.
 parse per item — up to 64 per batch. Both handlers now run that inside
 `tokio::task::spawn_blocking` (`highlight.rs:798-835`), the same discipline
 `routes::diff_route` uses for its `git diff` subprocess
-(`crates/kb-code-server/src/routes.rs:2246-2248`).
+(`crates/kb-code-server/src/routes.rs:2254`).
 This is invisible in the contract: response bodies, status codes, the
 `no-store` header and every cap refusal are unchanged, because the caps are
 checked inside the hop rather than in front of it. The one new outcome is a
@@ -3504,9 +3488,7 @@ edge-parity pair.
 
 Parity Grid cells for `haml`: `highlight` yes; `symbols` **partial**
 (template outline rows — the embedded Ruby fragments get no symbols of
-their own); `outline` **partial** (rendered from the symbols table; the
-universal `outline/1` contract is not built yet — the same reason every
-other row carries); `usages` **partial** (convention edges only,
+their own); `outline` **yes**; `usages` **partial** (convention edges only,
 `likely|candidate`, no occurrences index so the ladder has no exact tier);
 `hover` **partial** (word-scan resolve over template outline rows); `lens`
 **no** (the CODE lens is callable/type declarations with occurrence-backed
@@ -3941,8 +3923,9 @@ refused **by name**:
 | `blocks` | named sections: `context`, `approach`, `alternatives_considered`, `tests`, `rollout`, `open_questions` |
 | `findings` | the v2 finding list (or supply it as a sidecar) |
 | `flows` | `[{name, steps: [<ref>]}]` — named paths through the diff |
-| `questions` | `[{to: to_author\|to_reviewer\|to_agent, ask, ref?}]` |
+| `questions` | `[{to: to_author\|to_reviewer\|to_agent, ask, ref?, answers?}]` |
 | `author` | `{kind: agent\|human, model?, session_id?, considered: [...], not_considered: [...]}` |
+| `ci` | `[{name, status: success\|failure\|pending\|skipped, url?, observed_at?}]` |
 
 The front-matter parser is a **closed YAML subset** written for this purpose
 (`review_doc::frontmatter`): block mappings and sequences, plain/quoted
@@ -4332,7 +4315,7 @@ It paints the markdown-lite tree, then overlays the wire's `refs` as links:
 | `orphan` | **never a link** — dotted underline + caption | the daemon's caption | |
 
 A ref inside a Markdown `[text](dest)` is not wrapped in a second `<a>`.
-Fences stay a plain `<pre>` until V76-C1's highlight hook lands (`.kbc-hl-*`,
+Fences are painted by the shared `highlight/1` painter (`.kbc-hl-*`,
 never a second `.tok-*` highlighter).
 
 ## The stream — timeline v2, pseudo-files, claims, hunk↔turn (v7.3, Track K)
@@ -4591,7 +4574,7 @@ operator's box and the mapping is pure; uploading it to have it transformed
 and handed back would add a mutation-shaped route that mutates nothing.
 
 Accepted block ids, in probe order: `kb-review-data`, `review-data`,
-`pr-review-data`, `kbc-review`, `review-json`. Any other id is ignored, so
+`pr-review-data`, `kbc-review`, `review-json`, `kbc-findings`. Any other id is ignored, so
 an analytics blob on the same page can never be mistaken for the record. An
 artifact with no block **exits 3** naming the ids it looked for.
 
@@ -4989,9 +4972,9 @@ rekey.sql` adds the columns):
 
 | class | column | tables |
 | --- | --- | --- |
-| `object` — a function of the OBJECT STORE (a blob, a commit, git history); two checkouts would derive the identical row | `workspace_id` | `author_stats` · `behavioral_meta` · `claims` · `cochange_pairs` · `comments` · `commit_sessions` · `doc_refs` · `entity_defs` · `lane_facts` · `lane_runs` · `path_stats` · `rails_edges` · `recipe_trust` · `scip_runs` · `session_signals` |
+| `object` — a function of the OBJECT STORE (a blob, a commit, git history); two checkouts would derive the identical row | `workspace_id` | `author_stats` · `behavioral_meta` · `branch_favourites` · `claims` · `cochange_pairs` · `comments` · `commit_sessions` · `doc_refs` · `entity_defs` · `lane_facts` · `lane_runs` · `path_stats` · `rails_edges` · `recipe_trust` · `scip_runs` · `session_signals` |
 | `worktree` — a property of a PATH ON DISK in one checkout; sharing it would be a wrong answer, not a saving | `worktree_id` | `annotations` · `bookmarks` · `canvas_boards` · `canvas_sets` · `file_opens` · `files` · `reading_sets` · `recipe_runs` · `reviews` · `trails` |
-| `meta` — about the daemon rather than about code | none | `repos` (the canonical HOLDER of both) · `worktrees` (the identity registry itself) · `mutations` (the audit ledger: re-keying it would rewrite history) · `doc_lens_pins` (a cross-daemon pin whose `repo` is a hint re-resolved per read) · `recipes_server` (its `repo` is an optional SCOPE — NULL means every repo — and a row that may belong to no repo cannot be owned by a workspace) |
+| `meta` — about the daemon rather than about code | none | `repos` (the canonical HOLDER of both) · `worktrees` (the identity registry itself) · `repo_stores` · `mutations` (the audit ledger: re-keying it would rewrite history) · `doc_lens_pins` (a cross-daemon pin whose `repo` is a hint re-resolved per read) · `recipes_server` (its `repo` is an optional SCOPE — NULL means every repo — and a row that may belong to no repo cannot be owned by a workspace) |
 
 The blob-keyed derived tables (`symbols`, `highlights`, `occurrences`,
 `import_specs`, `call_sites`, `type_relations`, `chunk_status`,
@@ -5177,7 +5160,7 @@ ordered deliberately: AFTER `refuse_if_volume_ahead` (a volume this binary
 must refuse is never snapshotted) and BEFORE the V72-B1 checksum repair,
 which is itself a write — a snapshot taken after it would not be the
 pre-migration state an operator would roll back to. The first boot that
-would carry a volume across V0040 takes a
+would carry a volume across a gated epoch (V0040 or V0045) takes a
 `VACUUM INTO` snapshot beside the database, named for the epoch it restores
 to (e.g. `index.db.pre-V0038.bak` for a volume that had reached
 V0038), and writes a `kbc-backup/1` receipt
