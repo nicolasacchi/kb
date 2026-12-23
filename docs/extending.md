@@ -37,8 +37,8 @@ daemon down (dead-flag + respawn).
 
 ```
 // crates/kb-core/src/embed_ipc.rs — one JSON value per line
-Request  = Embed { req_id, texts } | Shutdown
-Response = Ready { model, dim } | EmbedOk { req_id, vectors } | Error { req_id, msg }
+Request  = Embed { req_id, texts } | Rerank { req_id, query, documents } | Shutdown
+Response = Ready { model, dim } | EmbedOk { req_id, vectors } | RerankOk { req_id, scores } | Error { req_id, msg }
 ```
 
 This is the template for **any** heavy, optional, or foreign-language
@@ -108,9 +108,11 @@ background task (so an in-process config reload can't leak it).
 ## 3. Declarative `<meta>` / config — the no-code lane
 
 Artifact authors extend kb's behaviour with **zero code** by writing
-`<meta name="kb-*">` tags. The parser already recognises ten:
+`<meta name="kb-*">` tags. The parser already recognises eighteen:
 `kb-category`, `kb-tags`, `kb-status`, `kb-severity`, `kb-salience`,
-`kb-decay`, `kb-supersedes`, `kb-session`, `kb-global`, `kb-linked-kbs`.
+`kb-decay`, `kb-supersedes`, `kb-session`, `kb-created`, `kb-summary`,
+`kb-memory-type`, `kb-source`, `kb-author`, `kb-source-kb`,
+`kb-source-artifact`, `kb-source-anchor`, `kb-global`, `kb-linked-kbs`.
 Each drives indexing, recall, sessions, or memory behaviour without the
 author touching Rust. Authoring rules: [`authoring-artifacts.md`](authoring-artifacts.md).
 
@@ -123,14 +125,16 @@ author touching Rust. Authoring rules: [`authoring-artifacts.md`](authoring-arti
 ## 4. In-process enrichment hooks — the first-party seam
 
 After a document is committed to lance, the indexer runs a sequence of
-best-effort **enrichers** — session-transcript parsing, memory-link seeding,
-and cross-artifact edge recording. These are first-party, in-tree, and run
+best-effort **enrichers**, eight hooks in order: session capture, recall
+ledger, memory-commit ledger, memory-link seeding, edges, code refs, index
+snapshots and list anchors, registered in `default_hooks` in
+`crates/kb-core/src/enrich.rs`. These are first-party, in-tree, and run
 in the indexer task; an error is logged and skipped, never failing the index.
 
 This is the seam where the *next* internal feature shaped like "sessions"
 should land — as one new hook impl rather than edits scattered across the
-pipeline. See `crates/kb-core/src/indexer.rs` (the post-`upsert_doc` phase)
-and the [kb-core CLAUDE.md](../crates/kb-core/CLAUDE.md) for the registry's
+pipeline. See `crates/kb-core/src/enrich.rs` and the
+[kb-core CLAUDE.md](../crates/kb-core/CLAUDE.md) for the registry's
 ordering + best-effort contract.
 
 **Invariant:** an enrichment hook writes *through* the `StorageHandle`
@@ -254,11 +258,11 @@ not both — so kb-memory lives at `plugins/kb-memory/`, not the repo root.)
 
 | Plugin | Surface | What it does |
 |---|---|---|
-| `kb-memory` | 3 hooks | Agent memory: recall each turn (`UserPromptSubmit`), wake protocol (`SessionStart`), transcript capture (`Stop`). |
-| `kb-research` | 2 skills + command | The `kb-artifact` authoring skill (the authoring contract) + the `kb-audit` skill (reconcile research docs' status claims against repo truth; `--fix` flips stale markers with a dated note) + `/kb-tools` (prints the live `kb` CLI manifest). Author + index in one flow; audit keeps status honest after shipping. |
+| `kb-memory` | hooks on 9 events, 5 skills, `/kb-setup` | Agent memory: recall each turn (`UserPromptSubmit`), wake protocol (`SessionStart`), transcript capture (`Stop`), plus liveness beats, the distill nudge, and the dispatch ask and permission hooks, which do nothing until the daemon enables dispatch. |
+| `kb-research` | 3 skills + command | The `kb-artifact` authoring skill (the authoring contract) + the `kb-audit` skill (reconcile research docs' status claims against repo truth; `--fix` flips stale markers with a dated note) + the `kb-claims` skill (resolves a PR's normative claims to the tests that pin them) + `/kb-tools` (prints the live `kb` CLI manifest). Author + index in one flow; audit keeps status honest after shipping. |
 | `kb-comments` | 2 commands | `/kb-comments <artifact>` (list → edit source → reply/resolve) + `/kb-comments-watch` (the live SSE triage loop). |
 | `kb-reflect` | 1 command | `/kb-reflect [<session-id>]` — the memory "dream": distil past sessions into durable facts (read digests via `kb sessions show` → dedup via `kb recall --no-floor` → approved dry-run → write via `kb remember`). The one plugin whose reasoning is the live agent's, not mechanical; the daemon stays model-free (#26). |
-| `kb-code` | 1 hook | Provenance at the point of edit: a `PreToolUse` hook (`kb-code-why`) that injects trailer/exact-confidence "who wrote this and why" right before an Edit/Write touches an attributable line — LLM-free, fail-open, never fuzzy. Drives the kb-code sibling daemon (§5) via `kb-code hook install|uninstall|status`, which prints the `settings.json` wiring rather than editing it silently. |
+| `kb-code` | 2 hooks, 2 skills | Provenance at the point of edit: a `PreToolUse` hook (`kb-code-why`) that injects trailer/exact-confidence "who wrote this and why" right before an Edit/Write touches an attributable line — LLM-free, fail-open, never fuzzy; a second hook (`kb-code-annotations`, `PreToolUse` and `SessionStart`) surfaces open annotations flagged for the agent; the skills are `kb-review-work` and `kb-review-migrate`. Drives the kb-code sibling daemon (§5) via `kb-code hook install|uninstall|status`, which prints the `settings.json` wiring rather than editing it silently. |
 
 Install from a local checkout:
 
