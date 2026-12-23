@@ -106,13 +106,15 @@ trunc() {
   fi
 }
 
+# Report text is written by a model: it goes last, after a literal `--`, or in
+# the one-argument `--name=value` form, so it is never read as an option.
 post() { # kind line [extra kb-slate args...]
   local kind="$1"
   shift
   local line="$1"
   shift
-  run_to 5 kb slate "$kind" "$line" --harness "$backend" --origin import --job "$job_id" \
-    --ref "job:$job_id" "${cwd_args[@]}" "${sid_args[@]}" "$@" >/dev/null 2>&1
+  run_to 5 kb slate "$kind" --harness="$backend" --origin import --job="$job_id" \
+    --ref "job:$job_id" "${cwd_args[@]}" "${sid_args[@]}" "$@" -- "$line" >/dev/null 2>&1
 }
 
 # Hex digest of stdin-free text; sha256sum, else shasum, else cksum (still a
@@ -227,15 +229,16 @@ take_seq="$(printf '%s' "$digest_json" | jq -r --arg ref "job:$job_id" \
 [ -n "$take_seq" ] || exit 0
 
 if [ -n "$abandoned_reason" ]; then
-  run_to 5 kb slate done "$take_seq" "job $job_id: $abandoned_reason" --abandoned "$abandoned_reason" \
-    --harness "$backend" "${cwd_args[@]}" "${sid_args[@]}" >/dev/null 2>&1 || true
+  # The slate refuses a line break in `abandoned` (and caps it).
+  run_to 5 kb slate done --abandoned="$(trunc "$(flat "$abandoned_reason")")" --harness="$backend" \
+    "${cwd_args[@]}" "${sid_args[@]}" -- "$take_seq" "job $job_id: $abandoned_reason" >/dev/null 2>&1 || true
 elif [ -n "$findings_error" ]; then
   reason="$(trunc "findings error: $(flat "$findings_error")")"
-  run_to 5 kb slate done "$take_seq" "job $job_id: $reason" --abandoned "$reason" \
-    --harness "$backend" "${cwd_args[@]}" "${sid_args[@]}" >/dev/null 2>&1 || true
+  run_to 5 kb slate done --abandoned="$reason" --harness="$backend" \
+    "${cwd_args[@]}" "${sid_args[@]}" -- "$take_seq" "job $job_id: $reason" >/dev/null 2>&1 || true
 else
-  run_to 5 kb slate done "$take_seq" "job $job_id finished" \
-    --harness "$backend" "${cwd_args[@]}" "${sid_args[@]}" >/dev/null 2>&1 || true
+  run_to 5 kb slate done --harness="$backend" \
+    "${cwd_args[@]}" "${sid_args[@]}" -- "$take_seq" "job $job_id finished" >/dev/null 2>&1 || true
 fi
 
 exit 0

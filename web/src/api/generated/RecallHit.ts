@@ -204,7 +204,7 @@ warns?: boolean,
  * `external`), in document order, capped at [`CODE_HINTS_CAP`] —
  * `code_hints_total` makes the truncation explicit, never silent.
  * SURFACED, NEVER SCORED (the CT-C1 posture): one bounded
- * `code_refs_of` read per RETURNED hit (`fetch_code_hints`), applied
+ * batch read per hit corpus (`fetch_code_hints`), applied
  * strictly AFTER `rerank_with_policy_scored` fixed
  * `score`/`rank`/`rel`/`decay` (see the twin isolation unit test).
  * Omitted when empty so the hook's rendering of ordinary hits stays

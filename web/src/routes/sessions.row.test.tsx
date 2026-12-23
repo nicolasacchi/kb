@@ -246,8 +246,8 @@ describe("useSessions tree key (A4)", () => {
       .getQueryCache()
       .getAll()
       .map((q) => JSON.stringify(q.queryKey));
-    expect(keyStrings).toContain('["sessions"]');
-    expect(keyStrings).toContain('["sessions","","","","","","flat"]');
+    expect(keyStrings).toContain('["sessions","list"]');
+    expect(keyStrings).toContain('["sessions","list","","","","","","flat"]');
     expect(urls.some((u) => u.includes("tree=flat"))).toBe(true);
     expect(urls.filter((u) => !u.includes("tree=flat")).length).toBeGreaterThan(0);
     vi.unstubAllGlobals();

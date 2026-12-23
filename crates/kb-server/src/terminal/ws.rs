@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 use super::binding::is_valid_term_id;
 use super::events;
 use super::gate::{
-    caller_class_admitted, check_origin, disabled, Problem, ERR_TERMINAL_CONFLICT,
+    caller_class_verdict, check_origin, disabled, Problem, ERR_TERMINAL_CONFLICT,
     ERR_TERMINAL_ORIGIN_REFUSED,
 };
 use super::runner_client::{StreamError, StreamItem, StreamResume, TermStream, UnixRunner};
@@ -280,15 +280,11 @@ pub(crate) async fn upgrade(
                 "terminal routes require an exact parent or same-host Origin".to_string(),
             );
         }
-        // 2b. Caller class — token/legacy callers are refused like on
-        // REST (the ticket alone is not the gate).
-        if !caller_class_admitted(identity.source, terminal.refuse_token_callers()) {
-            return Problem::response(
-                "urn:kb:errors:terminal-token-refused",
-                StatusCode::FORBIDDEN,
-                "Forbidden",
-                "token-authenticated callers are refused on terminal routes".to_string(),
-            );
+        // 2b. Caller class — refused like on REST (the ticket alone is
+        // not the gate).
+        if let Err(refusal) = caller_class_verdict(identity.source, terminal.refuse_token_callers())
+        {
+            return Problem::refusal(refusal);
         }
     }
     // 2c. Query / upgrade extractor rejections, after the gate checks

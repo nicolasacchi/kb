@@ -661,7 +661,7 @@ async fn run_files(
                 path_filter: filters.path.as_deref(),
                 factors,
                 explain,
-                candidate_paths: None,
+                ..Default::default()
             };
             let hits = if q.is_empty() {
                 file_index.recent(store, &repos, raw_limit, &opts)
@@ -732,7 +732,7 @@ async fn run_symbols(
                 path_filter: filters.path.as_deref(),
                 factors,
                 explain,
-                candidate_paths: None,
+                ..Default::default()
             };
             symbol_index
                 .search(store, &repos, &q, raw_limit, &opts)
@@ -814,6 +814,7 @@ async fn run_text(
     // than reaching for `state.store` a second time outside `run_blocking`.
     let symbol_index = state.symbol_index.clone();
     let rails_owned = rails.cloned();
+    let state_bg = state.clone();
     let result = state
         .store
         .run_blocking(move |store| {
@@ -829,6 +830,7 @@ async fn run_text(
                 factors,
                 explain: false,
                 candidate_paths: candidate_paths.as_ref(),
+                secret_policy: Some(&state_bg.secret_policy),
             };
             super::search_text(
                 store,
@@ -976,7 +978,11 @@ async fn run_semantic(
         semantic::search::search(&chunk_store, &vec, repo_filter_owned.as_deref(), limit).await
     };
     match tokio::time::timeout(SEMANTIC_STAGE_BUDGET, fut).await {
-        Ok(Ok(hits)) => section(Lane::Semantic, to_value(&hits), false),
+        Ok(Ok(mut hits)) => {
+            // The same post-filter `routes::search_semantic` applies.
+            hits.retain(|h| state.secret_policy.matched(&h.path).is_none());
+            section(Lane::Semantic, to_value(&hits), false)
+        }
         Ok(Err(e)) => unavailable(Lane::Semantic, e.to_string()),
         // Missed the staged budget — hand back `pending: true` and abandon
         // the in-flight future (see the module doc's "Semantic staging").

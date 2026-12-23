@@ -9,6 +9,32 @@ throughout this directory's comments) are internal planning documents kept
 outside this repository; the behavior they describe is implemented in
 `crates/kb-lip` and documented here and in `crates/kb-code-server`.
 
+## A language server runs the repository's own code
+
+Read this before you point kb-lip at a repository. Opening a file in most of
+these servers makes them run programs that the repository chooses:
+
+- **rust-analyzer** builds and runs build scripts (`build.rs`) and proc
+  macros. Both settings are on in `rust-analyzer.toml`.
+- **ruby-lsp** and **solargraph** evaluate the `Gemfile` and load gems.
+- **typescript-language-server** can load the TypeScript version installed
+  inside the project (`node_modules`).
+
+Those programs run as the user that started kb-lip. They get its whole
+environment, so any token exported there, and its network access. kb-lip does
+not sandbox the language server. So:
+
+- Only configure a repository you would build yourself on that machine. A
+  checkout of an untrusted pull request in the same working tree counts.
+- Start kb-lip from an environment without secrets, for example
+  `env -i PATH="$PATH" HOME="$HOME" kb-lip --config ...`.
+- The reference Dockerfiles separate the files, not more than that. The
+  process runs as root inside the container and the network is open. Mount the
+  repository read-only, run with `--user`, and add `--network none` when the
+  server needs no downloads. kb-lip listens on the container's own loopback
+  address, so a published port does not reach it. Run kb-code-server in the
+  same network namespace (`--network container:<name>`).
+
 ## Files
 
 - **`ruby-lsp.toml`** — RECOMMENDED default for Ruby/Rails. Wraps
@@ -92,7 +118,10 @@ bearer-create/loopback-apply suggestion split), entirely outside kb-lip.
 
    It binds loopback-only HTTP (`127.0.0.1:<port>`, `4841` by default for
    ruby-lsp.toml) and spawns the configured language server as a child
-   process. `GET /lip/identity` reports whether the child is up:
+   process. There is no token. A request with an `Origin` header, or with a
+   `Host` that is not `localhost`, a loopback address or the address kb-lip
+   listens on, gets `403`, so a web page cannot read the repository through
+   it. A proxy in front of kb-lip must send such a `Host`. `GET /lip/identity` reports whether the child is up:
 
    ```bash
    curl -s http://127.0.0.1:4841/lip/identity | jq
@@ -113,9 +142,11 @@ is workspace-relative, `blob_sha` is the caller's own git-blob-sha1 of the
 file content it's asking about (`git hash-object <file>`, or the equivalent
 kb-code already tracks in its live mirror). kb-lip hashes the file on disk
 **before and after** talking to the LSP; if either hash doesn't match the
-caller's `blob_sha`, it answers `{"refused": "blob_mismatch", "have":
-"<actual>", "want": "<yours>"}` — HTTP 200, never a 5xx, and never a
-best-effort answer against possibly-stale bytes.
+caller's `blob_sha`, it answers `{"refused": "blob_mismatch", "want":
+"<yours>"}` — HTTP 200, never a 5xx, and never a best-effort answer against
+possibly-stale bytes. The answer does not carry the current hash: a caller
+that has not read the file must not learn from it how to pass the guard. The
+path must stay inside `workspace_root` after symbolic links are followed.
 
 This is the mechanism that lets kb-code label a lip/1 answer `trust:
 "exact"` without violating its own "a wrong exact is a release blocker"

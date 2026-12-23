@@ -171,7 +171,7 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           type="button"
           className="kb-dispatch__btn kb-dispatch__btn--approve"
           data-testid="dispatch-perm-allow"
-          disabled={off}
+          disabled={off || a.text_redacted}
           onClick={() => decide("allow")}
           aria-label={`${allowLabel} ${a.id}`}
         >
@@ -285,6 +285,11 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
           {resumeCostText(a.resume_cost)}
         </p>
       )}
+      {a.cwd && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-cwd">
+          Starts in <code>{a.cwd}</code>
+        </p>
+      )}
       {a.consent_note && (
         <p className="kb-dispatch__hint" data-testid="dispatch-needs-note">
           {a.consent_note}
@@ -355,7 +360,7 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
           <button
             type="button"
             className="kb-dispatch__btn kb-dispatch__btn--approve"
-            disabled={off || !reviewable || lost}
+            disabled={off || !reviewable || lost || a.text_redacted}
             onClick={() => onApprove(a.id)}
             aria-label={`Approve ${a.id}`}
           >

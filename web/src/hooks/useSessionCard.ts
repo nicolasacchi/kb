@@ -1,9 +1,9 @@
 // A4 — the `kb-session-card/1` read for `/sessions/:sid`. The bridge owns
 // freshness (invariant #23): `staleTime: Infinity`, NO `refetchInterval`
-// (this is not a new #23 exception). The key rides the `["sessions"]`
-// prefix, so `useSessions`' own `session.captured`/`session.deleted`
-// subscription already invalidates it; the bridge adds the
-// `session.state` and `slate.updated` kinds (see `api/queryClient.ts`).
+// (this is not a new #23 exception). The bridge invalidates it on
+// `session.state`, `session.captured`, `slate.updated` and
+// `dispatch.updated`, each time only for the cards that event can change
+// (see `api/queryClient.ts`).
 
 import { useQuery } from "@tanstack/react-query";
 import { fetchSessionCard, type SessionCard } from "../api/sessions";

@@ -99,6 +99,8 @@ fn create_annotation(daemon: &str, repo: &str, path_line: &str, body: &str) -> S
             body,
             "--intent",
             "flag-for-agent",
+            "--as",
+            "you",
             "--daemon",
             daemon,
             "--repo",

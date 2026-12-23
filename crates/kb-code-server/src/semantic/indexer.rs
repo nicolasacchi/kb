@@ -293,7 +293,15 @@ pub async fn reindex_repo_incremental(
             BlobStatus::NeedsEmbedding(li) => li,
         };
 
-        let abs = repo_root.join(&file.path);
+        // The chunk text is stored and served back by the search lane, so
+        // the read passes the same gate as a direct one.
+        let Ok(abs) = crate::security::paths::contained_abs_path(repo_root, &file.path) else {
+            tracing::debug!(
+                repo = %repo_name, path = %file.path,
+                "kb-code semantic: refused by the read gate — skipping",
+            );
+            continue;
+        };
         let bytes = match std::fs::read(&abs) {
             Ok(b) => b,
             Err(e) => {

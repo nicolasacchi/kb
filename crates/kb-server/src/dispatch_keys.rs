@@ -237,6 +237,9 @@ pub(crate) struct DialogFacts {
     pub tool: Option<String>,
     pub args_sha: String,
     pub blocked_since_unix: Option<i64>,
+    /// The secrets scrub changed the summary the card shows: the allow key is
+    /// refused then, because the operator does not see the whole request.
+    pub redacted: bool,
 }
 
 /// Lower-case hex SHA-256 of the request's scrubbed one-line summary: the
@@ -255,6 +258,7 @@ impl DialogFacts {
             tool: row.request.as_ref().and_then(|r| r.tool.clone()),
             args_sha: args_sha_of(row.request.as_ref().and_then(|r| r.summary.as_deref())),
             blocked_since_unix: row.blocked_since_unix,
+            redacted: row.request.as_ref().is_some_and(|r| r.summary_redacted),
         }
     }
 
@@ -269,6 +273,7 @@ impl DialogFacts {
             && self.term == other.term
             && self.tool == other.tool
             && self.args_sha == other.args_sha
+            && self.redacted == other.redacted
             && self.blocked_since_unix.is_some()
             && self.blocked_since_unix == other.blocked_since_unix
     }
@@ -353,6 +358,7 @@ mod tests {
             tool: Some("Bash".into()),
             args_sha: args_sha_of(Some("touch /tmp/x")),
             blocked_since_unix: Some(100),
+            redacted: false,
         }
     }
 
@@ -522,6 +528,9 @@ mod tests {
         assert!(!a.same_dialog(&b));
         let mut b = a.clone();
         b.args_sha = args_sha_of(Some("rm -rf /tmp/y"));
+        assert!(!a.same_dialog(&b));
+        let mut b = a.clone();
+        b.redacted = true;
         assert!(!a.same_dialog(&b));
         let mut b = a.clone();
         b.tool = Some("Edit".into());

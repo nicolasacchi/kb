@@ -202,6 +202,9 @@ fn write_capture(input: &CaptureInput<'_>, tags: &[String]) -> Result<CapturedAr
     let ts = now_unix();
     let ext = effective_ext(input.pipeline, input.ext);
     let dir = input.source_root.join(input.capture_dir);
+    // The folder comes from the config, but where it lands is up to the
+    // filesystem: a link in its place must not take the write elsewhere.
+    crate::paths::resolve_in_root(input.source_root, &dir)?;
     let (filename, created) = if let Some(name) = input.stable_name {
         let slug = capture_slug_checked(name).ok_or_else(|| {
             Error::BadRequest(
@@ -800,6 +803,44 @@ mod tests {
             expires_at: None,
             category: None,
         }
+    }
+
+    // --- where the folder lands ---------------------------------------------
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_into_a_folder_that_leads_out_of_the_corpus_is_refused() {
+        let (tmp, root) = ctx();
+        let root = root.join("corpus");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("capture")).unwrap();
+        let t = tags(&[]);
+
+        let refused = |input: CaptureInput<'_>| matches!(capture(input), Err(Error::BadRequest(_)));
+        assert!(refused(md_input(&root, b"x", &t)), "linked folder");
+        assert!(
+            refused(CaptureInput {
+                stable_name: Some("draft"),
+                ..md_input(&root, b"x", &t)
+            }),
+            "stable names take the same path"
+        );
+        for dir in ["../outside", outside.to_str().unwrap()] {
+            assert!(
+                refused(CaptureInput {
+                    capture_dir: dir,
+                    ..md_input(&root, b"x", &t)
+                }),
+                "{dir}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing was written outside"
+        );
     }
 
     // --- filename policy: collision + traversal -----------------------------
