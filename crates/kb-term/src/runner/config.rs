@@ -79,6 +79,11 @@ pub struct RunnerConfig {
     /// of the profile argv. Set ONLY by the test harness; production
     /// `kb-termd` never sets it and the ambient env never gates it.
     pub allow_verbatim_probe: bool,
+    /// `/proc` (BPH-S1: the memory facts read it; tests point it at a
+    /// fixture tree).
+    pub proc_root: PathBuf,
+    /// The cgroup-v2 mount (BPH-S1; tests point it at a fixture tree).
+    pub cgroup_root: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -199,6 +204,8 @@ impl RunnerConfig {
             pane_shell: PathBuf::from("/bin/sh"),
             pane_shell_args: vec!["-c".to_string()],
             allow_verbatim_probe: false,
+            proc_root: PathBuf::from("/proc"),
+            cgroup_root: PathBuf::from("/sys/fs/cgroup"),
         }
     }
 
@@ -227,6 +234,8 @@ impl RunnerConfig {
             pane_shell: PathBuf::from("/bin/sh"),
             pane_shell_args: vec!["-c".to_string()],
             allow_verbatim_probe: false,
+            proc_root: PathBuf::from("/proc"),
+            cgroup_root: PathBuf::from("/sys/fs/cgroup"),
         }
     }
     /// The responder profile for the anchor and every hidden client.

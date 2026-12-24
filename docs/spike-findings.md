@@ -2321,6 +2321,49 @@ Lessons.
 - A monthly spend limit silently kills every subagent (workflows return nothing);
   resume scripts recover the work, so check for it before suspecting the code.
 
+## BPH-S1: runner and units for "pause to free memory" (2026-12)
+
+The runner half of the program: launch and exit sidecars, a per-instance
+failure handler, the typed gone-versus-silent holder lifecycle, the `ended`,
+`memory` and guarded `pause` ops, and `launch` with an id for resuming into the
+same terminal. Wire changes are additive and announced through `ping`
+capabilities. No kb.toml key is added.
+
+Decisions where the design was open:
+- The runner enforces viewer presence only; how long a viewer must have been
+  away is the daemon's, because the runner keeps no detach history.
+- "Composer empty" is the harness input line (text left of the cursor on the
+  cursor row, box and prompt glyphs stripped); an unreadable line vetoes.
+- Last input is tmux `session_activity`. Whether a paste updates it is
+  UNVERIFIED until the host drill, so the pause's quiet guard is only as good
+  as that.
+- The handler's memory peak comes from `systemctl --user show` and is best
+  effort; the unit may already be gone when it runs. UNVERIFIED on a host.
+- A paused terminal keeps its directory and loses only its socket, so the
+  exit record stays the durable half; reap and kill still remove it.
+- `pause_auto` is true for claude and false elsewhere (omp waits for its
+  exit-step verification).
+
+Lessons.
+- A guard that cannot read its input is a veto, never a pass.
+- First-writer-wins by hard link is cheaper than a lock between a pause and a
+  systemd handler that never share a process.
+
+## BPH-S1 reconcile (2026-12-23)
+
+- `kb-term pause <id> [--manual|--policy] [--grace N]` added: a host-local
+  client over the runner's `pause` op (same trust as `kill`); exit 3 on a guard
+  refusal. `pause_auto` is now true for claude AND omp (it supersedes the
+  "claude only" line above); the daemon still vetoes an omp session without a
+  known background count.
+- `kb-term doctor` gains `host_reap_guard` (WARN: a drop-in reaps in
+  `ExecStopPost`, which deletes the directory the exit record is written
+  into) and an INFO row for `ManagedOOMPreference=avoid`.
+- `tests/fixtures/runner-pause-v1.json` is the shared golden for the runner
+  seam; `crates/kb-term/tests/runner_pause_golden.rs` reads it.
+- UNVERIFIED: the exact systemd result of a systemd-oomd cgroup kill on a host
+  with `OOMPolicy=continue`.
+
 ## BPH pause drill (pending operator run)
 
 `scripts/term-pause-drill.sh` is the recorded procedure (see

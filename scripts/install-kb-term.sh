@@ -27,6 +27,13 @@
 #   XDG_CONFIG_HOME  systemd user dir parent (default ~/.config)
 #   KB_TERM_SKIP_SYSTEMD=1
 #                CI / tests only: skip the `systemctl --user daemon-reload`
+#   KB_TERM_DISABLE_LEGACY_REAP=1
+#                a drop-in under kb-term@.service.d/ whose ExecStopPost runs
+#                `kb-term kill` deletes the exit record the failure handler
+#                writes, so the install REFUSES while one exists. With this
+#                set, each such file is moved aside to
+#                <name>.disabled-by-install (never deleted) and the install
+#                continues.
 #
 # SAFETY: every action runs inside main(), which is called ONLY on the final
 # line of this file. A truncated download (curl|sh cut mid-stream) therefore
@@ -46,6 +53,48 @@ err()  { printf 'install-kb-term: error: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'install-kb-term: warning: %s\n' "$*" >&2; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---- legacy reap drop-in guard ----------------------------------------------
+# Files under kb-term@.service.d/ whose ExecStopPost= runs `kb-term kill`
+# (the old reap-on-abnormal-exit drop-in). They delete the exit record the
+# OnFailure handler writes, so the shipped lifecycle cannot work beside them.
+# Prints one path per line. $1 = the systemd user dir.
+legacy_reap_dropins() {
+  d="$1/kb-term@.service.d"
+  [ -d "$d" ] || return 0
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.disabled-by-install) continue ;; esac
+    if grep -Eq '^[[:space:]]*ExecStopPost=.*kb-term[^[:space:]]*[[:space:]]+kill' "$f" 2>/dev/null; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# Refuse (or, with KB_TERM_DISABLE_LEGACY_REAP=1, move aside) every legacy
+# reap drop-in. Runs before anything is downloaded or written.
+guard_legacy_reap() {
+  found=$(legacy_reap_dropins "$1")
+  [ -n "$found" ] || return 0
+  if [ "${KB_TERM_DISABLE_LEGACY_REAP:-}" = "1" ]; then
+    # No pipe: err must exit the installer, not a subshell.
+    nl='
+'
+    old_ifs="$IFS"; IFS="$nl"
+    for f in $found; do
+      IFS="$old_ifs"
+      mv -f "$f" "${f}.disabled-by-install" || err "could not move ${f} aside"
+      info "moved ${f} -> ${f}.disabled-by-install"
+      IFS="$nl"
+    done
+    IFS="$old_ifs"
+    return 0
+  fi
+  printf '%s\n' "$found" | while IFS= read -r f; do
+    warn "legacy reap drop-in: ${f}"
+  done
+  err "a kb-term@.service.d drop-in runs 'kb-term kill' in ExecStopPost= and would delete the exit record of every abnormal end (OOM kill, signal) — remove it, or re-run with KB_TERM_DISABLE_LEGACY_REAP=1 to move it aside to <name>.disabled-by-install"
+}
 
 # ---- network (curl or wget) -------------------------------------------------
 # Fetch a URL to stdout.
@@ -314,6 +363,8 @@ main() {
   xdg_config="${XDG_CONFIG_HOME:-${HOME}/.config}"
   unit_dir="${xdg_config}/systemd/user"
 
+  guard_legacy_reap "$unit_dir"
+
   if [ -n "${KB_BASE_URL:-}" ]; then
     # KB_BASE_URL (a mirror / CI smoke server) overrides the GitHub Releases dir.
     base="${KB_BASE_URL%/}"
@@ -362,6 +413,7 @@ main() {
       share/kb-term/systemd/kb-termd.service \
       share/kb-term/systemd/kb-tap@.service \
       share/kb-term/systemd/kb-term@.service \
+      share/kb-term/systemd/kb-term-ended@.service \
       share/kb-term/tmpfiles.d/kb-term.conf; do
     [ -f "${root}/${member}" ] || err "archive is missing required member ${member} — refusing to install"
   done
@@ -402,7 +454,7 @@ main() {
   mkdir -p "${rendered}/tmpfiles.d" "${rendered}/systemd"
   render "${root}/share/kb-term/tmpfiles.d/kb-term.conf" \
          "${rendered}/tmpfiles.d/kb-term.conf"
-  for u in kb-termd.service kb-tap@.service kb-term@.service; do
+  for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
     render "${root}/share/kb-term/systemd/${u}" \
            "${rendered}/systemd/${u}"
   done
@@ -433,7 +485,7 @@ main() {
               "${prefix}/share/kb-term/tmpfiles.d/kb-term.conf" 0644
 
   # Units go to both the share tree and the live systemd user dir.
-  for u in kb-termd.service kb-tap@.service kb-term@.service; do
+  for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
     install_one "${rendered}/systemd/${u}" \
                 "${prefix}/share/kb-term/systemd/${u}" 0644
     install_one "${rendered}/systemd/${u}" "${unit_dir}/${u}" 0644

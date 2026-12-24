@@ -137,6 +137,22 @@ exact path, so a distro tmux upgrade cannot kill or mismatch any session.
    runs the binary the runner resolves when its environment is readable,
    saying which one in the check detail.
 
+   The package now ships a seventh template, `kb-term-ended@.service` (the
+   per-instance failure handler that leaves an exit record behind when a
+   holder is killed or fails), and `kb-term@.service` gains `OnFailure=` and
+   `MemoryAccounting=yes`. The installer copies and renders all four units
+   and reloads the manager; **already-running holders keep their old unit
+   until they end**, so a terminal started before the upgrade simply leaves no
+   exit record when it dies, and its row reads "ended, reason unknown". The
+   `kb-term doctor` rows `memory_psi`, `holder_cgroup`, `exit_records` and
+   `oomd_prekill_hook` report what the host offers; none of them can fail a run.
+   The unit also ships the per-terminal memory budget (`MemoryHigh=16%`,
+   `MemoryMax=24%`, `OOMPolicy=continue`; the swap cap is a commented line), and
+   the installer refuses to finish while a `kb-term@.service.d` drop-in runs
+   `kb-term kill` in `ExecStopPost=` (it deletes the exit record); set
+   `KB_TERM_DISABLE_LEGACY_REAP=1` to move such a file aside to
+   `<name>.disabled-by-install`.
+
    Anything that did not change the machine (a tmpfiles re-run, a schema
    note) needs no restart. Do **not** restart `kb-term@*` holder units to
    pick up an upgrade — that ends every live session. Restart `kb-termd`

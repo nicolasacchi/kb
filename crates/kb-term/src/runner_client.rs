@@ -400,6 +400,7 @@ mod tests {
                 resume_sid: None,
                 handoff_from: None,
                 renderer: None,
+                id: None,
                 cwd: "/tmp".to_string(),
                 cols: None,
                 rows: None,
