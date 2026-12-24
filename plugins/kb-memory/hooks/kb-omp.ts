@@ -25,7 +25,10 @@
 //                                    session JSONL named by .session_file;
 //                                    started, not awaited), distill nudge
 //                                    (ui.notify + a ONCE-per-session model-
-//                                    visible continuation), turn_end beat.
+//                                    visible continuation), turn_end beat. Also
+//                                    the one look per turn whether omp still
+//                                    writes the session file; while it does not,
+//                                    kb keeps a copy, captures from it and says so.
 //   session.compacting             ≈ PreCompact — freshness capture (started,
 //                                    not awaited) + the session's recalled
 //                                    memories AND the slate's hybrid block
@@ -59,6 +62,11 @@
 //                                    status permission_mode (plan|default).
 //   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
 //                                    plan rule as mode_changed.
+//   message_update / message_end   ≈ (no Claude analogue) — in a kb terminal
+//                                    only, and only while somebody looks at its
+//                                    Conversation view: the answer being
+//                                    written, at most once a second, straight
+//                                    to the daemon (LIVEWORDS).
 //
 // Every failure degrades silently: handlers never throw, tools never throw
 // (they return a short error string instead), and each shell hook exits 0
@@ -71,7 +79,8 @@
 // symlink's realpath first, so import.meta.dir below IS this hooks
 // directory and the sibling scripts resolve regardless of repo location.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, readFileSync } from "node:fs";
+import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -174,6 +183,8 @@ export type OmpStatus = {
   context_pct?: number;
   branch?: string;
   permission_mode?: "plan" | "default";
+  /** Set once omp stopped writing the session's own file; `saved` when it writes again. */
+  save?: { state: "behind"; since: number; copy: boolean } | { state: "saved" };
   /** omp's session title, when it exposes one. Rides inside the dedupe object
    *  (a title change alone sends) but goes out as the TOP-LEVEL beat `title`. */
   title?: string;
@@ -371,6 +382,289 @@ export function capAnswer(text: string, max = 240): string {
     return out;
   } catch {
     return "";
+  }
+}
+
+// ================================================= a session omp stopped saving
+// omp can lose the right to write a session's file (its lease, after a lost
+// daemon connection) and go on working: every new entry then lives in memory
+// only, and is gone when the process ends. The functions here compare the
+// entries omp holds with the end of its file and write the session out to a
+// file of kb's own. They never write omp's file. One known limit: an entry omp
+// rewrote in memory AFTER the file fell behind is copied as the file has it.
+
+/** Most bytes read from the end of a session file to find its last entries. */
+const SAVE_TAIL_MAX = 16 * 1024 * 1024;
+/** A copy over this is not written. */
+const SAVE_COPY_MAX = 512 * 1024 * 1024;
+/** Copies nobody came back for go after this long, and only the newest stay. */
+const SAVE_KEEP_MS = 30 * 24 * 3600 * 1000;
+const SAVE_KEEP_FILES = 64;
+
+/**
+ * How the file compares with the entries omp holds. `behind`: the entries after
+ * index `on` are missing from it (-1 = all of them), and `end` is the length
+ * that holds only complete lines. `unknown` covers every case that proves
+ * nothing, and is never reported.
+ */
+export type SessionFileLook = { state: "saved" | "unknown" } | { state: "behind"; on: number; end: number };
+
+const SAVE_UNKNOWN: SessionFileLook = { state: "unknown" };
+
+/**
+ * Compare `entries` (omp's own list, in file order) with the end of `file`.
+ * Read `entries` BEFORE calling: omp appends to memory first, so a healthy file
+ * then holds at least all of them. No clock and no file size is compared: the
+ * newest entry is on disk or it is not.
+ */
+export async function lookAtSessionFile(
+  file: string,
+  entries: readonly any[],
+  storedElsewhere: boolean,
+): Promise<SessionFileLook> {
+  const last = entries.length - 1;
+  if (last < 0 || typeof entries[last]?.id !== "string") return SAVE_UNKNOWN;
+  let fh: Awaited<ReturnType<typeof open>>;
+  try {
+    fh = await open(file, "r");
+  } catch (e: any) {
+    // omp creates the file with the first answer, so a missing one means
+    // something only after that; and a session may be kept in a remote store.
+    const answered = entries.some((x) => x?.type === "message" && x?.message?.role === "assistant");
+    return e?.code === "ENOENT" && answered && !storedElsewhere ? { state: "behind", on: -1, end: 0 } : SAVE_UNKNOWN;
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return SAVE_UNKNOWN;
+    for (let want = 64 * 1024; ; want *= 8) {
+      const start = Math.max(0, st.size - Math.min(want, SAVE_TAIL_MAX));
+      const buf = Buffer.alloc(st.size - start);
+      let got = 0;
+      while (got < buf.length) {
+        const { bytesRead } = await fh.read(buf, got, buf.length - got, start + got);
+        if (bytesRead === 0) break;
+        got += bytesRead;
+      }
+      // One byte is one character here, so an index is an offset. A line cut
+      // short by a full disk does not count as written.
+      const text = buf.toString("latin1", 0, got);
+      const body = text.slice(0, text.lastIndexOf("\n") + 1);
+      const end = start + body.length;
+      const ids = new Set<string>();
+      // A quote inside JSON text is escaped, so this matches real keys only.
+      for (const m of body.matchAll(/"id":\s*"([^"\\]{1,64})"/g)) ids.add(m[1] as string);
+      for (let i = last; i >= 0; i--) {
+        if (ids.has(entries[i]?.id)) return i === last ? { state: "saved" } : { state: "behind", on: i, end };
+      }
+      if (start === 0) {
+        // The whole file, and none of our entries: only a file that holds
+        // nothing but its header is an earlier state of this session.
+        const bare = body.split("\n").every((l) => l === "" || /^\{"type":\s*"(title|session)"/.test(l));
+        return bare && body.includes('"session"') ? { state: "behind", on: -1, end } : SAVE_UNKNOWN;
+      }
+      if (want >= SAVE_TAIL_MAX) return SAVE_UNKNOWN;
+    }
+  } catch {
+    return SAVE_UNKNOWN;
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/** Stores image bytes in omp's blob store and returns the reference omp writes. */
+export type PutBlob = (data: string, encoding: "base64" | "utf8") => string;
+
+const PERSIST_MAX_CHARS = 500_000;
+const PERSIST_CUT = "\n\n[Session persistence truncated large content]";
+
+/** Content a provider checks byte for byte when it is sent back: never changed. */
+function persistsVerbatim(v: any, key: string): boolean {
+  const has = (k: string) => typeof v[k] === "string" && v[k] !== "";
+  switch (v.type) {
+    case "thinking":
+      return has("thinkingSignature");
+    case "text":
+      return has("textSignature");
+    case "toolCall":
+      return has("thoughtSignature");
+    case "redactedThinking":
+      return has("data");
+    case "reasoning":
+    case "compaction_summary":
+      return has("encrypted_content");
+    case "compaction":
+      // The provider's item, not omp's own `compaction` entry.
+      return has("encrypted_content");
+    case "anthropicCompaction":
+    case "anthropicServerTool":
+    case "cursorHistory":
+      return true;
+  }
+  return key === "anthropicCompaction";
+}
+
+/**
+ * `v` as omp writes it to a session file: images moved to the blob store, very
+ * long text cut, transient fields dropped. The original is never changed.
+ * Where omp also drops a value that is stored twice, this keeps both.
+ */
+export function persistedValue(v: any, putBlob: PutBlob, key = ""): any {
+  if (typeof v === "string") {
+    if (key === "image_url" && v.startsWith("data:image/")) return putBlob(v, "utf8");
+    if (v.length <= PERSIST_MAX_CHARS || /signature$/i.test(key)) return v;
+    return capAnswer(v, PERSIST_MAX_CHARS - PERSIST_CUT.length) + PERSIST_CUT;
+  }
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => persistedValue(x, putBlob, key));
+  if (persistsVerbatim(v, key)) return v;
+  const inline = (s: unknown): s is string => typeof s === "string" && s.length >= 1024 && !s.startsWith("blob:");
+  if (v.type === "image_generation_call" && inline(v.result)) return { ...v, result: putBlob(v.result, "base64") };
+  if (inline(v.data)) {
+    const mime = String(v.mimeType ?? "");
+    const media = v.type === "image" || v.type === "audio";
+    if (
+      ((key === "content" || key === "preview") && media) ||
+      (["images", "audios", "frames"].includes(key) && (media || /^(image|audio)\//i.test(mime)))
+    ) {
+      return { ...v, data: putBlob(v.data, "base64") };
+    }
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(v)) {
+    if (k === "jsonlEvents") continue;
+    // The archive a compaction draws its pictures from: only those move.
+    out[k] =
+      key === "preserveData" && k === "snapcompact" && v[k] && typeof v[k] === "object"
+        ? { ...v[k], frames: persistedValue(v[k].frames, putBlob, "frames") }
+        : persistedValue(v[k], putBlob, k);
+  }
+  if (typeof v.content === "string" && out.content !== v.content && typeof v.lineCount === "number") {
+    out.lineCount = String(out.content).split("\n").length;
+  }
+  return out;
+}
+
+function sessionLine(entry: unknown, putBlob: PutBlob): string {
+  const v = persistedValue(entry, putBlob);
+  const s = JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
+  if (typeof s !== "string") throw new Error("an entry has no JSON form");
+  return s + "\n";
+}
+
+const TITLE_SLOT_BYTES = 256;
+
+/** omp's first line: the session title, padded to exactly 256 bytes. */
+export function titleSlot(title: string, source: unknown, updatedAt: string): string {
+  const line = (t: string, pad: string) =>
+    JSON.stringify({
+      type: "title",
+      v: 1,
+      title: t,
+      ...(source === "auto" || source === "user" ? { source } : {}),
+      updatedAt,
+      pad,
+    }) + "\n";
+  const chars = [...title];
+  while (chars.length && Buffer.byteLength(line(chars.join(""), "")) > TITLE_SLOT_BYTES) chars.pop();
+  const bare = line(chars.join(""), "");
+  return line(chars.join(""), " ".repeat(Math.max(0, TITLE_SLOT_BYTES - Buffer.byteLength(bare))));
+}
+
+/**
+ * Write the session to `target` as omp's file would hold it: what the file has
+ * already, byte for byte, then the entries missing from it. False when no
+ * complete copy could be written; `target` is replaced in one step or not at
+ * all. Yields between writes, so a long session does not hold up the agent.
+ */
+export async function writeSessionCopy(o: {
+  file: string;
+  target: string;
+  look: { on: number; end: number };
+  entries: readonly any[];
+  header: unknown;
+  title: string;
+  putBlob: PutBlob;
+}): Promise<boolean> {
+  const { look, entries } = o;
+  if (look.end > SAVE_COPY_MAX) return false;
+  const tmp = `${o.target}.${process.pid}.tmp`;
+  let fh: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    let pos = 0;
+    let slot = "";
+    const retitled = entries.findLast((e, i) => i > look.on && e?.type === "title_change" && typeof e.title === "string");
+    if (look.end > 0) {
+      await copyFile(o.file, tmp, fsConstants.COPYFILE_FICLONE);
+      await chmod(tmp, 0o600);
+      fh = await open(tmp, "r+");
+      await fh.truncate(look.end);
+      pos = look.end;
+      if (retitled && pos >= TITLE_SLOT_BYTES) {
+        const head = Buffer.alloc(TITLE_SLOT_BYTES);
+        await fh.read(head, 0, TITLE_SLOT_BYTES, 0);
+        // Older files have no title line: the title is in the header there.
+        if (/^\{"type":\s*"title"/.test(head.toString("latin1"))) {
+          slot = titleSlot(retitled.title, retitled.source, String(retitled.timestamp ?? ""));
+        }
+      }
+    } else {
+      const h: any = o.header;
+      if (!h || typeof h !== "object" || h.type !== "session") return false;
+      fh = await open(tmp, "w", 0o600);
+      slot = titleSlot(retitled?.title ?? o.title, retitled?.source ?? h.titleSource, String(retitled?.timestamp ?? h.timestamp ?? ""));
+    }
+    const write = async (text: string, at: number): Promise<number> => {
+      const b = Buffer.from(text, "utf8");
+      for (let n = 0; n < b.length; ) n += (await fh!.write(b, n, b.length - n, at + n)).bytesWritten;
+      return at + b.length;
+    };
+    if (slot) {
+      if (Buffer.byteLength(slot) !== TITLE_SLOT_BYTES) return false;
+      const after = await write(slot, 0);
+      if (look.end === 0) pos = await write(sessionLine(o.header, o.putBlob), after);
+    }
+    let batch = "";
+    for (let i = look.on + 1; i < entries.length; i++) {
+      batch += sessionLine(entries[i], o.putBlob);
+      if (batch.length < 256 * 1024 && i < entries.length - 1) continue;
+      if (pos + batch.length > SAVE_COPY_MAX) return false;
+      pos = await write(batch, pos);
+      batch = "";
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    await fh.close();
+    fh = undefined;
+    await rename(tmp, o.target);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+    await rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+/** Where the copies live: the rule of kb-hook-lib.sh `hook_unsaved_dir`. */
+export function unsavedDir(env: Record<string, string | undefined>): string | null {
+  if (env.KB_UNSAVED_DIR) return env.KB_UNSAVED_DIR;
+  if (env.KB_CACHE_DIR) return join(env.KB_CACHE_DIR, "unsaved-sessions");
+  if (env.XDG_CACHE_HOME) return join(env.XDG_CACHE_HOME, "kb", "unsaved-sessions");
+  return env.HOME ? join(env.HOME, ".cache", "kb", "unsaved-sessions") : null;
+}
+
+/** Drop what nobody came back for; the newest files stay. */
+async function sweepUnsaved(dir: string, nowMs: number): Promise<void> {
+  const files: { path: string; ms: number }[] = [];
+  for (const name of await readdir(dir)) {
+    if (!/\.(jsonl|note|tmp)$/.test(name)) continue;
+    const path = join(dir, name);
+    const st = await stat(path).catch(() => null);
+    if (st?.isFile()) files.push({ path, ms: st.mtimeMs });
+  }
+  files.sort((a, b) => b.ms - a.ms);
+  for (const [i, f] of files.entries()) {
+    const old = nowMs - f.ms > (f.path.endsWith(".tmp") ? 3600 * 1000 : SAVE_KEEP_MS);
+    if (old || i >= SAVE_KEEP_FILES) await rm(f.path, { force: true }).catch(() => {});
   }
 }
 
@@ -1502,6 +1796,234 @@ export function planReviewAnswer(
   return { choice: PLAN_REJECT_CHOICE, input: { feedback: oneLine(message, PERM_VALUE_CAP) || PLAN_REJECT_FEEDBACK } };
 }
 
+// ========================================================= LIVEWORDS (pure part)
+// omp writes a message to its session file when it is finished. While somebody
+// looks at the Conversation view of this terminal, the daemon is told what the
+// message says so far. Rules:
+//   - an update only stores a reference and compares two numbers; text is read
+//     once a second at most, and only while the daemon says somebody looks;
+//   - one report at a time, always made from the newest update: no queue;
+//   - a daemon that is down or does not know the route is left alone for a
+//     while; nothing here is awaited by omp and nothing throws into it.
+// The daemon scrubs the text and holds back a last word that may be half of a
+// secret, so it always gets the whole text so far, never a piece.
+
+/** Least time between two reports while somebody looks. */
+export const WORDS_EVERY_MS = 1_000;
+/** Least time between two questions whether somebody looks. */
+export const WORDS_ASK_MS = 3_000;
+/** An unchanged text is confirmed this often; the daemon drops a silent one after 15 s. */
+export const WORDS_REPEAT_MS = 5_000;
+/** A message without any update for this long is not confirmed any more. */
+export const WORDS_STALL_MS = 60_000;
+/** How long a daemon that did not answer is left alone. */
+export const WORDS_DOWN_MS = 30_000;
+/** The same for one that refused: it is older than this file, or not ours. */
+export const WORDS_ABSENT_MS = 600_000;
+/** Characters of answer text and of reasoning in one report, from the start. */
+export const WORDS_TEXT_CAP = 48_000;
+export const WORDS_THINKING_CAP = 16_000;
+const WORDS_BLOCKS_CAP = 64;
+
+/** Only a session in a kb terminal has a Conversation view; no free text without KB_BEAT_CONTENT. */
+export function wordsEnvAllows(env: Record<string, string | undefined>): boolean {
+  if (env.KB_LIVE_WORDS === "0" || env.KB_BEAT_CONTENT === "0") return false;
+  return /^[a-z0-9]{1,32}$/.test(env.KB_TERM_ID ?? "");
+}
+
+/** `ended`: another block follows, so this one does not grow any more. */
+export type WordsBlock = { kind: "text" | "thinking"; text: string; ended: boolean };
+
+/** At most `cap` characters, without half a character (the daemon's JSON parser refuses one). */
+function wordsText(raw: string, cap: number): string {
+  let s: string & { toWellFormed?(): string } = raw.length > cap ? raw.slice(0, cap) : raw;
+  const last = s.charCodeAt(s.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) s = s.slice(0, -1);
+  return s.toWellFormed?.() ?? s;
+}
+
+/** What is read of an omp message; every field is checked before use. */
+export type WordsMessage = { role?: unknown; timestamp?: unknown; content?: unknown };
+
+/** The text and the reasoning of a message in progress; tool calls and anything else are left out. */
+export function wordsBlocks(msg: WordsMessage | null): { blocks: WordsBlock[]; cut: boolean } {
+  const blocks: WordsBlock[] = [];
+  let cut = false;
+  const left = { text: WORDS_TEXT_CAP, thinking: WORDS_THINKING_CAP };
+  const content: ({ type?: unknown; text?: unknown; thinking?: unknown } | null)[] = Array.isArray(msg?.content)
+    ? msg.content
+    : [];
+  for (const [i, b] of content.entries()) {
+    const kind = b?.type;
+    if (kind !== "text" && kind !== "thinking") continue;
+    const raw = b?.[kind];
+    if (typeof raw !== "string" || raw === "") continue;
+    const cap = left[kind];
+    if (cap <= 0 || blocks.length >= WORDS_BLOCKS_CAP) {
+      cut = true;
+      continue;
+    }
+    const whole = raw.length <= cap;
+    if (!whole) cut = true;
+    left[kind] = whole ? cap - raw.length : 0;
+    blocks.push({ kind, text: wordsText(raw, cap), ended: whole && i < content.length - 1 });
+  }
+  return { blocks, cut };
+}
+
+export type WordsReport =
+  | { phase: "asking" | "ended" }
+  | { phase: "writing"; began_ms: number; age_ms: number; blocks: WordsBlock[]; cut: boolean };
+/** Somebody looks, nobody does, the daemon refused, or it did not answer. */
+export type WordsAnswer = "watched" | "unwatched" | "absent" | "down";
+export type WordsIo = {
+  now(): number;
+  send(sid: string, r: WordsReport): Promise<WordsAnswer>;
+  /** Run `fn` after `ms`; the result cancels it. */
+  later(ms: number, fn: () => void): () => void;
+};
+
+const WORDS_PAUSE: Record<WordsAnswer, number> = {
+  watched: WORDS_EVERY_MS,
+  unwatched: WORDS_ASK_MS,
+  absent: WORDS_ABSENT_MS,
+  down: WORDS_DOWN_MS,
+};
+
+/** Reports the message omp is writing. The clock, the request and the timer are injected. */
+export class LiveWords {
+  private readonly io: WordsIo;
+  private sid = "";
+  /** The newest snapshot of the message being written. */
+  private msg: WordsMessage | null = null;
+  /** omp's own start time of that message, its identity; 0 = none. */
+  private began = 0;
+  /** The same of the last message that ended: omp may deliver its last updates after its end. */
+  private over = 0;
+  private updated = 0;
+  private watched = false;
+  private busy = false;
+  /** No report before this. */
+  private due = 0;
+  /** The daemon may hold words of this message. */
+  private shown = false;
+  /** The session whose words are to be withdrawn. */
+  private withdraw = "";
+  /** What was built last, to see what changed. */
+  private built: WordsBlock[] = [];
+  private sentJson = "";
+  private sentAt = 0;
+  private cancel: (() => void) | null = null;
+
+  constructor(io: WordsIo) {
+    this.io = io;
+  }
+
+  /** One update of a message. `sidOf` is asked once per message; "" = do not report it. */
+  update(msg: WordsMessage, sidOf: () => string): void {
+    const began = msg.timestamp;
+    if (typeof began !== "number" || !Number.isSafeInteger(began) || began === this.over) return;
+    if (began !== this.began) {
+      // One that never ended (a lost stream) gives way to the next.
+      if (this.began !== 0) this.end(this.began);
+      this.began = began;
+      this.sid = sidOf();
+    }
+    if (this.sid === "") return;
+    this.msg = msg;
+    this.updated = this.io.now();
+    // Between two reports nothing is done but to have a timer for the next one.
+    if (!this.busy && (this.updated >= this.due || (this.watched && this.cancel === null))) this.pump();
+  }
+
+  /** The message that began at `began` ended; without it, whatever is being written is over. */
+  end(began?: unknown): void {
+    this.over = typeof began === "number" ? began : this.began || this.over;
+    if (this.shown) this.withdraw = this.sid;
+    this.shown = false;
+    this.began = 0;
+    this.msg = null;
+    this.built = [];
+    this.sentJson = "";
+    this.cancel?.();
+    this.cancel = null;
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.busy) return;
+    if (this.withdraw !== "") {
+      const sid = this.withdraw;
+      this.withdraw = "";
+      this.fire(sid, { phase: "ended" });
+      return;
+    }
+    const now = this.io.now();
+    if (this.msg === null) return;
+    if (!this.watched) {
+      // The next update after the pause asks again; no timer runs for nobody.
+      if (now >= this.due) this.fire(this.sid, { phase: "asking" });
+      return;
+    }
+    if (now - this.updated >= WORDS_STALL_MS) return;
+    if (now >= this.due && !this.report(now)) this.due = now + WORDS_EVERY_MS;
+    if (!this.busy) this.arm(this.due - now);
+  }
+
+  /** Send the message so far; false when there is nothing to say. */
+  private report(now: number): boolean {
+    const { blocks, cut } = wordsBlocks(this.msg);
+    const before = this.built;
+    this.built = blocks;
+    if (blocks.length === 0) return false;
+    // A block counts as finished once it also stood still since the last look.
+    const settled = blocks.map((b, i) => ({ ...b, ended: b.ended && before[i]?.text === b.text }));
+    const json = JSON.stringify([settled, cut]);
+    if (json === this.sentJson && now - this.sentAt < WORDS_REPEAT_MS) return false;
+    this.sentJson = json;
+    this.sentAt = now;
+    this.shown = true;
+    this.fire(this.sid, {
+      phase: "writing",
+      began_ms: this.began,
+      age_ms: Math.max(0, now - this.began),
+      blocks: settled,
+      cut,
+    });
+    return true;
+  }
+
+  private fire(sid: string, r: WordsReport): void {
+    this.busy = true;
+    void Promise.resolve()
+      .then(() => this.io.send(sid, r))
+      .catch((): WordsAnswer => "down")
+      .then((a) => {
+        this.busy = false;
+        this.watched = a === "watched";
+        // Somebody looks: the text goes at once, not a second later.
+        this.due = this.watched && r.phase === "asking" ? 0 : this.io.now() + WORDS_PAUSE[a];
+        if (!this.watched) {
+          // The daemon kept nothing, or drops it by itself.
+          this.shown = false;
+          this.withdraw = "";
+          this.sentJson = "";
+        }
+        this.pump();
+      })
+      .catch(() => {});
+  }
+
+  private arm(ms: number): void {
+    if (this.cancel) return;
+    this.cancel = this.io.later(Math.max(0, ms), () => {
+      this.cancel = null;
+      this.pump();
+    });
+  }
+}
+// ===================================================== end LIVEWORDS (pure part)
+
 export default function kbMemoryOmp(pi: {
   on(event: string, handler: (event: any, ctx: any) => Promise<unknown>): void;
   registerTool?(tool: any): void;
@@ -1727,6 +2249,10 @@ export default function kbMemoryOmp(pi: {
         if (info.model) next.model = info.model;
         const mode = sessionMode.get(info.sid);
         if (mode) next.permission_mode = mode;
+        // Repeated with every status: a restarted daemon hears it again.
+        const lost = unsaved.get(info.sid);
+        if (lost?.said) next.save = { state: "behind", since: lost.since, copy: lost.copy };
+        else if (savedAgain.has(info.sid)) next.save = { state: "saved" };
         try {
           const pct = contextPct(ctx?.getContextUsage?.());
           if (pct !== undefined) next.context_pct = pct;
@@ -1859,6 +2385,260 @@ export default function kbMemoryOmp(pi: {
     jobs.delete(job);
     // session_shutdown's own capture lands here after the entry was dropped.
     if (!jobs.size && capturesRunning.get(info.sid) === jobs) capturesRunning.delete(info.sid);
+  }
+
+  // ------------------------------------------------- the session is not saved
+  type Info = Awaited<ReturnType<typeof sessionInfo>>;
+  /** What omp holds right now, read in one go. */
+  type Held = { sid: string; file: string; entries: any[]; remote: boolean; sm: any };
+  /**
+   * A session whose file lacks entries. `missing` is the first one that was
+   * found missing; only when that very entry is still missing at a second look
+   * is it `said`, so a write that is merely late is never reported.
+   */
+  type Unsaved = {
+    file: string;
+    missing: string;
+    last: string;
+    since: number;
+    copy: boolean;
+    said: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  };
+  const unsaved = new Map<string, Unsaved>();
+  /** Sessions that were `said` and are saved again: a `behind` still on its way must not have the last word. */
+  const savedAgain = new Set<string>();
+  /** One notice per session and process, however often it comes back. */
+  const unsavedTold = new Set<string>();
+  /** Image data already in omp's blob store, so a renewed copy does not hash it again. */
+  const blobRefs = new Map<string, string>();
+  /** One look at a time: a later one must not be overtaken by an earlier copy. */
+  let saveQueue: Promise<void> = Promise.resolve();
+
+  function held(ctx: any): Held | null {
+    try {
+      const sm = ctx?.sessionManager;
+      if (typeof sm?.getEntries !== "function") return null;
+      const sid = String(sm.getSessionId() || "");
+      const file = String(sm.getSessionFile() || "");
+      const entries = sm.getEntries();
+      // The id becomes a file name: only one that kb-hook-lib.sh keeps as it is.
+      if (!/^[A-Za-z0-9-]{1,80}$/.test(sid) || !isAbsolute(file) || !Array.isArray(entries)) return null;
+      let remote = false;
+      try {
+        remote = sm.isSessionOnDisk?.() === true;
+      } catch {}
+      return { sid, file, entries, remote, sm };
+    } catch {
+      return null;
+    }
+  }
+
+  const copyPath = (sid: string): string | null => {
+    const dir = unsavedDir(process.env);
+    return dir ? join(dir, `${sid}.jsonl`) : null;
+  };
+  const dropCopy = async (sid: string) => {
+    const p = copyPath(sid);
+    if (!p) return;
+    await rm(p, { force: true }).catch(() => {});
+    await rm(p.replace(/jsonl$/, "note"), { force: true }).catch(() => {});
+  };
+
+  /** Write (or renew) kb's copy of what omp holds. */
+  async function keepCopy(h: Held, look: { on: number; end: number }): Promise<boolean> {
+    const target = copyPath(h.sid);
+    if (!target) return false;
+    try {
+      const dir = join(target, "..");
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700);
+      if (!unsaved.has(h.sid)) {
+        // A copy from an earlier run holds what this run's session does not:
+        // it is set aside, never written over.
+        const aside = target.replace(/jsonl$/, `${Date.now()}.`);
+        await rename(target, `${aside}jsonl`).catch(() => {});
+        await rename(target.replace(/jsonl$/, "note"), `${aside}note`).catch(() => {});
+        await sweepUnsaved(dir, Date.now()).catch(() => {});
+      }
+      return await writeSessionCopy({
+        file: h.file,
+        target,
+        look,
+        entries: h.entries,
+        header: h.sm.getHeader?.(),
+        title: String(h.sm.getSessionName?.() ?? ""),
+        putBlob: (data, encoding) => {
+          // An omp without the store keeps the picture in the copy itself.
+          if (typeof h.sm.putBlobSync !== "function") return data;
+          let ref = blobRefs.get(data);
+          if (!ref) blobRefs.set(data, (ref = String(h.sm.putBlobSync(Buffer.from(data, encoding))?.ref || data)));
+          return ref;
+        },
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  /** The note `kb doctor --hooks` reads. It names files, never their content. */
+  async function writeNote(sid: string, u: Unsaved) {
+    const p = copyPath(sid)?.replace(/jsonl$/, "note");
+    if (!p || /[\r\n]/.test(u.file)) return;
+    const text = `harness=omp\nsession_id=${sid}\nfile=${u.file}\nsince=${u.since}\ncopy=${u.copy ? 1 : 0}\n`;
+    try {
+      await mkdir(join(p, ".."), { recursive: true, mode: 0o700 });
+      await writeFile(`${p}.tmp`, text, { mode: 0o600 });
+      await rename(`${p}.tmp`, p);
+    } catch {}
+  }
+
+  /** One status beat that carries nothing but the save note. */
+  function saySave(sid: string, cwd: string, save: Record<string, unknown>) {
+    if (!HOOKS || (process.env.KB_BEAT_STATUS ?? "") === "0") return;
+    void run(join(HOOKS, "kb-beat.sh"), ["omp", "status"], {
+      input: { session_id: sid, cwd, status: { save } },
+      timeoutMs: 5_000,
+      env: { KB_STATUS_MIN_INTERVAL_SECS: "0" },
+    }).catch(() => {});
+  }
+
+  function forget(sid: string) {
+    clearTimeout(unsaved.get(sid)?.timer);
+    unsaved.delete(sid);
+    if (!unsaved.size) blobRefs.clear();
+  }
+
+  /** The file (or the file the session went on in) holds everything again. */
+  async function settled(sid: string, cwd: string) {
+    const u = unsaved.get(sid);
+    if (!u) return;
+    forget(sid);
+    await dropCopy(sid);
+    if (!u.said) return;
+    savedAgain.add(sid);
+    saySave(sid, cwd, { state: "saved" });
+  }
+
+  function lookAgainLater(info: Info, ctx: any, u: Unsaved) {
+    if (u.timer) return;
+    u.timer = setTimeout(() => {
+      u.timer = undefined;
+      void queueLook(info, ctx, "again");
+    }, envSecs("KB_SAVE_RECHECK_SECS", 20) * 1000);
+    (u.timer as any)?.unref?.();
+  }
+
+  /**
+   * Compare omp's memory with its file, and copy the session while the file is
+   * behind. `turn` is the one look per turn; `again` is the second look that
+   * decides; `last` is the end of the process, where nothing is announced
+   * because omp may still write the file on its way out.
+   */
+  async function lookAtSave(info: Info, ctx: any, when: "turn" | "again" | "last") {
+    const h = held(ctx);
+    if (!h) return;
+    if (h.sid !== info.sid) {
+      // The session was swapped before the second look: only its file can
+      // still answer.
+      const u = unsaved.get(info.sid);
+      if (when !== "again" || !u) return;
+      const seen = await lookAtSessionFile(u.file, [{ id: u.last }], true);
+      if (seen.state === "saved") await settled(info.sid, info.cwd);
+      else if (u.copy) await writeNote(info.sid, u);
+      return;
+    }
+    const look = await lookAtSessionFile(h.file, h.entries, h.remote);
+    if (look.state === "saved") {
+      await settled(h.sid, info.cwd);
+      // omp may have moved the session to a new file with a new id, entries and
+      // all: then nothing of the old one is missing any more.
+      for (const [sid, u] of [...unsaved]) {
+        if (h.entries.some((e) => e?.id === u.last)) await settled(sid, info.cwd);
+      }
+      return;
+    }
+    if (look.state !== "behind") return;
+    const first = h.entries[look.on + 1];
+    const copy = await keepCopy(h, look);
+    let u = unsaved.get(h.sid);
+    // Still the same entry missing: the write is not merely late.
+    const same = u?.file === h.file && u.missing === first.id;
+    if (!u || (!same && !(u.said && u.file === h.file))) {
+      clearTimeout(u?.timer);
+      const at = Math.floor(Date.parse(String(first.timestamp ?? "")) / 1000);
+      const now = Math.floor(Date.now() / 1000);
+      u = {
+        file: h.file,
+        missing: first.id,
+        last: "",
+        since: Number.isFinite(at) && at > 0 && at <= now ? at : now,
+        copy,
+        said: false,
+      };
+      unsaved.set(h.sid, u);
+    }
+    u.missing = first.id;
+    u.last = h.entries[h.entries.length - 1].id;
+    const changed = u.copy !== copy;
+    u.copy = copy;
+    if (when === "last") {
+      await writeNote(h.sid, u);
+      return;
+    }
+    if (u.said) {
+      await writeNote(h.sid, u);
+      if (changed) saySave(h.sid, info.cwd, { state: "behind", since: u.since, copy });
+      return;
+    }
+    if (when === "turn" || !same) {
+      lookAgainLater(info, ctx, u);
+      return;
+    }
+    u.said = true;
+    savedAgain.delete(h.sid);
+    await writeNote(h.sid, u);
+    saySave(h.sid, info.cwd, { state: "behind", since: u.since, copy });
+    if (copy) void capture(info);
+    if (unsavedTold.has(h.sid) || !ctx?.hasUI) return;
+    unsavedTold.add(h.sid);
+    try {
+      await ctx.ui.notify(
+        copy
+          ? `omp no longer saves this session to its file. kb keeps a copy after every turn. When you are done, quit omp and run: kb sessions recover ${h.sid} --saved-copy --out session.jsonl, then: omp --resume session.jsonl`
+          : "omp no longer saves this session to its file, and kb could not make a copy. What is said from now on is lost when omp ends.",
+        "warning",
+      );
+    } catch {}
+  }
+
+  function queueLook(info: Info, ctx: any, when: "turn" | "again" | "last"): Promise<void> {
+    saveQueue = saveQueue.then(() => lookAtSave(info, ctx, when)).catch(() => {});
+    return saveQueue;
+  }
+
+  /**
+   * Look at the session file, then capture. The capture script reads kb's copy
+   * by itself while the file is behind. A slow disk holds up the capture by
+   * `limitMs` at most, never the turn. Never rejects.
+   */
+  async function lookThenCapture(info: Info, ctx: any, when: "turn" | "last", signal?: AbortSignal) {
+    // A subagent has no row and nobody to tell: its one look is at its end.
+    const watch =
+      HOOKS && info.sid && (process.env.KB_SAVE_CHECK ?? "") !== "0" && !(info.isSub && when === "turn");
+    if (watch && held(ctx)) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      const limitMs = when === "last" ? 1_500 : 5_000;
+      await Promise.race([queueLook(info, ctx, when), new Promise<void>((r) => (t = setTimeout(r, limitMs)))]);
+      clearTimeout(t);
+    }
+    await capture(info, signal);
+    if (when !== "last") return;
+    const u = unsaved.get(info.sid);
+    forget(info.sid);
+    unsavedTold.delete(info.sid);
+    savedAgain.delete(info.sid);
+    if (info.isSub && u) await dropCopy(info.sid);
   }
 
   /** Every `<!--kb-recall/1 …-->` marker in an injected block. */
@@ -3307,6 +4087,63 @@ export default function kbMemoryOmp(pi: {
   };
   // ========================================================== end DISP34 region
 
+  // ========================================================== LIVEWORDS region
+  /** Where the reports go; read again every minute, not for every report. */
+  let wordsTo: { at: number; url: string; headers: Record<string, string> } | null = null;
+  const wordsTarget = () => {
+    if (wordsTo && !elapsed(wordsTo.at, Date.now(), 60_000)) return wordsTo;
+    wordsTo = null;
+    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    // Without the token either: what the agent writes goes to the operator's daemon only.
+    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) return null;
+    const token = permConfigLine("token");
+    wordsTo = {
+      at: Date.now(),
+      url: `${base}/api/sessions/writing`,
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    };
+    return wordsTo;
+  };
+  const words = new LiveWords({
+    now: Date.now,
+    later: (ms, fn) => {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return () => clearTimeout(t);
+    },
+    send: async (sid, r) => {
+      const to = wordsTarget();
+      if (!to) return "absent";
+      const res = await fetch(to.url, {
+        method: "POST",
+        headers: to.headers,
+        body: JSON.stringify({ v: 1, session_id: sid, ...r }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (res.status !== 200) return res.status >= 500 || res.status === 429 ? "down" : "absent";
+      const j = (await res.json()) as { watched?: unknown } | null;
+      return j?.watched === true ? "watched" : "unwatched";
+    },
+  });
+  // Not even subscribed elsewhere: omp does work per piece of text for a listener.
+  if (wordsEnvAllows(process.env)) {
+    const onWords = async (
+      event: { type?: unknown; message?: WordsMessage },
+      ctx: { agent?: { kind?: unknown }; sessionManager?: { getSessionId?(): unknown } },
+    ): Promise<void> => {
+      try {
+        const msg = event?.message;
+        if (msg?.role !== "assistant" || ctx?.agent?.kind === "sub") return;
+        if (event.type === "message_end") words.end(msg.timestamp);
+        else words.update(msg, () => (kbOff() ? "" : String(ctx.sessionManager?.getSessionId?.() || "")));
+      } catch {}
+    };
+    pi.on("message_update", onWords);
+    pi.on("message_end", onWords);
+  }
+  // ====================================================== end LIVEWORDS region
+
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
     subs.seen(ctx, false);
@@ -3326,6 +4163,9 @@ export default function kbMemoryOmp(pi: {
       const startDelay = envSecs("KB_STATUS_START_DELAY_MS", 1500);
       const t = setTimeout(() => statusBeat(info, ctx, true), startDelay);
       (t as any)?.unref?.();
+      // Copies of sessions omp stopped saving that nobody came back for.
+      const kept = info.isSub ? null : unsavedDir(process.env);
+      if (kept) void sweepUnsaved(kept, Date.now()).catch(() => {});
       // D26 — the push child lives for the whole session. Idempotent, so
       // the `before_agent_start` call below is a harmless second attempt for
       // a harness that gives us no usable session id until the first prompt.
@@ -3339,6 +4179,7 @@ export default function kbMemoryOmp(pi: {
   // session's push child must die with it or its wakes land in the new one.
   const onSessionSwapped = async (_event: any, ctx: any) => {
     try {
+      words.end();
       latestCtx = ctx;
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -3835,7 +4676,10 @@ export default function kbMemoryOmp(pi: {
           ...(bg !== undefined ? { background_known: true } : {}),
         });
       }
-      statusBeat(info, ctx, true);
+      // While the session is said to be behind, its status waits for this turn's
+      // look at the file, which may take that back.
+      const said = unsaved.get(info.sid)?.said === true;
+      if (!said) statusBeat(info, ctx, true);
 
       // Only the nudge is awaited: its line may continue the turn below. It is
       // two greps over the omp session JSONL named by `.session_file` and does
@@ -3849,7 +4693,8 @@ export default function kbMemoryOmp(pi: {
       // never does.
       const detach = process.env.KB_CAPTURE_STOP_DETACH;
       const waitForCapture = detach === "0" || (detach !== "1" && !ctx?.hasUI);
-      const capturing = capture(info, waitForCapture ? event?.signal : undefined);
+      const capturing = lookThenCapture(info, ctx, "turn", waitForCapture ? event?.signal : undefined);
+      if (said) void saveQueue.then(() => statusBeat(info, ctx, true));
       const nudge = info.file
         ? await run(join(HOOKS, "kb-distill-nudge-omp.sh"), [], {
             input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
@@ -3901,7 +4746,7 @@ export default function kbMemoryOmp(pi: {
       // and omp discards this handler's `context` after 30 s. What is said so
       // far is already in the session file, and a capture that is still running
       // at the end of the next turn makes another pass over it.
-      void capture(info);
+      void lookThenCapture(info, ctx, "turn");
 
       // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
       // HAND in full, counts for the rest) beside the memories: after a
@@ -3972,6 +4817,7 @@ export default function kbMemoryOmp(pi: {
     if (ctx?.agent?.kind !== "sub") subs.reset();
     // DISP34: the dispatch watch child dies first, before any await.
     stopDispatch();
+    if (ctx?.agent?.kind !== "sub") words.end();
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -3997,7 +4843,7 @@ export default function kbMemoryOmp(pi: {
         toolBeats.delete(info.sid);
         capturesRunning.delete(info.sid);
       }
-      await Promise.all([capture(info), ...running]);
+      await Promise.all([lookThenCapture(info, ctx, "last"), ...running]);
     } catch {}
   });
 }

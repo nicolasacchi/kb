@@ -9,12 +9,13 @@
 // Focusing, typing and the soft keyboard opening or closing never resize the
 // pty (nothing here calls take-size or resize).
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
 import { tellOnce } from "../inputLine";
-import { DriveError, sendText, type Drive } from "./driveApi";
+import { agentName, isPlainCommand } from "../harnessCaps";
+import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
 import { CAPTION, planSend } from "./planSend";
 import { IconBtn } from "./IconBtn";
@@ -80,6 +81,17 @@ export function saveDraft(termId: string, text: string): void {
   }
 }
 
+/** What the host of a composer without its terminal does with it. */
+export interface ComposerHandle {
+  /** Add `text` to the message, apart from what is there. The focus stays where it is. */
+  insert(text: string): void;
+  /** Take the keyboard and add `text` as if it was typed. */
+  type(text: string): void;
+  /** Send `text` as a quick reply is sent: the message being written stays. */
+  send(text: string): void;
+  focus(): void;
+}
+
 export interface ComposerProps {
   drive: Drive;
   /** The pane's `bracket_paste_flag`; null while the terminal row is unknown. */
@@ -103,6 +115,15 @@ export interface ComposerProps {
   repliesInKeys?: boolean;
   /** PHUI-TERM: the dock's guard line. Null: the guard text renders in place, first in the form. */
   guardHost?: HTMLElement | null;
+  /**
+   * The terminal is not on the page (its conversation is shown alone), so nothing is left in a prompt or typed
+   * into a question that nobody sees: a command that opens no menu is run, and any other text that must not be
+   * entered by itself is handed to this, which opens the terminal with it.
+   */
+  openWith?: (text: string) => void;
+  /** Enter sends and Shift+Enter makes a new line, as in the terminal itself (a desktop keyboard). */
+  enterSends?: boolean;
+  handleRef?: Ref<ComposerHandle>;
 }
 
 const EXT: Record<string, string> = {
@@ -118,7 +139,7 @@ export function imageChip(sha256: string, mime: string): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null, repliesInKeys = false, guardHost = null } = props;
+  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false } = props;
   const hintId = useId();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(() => loadDraft(drive.termId));
@@ -175,30 +196,69 @@ export function Composer(props: ComposerProps) {
     };
   }, []);
 
+  /** The draft goes now: this composer may be off the page before it renders again, and would keep it. */
+  const dropDraft = (): void => {
+    setText("");
+    latest.current = { termId: drive.termId, text: "" };
+    saved.current = "";
+    saveDraft(drive.termId, "");
+  };
+
+  /** Run a command: its text alone runs nothing (the runner refuses the composer's Enter after it), the named key does. */
+  const runCommand = async (command: string): Promise<SendTextResult> => {
+    const r = await sendText(drive, command, { enter: false, toPrompt: true });
+    if (r.kind !== "sent") return r;
+    try {
+      await sendKeys(drive, ["Enter"]);
+      return r;
+    } catch (e) {
+      return { kind: "pasted-not-sent", detail: e instanceof DriveError ? e.detail : "could not reach the terminal", conflict: false };
+    }
+  };
+
+  // A send that is on its way (a ref: a second Enter can come before the next render).
+  const sending = useRef(false);
   // `override` is a quick reply: the same plan and calls, but the draft is left alone.
   const send = async (override?: string): Promise<void> => {
+    if (sending.current) return;
     const body = override ?? text;
     const plan = planSend(body, { harness: drive.harness, bracketPaste, blocked });
     if (plan.kind === "empty") return;
+    if (openWith !== undefined && blocked) {
+      onCaption(CAPTION.answerFirst);
+      return;
+    }
     if (plan.kind === "refuse") {
       onCaption(CAPTION.refuse);
       return;
     }
+    // A picture's path stands in the prompt already: a command after it would be no command.
+    const command = openWith !== undefined && bound && chip === null && plan.kind === "paste-only" && isPlainCommand(drive.harness, plan.text);
+    if (openWith !== undefined && !command && (plan.kind === "paste-only" || !bound)) {
+      if (override === undefined) dropDraft();
+      openWith(plan.text);
+      return;
+    }
+    sending.current = true;
     setBusy(true);
     onCaption(null);
     try {
       // Enter only for a plain paste, and only when a session is bound (an
       // unbound terminal's blocked state is unknown, so Enter stays off).
       const enter = plan.kind === "paste-enter" && bound;
-      const r = await sendText(drive, plan.text, { enter });
+      const r = command ? await runCommand(plan.text.trim()) : await sendText(drive, plan.text, { enter });
       if (r.kind === "declined") return;
       if (override === undefined) setText("");
+      // Under a conversation the note says "with your next message", and this was it.
+      if (openWith !== undefined) setChip(null);
       onTyped?.();
       onSent?.();
       if (r.kind === "pasted-not-sent") {
         // The text IS in the pane: clear it, say so, and offer no resend.
-        onCaption(CAPTION.pastedNotSent(r.detail));
+        onCaption(openWith === undefined ? CAPTION.pastedNotSent(r.detail) : CAPTION.unseenNotSent(r.detail));
         if (!r.conflict) toast.err(r.detail);
+      } else if (command) {
+        onCaption(null);
       } else if (plan.kind === "paste-only") {
         onCaption(CAPTION.pastedOnly);
       } else if (plan.kind === "paste-then-hold") {
@@ -215,14 +275,29 @@ export function Composer(props: ComposerProps) {
         toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
       }
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
+
+  useImperativeHandle(props.handleRef, () => ({
+    insert: (more) => setText((cur) => (cur.trim() === "" ? more : `${cur}${/\s$/.test(cur) ? "" : " "}${more}`)),
+    type: (more) => {
+      taRef.current?.focus();
+      setText((cur) => cur + more);
+    },
+    send: (t) => void send(t),
+    focus: () => taRef.current?.focus(),
+  }));
 
   // `dropped` = further pictures of the same multi-file paste that are NOT attached.
   const attach = async (file: File, dropped = 0): Promise<void> => {
     if (attaching.current || busy) {
       onCaption(CAPTION.attachBusy);
+      return;
+    }
+    if (openWith !== undefined && blocked) {
+      onCaption(CAPTION.answerFirst);
       return;
     }
     const refusal = uploadRefusal(file);
@@ -235,11 +310,12 @@ export function Composer(props: ComposerProps) {
     try {
       const stored = await uploadImage(drive.termId, file);
       // The path is PASTED (never entered): the harness reads the file by path.
-      const r = await sendText(drive, stored.path, { enter: false });
+      const r = await sendText(drive, stored.path, { enter: false, toPrompt: true });
       if (r.kind === "sent") {
         onTyped?.();
         setChip(imageChip(stored.sha256, stored.mime));
-        onCaption(dropped > 0 ? `${CAPTION.pastedOnly} ${CAPTION.extraDropped(dropped)}` : CAPTION.pastedOnly);
+        const said = openWith === undefined ? CAPTION.pastedOnly : CAPTION.pictureWaits;
+        onCaption(dropped > 0 ? `${said} ${CAPTION.extraDropped(dropped)}` : said);
       }
     } catch (e) {
       if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
@@ -256,14 +332,15 @@ export function Composer(props: ComposerProps) {
     onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
   };
 
-  const shownCaption = caption ?? (bound ? null : CAPTION.unbound);
+  const unbound = openWith === undefined ? CAPTION.unbound : CAPTION.unlinked;
+  const shownCaption = caption ?? (bound ? null : unbound);
   // PHUI-TERM: the guard text is a visible one-line status ABOVE the composer (never a tooltip). The dock hands
   // over a slot above the replies; without one it is the first thing in the form.
   const guard: ReactElement | null =
     shownCaption !== null ? (
       // `data-standing`: this sentence stays for as long as no session is bound (drive.css: where the room is short
       // it is only announced).
-      <div className="kb-drive__caption" data-testid="kb-drive-caption" data-standing={shownCaption === CAPTION.unbound ? "" : undefined} role="status">
+      <div className="kb-drive__caption" data-testid="kb-drive-caption" data-standing={shownCaption === unbound ? "" : undefined} role="status">
         {shownCaption}
       </div>
     ) : null;
@@ -327,7 +404,7 @@ export function Composer(props: ComposerProps) {
           ref={taRef}
           className="kb-drive__input"
           data-testid="kb-drive-input"
-          aria-label="Message to the terminal"
+          aria-label={openWith === undefined ? "Message to the terminal" : `Message to ${agentName(drive.harness)}`}
           aria-describedby={hintId}
           placeholder="Message"
           rows={1}
@@ -346,15 +423,17 @@ export function Composer(props: ComposerProps) {
             void attach(first, rest.length);
           }}
           onKeyDown={(e) => {
-            // A hardware keyboard: Ctrl/Cmd+Enter sends. Plain Enter is a newline.
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            // A hardware keyboard: Ctrl/Cmd+Enter sends. Plain Enter is a newline, unless `enterSends`; one that
+            // chooses a word of an input method is neither.
+            const plain = enterSends && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing;
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey || plain)) {
               e.preventDefault();
               void send();
             }
           }}
         />
         <span id={hintId} className="kb-drive__sr">
-          Enter adds a new line. Use Send to send.
+          {enterSends ? "Enter sends. Shift and Enter add a new line." : "Enter adds a new line. Use Send to send."}
         </span>
         <IconBtn
           type="submit"

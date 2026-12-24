@@ -7,6 +7,7 @@
 // waiting on them (up to FONT_WAIT_MS) before it asks for a ticket.
 
 import { fontGate } from "./fonts";
+import { getOpenAs } from "./openAs";
 
 let asked = false;
 
@@ -15,6 +16,8 @@ export function prefetchTerminalPanel(): void {
   if (asked) return;
   asked = true;
   void import("./TerminalPanel.lazy").catch(() => undefined);
+  // Agents open as conversations here: that is the code the next open waits for.
+  if (getOpenAs() === "conversation") void import("./convfirst/ConvPanel").catch(() => undefined);
   // Starts every face of the terminal stack; a face that fails is settled, never thrown.
   if (typeof document !== "undefined") fontGate(document.fonts);
 }

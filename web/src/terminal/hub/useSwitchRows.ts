@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { noteTerms } from "../openAs";
 import { useTerms } from "../useTerms";
 import type { AutoNameEntry } from "./autoName";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "./termHub";
@@ -103,6 +104,7 @@ export function useSwitchRows(): HubRow[] {
     // Every caller's effect sees the same answers: the first one writes, the rest return here.
     if (remembered !== null && sameList(terms, remembered.terms) && sameList(liveRows, remembered.live)) return;
     remembered = { terms, live: liveRows };
+    noteTerms(terms);
     // Writes storage only when a name changed, so the prefs event it raises settles in one pass.
     rememberNames(
       rows.map((r) => ({ id: r.term.id, title: r.title, source: r.titleSource, sid: r.term.session_id ?? null })),

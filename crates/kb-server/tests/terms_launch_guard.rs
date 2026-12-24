@@ -66,7 +66,10 @@ enum PingMode {
     /// An OLD runner: `{"pong":true}` and no capability list; it also
     /// rejects a launch carrying a `renderer` field like `deny_unknown_fields`.
     Old,
-    /// A NEW runner: reports `launch_renderers`.
+    /// A runner that knows the renderer for Claude alone: no
+    /// `fullscreen_harnesses`, and a refusal in its own words for omp.
+    ClaudeOnly,
+    /// A NEW runner: reports `launch_renderers` and `fullscreen_harnesses`.
     New,
 }
 
@@ -154,9 +157,17 @@ fn spawn_fake_with(
                         PingMode::Old => {
                             serde_json::json!({"status": "ok", "data": {"pong": true}})
                         }
+                        PingMode::ClaudeOnly => serde_json::json!({
+                            "status": "ok",
+                            "data": {"pong": true, "launch_renderers": ["classic", "fullscreen"]}
+                        }),
                         PingMode::New => serde_json::json!({
                             "status": "ok",
-                            "data": {"pong": true, "launch_renderers": ["classic", "fullscreen", "wide"]}
+                            "data": {
+                                "pong": true,
+                                "launch_renderers": ["classic", "fullscreen", "wide"],
+                                "fullscreen_harnesses": ["claude", "omp", "codex", "other"],
+                            }
                         }),
                     },
                     "launch" if matches!(ping, PingMode::Old) && req.get("renderer").is_some() => {
@@ -164,6 +175,17 @@ fn spawn_fake_with(
                         serde_json::json!({
                             "status": "err", "code": "bad-request",
                             "message": "bad request: unknown field `renderer`, expected one of `op`, `harness`"
+                        })
+                    }
+                    "launch"
+                        if matches!(ping, PingMode::ClaudeOnly)
+                            && req.get("renderer").is_some()
+                            && req["harness"] != "claude" =>
+                    {
+                        launch_reqs.lock().unwrap().push(req.clone());
+                        serde_json::json!({
+                            "status": "err", "code": "bad-request",
+                            "message": "renderer fullscreen requires harness claude"
                         })
                     }
                     "launch" => {
@@ -600,6 +622,8 @@ async fn list_omits_facts_on_a_malformed_runner_list() {
 
 // ------------------------------------------------------- FSR2: renderer
 
+const OMP_FULL: &str = "{\"harness\":\"omp\",\"cwd\":\"/work/proj\",\"renderer\":\"fullscreen\"}";
+
 fn claude_body(cwd: &str, extra: &str) -> String {
     format!("{{\"harness\":\"claude\",\"cwd\":\"{cwd}\"{extra}}}")
 }
@@ -634,6 +658,55 @@ async fn fullscreen_renderer_is_forwarded_and_classic_is_forwarded_absent() {
     assert!(reqs[2].get("renderer").is_none(), "{}", reqs[2]);
 }
 
+/// omp takes the same choice, also when a handoff starts it.
+#[tokio::test]
+async fn omp_takes_the_fullscreen_renderer_with_and_without_a_handoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(8), false).await;
+    let handoff = OMP_FULL.replace("}", ",\"handoff_from\":\"sid-1\"}");
+    for body in [OMP_FULL, handoff.as_str()] {
+        let (status, v) = launch(addr, body).await;
+        assert_eq!(status, 201, "{v}");
+    }
+    let reqs = fake.launch_reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    for req in &reqs {
+        assert_eq!(req["harness"], "omp", "{req}");
+        assert_eq!(req["renderer"], "fullscreen", "{req}");
+    }
+    assert_eq!(reqs[1]["handoff_from"], "sid-1", "{}", reqs[1]);
+}
+
+/// A runner that knows the renderer for Claude alone: the list does not name
+/// omp, a launch that comes anyway gets the typed refusal, and Claude's goes
+/// through.
+#[tokio::test]
+async fn a_runner_that_knows_it_for_claude_alone_refuses_omp_with_the_typed_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::ClaudeOnly);
+    let (_t, addr) = boot(fake.socket.clone(), Some(8), false).await;
+    let l = list_terms(addr).await;
+    assert_eq!(
+        l["launch_renderers"],
+        serde_json::json!(["classic", "fullscreen"]),
+        "{l}"
+    );
+    assert!(l.get("fullscreen_harnesses").is_none(), "{l}");
+    let (status, v) = launch(addr, OMP_FULL).await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(
+        v["type"], "urn:kb:errors:terminal-renderer-unsupported",
+        "{v}"
+    );
+    let (status, v) = launch(
+        addr,
+        &claude_body("/work/proj", ",\"renderer\":\"fullscreen\""),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+}
+
 #[tokio::test]
 async fn bad_renderer_values_and_combinations_are_400_before_the_runner() {
     let tmp = tempfile::tempdir().unwrap();
@@ -645,10 +718,10 @@ async fn bad_renderer_values_and_combinations_are_400_before_the_runner() {
         claude_body("/work/proj", ",\"renderer\":\"Fullscreen\""),
         claude_body("/work/proj", ",\"renderer\":\"\""),
         claude_body("/work/proj", ",\"renderer\":true"),
-        // only claude has a renderer
-        "{\"harness\":\"omp\",\"cwd\":\"/work/proj\",\"renderer\":\"fullscreen\"}".to_string(),
+        // only claude and omp have a renderer
+        "{\"harness\":\"grok\",\"cwd\":\"/work/proj\",\"renderer\":\"fullscreen\"}".to_string(),
         "{\"harness\":\"codex\",\"cwd\":\"/work/proj\",\"renderer\":\"classic\"}".to_string(),
-        // a handoff always stays classic
+        // a handoff into claude always stays classic
         claude_body(
             "/work/proj",
             ",\"handoff_from\":\"sid-1\",\"renderer\":\"fullscreen\"",
@@ -709,7 +782,12 @@ async fn list_reports_launch_renderers_only_from_a_runner_that_has_them() {
         serde_json::json!(["classic", "fullscreen"]),
         "{l}"
     );
-    // Old runner (pong only) and a failing ping: the key is absent and the
+    assert_eq!(
+        l["fullscreen_harnesses"],
+        serde_json::json!(["claude", "omp"]),
+        "{l}"
+    );
+    // Old runner (pong only) and a failing ping: the keys are absent and the
     // list is still 200 with its facts.
     for ping in [PingMode::Old, PingMode::Err] {
         let tmp = tempfile::tempdir().unwrap();
@@ -722,6 +800,7 @@ async fn list_reports_launch_renderers_only_from_a_runner_that_has_them() {
         let (_t, addr) = boot(fake.socket.clone(), Some(3), false).await;
         let l = list_terms(addr).await;
         assert!(l.get("launch_renderers").is_none(), "{l}");
+        assert!(l.get("fullscreen_harnesses").is_none(), "{l}");
         assert_eq!(l["live_count"], 1, "{l}");
     }
 }

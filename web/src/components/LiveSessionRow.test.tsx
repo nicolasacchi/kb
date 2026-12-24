@@ -193,6 +193,18 @@ describe("LiveSessionRow - identity, state and links", () => {
     expect(screen.queryByTestId("nowf-request")).toBeNull();
   });
 
+  it("a session that is no longer saved says so in words; a saved one says nothing", () => {
+    mount(row({ session_id: "u1", status: { save: { state: "behind", since: NOW_SECS - 600, copy: true } } }));
+    expect(screen.getByTestId("nowf-unsaved").textContent).toMatch(/^Not saved since /);
+    const note = screen.getByTestId("nowf-unsaved-note").textContent;
+    expect(note).toContain("The agent no longer saves this session");
+    expect(note).toContain("kb keeps a copy");
+    cleanup();
+    mount(row({ session_id: "u2", status: { save: { state: "saved", copy: false } } }));
+    expect(screen.queryByTestId("nowf-unsaved")).toBeNull();
+    expect(screen.queryByTestId("nowf-unsaved-note")).toBeNull();
+  });
+
   it("the blocked state chip ages from the block, not the last activity", () => {
     mount(blockedRow({ since_unix: NOW_SECS - 7200, blocked_since_unix: NOW_SECS - 300 }));
     expect(screen.getByTestId("nowf-state").textContent).toBe("needs you · 5m");

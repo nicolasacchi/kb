@@ -37,7 +37,7 @@
 use anyhow::{bail, Result};
 use kb_core::sessions::live::{
     is_tool_label, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveSession,
-    LiveState, NameSource, StateSource,
+    LiveState, NameSource, SaveNote, StateSource,
 };
 use kb_core::sessions::live_adapters::{self, LiveRoots};
 use kb_core::sessions::HARNESSES;
@@ -157,7 +157,8 @@ fn blocked_why(blocked: bool, tool: Option<&str>, reason: Option<&str>) -> Optio
 /// instead of a hard `serde` error on an unrecognised enum string. Fields
 /// with no wire equivalent (`transcript_path`, `version`) get honest
 /// placeholders; `why` carries the `blocked`/`detail_reason` flag when set,
-/// since it's the only place LSC-1's presenter renders that context.
+/// since it's the only place LSC-1's presenter renders that context, and after
+/// it the note that the agent no longer saves the session.
 fn live_session_from_wire(v: &serde_json::Value) -> Option<LiveSession> {
     let session_id = v["session_id"].as_str()?.to_string();
     let harness = v["harness"].as_str().unwrap_or("claude").to_string();
@@ -194,6 +195,12 @@ fn live_session_from_wire(v: &serde_json::Value) -> Option<LiveSession> {
         v["blocked_tool"].as_str(),
         v["detail_reason"].as_str(),
     );
+    // The SAME parser the daemon applies, so a skewed one cannot widen it.
+    let unsaved = SaveNote::from_wire(&v["status"]["save"]).and_then(|n| n.text());
+    let why = match (why, unsaved) {
+        (Some(w), Some(u)) => Some(format!("{w}; {u}")),
+        (w, u) => w.or(u),
+    };
 
     Some(LiveSession {
         session_id,
@@ -837,6 +844,23 @@ mod tests {
         .unwrap();
         assert_eq!(r.why, None);
     }
+
+    #[test]
+    fn a_session_that_is_no_longer_saved_says_so() {
+        let save = serde_json::json!({"save": {"state": "behind", "copy": true}});
+        let text = "not saved: the agent no longer saves this session; kb keeps a copy";
+        let r = live_session_from_wire(&wire(serde_json::json!({"status": save}))).unwrap();
+        assert_eq!(r.why.as_deref(), Some(text));
+        let r = live_session_from_wire(&wire(serde_json::json!({
+            "blocked": true, "status": save
+        })))
+        .unwrap();
+        assert_eq!(r.why, Some(format!("needs you; {text}")));
+        let saved = serde_json::json!({"save": {"state": "saved"}});
+        let r = live_session_from_wire(&wire(serde_json::json!({"status": saved}))).unwrap();
+        assert_eq!(r.why, None);
+    }
+
     #[test]
     fn evidence_label_formats_name_and_age_and_needs_both_fields() {
         let now = 10_000;

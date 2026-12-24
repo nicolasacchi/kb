@@ -72,6 +72,7 @@ pub mod sessions_scrub;
 pub mod sessions_segment_plan;
 pub mod sessions_segment_plan_claude;
 pub mod sessions_status;
+pub mod sessions_unsaved;
 pub mod share;
 pub mod similar;
 pub mod slate;

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Run the hook test scripts of ci.yml's `hook-omp` job in four parallel lanes.
 #
-# Run one after another the ten scripts measured 276 s, nearly all of it
+# Run one after another the first ten scripts measured 276 s, nearly all of it
 # waiting on bun startups and deliberate timeouts rather than on a CPU. They
 # are hermetic (each builds its own mktemp sandbox with fake `kb` / `curl` /
 # daemon fixtures), so they can overlap - with one exception: the scripts of
 # lane 4 are the only users of real sockets. test-beat.sh assumes
-# 127.0.0.1:39217 is closed; test-ask.sh and test-omp-perm.sh bind port 0 and
-# assert that no stray request arrives. Those three therefore stay serial
-# with each other, in this order. Lane sums measured ~81 / 73 / 66 / 56 s.
+# 127.0.0.1:39217 is closed; test-ask.sh, test-omp-perm.sh and
+# test-omp-words.sh bind port 0 and assert that no stray request arrives.
+# Those four therefore stay serial with each other, in this order. Lane sums
+# measured ~81 / 73 / 66 / 56 s before test-omp-words.sh (a few seconds).
 #
 # Scripts inside a lane run serially. Every script runs even after a failure
 # (hence `set -u` without `-e`) and gets its own log; the logs are printed
@@ -23,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=10
+EXPECTED=12
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -47,6 +48,8 @@ LANE_3=(
   test-status-tee.sh
   # A6 - the commit-trailer matrix.
   test-git-trailer.sh
+  # A session omp stopped saving: noticed, copied, said once, captured from the copy.
+  test-omp-save.sh
 )
 # Lane 4: the real-socket users (see the header). Keep them in one lane.
 LANE_4=(
@@ -58,6 +61,8 @@ LANE_4=(
   test-ask.sh
   # DISP44 - omp permission capture (fake daemon, recording resolveToolApproval).
   test-omp-perm.sh
+  # LIVEWORDS - the message omp is writing (rules on a fake clock, fake daemon).
+  test-omp-words.sh
 )
 LANES=(LANE_1 LANE_2 LANE_3 LANE_4)
 

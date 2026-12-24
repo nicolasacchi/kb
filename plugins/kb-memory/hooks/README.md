@@ -1147,6 +1147,60 @@ omp quirks that shape the above (verified against the installed
   the leaf chain from the last entry (see the `kb-capture-omp.sh` table row).
 - Subagents spawn no extensions of their own, so there is no double-capture.
 
+### When omp stops saving a session
+
+omp writes a session's file only while it holds the right to (its lease). After
+a lost daemon connection it can lose that right and go on working for hours:
+everything new is then in memory only, and gone when omp ends. kb would lose it
+too, because a capture reads the file.
+
+- **Noticing.** At the end of a turn (and at a compaction) `kb-omp.ts` looks for
+  the newest entry omp holds in the last part of its file. Only when the same
+  entry is still missing 20 s later (`KB_SAVE_RECHECK_SECS`) is the file said to
+  be behind. No clock and no size is compared. A session without a file before
+  its first answer, one kept in a remote store, a switch, a branch and a late
+  write are not reported. Nothing runs per tool call.
+- **Saving.** While the file is behind, every turn renews a copy of the whole
+  session in omp's own format: what the file has, byte for byte, then the missing
+  entries from memory, written as omp writes them. It is
+  `<session id>.jsonl` (mode 0600) in `KB_UNSAVED_DIR`, at most 512 MiB.
+  `kb-capture-omp.sh` reads it in the file's place, so the capture is the one the
+  file would have given. omp's file and its lease are never touched. Pictures go
+  into omp's own blob store, as omp does it.
+- **Saying.** A `status.save` beat puts "not saved, since when, and kb keeps a
+  copy" on the live row, the session card and the terminal's title bar, and omp
+  shows one notice per session. `kb doctor --hooks` lists the session. All of it
+  goes when the file has caught up, and so does the copy.
+- **What stays.** A copy whose omp has ended is kept: a capture is a translation,
+  and omp can open only the copy. It goes after 30 days, and at most 32 sessions
+  are kept. When the same session is opened again from its old file, a new copy
+  is written beside the old one (`<session id>.<ms>.jsonl`), never over it.
+- **Limits.** A subagent has no row, so it is only looked at when it ends, and
+  its copy goes once it is captured. Its part inside the parent's capture still
+  comes from its file. An entry that omp rewrites in memory after the file fell
+  behind is copied as the file has it.
+
+**What to do when it happens.** Finish what you are doing, or stop at the next
+good moment; the copy is renewed after every turn. Then:
+
+```sh
+# quit that omp first
+kb sessions recover <session id> --saved-copy --out ~/session.jsonl
+omp --resume ~/session.jsonl
+```
+
+Do not open the old session from omp's own list: it ends where the file stopped,
+and a session that goes on from there is captured from there.
+
+**Claude Code.** A hook sees only the transcript file, so kb can notice and say
+it, but has no copy. `kb-beat.sh` keeps the file's size at each prompt and
+compares it at the end of that turn; a second whole turn without one new byte is
+reported ("kb has no copy"), and the first turn that is written takes it back.
+Ask the agent to write down what matters, then start a new session.
+
+`KB_SAVE_CHECK=0` turns the check off for both.
+Tests: `tests/test-omp-save.sh` (bun lane), `tests/test-beat.sh`.
+
 ### omp's kb slate surface (D26 + D28)
 
 omp is one of the two harnesses the design gives PUSH delivery to, so it
@@ -1269,6 +1323,10 @@ JSONL.
 ### omp's dispatch extension channel (DISP34)
 
 When the daemon answers `kb dispatch ls --json --limit 1` with 200 (`[dispatch]` is on), `kb-omp.ts` starts ONE child, `kb dispatch watch --json --session <own session id>`, separate from the slate push child, restarted with backoff (5 s doubling to 60 s, re-probing before each respawn) and killed first at `session_shutdown`. With no daemon, dispatch off, no `kb`, `KB_DISPATCH=0`, or `KB_TERM_ID` set (an omp session launched by kb-term), nothing is started and nothing is printed; after a negative probe it asks again at most every five minutes. Inside kb-term the daemon's runner paste is the only delivery path, so the extension never double-delivers. For an act addressed to this session (kinds send, resume, ask, reply, answer; never start or stop; never one this session sent) the extension ignores the watch stream's text, fetches the act with `kb dispatch show <id> --json` once per act id, and goes on only while it is still `queued`. Delivery (DISP35, the daemon seam is live): an act is held by the daemon only when a FREE act is sent to a registry-known omp session that is not bound to a kb-term terminal; the extension then runs `kb dispatch claim <id> --session <own id> --json`, which answers ONCE with the daemon-composed text (the marker line `[kb-dispatch d-N from <harness> session <id> (claimed)]`, then the raw text; a slash command alone), sends that text with `pi.sendMessage` (`triggerTurn` when idle, `deliverAs: "followUp"` when busy, never `steer`) and reports with `kb dispatch report <id> --session <own id> --outcome delivered`. A refused claim sends nothing; a `sendMessage` that throws (or is missing) reports `failed` (`send-error`, `unsupported`) and sends nothing more; an unreported act expires after 15 minutes. The text comes from the claim, never from `show` (which carries only the scrubbed ledger copy). Claim and report admit a loopback caller or one holding the daemon token (the claim answer carries raw text, given only to the target session; the CLI reads the token file itself), and they are claimed-agent routes: the act's `from` is the claiming session, never `operator`. An act that needs the operator's consent is held only AFTER approval; an approved send or reply then follows the same 15-minute hold, claim and report as a free act (DISP32). An INTERRUPT (DISP33) is never free, so it always waits for approval; the watch stream then shows it `queued` with kind `interrupt`, and `kb dispatch claim --json` answers `{id, text, interrupt: true}`. When the session is busy the extension calls `ctx.abort()` FIRST (observed on omp 19.4.11), polls `isIdle()` every 100 ms for at most 3 s, then sends the text with `sendMessage` and `triggerTurn: true` (never steer); an idle session at claim time just gets a plain send. If `ctx.abort` is missing it reports `failed` (`interrupt-unsupported`) and sends nothing; if the session never goes idle it reports `failed` (`not-idle`) and sends nothing. Not observed: `abort()` followed by `sendMessage` on 19.4.11 (only the pieces were). `KB_DISPATCH_BACKOFF_MS` (default 5000, at most 60000) sets the watch child's FIRST restart delay (tests use a short one); the doubling and the 60 s cap are unchanged, and an over-long partial stdout line is dropped, never kept as a torn tail. Act text is never written to disk or a log, and under `KB_DISPATCH_DEBUG=1` only text-free lines reach stderr. Test: `tests/test-omp-dispatch.sh` (bun, fake `kb`).
+
+### omp's words in progress (LIVEWORDS)
+
+omp writes a message to its session file when it is finished. While somebody looks at the Conversation view of a kb terminal, `kb-omp.ts` reports the message so far (text and thinking, never tool calls) to `POST /api/sessions/writing`, straight from the extension with the token rule of the permission capture. It listens to `message_update` and `message_end` only when `KB_TERM_ID` is set, and only for the main agent. While a message is being written it asks the daemon at most every 3 s whether somebody looks; until the answer is yes no text is read or sent. Then it sends the whole text so far at most once a second (48,000 characters of text and 16,000 of thinking, from the start), one request at a time and always from the newest update, repeats an unchanged text every 5 s, and says when the message ended or its session was left. The daemon scrubs it. Nothing is awaited by omp. A daemon that does not answer is left alone for 30 s, one that refuses (an older one) for 10 minutes. An omp without these events, or whose messages carry no `timestamp`, reports nothing. Switches: `KB_LIVE_WORDS=0`, `KB_BEAT_CONTENT=0`. Test: `tests/test-omp-words.sh`.
 
 ## Grok distill-pending relay (MI-W0.3)
 
@@ -1631,7 +1689,7 @@ its default unless the row says otherwise.
 | `KB_HOOK_BUDGET_SECS` | 13 | every shell hook through `kb-hook-lib.sh` | setting | Total wall budget of one hook run; every `kb` call runs under what is left of it. The capture adapters set it from `KB_CAPTURE_BUDGET_SECS` and the harvest from `KB_HARVEST_BUDGET_SECS`. |
 | `KB_HARNESS` | unset | `kb-hook-lib.sh`, `kb-recall.sh`, `kb-wake.sh`, `kb-omp.ts` | internal | Names the harness. Hooks export it for the `kb` they run; recall falls back to `claude` when `CLAUDE_PLUGIN_ROOT` is set. |
 | `KB_SESSION_ID` | unset | `kb-hook-lib.sh`, `kb-recall.sh`, `kb-wake.sh` | internal | The session id hooks export for the `kb` they run; recall and wake read it as the slate session id when the payload has none. |
-| `KB_TERM_ID` | unset | `kb-beat.sh`, `kb-omp.ts` | internal | Set by the kb-term launcher in the pane. A beat echoes it as `term` when it is 1 to 32 characters of `a-z0-9`; an omp session with it set starts no dispatch watch child. |
+| `KB_TERM_ID` | unset | `kb-beat.sh`, `kb-omp.ts` | internal | Set by the kb-term launcher in the pane. A beat echoes it as `term` when it is 1 to 32 characters of `a-z0-9`; an omp session with it set starts no dispatch watch child and may report its words in progress. |
 | `KB_HOOKS_DIR` | the extension's own directory | `kb-omp.ts` | test | A directory of shell hooks to use instead, honoured when it holds `kb-recall.sh`. |
 | `KB_SKEW_NOTICE` | on | `kb-wake.sh` | setting | `0` hides the notice that the `kb` CLI is older than these hooks. |
 | `KB_SKEW_SHOWN` | unset | `kb-wake.sh` | internal | `1` when wake already printed its own skew notice, set for the `kb chores --line` call so the chores line drops its CLI-skew item. |
@@ -1664,7 +1722,10 @@ its default unless the row says otherwise.
 | `KB_CAPTURE_SEG_SPOOL_SC_MAX` | 67108864 | `kb-capture-omp.sh` | setting | Largest sidecar payload parked in the spool with a part; a bigger one is regenerated on the next pass. |
 | `KB_CAPTURE_SPOOL` | `$KB_CACHE_DIR/capture-spool`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-spool` | `kb-hook-lib.sh` | setting | Directory of the private capture spool. |
 | `KB_CAPTURE_LOCKS` | `$KB_CACHE_DIR/capture-locks`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-locks` | `kb-hook-lib.sh` | setting | Directory of the per-transcript capture locks. |
-| `KB_CACHE_DIR` | unset | `kb-hook-lib.sh` | setting | Base directory for the spool and the locks. |
+| `KB_UNSAVED_DIR` | `$KB_CACHE_DIR/unsaved-sessions`, else `${XDG_CACHE_HOME:-~/.cache}/kb/unsaved-sessions` | `kb-hook-lib.sh`, `kb-omp.ts` | setting | Directory of the private copies of sessions their agent stopped saving. |
+| `KB_SAVE_CHECK` | on | `kb-beat.sh`, `kb-omp.ts` | setting | `0` does not watch whether the agent still saves its session. See "When omp stops saving a session". |
+| `KB_SAVE_RECHECK_SECS` | 20 | `kb-omp.ts` | setting | Time between the two looks that decide that a session file is behind. |
+| `KB_CACHE_DIR` | unset | `kb-hook-lib.sh`, `kb-omp.ts` | setting | Base directory for the spool, the locks and the copies. |
 | `KB_SPOOL_SYNC_SECS` | 10 | `kb-hook-lib.sh` | setting | Time a hook spends replaying the spool inline. |
 | `KB_SPOOL_DRAIN_SECS` | 600 | `kb-hook-lib.sh` | setting | Time the detached spool drain may run. |
 | `KB_CAPTURE_LIVE` | off | `kb-beat.sh`, `kb-capture-throttle.sh`, `kb-beat-throttle.sh`, `kb-omp.ts` | setting | `1`, `true` or `yes` turns on the mid-session captures (the throttled `PostToolUse` and `PreCompact` capture and the blocked-beat capture). |
@@ -1678,7 +1739,7 @@ its default unless the row says otherwise.
 | `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | 180 | `kb-beat-throttle.sh`, `kb-omp.ts` | setting | Least time between two heartbeats of one session. |
 | `KB_BEAT_TOOLS` | on | `kb-beat-pretool.sh` | setting | `0`/`false`/`no` turns off the tool-start beat. |
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | 180 | `kb-beat-pretool.sh`, `kb-omp.ts` | setting | Least time between two tool-start beats while the tool name has not changed. |
-| `KB_BEAT_CONTENT` | on | beat, pretool, permission and status hooks, `kb-omp.ts` | setting | `0` sends no free text: no `last_line`, request text, `first_prompt` or title. |
+| `KB_BEAT_CONTENT` | on | beat, pretool, permission and status hooks, `kb-omp.ts` | setting | `0` sends no free text: no `last_line`, request text, `first_prompt`, title or words in progress. |
 | `KB_BEAT_PATHS` | on | `kb-beat.sh`, `kb-beat-throttle.sh`, `kb-omp.ts` | setting | `0` removes `detail.tool`, `paths`, `root` and `project`. |
 | `KB_BEAT_BACKGROUND` | on | `kb-beat.sh` | setting | `0` omits `detail.background` on a turn end. |
 | `KB_BEAT_STATUS` | on | `kb-beat.sh`, `kb-status-tee.sh`, `kb-omp.ts` | setting | `0` turns off every status send. |
@@ -1691,6 +1752,7 @@ its default unless the row says otherwise.
 | `KB_STATUS_START_DELAY_MS` | 1500 | `kb-omp.ts` | setting | Milliseconds omp waits after `session_start` before the first status beat, so the registry row exists. |
 | `KB_PERM` | on | `kb-perm.sh`, `kb-omp.ts` | setting | `0`/`false`/`no` turns off the permission capture. |
 | `KB_PERM_OMP` | on | `kb-omp.ts` | setting | `0` turns off the omp permission capture only. |
+| `KB_LIVE_WORDS` | on | `kb-omp.ts` | setting | `0` never reports the message omp is writing to the Conversation view. Read at omp's start. |
 | `KB_PERM_WAIT_SECS` | 120 | `kb-perm.sh`, `kb-omp.ts` | setting | Hard deadline of the permission watch, clamped to 5 to 300; announced to the daemon as `wait_secs`. |
 | `KB_PERM_POLL_SECS` | 1 | `kb-perm.sh`, `kb-omp.ts` | setting | Poll interval, clamped to 1 to 5. `kb-perm.sh` uses it for the first 15 s, then 3 s or this value when longer. |
 | `KB_ASK_HOOK` | on | `kb-ask.sh` | setting | `0`/`false`/`no` turns off the ask hook. It also needs `[dispatch] ask_hook` on the daemon. |

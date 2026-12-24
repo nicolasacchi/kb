@@ -29,6 +29,23 @@ export type TailTurnWire = Turn & {
   stable: boolean;
 };
 
+/**
+ * The message an omp session is writing now, in no transcript yet. The daemon scrubs it as a whole and
+ * holds back a last word that could be half of a secret.
+ */
+export interface TailWriting {
+  /** Seconds since the message began, when the answer was made. */
+  secs: number;
+  blocks: readonly WritingBlock[];
+  /** The message is longer than what is sent of it. */
+  cut: boolean;
+}
+
+export interface WritingBlock {
+  kind: "text" | "thinking";
+  text: string;
+}
+
 /** The wire body (`kb-conv-tail/1`). */
 export interface TailBody {
   schema: string;
@@ -47,6 +64,11 @@ export interface TailBody {
   /** Asked with a cursor: only the turns closed since and the open one. */
   delta?: boolean;
   as_of_unix: number;
+  /** When the newest entry, and the newest one of the agent, were written; absent from an older daemon. */
+  last_entry_unix?: number;
+  last_answer_unix?: number;
+  /** Also with `not-found`: omp makes the transcript with the first answer. */
+  writing?: { secs: number; blocks: WritingBlock[]; cut?: boolean };
 }
 
 /** The answer as the SPA holds it: camel-cased, closed, and tagged with the request's own `after`. */
@@ -65,6 +87,9 @@ export interface TailResult {
    * merge uses it to tell an answer that predates a capture from a current one.
    */
   requestedAfter: string | null;
+  lastEntryUnix?: number;
+  lastAnswerUnix?: number;
+  writing?: TailWriting;
 }
 
 /** One poll's answer: complete, unless `part` says it only continues what the sent cursor names. */
@@ -104,6 +129,14 @@ function isTurnList(v: unknown): v is TailTurnWire[] {
   );
 }
 
+/** The `writing` field; one that is off its shape is left out and spoils nothing else. */
+function parseWriting(v: unknown): { writing?: TailWriting } {
+  const w = v as TailBody["writing"] | null;
+  if (typeof w !== "object" || w === null || typeof w.secs !== "number" || !Array.isArray(w.blocks)) return {};
+  const ok = w.blocks.every((b) => typeof b === "object" && b !== null && (b.kind === "text" || b.kind === "thinking") && typeof b.text === "string");
+  return ok && w.blocks.length > 0 ? { writing: { secs: w.secs, blocks: w.blocks, cut: w.cut === true } } : {};
+}
+
 /** Parse a body; anything off-contract is `tail-unavailable` (never a throw). */
 export function parseTail(body: unknown, requestedAfter: string | null): TailAnswer {
   const b = body as Partial<TailBody> | null;
@@ -113,7 +146,7 @@ export function parseTail(body: unknown, requestedAfter: string | null): TailAns
   const sessionId = typeof b.session_id === "string" ? b.session_id : null;
   if (!b.available) {
     const reason = REASONS.includes(b.reason as string) ? (b.reason as TailReason) : "tail-unavailable";
-    return { ...unavailableTail(requestedAfter, reason), sessionId };
+    return { ...unavailableTail(requestedAfter, reason), sessionId, ...parseWriting(b.writing) };
   }
   if (!isTurnList(b.turns) || typeof b.as_of_unix !== "number") return unavailableTail(requestedAfter);
   return {
@@ -126,6 +159,9 @@ export function parseTail(body: unknown, requestedAfter: string | null): TailAns
     gap: b.gap === true,
     asOfUnix: b.as_of_unix,
     requestedAfter,
+    ...(typeof b.last_entry_unix === "number" ? { lastEntryUnix: b.last_entry_unix } : {}),
+    ...(typeof b.last_answer_unix === "number" ? { lastAnswerUnix: b.last_answer_unix } : {}),
+    ...parseWriting(b.writing),
     ...(typeof b.cursor === "string" ? { cursor: b.cursor } : {}),
     ...(b.unchanged === true ? { part: "unchanged" as const } : b.delta === true ? { part: "delta" as const } : {}),
   };

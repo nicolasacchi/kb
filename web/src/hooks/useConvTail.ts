@@ -10,13 +10,23 @@
 //
 // A daemon that offers a cursor is sent it back and answers only what changed; the turns are put
 // together here, so everything after the hook sees a complete answer either way.
+//
+// LIVEWORDS: an answer may carry the message omp is writing now. Only then the poll runs every second
+// (the text so far each time, a few KB as a rule and 200 KB at the very most; on the host one look whether
+// the transcript grew). The daemon stops sending a message that ended, and the finished one can come one
+// poll later: until the transcript has grown the last words stay, so the reader sees one or the other and
+// never neither.
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { keepPreviousData, QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import { currentDaemonBase } from "../api/base";
-import { fetchConvTail, type TailAnswer, type TailResult } from "../api/convTail";
+import { fetchConvTail, type TailAnswer, type TailResult, type TailWriting } from "../api/convTail";
 
 export const TAIL_POLL_MS = 3_000;
+/** The poll while a message is being written and its text is known. */
+export const TAIL_WRITING_MS = 1_000;
+/** Words the daemon stopped sending are not kept longer than this: an answer may be given up. */
+export const WORDS_LINGER_MS = 4_000;
 export const TAIL_STALE_MS = 3_000;
 /** How long a (terminal, session) that answered "unavailable" is left alone. */
 export const TAIL_BACKOFF_MS = 60_000;
@@ -58,11 +68,37 @@ function complete(held: TailResult | undefined, r: TailAnswer): TailAnswer {
   return { ...r, turns, part: undefined };
 }
 
+/** The words of the last answer that had some, and how large the transcript was then. */
+interface Words {
+  key: string;
+  size: number;
+  at: number;
+  writing: TailWriting;
+}
+
+function sameBlocks(a: TailWriting["blocks"], b: TailWriting["blocks"]): boolean {
+  return a.length === b.length && a.every((x, i) => x.kind === b[i].kind && x.text === b[i].text);
+}
+
+/** The words to show with an answer that has `writing`, after `last`. Unchanged blocks keep their identity. */
+function nextWords(last: Words | null, key: string, size: number, writing: TailWriting | undefined, now: number): Words | null {
+  const held = last?.key === key ? last : null;
+  if (writing !== undefined) {
+    const blocks = held && sameBlocks(held.writing.blocks, writing.blocks) ? held.writing.blocks : writing.blocks;
+    return { key, size, at: now, writing: { ...writing, blocks } };
+  }
+  return held && held.size === size && now - held.at < WORDS_LINGER_MS ? held : null;
+}
+
 export interface ConvTailState {
   /** ok = the last answer was a usable tail; off = capture-only behaviour (the default). */
   state: "ok" | "off";
   /** The last answer (possibly for an earlier `after`; the merge decides whether it still applies). */
   result: TailResult | undefined;
+  /** The message being written, until the finished one is in `result`. */
+  writing: TailWriting | undefined;
+  /** When `result` came (epoch ms), for ages that go on counting. */
+  receivedAt: number;
 }
 
 export interface ConvTailOpts {
@@ -91,6 +127,9 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
   const on = base && (o.working || o.catchUp === true);
   const fromRef = useRef<number | undefined>(undefined);
   const heldRef = useRef<Held | null>(null);
+  const wordsRef = useRef<Words | null>(null);
+  const workingRef = useRef(o.working);
+  workingRef.current = o.working;
   const after = o.after;
 
   const q = useQuery<TailResult>(
@@ -98,7 +137,7 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
       queryKey: convTailKey(termId, sid, after),
       enabled: on,
       staleTime: TAIL_STALE_MS,
-      refetchInterval: base && o.working ? TAIL_POLL_MS : false,
+      refetchInterval: (query) => (!base || !o.working ? false : query.state.data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS),
       placeholderData: keepPreviousData,
       retry: false,
       // The held turns keep their identity here already; comparing every body again finds nothing.
@@ -114,7 +153,13 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
         if (r.available) fromRef.current = r.nextFrom;
         // The quiet minute starts here, before any render can schedule another tick.
         else if (r.reason && BACKOFF_REASONS.has(r.reason)) offUntil.set(bk, Date.now() + TAIL_BACKOFF_MS);
-        return result;
+        // An agent that handed the turn back writes nothing: this answer holds the finished message.
+        const own = workingRef.current && r.sessionId === sid;
+        const now = Date.now();
+        const words = own ? nextWords(wordsRef.current, bk, r.size, r.writing, now) : null;
+        wordsRef.current = words;
+        const writing = words === null ? undefined : { ...words.writing, secs: words.writing.secs + Math.floor((now - words.at) / 1000) };
+        return { ...result, writing };
       },
     },
     provider ?? inertClient(),
@@ -146,5 +191,16 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
     wasWorking.current = o.working;
   }, [o.working]);
 
-  return { state: data?.available ? "ok" : "off", result: data };
+  // When the agent hands the turn back the words stay for the final read, which brings the message itself.
+  const reading = o.working || wasWorking.current || q.isFetching;
+  return { state: data?.available ? "ok" : "off", result: data, writing: reading ? data?.writing : undefined, receivedAt: updated };
+}
+
+/**
+ * Whether the live tail alone can draw the conversation of session `sid`, which has no capture yet: there
+ * are turns, or the first answer is being written (omp has no transcript before that). Never throws.
+ */
+export async function tailShows(termId: string, sid: string): Promise<boolean> {
+  const r = await fetchConvTail(termId, null, undefined);
+  return r.sessionId === sid && (r.available ? r.turns.length > 0 : r.reason === "not-found");
 }

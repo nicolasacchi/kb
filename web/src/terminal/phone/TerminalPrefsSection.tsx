@@ -5,6 +5,7 @@
 import type { ReactElement } from "react";
 import NotifyToggle from "../notify/NotifyToggle";
 import { PALETTE_CHORDS, isPaletteChord, paletteChordLabel, usePaletteChordPref } from "../commands/palette/paletteChord";
+import { isOpenAs, setOpenAs, useOpenAs } from "../openAs";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import { kbdPlatform } from "./inputProxy";
 
@@ -12,10 +13,29 @@ export default function TerminalPrefsSection(): ReactElement {
   const [on, setOn] = usePhoneDirectPref();
   const [chord, setChord] = usePaletteChordPref();
   const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
+  const openAs = useOpenAs();
   const platform = kbdPlatform(typeof navigator === "undefined" ? {} : navigator);
   const ios = platform === "ios";
   return (
     <section aria-label="Terminal preferences" data-testid="settings-terminal-prefs">
+      <p>
+        <label>
+          Open agents as{" "}
+          <select
+            data-testid="settings-open-as"
+            value={openAs}
+            onChange={(e) => {
+              if (isOpenAs(e.target.value)) setOpenAs(e.target.value);
+            }}
+          >
+            <option value="terminal">Terminal</option>
+            <option value="conversation">Conversation</option>
+          </select>
+        </label>
+      </p>
+      <p className="muted" data-testid="settings-open-as-caption">
+        For this browser. Conversation opens Claude and omp as text you can read and answer, which is faster. The terminal connects when you press Show terminal. A shell always opens as a terminal.
+      </p>
       <label>
         <input
           type="checkbox"

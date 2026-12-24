@@ -59,6 +59,7 @@ import remarkGfm from "remark-gfm";
 import { ConvDiff } from "./ConvDiff";
 import { CalloutBox, ConvDirective, ConvDirectiveContext, type DirPaneView, type DirView } from "./ConvDirective";
 import { ConvFigure, figureKindOf, type FigureKind } from "./ConvFigure";
+import { ConvGrowingContext } from "./tailContext";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { useConvRunControl } from "./ConvRun";
 import { ConvHighlightContext, ConvMarked, ConvText, copyTextOk, keepFocus, LinkHost, linkTitle, safeHref } from "./ConvText";
@@ -437,7 +438,8 @@ function FigurePanel({ kind, code, children }: { kind: FigureKind; code: string;
 function CodePanel({ node, children }: { node?: HNode; children?: ReactNode }): ReactElement {
   const code = textOf(node);
   const lang = String(node?.properties?.dataLang ?? "");
-  const kind = figureKindOf(lang);
+  const growing = useContext(ConvGrowingContext);
+  const kind = growing ? null : figureKindOf(lang);
   return kind ? (
     <FigurePanel kind={kind} code={code}>
       {children}

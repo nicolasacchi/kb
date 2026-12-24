@@ -87,8 +87,9 @@ export interface TermRow {
   session_hint?: TermSessionHint | null;
   /**
    * FSR2: the terminal's renderer. Present (as `"fullscreen"`) only for a
-   * Claude terminal launched with Claude's own full-screen renderer; absent
-   * means the classic main-screen renderer (and every older runner).
+   * Claude or omp terminal launched with the harness's own full-screen
+   * renderer; absent means the classic main-screen renderer (and every older
+   * runner).
    */
   renderer?: "fullscreen";
   /**
@@ -107,7 +108,7 @@ export interface TermPrefsPatch {
   pinned?: boolean;
 }
 
-/** The Claude renderer choice (`classic` is the default and is never sent). */
+/** The renderer choice of Claude and omp (`classic` is the default and is never sent). */
 export type Renderer = "classic" | "fullscreen";
 
 /** A guessed session link: same harness and exactly the same cwd. */
@@ -171,9 +172,9 @@ export interface LaunchResult {
   cols?: number;
   rows?: number;
   /**
-   * FSR2: only ever `"fullscreen"` (classic is the absent value). Claude
-   * only, never with `handoff_from`; the server and the runner both refuse
-   * anything else.
+   * FSR2: only ever `"fullscreen"` (classic is the absent value). Claude and
+   * omp only, and for Claude never with `handoff_from`; the server and the
+   * runner both refuse anything else.
    */
   renderer?: "fullscreen";
 }
@@ -191,7 +192,7 @@ export interface LaunchBody {
   resume_sid?: string;
   cols?: number;
   rows?: number;
-  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude only, never with `handoff_from`. */
+  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude and omp only, for Claude never with `handoff_from`. */
   renderer?: "fullscreen";
 }
 
@@ -223,9 +224,9 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  * list is refused 403 and no row ever reaches the panel.
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
-  const { terms, limit, launchRenderers } = await listTermsEnvelope(signal);
+  const { terms, limit, fullscreenHarnesses } = await listTermsEnvelope(signal);
   setTermsLimit(limit);
-  setLaunchRenderers(launchRenderers);
+  setFullscreenHarnesses(fullscreenHarnesses);
   return terms;
 }
 
@@ -236,10 +237,16 @@ function nonNegInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
+const NO_HARNESS: readonly string[] = [];
+/** What a runner means that lists `fullscreen` and does not say for whom: it takes it for Claude alone. */
+const CLAUDE_ALONE: readonly string[] = ["claude"];
+
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
 /** `GET /api/terms` with the additive limit fields kept: `limit` is null unless BOTH are valid. */
 export async function listTermsEnvelope(
   signal?: AbortSignal,
-): Promise<{ terms: TermRow[]; limit: TermsLimit | null; launchRenderers: readonly string[] | null }> {
+): Promise<{ terms: TermRow[]; limit: TermsLimit | null; fullscreenHarnesses: readonly string[] }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
@@ -250,18 +257,21 @@ export async function listTermsEnvelope(
     max_terms?: unknown;
     live_count?: unknown;
     launch_renderers?: unknown;
+    fullscreen_harnesses?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
       ? { max: body.max_terms, live: body.live_count }
       : null;
-  // FSR2: absent (an older runner or daemon, or a failed probe) is `null`:
-  // the launcher then hides the Claude full-screen choice.
-  const launchRenderers =
-    Array.isArray(body.launch_renderers) && body.launch_renderers.every((r) => typeof r === "string")
-      ? (body.launch_renderers as string[])
-      : null;
-  return { terms: (body.terms ?? []).map(normalizeTermRow), limit, launchRenderers };
+  // FSR2: without `launch_renderers` (an older runner or daemon, or a failed
+  // probe) no harness can: the launcher then hides the full-screen choice.
+  const canFullscreen = strings(body.launch_renderers) && body.launch_renderers.includes("fullscreen");
+  const fullscreenHarnesses = !canFullscreen
+    ? NO_HARNESS
+    : strings(body.fullscreen_harnesses)
+      ? body.fullscreen_harnesses
+      : CLAUDE_ALONE;
+  return { terms: (body.terms ?? []).map(normalizeTermRow), limit, fullscreenHarnesses };
 }
 
 // The runner facts a stale row sends as explicit nulls (see normalizeTermRow).
@@ -288,24 +298,24 @@ export function normalizeTermRow(row: TermRow): TermRow {
   return out;
 }
 
-// The launch renderers the runner reports ride beside the `["terms"]` query
-// like the limit does (same publish-on-read pattern, no new SSE, no new query).
-let launchRenderers: readonly string[] | null = null;
-const rendererListeners = new Set<() => void>();
+// The harnesses the runner can launch full screen ride beside the `["terms"]`
+// query like the limit does (same publish-on-read pattern, no new SSE, no new
+// query).
+let fullscreenHarnesses = NO_HARNESS;
+const fullscreenListeners = new Set<() => void>();
 
-export function setLaunchRenderers(next: readonly string[] | null): void {
-  const prev = launchRenderers;
-  const same = next === prev || (next !== null && prev !== null && next.length === prev.length && next.every((r, i) => r === prev[i]));
-  if (same) return;
-  launchRenderers = next;
-  rendererListeners.forEach((l) => l());
+export function setFullscreenHarnesses(next: readonly string[]): void {
+  const prev = fullscreenHarnesses;
+  if (next.length === prev.length && next.every((h, i) => h === prev[i])) return;
+  fullscreenHarnesses = next;
+  fullscreenListeners.forEach((l) => l());
 }
-export function getLaunchRenderers(): readonly string[] | null {
-  return launchRenderers;
+export function getFullscreenHarnesses(): readonly string[] {
+  return fullscreenHarnesses;
 }
-export function subscribeLaunchRenderers(l: () => void): () => void {
-  rendererListeners.add(l);
-  return () => rendererListeners.delete(l);
+export function subscribeFullscreenHarnesses(l: () => void): () => void {
+  fullscreenListeners.add(l);
+  return () => fullscreenListeners.delete(l);
 }
 
 // The limit rides beside the `["terms"]` query (whose cache value stays a

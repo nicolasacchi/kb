@@ -7,7 +7,8 @@
 //
 // While it is open the live strip (the agent's prompt box, or the whole question it asks) stays visible
 // and typeable underneath: the view takes what is left above it. With too little left, or a full-screen
-// program on the alternate screen, the view is collapsed to its bar and comes back by itself.
+// program on the alternate screen, the view is collapsed to its bar and comes back by itself. An agent that
+// draws on the alternate screen itself (a full-screen omp) is no such program: its prompt is found there.
 // Empty rows under the prompt (a young session) are not part of the strip: the terminal is moved down by
 // them, past the edge of its box, so the prompt stands at the bottom and the room is the view's.
 //
@@ -24,6 +25,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -96,6 +98,8 @@ export interface ConvPanelOpts {
   termInst: unknown;
   isMobile: boolean;
   harness: string;
+  /** The alternate screen is the agent's own (`agentOnAltScreen`): its prompt is at the bottom there too. */
+  agentOnAlt: boolean;
   termId: string;
   liveRows: readonly LiveStatusRow[];
   /** What the view's bar says of the terminal while the title bar is out of sight. */
@@ -198,7 +202,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       was
         ? { ...was, blankRows: 0, collapsed: why }
         : { height: paneRect.height / 2, stripRows: MIN_STRIP_ROWS, cellPx: screenRect.height / rows, maxStrip: rows, blankRows: 0, collapsed: why };
-    if (buf.type !== "normal") return collapse(READER_ALT_SCREEN_TEXT);
+    if (buf.type !== "normal" && !o.agentOnAlt) return collapse(READER_ALT_SCREEN_TEXT);
     // The collapsed bar takes its height from the terminal, whose font is smaller for it. What counts is
     // the room there will be once the bar gives that back: the cell can grow by as much as its host does.
     const folded = was !== null && was.collapsed !== null;
@@ -302,7 +306,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       geoRef.current = null;
       setGeo(null);
     }
-  }, [open, full, shown, strip, blocked, termInst]);
+  }, [open, full, shown, strip, blocked, termInst, o.agentOnAlt]);
   // Uncovered, a terminal taller than its box is still at its bottom: where a young session has only
   // empty rows. Its last row in use is brought to the bottom once; from there the reader scrolls it.
   const covered = useRef(false);
@@ -361,6 +365,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const query = useConversation(asking ? sid : undefined);
   const queryRef = useRef(query);
   queryRef.current = query;
+  // The first turn has no capture yet. While the agent of a verified session is at it, the live tail draws it.
+  const firstTurn = useRef(false);
+  firstTurn.current = boundSid !== undefined && !rail.presumed && live?.holder === "agent";
   const { onOpened } = o;
   useEffect(() => {
     if (!asking) return;
@@ -376,9 +383,11 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (data?.kind === "ok") show();
     else
       // Joins the read this press may have started already.
-      void refetch({ cancelRefetch: false }).then((r) => {
+      void refetch({ cancelRefetch: false }).then(async (r) => {
         if (!live) return;
-        if (!r.isError && r.data?.kind === "ok") {
+        const shows = !r.isError && (r.data?.kind === "ok" || (firstTurn.current && sid !== undefined && (await tailShows(termId, sid))));
+        if (!live) return;
+        if (shows) {
           show();
           return;
         }

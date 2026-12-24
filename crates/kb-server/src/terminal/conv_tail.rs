@@ -55,7 +55,14 @@
 //! answer is `Cache-Control: no-store`; nothing is persisted, no event is
 //! emitted and the audit line carries ids and counts only.
 //!
+//! **The words in progress (LIVEWORDS).** A poll of this route also says that
+//! somebody looks at the terminal, which makes kb's omp extension report the
+//! message it is writing, and carries what was reported as `writing`. Both
+//! happen in the route's own handler, never in [`bound_tail`]: a guest neither
+//! counts as somebody who looks nor gets the words. See [`conv_tail_words`].
+//!
 //! [`conv_tail_cache`]: crate::terminal::conv_tail_cache
+//! [`conv_tail_words`]: crate::terminal::conv_tail_words
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -76,6 +83,7 @@ use crate::terminal::conv_tail_cache::{
     Entry, TailAnswer, REASON_NOT_FOUND, REASON_UNAVAILABLE, REASON_UNBOUND,
     REASON_UNSUPPORTED_HARNESS,
 };
+use crate::terminal::conv_tail_words::Writing;
 use crate::terminal::gate::gate_read;
 use crate::terminal::runner_client::UnixRunner;
 use crate::terminal::wire::{FsTailData, Harness, RunnerReply, RunnerRequest};
@@ -105,12 +113,15 @@ pub struct TailQuery {
     cursor: Option<String>,
 }
 
-/// The 200 body: the composed answer plus the instant it describes.
+/// The 200 body: the composed answer plus the instant it describes and the
+/// words that are in no transcript yet.
 #[derive(Serialize)]
 struct TailBody<'a> {
     #[serde(flatten)]
     answer: &'a TailAnswer,
     as_of_unix: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    writing: Option<Writing>,
 }
 
 /// `t-` plus 12 lowercase hex digits, the shape of every turn id.
@@ -122,8 +133,29 @@ fn is_turn_id(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn respond(answer: &TailAnswer, as_of_unix: i64) -> Response<Body> {
-    no_store(axum::Json(TailBody { answer, as_of_unix }).into_response())
+fn respond(answer: &TailAnswer, as_of_unix: i64, writing: Option<Writing>) -> Response<Body> {
+    let body = TailBody {
+        answer,
+        as_of_unix,
+        writing,
+    };
+    no_store(axum::Json(body).into_response())
+}
+
+/// Note that somebody looks at `term`, and take what its session is writing.
+/// A session whose transcript does not exist yet has words too: omp makes the
+/// file with the first answer.
+fn words_in_progress(state: &KbHandles, term: &str, answer: &TailAnswer) -> Option<Writing> {
+    if !answer.available && answer.reason != Some(REASON_NOT_FOUND) {
+        return None;
+    }
+    let sid = answer.session_id.as_deref()?;
+    let now = Instant::now();
+    state.terminals.words.look(term, sid, now);
+    state
+        .terminals
+        .words
+        .read(term, sid, answer.last_answer_ms, now)
 }
 
 /// `GET /api/terms/{id}/conversation/tail`.
@@ -155,7 +187,8 @@ pub async fn tail(
     }
 
     let (answer, as_of) = bound_tail(&state, &id, after, cursor).await;
-    respond(&answer, as_of)
+    let writing = words_in_progress(&state, &id, &answer);
+    respond(&answer, as_of, writing)
 }
 
 /// Everything the route does after its gate and its parameter checks: the
@@ -164,7 +197,9 @@ pub async fn tail(
 /// describes. `cursor`, from the caller's last answer, leaves out what it still
 /// holds. Never reads a session id from a caller: the binding is the live
 /// registry's, nothing else. The guest tier's session read calls this too,
-/// after its own gate; it adds nothing here and reads nothing else.
+/// after its own gate; it adds nothing here and reads nothing else. So nothing
+/// a guest may not have belongs in here: the words in progress are the
+/// route's (`words_in_progress`).
 pub(crate) async fn bound_tail(
     state: &Arc<KbHandles>,
     id: &str,

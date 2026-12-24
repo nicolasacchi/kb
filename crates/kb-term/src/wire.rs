@@ -73,14 +73,15 @@ impl Harness {
     }
 }
 
-/// How a Claude terminal renders (closed set; `classic` is the default and
-/// is never put on the wire). Anything else is rejected at parse time.
+/// How the harness renders (closed set; `classic` is the default and is
+/// never put on the wire). Anything else is rejected at parse time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Renderer {
     /// The main-screen renderer (native scroll-back; the default).
     Classic,
-    /// Claude's own full-screen renderer on the alternate screen.
+    /// The harness's own full-screen renderer on the alternate screen
+    /// (Claude and omp have one, see [`Renderer::fullscreen_fits`]).
     Fullscreen,
 }
 
@@ -88,6 +89,18 @@ impl Renderer {
     /// Every renderer in wire order (also the capability list the runner
     /// reports on `ping`).
     pub const ALL: [Renderer; 2] = [Renderer::Classic, Renderer::Fullscreen];
+
+    /// The harnesses this runner can launch full screen (reported on `ping`
+    /// beside [`Renderer::ALL`], which an older runner reported for Claude
+    /// alone).
+    pub const FULLSCREEN_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Omp];
+
+    /// Whether `harness` can be launched full screen. A handoff into Claude
+    /// stays classic; one into omp may be full screen, because the omp that
+    /// `kb` starts reads the same overlay.
+    pub fn fullscreen_fits(harness: Harness, handoff: bool) -> bool {
+        Self::FULLSCREEN_HARNESSES.contains(&harness) && !(handoff && harness == Harness::Claude)
+    }
 
     /// The lowercase wire name of this renderer.
     pub fn as_str(self) -> &'static str {
@@ -695,8 +708,9 @@ pub enum Request {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
-        /// Claude renderer. Absent means `classic`; callers send it only
-        /// for `fullscreen`. Claude only, and never with `handoff_from`.
+        /// The harness's renderer. Absent means `classic`; callers send it
+        /// only for `fullscreen`. Claude and omp only, and for Claude never
+        /// with `handoff_from`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
         /// Reuse this terminal id for a RESUME launch (BPH-S1): a paused or

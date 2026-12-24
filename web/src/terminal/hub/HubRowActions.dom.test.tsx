@@ -334,6 +334,13 @@ describe("Duplicate and Restart", () => {
     expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "s-2", renderer: "fullscreen" });
     cleanup();
     calls = [];
+    mount(rowOf(term("f3", { harness: "omp", renderer: "fullscreen", pane_dead: true, session_id: "s-4" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "omp", cwd: "/w/alpha", resume_sid: "s-4", renderer: "fullscreen" });
+    cleanup();
+    calls = [];
     mount(rowOf(term("c1", { session_id: "s-3" })));
     openMenu();
     fireEvent.click(screen.getByTestId("hub-act-duplicate"));

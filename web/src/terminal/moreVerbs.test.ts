@@ -39,6 +39,7 @@ describe("moreVerbs", () => {
   it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Find, Expand output, Full screen, the second terminal, then View, then End alone", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
+      "conversationOnly",
       "fit",
       "release",
       "fontDown",
@@ -50,13 +51,14 @@ describe("moreVerbs", () => {
       "fullscreen",
       "beside",
       "swapSides",
+      "openAs",
       "screenReader",
       "readouts",
       "guide",
       "end",
     ]);
     expect(VERBS_GROUP.map((v) => v.id)).toEqual(["conversation", "fit", "release", "fontDown", "fontUp", "commands", "find", "expand", "fullscreen"]);
-    expect(VIEW_GROUP.map((v) => v.id)).toEqual(["screenReader", "readouts", "guide"]);
+    expect(VIEW_GROUP.map((v) => v.id)).toEqual(["openAs", "screenReader", "readouts", "guide"]);
   });
 
   it("the verbs both surfaces share appear in the phone sheet's order, with the same words, and End is last on both", () => {

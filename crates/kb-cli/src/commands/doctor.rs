@@ -58,6 +58,7 @@ mod capture;
 mod capture_files;
 mod term;
 mod term_files;
+mod unsaved;
 
 // ============================================================ status/render
 
@@ -1233,6 +1234,7 @@ struct StaleSlateMarker {
 /// `context-scent-` (`kb-recall.sh`), `beat-heartbeat-` (`kb-beat-throttle.sh`),
 /// `beat-tool-` (`kb-beat-pretool.sh`, the last tool-start name sent),
 /// `status-` (`kb-status-tee.sh`, the last status sent and looked at),
+/// `save-` (`kb-beat.sh`, the transcript size it compares turn by turn),
 /// `distill-nudged-` and `distill-scan-` (the distill nudges: already asked,
 /// and how far the transcript was read) and `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
 /// behind; nothing writes them any more) are the other
@@ -1247,6 +1249,7 @@ const SESSION_MARKER_PREFIXES: &[&str] = &[
     "beat-heartbeat-",
     "beat-tool-",
     "status-",
+    "save-",
     "distill-nudged-",
     "distill-scan-",
     "waked-",
@@ -2821,6 +2824,11 @@ pub async fn hooks(
     ));
     // CAPFIX: refused / failed / lagging captures, from the hook's host-local markers.
     checks.extend(capture::capture_checks(cache_dir.as_deref(), now));
+    // Sessions the agent no longer writes to its own file.
+    checks.extend(unsaved::unsaved_checks(
+        crate::commands::sessions_unsaved::unsaved_dir().as_deref(),
+        now,
+    ));
 
     // j) terminal status lane: host-side tee/extension installed + current,
     // and whether live sessions carry a status. Read-only; prints the fix.
@@ -3656,6 +3664,7 @@ mod tests {
         assert!(is_slate_marker_name("beat-heartbeat-sess-a"));
         assert!(is_slate_marker_name("beat-tool-sess-a"));
         assert!(is_slate_marker_name("status-checked-sess-a"));
+        assert!(is_slate_marker_name("save-base-sess-a"));
         assert!(is_slate_marker_name("distill-scan-omp-sess-a"));
         assert!(is_slate_marker_name("waked-kimi-sess-a"));
         // A non-marker is not selected. The slate ledger is not a marker

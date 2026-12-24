@@ -620,6 +620,8 @@ for (const vp of [
         await expect(page.locator(id("kb-drive"))).toBeVisible({ timeout: 15_000 });
         await openMore(page);
         await expect(page.locator(id("kb-term-more-fit"))).toBeVisible();
+        // Offered once the session bound to the terminal is known.
+        await expect(page.locator(id("kb-term-more-item-conversation-only"))).toBeVisible();
         await shot(page, `${tag}-more-sheet.png`);
       });
 

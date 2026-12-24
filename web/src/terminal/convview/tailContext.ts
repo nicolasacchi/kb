@@ -4,3 +4,6 @@
 import { createContext } from "react";
 
 export const ConvProvisionalContext = createContext<string | null>(null);
+
+/** True inside the message being written (`ConvWriting`): a figure is not drawn from half of its source. */
+export const ConvGrowingContext = createContext(false);

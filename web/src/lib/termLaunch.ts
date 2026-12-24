@@ -48,14 +48,18 @@ export function validateCwd(cwd: string): string | null {
   return null;
 }
 
+/// The harnesses with a full-screen renderer of their own (`Renderer::has_fullscreen`
+/// in `terminal/wire.rs`). Whether THIS runner can launch it is `useCanLaunchFullscreen`.
+const FULLSCREEN_HARNESSES: readonly string[] = ["claude", "omp"];
+
 /// The exact `POST /api/terms` body. A New terminal carries no `resume_sid`;
 /// a Resume carries exactly the session id (never a bare continue). `renderer`
-/// (FSR2) is added ONLY for `"fullscreen"` on a Claude launch: classic is the
-/// absent value, and any other harness never carries the key.
+/// (FSR2) is added ONLY for `"fullscreen"` on a Claude or omp launch: classic is
+/// the absent value, and any other harness never carries the key.
 export function launchBody(harness: string, cwd: string, resumeSid?: string, renderer?: "classic" | "fullscreen"): LaunchBody {
   const body: LaunchBody = { harness, cwd };
   if (resumeSid !== undefined) body.resume_sid = resumeSid;
-  if (renderer === "fullscreen" && harness === "claude") body.renderer = "fullscreen";
+  if (renderer === "fullscreen" && FULLSCREEN_HARNESSES.includes(harness)) body.renderer = "fullscreen";
   return body;
 }
 

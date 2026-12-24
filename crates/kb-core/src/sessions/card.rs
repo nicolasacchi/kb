@@ -10,7 +10,7 @@
 //! decisions, commit subjects). Every list has an explicit total order;
 //! no `HashMap` iteration reaches output.
 
-use crate::sessions::live::{Confidence, Holder, LiveState};
+use crate::sessions::live::{Confidence, Holder, LiveState, SaveNote};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -538,6 +538,10 @@ pub struct LiveLane {
     pub since_secs: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<bool>,
+    /// Present only while the agent no longer saves the session to its own
+    /// file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save: Option<SaveNote>,
 }
 
 impl LiveLane {
@@ -947,7 +951,7 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
 
     let l = &card.live;
     if l.available {
-        let lines = vec![sanitize_line(&format!(
+        let mut lines = vec![sanitize_line(&format!(
             "live: {:?}, {:?}, {:?}, {}s ago{}",
             l.state,
             l.holder,
@@ -959,6 +963,11 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
                 ""
             }
         ))];
+        // One line per half: a card line is cut at 80 characters, and whether
+        // a copy exists is what the reader needs most.
+        if let Some(t) = l.save.as_ref().and_then(SaveNote::text) {
+            lines.extend(t.split("; ").map(|p| sanitize_line(&format!("  {p}"))));
+        }
         sections.push(("live".into(), lines));
     }
 
@@ -1512,6 +1521,28 @@ mod tests {
         );
         let v = serde_json::to_value(pending_card()).unwrap();
         assert_eq!(v["capture_pending"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn a_session_that_is_not_saved_says_so_under_its_live_line() {
+        use crate::sessions::live::SaveState;
+        let mut card = empty_card();
+        card.live = pending_card().live;
+        let quiet = render_text(&card);
+        assert!(!quiet.contains("not saved"), "{quiet}");
+        card.live.save = Some(SaveNote {
+            state: SaveState::Behind,
+            since: Some(1_800_000_000),
+            copy: true,
+        });
+        let t = render_text(&card);
+        let line = "  not saved: the agent no longer saves this session since 2027-01-15 08:00 UTC\n  kb keeps a copy";
+        assert!(t.contains(line), "{t}");
+        // the live-only card of a session without a capture prints it too
+        let mut pending = pending_card();
+        pending.live.save = card.live.save;
+        let t = render_text(&pending);
+        assert!(t.contains(line), "{t}");
     }
 
     #[test]

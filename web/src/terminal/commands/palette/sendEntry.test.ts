@@ -8,8 +8,9 @@ vi.mock("../../phone/driveApi", async () => {
   return { ...actual, sendText, sendChord, pressEnter };
 });
 
+import { composeHere } from "../../composeHere";
 import { DriveError, type Drive } from "../../phone/driveApi";
-import { sendEntry } from "./sendEntry";
+import { KEYS_NEED_TERMINAL, sendEntry } from "./sendEntry";
 
 const d: Drive = { termId: "t1", harness: "claude", viewer: null, confirm: async () => true };
 
@@ -69,6 +70,23 @@ describe("sendEntry", () => {
     expect(await sendEntry(d, { kind: "keys", keys: ["Left"], unverified: false })).toEqual({ kind: "declined" });
     sendChord.mockRejectedValueOnce(new DriveError(409, null, "blocked"));
     expect(await sendEntry(d, { kind: "keys", keys: ["Esc", "Tab"], unverified: false })).toEqual({ kind: "error", detail: "blocked" });
+  });
+
+  it("with no terminal on show, a text to run goes to the composer, and only Esc alone is sent without opening the terminal", async () => {
+    const here = { insert: vi.fn(), send: vi.fn(), openTerminal: vi.fn() };
+    const end = composeHere("t1", here);
+    try {
+      expect(await sendEntry(d, { kind: "text", text: "/model", enter: true, unverified: false })).toEqual({ kind: "sent" });
+      expect(here.send.mock.calls).toEqual([["/model"]]);
+      expect(sendText).not.toHaveBeenCalled();
+      await sendEntry(d, { kind: "keys", keys: ["Esc"], unverified: false });
+      expect(here.openTerminal).not.toHaveBeenCalled();
+      await sendEntry(d, { kind: "keys", keys: ["Esc", "Esc"], unverified: false });
+      expect(here.openTerminal.mock.calls).toEqual([[KEYS_NEED_TERMINAL]]);
+      expect(sendChord).toHaveBeenCalledTimes(2);
+    } finally {
+      end();
+    }
   });
 
   it("incomplete and invalid entries send nothing", async () => {

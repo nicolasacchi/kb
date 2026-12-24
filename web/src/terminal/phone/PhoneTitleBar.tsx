@@ -32,6 +32,12 @@ import { IconBtn } from "./IconBtn";
 export const STATUS_LINE_MS = 4000;
 /** The context bar turns warn from this many percent. */
 export const CTX_WARN_PCT = 80;
+/**
+ * The phase of a terminal that is not connected here (its conversation is shown alone): what is known of it is what
+ * the list and the live status say, and where those say nothing a title bar shows no state.
+ */
+export const LISTED = "listed";
+export const LISTED_WORD = "not connected";
 
 export interface PhoneTitleBarProps {
   harness: string;
@@ -73,13 +79,18 @@ export interface PhoneTitleBarProps {
  * rail marks show, with two exceptions: the panel's blocked signal (`needsYou`) is fresher than the row, and
  * `working` speaks when there is no row. A row that says "ended" wins over both: the page was opened after the
  * program ended (its screen still streams), and one that died while it asked leaves its question behind. A
- * stale row says nothing here (`useTermTitle`).
+ * stale row says nothing here (`useTermTitle`). A terminal that is not connected here (`LISTED`) reads like a live one.
  */
 export function markFor(phase: string, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
   if (phase === "ended") return "ended";
-  if (phase !== "live") return "idle";
+  if (phase !== "live" && phase !== LISTED) return "idle";
   if (needsYou && run !== "ended") return "needs";
   return run ?? (working ? "working" : "idle");
+}
+
+/** Nothing says what the terminal does, and there is no connection to speak of: no state is to be shown. */
+export function stateUnknown(phase: string, needsYou: boolean, working: boolean, run: RunState | null): boolean {
+  return phase === LISTED && run === null && !needsYou && !working;
 }
 
 /** The pure context-bar reading: a clamped width and whether it has crossed the warn line. */
@@ -122,7 +133,9 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
   const name = own || harness;
   const model = chips.find((c) => c.id === "model")?.label;
   // The second line: what the name does not already say. Without a name or a project the name IS the harness.
-  const line = [own ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
+  // A session that is no longer saved says so there, in the model's place: the chips are a tap away.
+  const unsaved = chips.find((c) => c.id === "save")?.label;
+  const line = [own ? harness : null, unsaved ?? model ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
   const mark = markFor(phase, needsYou, working, run);
   return (
@@ -135,7 +148,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
       }}
     >
       <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
-        <StateMark state={mark} />
+        {stateUnknown(phase, needsYou, working, run) ? null : <StateMark state={mark} />}
       </span>
       {/* The terminal's name is the page's heading. It stands around the button, never in it: a button's content
           has no roles of its own. `contents`: the name block stays the bar's own flex item. */}

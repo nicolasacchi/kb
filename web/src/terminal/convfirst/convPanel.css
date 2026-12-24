@@ -1,0 +1,122 @@
+/* A terminal shown as its conversation alone (ConvPanel.tsx): the view over the whole pane, the question, the
+ * composer and one row of controls under it. The view, the dock and the title bars bring their own styles.
+ * Tokens only. */
+
+/* The view fills the box and follows it in the frame that changes it: the height it is given inline is the
+ * last measured one, which only says whether there is room for all of it. */
+.kb-convpanel__view {
+  position: absolute;
+  inset: 0;
+}
+.kb-convpanel__view > .kb-convview {
+  height: 100% !important;
+  border-bottom: 0;
+}
+
+/* The desktop pane has its own ground and padding. */
+.kb-convpanel > .kb-convpanel__dock {
+  background: transparent;
+  padding-inline: 0;
+}
+
+/* A long question scrolls in itself, so the composer and Show terminal stay in sight. */
+.kb-convpanel__ask {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  max-height: 45dvh;
+  padding: var(--pad-2) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kb-convpanel__ask > .kb-answer {
+  align-self: stretch;
+}
+.kb-convpanel__ask .kb-answer__key {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
+.kb-convpanel__note {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+/* The box the phone's Commands sheet floats above. */
+.kb-convpanel__row {
+  position: relative;
+}
+.kb-convpanel__row,
+.kb-convpanel__over {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1);
+  padding-bottom: var(--pad-1);
+}
+.kb-convpanel__over {
+  padding-top: var(--pad-1);
+}
+
+.kb-convpanel__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-convpanel__btn svg {
+  width: 16px;
+  height: 16px;
+}
+.kb-convpanel__btn:hover:not([aria-disabled="true"], :disabled) {
+  background: var(--bg-card-hi);
+}
+.kb-convpanel__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-convpanel__btn:is([aria-disabled="true"], :disabled) {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-convpanel__btn--end {
+  margin-left: auto;
+}
+
+/* The question stands under the conversation, with its answers: the notice above the pane would say it twice. The
+ * panel's own live region says a new one. */
+.kb-termshell__needs:has(~ .kb-termshell__body .kb-convpanel__ask) .kb-needs-desk,
+.kb-split__needs:has(~ .kb-convpanel .kb-convpanel__ask) .kb-needs-desk {
+  display: none;
+}
+
+/* A landscape phone with the keyboard up has room for the message and a line of the conversation. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-convpanel__row {
+    display: none;
+  }
+}
+
+/* Forced colours keep no fill and no muted ink: what cannot be pressed says so in the system's own. */
+@media (forced-colors: active) {
+  .kb-convpanel__btn:is([aria-disabled="true"], :disabled) {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

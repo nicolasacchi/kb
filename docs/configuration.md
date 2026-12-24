@@ -538,6 +538,9 @@ matching key.
 | `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
 | `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
 | `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
+| `KB_SAVE_CHECK` | unset (on) | `0` stops the check, once per turn, whether omp or Claude Code still saves the session to its own file. |
+| `KB_SAVE_RECHECK_SECS` | `20` | omp only: a file that lacks the newest entry is looked at again after this long before anyone is told. |
+| `KB_UNSAVED_DIR` | `~/.cache/kb/unsaved-sessions` | Where kb keeps its private copy (mode 0600) of a session omp stopped saving. `$KB_CACHE_DIR/unsaved-sessions` when that is set. |
 | `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
 | `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |
 | `KB_BEAT_STATUS` | unset (on) | `0` turns every status send off (the statusLine tee, its companion and the omp extension). `KB_BEAT=0` still stops all beats. |

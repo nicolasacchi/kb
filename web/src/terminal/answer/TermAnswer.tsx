@@ -18,8 +18,11 @@ import "./answer.css";
 
 export interface TermAnswerProps {
   row: HubRow;
-  /** `row`: under a row of the Terminals page. `card`: in the hover card, which says what is asked itself. */
-  place: "row" | "card";
+  /**
+   * `row`: under a row of the Terminals page. `card`: in the hover card, which says what is asked itself.
+   * `panel`: under a conversation that is shown without its terminal.
+   */
+  place: "row" | "card" | "panel";
   /** Told while the answers show. Must keep its identity between renders. */
   onShown?: (shown: boolean) => void;
 }
@@ -34,14 +37,14 @@ function Unheld(props: TermAnswerProps & { asking: Asking }): ReactElement | nul
   return useDispatchHolds(props.asking.live.session_id) === false ? <AnswerPanel {...props} /> : null;
 }
 
-/** The keys. When they go with the keyboard on one of them, it goes on from the row's link. */
+/** The keys. When they go with the keyboard on one of them, it goes on from the row's link, or from the composer under them. */
 function Keys({ children }: { children: ReactNode }): ReactElement {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = box.current;
     return () => {
       if (el === null || !el.contains(document.activeElement)) return;
-      const link = el.closest("li")?.querySelector<HTMLElement>("a[data-term]");
+      const link = el.closest("li")?.querySelector<HTMLElement>("a[data-term]") ?? el.closest("[data-kb-alone]")?.querySelector<HTMLElement>(".kb-drive__input");
       // Once the list has settled: a row that asks nothing any more may move in it, which drops the focus.
       queueMicrotask(() => {
         if (document.activeElement === null || document.activeElement === document.body) link?.focus({ preventScroll: true });
@@ -99,7 +102,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
     );
   };
 
-  const needs = place === "row" ? deriveNeeds(asking.live, undefined) : null;
+  const needs = place === "card" ? null : deriveNeeds(asking.live, undefined);
   return (
     <div
       className={`kb-answer kb-answer--${place}`}

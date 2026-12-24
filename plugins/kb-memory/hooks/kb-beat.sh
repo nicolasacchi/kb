@@ -140,6 +140,8 @@
 #                                 by the two tool-call gates, which send detached
 #                                 (kb-hook-lib.sh hook_beat_detached). Becomes `at` of
 #                                 a `tool` beat; ignored on every other event.
+#   KB_SAVE_CHECK=0              do not watch whether the transcript still grows
+#                                 (claude prompt / turn_end, beat_save_watch).
 #   KB_BEAT_STATUS=0             disable every status send (tee, companion, omp).
 #   KB_BEAT_DRYRUN=1             print the JSON body to stdout INSTEAD of
 #                                 posting; no backgrounding, no curl. The
@@ -407,7 +409,8 @@ case "$event" in
   start | end)
     if command -v hook_sid_key >/dev/null 2>&1 && [ -n "${session_id:-}" ]; then
       _key="$(hook_sid_key "$session_id")"
-      _forget=("$_cache_kb/status-$_key" "$_cache_kb/status-checked-$_key")
+      _forget=("$_cache_kb/status-$_key" "$_cache_kb/status-checked-$_key"
+        "$_cache_kb/save-base-$_key" "$_cache_kb/save-still-$_key")
       # GLANCE5: a resume/compact start keeps the SAME session id, so its first prompt stays the first.
       _start_src=""
       [ "$event" != "start" ] || _start_src="$in_source"
@@ -654,6 +657,13 @@ beat_status_normalise() {
         + (if (.at | type) == "number" and .at >= 1000000000 and .at <= 10000000000
            then {at: (.at | floor)} else {} end)
       else null end;
+    def sav: if type != "object" then null
+      elif .state == "saved" then {state}
+      elif .state == "behind" then
+        {state, copy: (.copy == true)}
+        + (if (.since | type) == "number" and .since >= 1000000000 and .since <= 10000000000
+           then {since: (.since | floor)} else {} end)
+      else null end;
     def ttl: if type != "string" then null
       else (gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
             | sub("^ +"; "") | sub(" +$"; "") | .[0:70]
@@ -667,7 +677,8 @@ beat_status_normalise() {
           | if type == "number" and . >= 0 and . <= 100000 then ((. * 100 | round) / 100) else null end),
         permission_mode: ($s.permission_mode | pm),
         branch: ($s.branch | txt),
-        capture: ($s.capture | cap) }
+        capture: ($s.capture | cap),
+        save: ($s.save | sav) }
     | with_entries(select(.value != null))
     | select(length > 0)' 2>/dev/null
 }
@@ -760,6 +771,80 @@ beat_companion() {
        + (if $cwd != "" then {cwd: $cwd} else {} end)' 2>/dev/null)" || exit 0
     printf '%s' "$cin" | "$_beat_dir/kb-beat.sh" claude status >>"${KB_BEAT_COMPANION_LOG:-/dev/null}" 2>/dev/null
   ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+# beat_save_watch - notices that Claude Code no longer writes the transcript.
+# The file's identity and size at a prompt are kept and compared at the end of
+# that turn: a turn always adds lines. One quiet turn proves nothing (a write
+# may still be on its way), so it is said only when a second whole turn ended
+# with the file exactly as the first one left it. No clock is compared. A file
+# that does not exist is never judged: the session may run without one.
+# KB_SAVE_CHECK=0 turns it off.
+beat_save_watch() {
+  local key base still dir note st id was="" prev=""
+  key="$(hook_sid_key "$session_id")"
+  base="$_cache_kb/save-base-$key"
+  still="$_cache_kb/save-still-$key"
+  # GNU, then BSD.
+  st="$(stat -L -c '%d:%i:%s %Y' -- "$in_tpath" 2>/dev/null || stat -L -f '%d:%i:%z %m' "$in_tpath" 2>/dev/null)" || st=""
+  id="${st%% *}"
+  if [ "$event" = prompt ]; then
+    if [ -z "$id" ]; then rm -f "$base"; return 0; fi
+    mkdir -p "$_cache_kb" && printf '%s\n' "$id" >"$base"
+    return 0
+  fi
+  # Taken away in one step: a hook installed twice judges a turn once.
+  mv -f "$base" "$base.$$" 2>/dev/null || return 0
+  IFS= read -r was <"$base.$$" || true
+  rm -f "$base.$$"
+  [ -n "$id" ] && [ -n "$was" ] || return 0
+  dir="$(hook_unsaved_dir)" || return 0
+  note="$dir/$key.note"
+  if [ "$id" != "$was" ]; then
+    rm -f "$still"
+    [ -f "$note" ] || return 0
+    rm -f "$note"
+    beat_save_say saved ""
+    return 0
+  fi
+  [ ! -r "$still" ] || IFS= read -r prev <"$still" || true
+  if [ "$prev" != "$id" ]; then
+    printf '%s\n' "$id" >"$still"
+    return 0
+  fi
+  (
+    umask 077
+    mkdir -p "$dir" && chmod 700 "$dir" || exit 0
+    printf 'harness=claude\nsession_id=%s\nfile=%s\nsince=%s\nbytes=%s\ncopy=0\n' \
+      "$session_id" "$in_tpath" "${st#* }" "${id##*:}" >"$note.$$.tmp" && mv -f "$note.$$.tmp" "$note"
+    rm -f "$note.$$.tmp"
+  )
+  beat_save_say behind "${st#* }"
+}
+
+# beat_save_say <saved|behind> <since> - one status beat. kb has no copy of a
+# Claude session: a hook sees the transcript only.
+beat_save_say() {
+  jq -cn --arg sid "$session_id" --arg cwd "$cwd" --arg state "$1" --arg since "$2" \
+    '{session_id: $sid, status: {save: ({state: $state, copy: false}
+        + (if ($since | test("^[0-9]+$")) then {since: ($since | tonumber)} else {} end))}}
+     + (if $cwd != "" then {cwd: $cwd} else {} end)' 2>/dev/null \
+    | KB_STATUS_MIN_INTERVAL_SECS=0 "$_beat_dir/kb-beat.sh" claude status >>"${KB_BEAT_COMPANION_LOG:-/dev/null}" 2>/dev/null
+}
+
+# Detached like the beat itself: the turn never waits for the file system.
+beat_save_watch_start() {
+  [ "$harness" = "claude" ] && [ "${KB_SAVE_CHECK:-}" != "0" ] || return 0
+  case "$event" in prompt | turn_end) ;; *) return 0 ;; esac
+  [ "${_beat_synth_turn_end:-0}" != "1" ] || return 0
+  [ -n "$in_tpath" ] && [ -z "$in_agent" ] || return 0
+  command -v hook_unsaved_dir >/dev/null 2>&1 || return 0
+  if [ "${KB_BEAT_DRYRUN:-}" = "1" ]; then
+    beat_save_watch </dev/null >/dev/null 2>&1
+    return 0
+  fi
+  (beat_save_watch) </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null || true
 }
 
@@ -908,6 +993,7 @@ if [ "${KB_BEAT_DRYRUN:-}" = "1" ]; then
   [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
   printf '%s\n' "$body"
   beat_companion
+  beat_save_watch_start
   exit 0
 fi
 
@@ -939,5 +1025,6 @@ url="$hook_daemon$route"
 disown 2>/dev/null || true
 
 beat_companion
+beat_save_watch_start
 
 exit 0

@@ -880,12 +880,28 @@ function renderLiveOnly(entry = `/sessions/${SID}`) {
 }
 
 describe("SessionPage — live-only card (FUWEBOPEN)", () => {
+  it("says that the agent no longer saves the session", async () => {
+    const live = {
+      available: true,
+      state: "waiting",
+      holder: "human",
+      since_secs: 12,
+      blocked: false,
+      save: { state: "behind", since: 1_800_000_000, copy: false },
+    };
+    vi.stubGlobal("fetch", mockFetch({ card: liveOnlyCard({ live }) }));
+    renderLiveOnly();
+    await waitFor(() => expect(screen.getByTestId("session-unsaved")).toBeTruthy());
+    expect(screen.getByTestId("session-unsaved").textContent).toContain("kb has no copy");
+  });
+
   it("renders the header, the pending caption, the Terminal and Resume sections, and nothing capture-backed", async () => {
     const f = mockFetch({ card: liveOnlyCard() });
     vi.stubGlobal("fetch", f);
     const { container, qc } = renderLiveOnly();
     await waitFor(() => expect(screen.getByTestId("session-capture-pending")).toBeTruthy());
     expect(screen.getByTestId("session-live-state").textContent).toContain("waiting");
+    expect(screen.queryByTestId("session-unsaved")).toBeNull();
     expect(screen.getByTestId("session-sec-terminal")).toBeTruthy();
     expect(screen.getByTestId("kb-terminal-slot")).toBeTruthy();
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map((el) =>

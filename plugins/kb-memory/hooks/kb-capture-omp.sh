@@ -175,6 +175,13 @@
 # invariant #11), so the two can never disagree even under a hook-mode
 # --session-id override. No sibling dir ⇒ this whole step is a no-op and the
 # capture is byte-identical to the pre-OK4 script.
+#
+# A file omp stopped writing: omp can lose the right to write a session's file
+# and go on working. kb-omp.ts then keeps a copy of the session in omp's own
+# format (hook_unsaved_dir), and this script reads its bytes from there for as
+# long as the file is an earlier state of it (cap_pick_source). Everything else
+# still goes by the session file's path, so the capture is the one the file
+# would have given.
 set -u
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -512,6 +519,7 @@ TRANSLATE='
   hook_agent_safe_name() { return 1; }
   hook_spool_put_sidecars() { return 1; }
   hook_capture_lock_dir() { return 1; }
+  hook_unsaved_dir() { return 1; }
   hook_capture_key() { return 1; }
   hook_adapter_land() {
     command -v kb >/dev/null 2>&1 || { echo "kb-capture-omp.sh: kb not found - session $1 not captured" >&2; return 0; }
@@ -780,9 +788,49 @@ cap_edited_set() {
   return 0
 }
 
+# Where the bytes of the session come from: its own file, or the copy
+# kb-omp.ts keeps when omp stopped writing that file ($CAP_SRC, set per pass by
+# cap_pick_source). The session file's PATH stays the identity everywhere: the
+# lock, the subagent directory, the lineage and the recorded session_file.
+CAP_SRC=""
+
+# The id of the last complete entry of $1; '' when there is none.
+cap_last_id() {
+  capt tail -c 8388608 -- "$1" 2>/dev/null | capt jq -R -r 'fromjson? | objects | .id // empty | strings' 2>/dev/null \
+    | capt tail -n 1
+}
+cap_has_id() { [ -n "$2" ] && capt grep -a -q -F "\"id\":\"$2\"" -- "$1" 2>/dev/null; }
+
+# cap_pick_source <session file> [session id] - sets CAP_SRC. The copy counts
+# only while the file is an earlier state of it: a file that has the copy's last
+# entry has caught up (the copy goes), and one that went on by itself (the
+# session was opened again from the file) is the session, the copy stays for its
+# owner. Costs nothing while no copy exists.
+cap_pick_source() {
+  local f="$1" id="${2:-}" dir copy have
+  CAP_SRC="$f"
+  dir="$(hook_unsaved_dir 2>/dev/null)" && [ -d "$dir" ] || return 0
+  if [ -z "$id" ] && [ -f "$f" ]; then
+    id="$(head -c 262144 "$f" | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null | head -1)"
+  fi
+  [ -n "$id" ] || return 0
+  copy="$dir/$(hook_sid_key "$id").jsonl"
+  [ -f "$copy" ] && [ ! -L "$copy" ] && [ -O "$copy" ] || return 0
+  if [ ! -f "$f" ]; then CAP_SRC="$copy"; return 0; fi
+  have="$(cap_last_id "$copy")"
+  [ -n "$have" ] || return 0
+  if cap_has_id "$f" "$have"; then
+    rm -f -- "$copy" "${copy%.jsonl}.note" 2>/dev/null
+  elif cap_has_id "$copy" "$(cap_last_id "$f")"; then
+    CAP_SRC="$copy"
+  fi
+  return 0
+}
+
 # Input fingerprint (see the header). rc 1 = cannot be computed (never skip).
+# $1 = where the bytes are, $2 = the session file.
 cap_fingerprint() {
-  local f="$1" sdir="${1%.jsonl}" a b c=""
+  local f="$1" sdir="${2%.jsonl}" a b c=""
   a="$(stat -c '%i:%s:%.9Y' -- "$f" 2>/dev/null)" || return 1
   [ -n "$a" ] || return 1
   b="$(head -c 512 -- "$f" 2>/dev/null | cksum)"
@@ -846,13 +894,13 @@ cap_is_ts_prefix() { # <value>
   esac
 }
 
-# cap_lineage <session_file>: print {"parentSessionId":...,"rootSessionId":...}
+# cap_lineage <session_file> [bytes]: print {"parentSessionId":...,"rootSessionId":...}
 # (absent keys omitted; {} for top-level or on ANY failure — capture must
 # never fail on it). Implements the Rust fold_lineage rules with jq/bash.
 cap_lineage() {
-  local f="$1" hdr hid ps root parent depth_one=""
-  [ -f "$f" ] || { printf '{}'; return 0; }
-  hdr="$(head -c 262144 "$f" | jq -c 'select(.type=="session") | {id, parentSession}' 2>/dev/null | head -1 || true)"
+  local f="$1" src="${2:-$1}" hdr hid ps root parent depth_one=""
+  [ -f "$src" ] || { printf '{}'; return 0; }
+  hdr="$(head -c 262144 "$src" | jq -c 'select(.type=="session") | {id, parentSession}' 2>/dev/null | head -1 || true)"
   [ -n "$hdr" ] || { printf '{}'; return 0; }
   hid="$(jq -r '.id // empty' <<<"$hdr" 2>/dev/null || true)"
   ps="$(jq -r '.parentSession // empty' <<<"$hdr" 2>/dev/null || true)"
@@ -1441,14 +1489,14 @@ cap_sc_stage() { # <src> <safe> <dest>
 # size cap (the target was halved, the pass must re-plan).
 cap_seg_convert() {
   local k="$1" pid="${PIDS[$1]}" d raw tmp trc erc edited snapsid dm segj lin
-  lin="$(cap_lineage "$tpath" || true)"
+  lin="$(cap_lineage "$tpath" "$CAP_SRC" || true)"
   [ -n "$lin" ] || lin='{}'
   d="${pdir:?}/$(printf '%02d' "$k")"
   raw="$CAP_RUN/part.raw"
   tmp="$d/transcript.jsonl.tmp"
   rm -rf -- "${d:?}"
   mkdir -p "$d" 2>/dev/null || return 1
-  cap_bg capt kb sessions segment-plan --source "$tpath" --state "$plan" --target-bytes "$target" \
+  cap_bg capt kb sessions segment-plan --source "$CAP_SRC" --state "$plan" --target-bytes "$target" \
     --adapter-ver "$CAP_SEG_VER" --emit "$k" --no-write >"$raw" 2>/dev/null
   trc=$?
   if [ "$trc" -ne 0 ] || [ ! -s "$raw" ]; then rm -rf -- "${d:?}"; rm -f "$raw"; return 1; fi
@@ -1465,7 +1513,7 @@ cap_seg_convert() {
     # A tracked background job with its answer in a file - NEVER $(...): bash
     # defers a trapped TERM until a command substitution returns, and the exit
     # scan + planner chain walk can be slow on a cold multi-GB source.
-    cap_bg cap_seg_last_exit "$tpath" "${STARTS[$n]}" "$base" >"$CAP_RUN/xexit.out"
+    cap_bg cap_seg_last_exit "$CAP_SRC" "${STARTS[$n]}" "$base" >"$CAP_RUN/xexit.out"
     erc=$?
     if [ "$erc" -ne 0 ]; then rm -rf -- "${d:?}"; rm -f "$raw" "$CAP_RUN/xexit.out"; return 1; fi
     xexit="$(cat "$CAP_RUN/xexit.out" 2>/dev/null)"
@@ -1570,7 +1618,7 @@ cap_seg_do_part() {
   if [ "$k" -le 1 ]; then
     stamp="$cts"
   else
-    cap_iso_bg "$tpath" "${STARTS[$k]}"
+    cap_iso_bg "$CAP_SRC" "${STARTS[$k]}"
     iso="$CAP_ISO"
     stamp="$(date -u -d "$iso" +%Y%m%dT%H%M%SZ 2>/dev/null)"
     [ -n "$stamp" ] || stamp="$cts"
@@ -1702,14 +1750,14 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
   local plan="$base.plan" tab="$base.seg" pend="$base.seg.pend" pdir="$base.parts" planj="$CAP_RUN/plan.json"
   local target prc n rawsid title i tkey
   target="$(cap_seg_target "$base")"
-  cap_bg capt kb sessions segment-plan --source "$tpath" --state "$plan" --target-bytes "$target" \
+  cap_bg capt kb sessions segment-plan --source "$CAP_SRC" --state "$plan" --target-bytes "$target" \
     --adapter-ver "$CAP_SEG_VER" >"$planj" 2>"$CAP_RUN/plan.err"
   prc=$?
   cap_fatal_rc "$prc" && return 1
   if [ "$prc" -ne 0 ] || [ "$(jq -r '.schema // empty' "$planj" 2>/dev/null)" != "segment-plan/1" ]; then
     echo "kb-capture-omp.sh: segment-plan failed (rc $prc): $(head -c 300 "$CAP_RUN/plan.err" 2>/dev/null)" >&2
     local size
-    size="$(stat -c %s -- "$tpath" 2>/dev/null)"
+    size="$(stat -c %s -- "$CAP_SRC" 2>/dev/null)"
     # Small enough for the single-capture path anyway: fall back to it.
     if [ -n "$size" ] && [ "$size" -le "$target" ]; then return 9; fi
     return 1
@@ -1746,7 +1794,7 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
   CAP_SC_NEW=0
   if [ -d "$sdir" ] && compgen -G "$sdir/*.jsonl" >/dev/null 2>&1; then
     for ((j = 2; j <= n; j++)); do
-      cap_iso_bg "$tpath" "${STARTS[$j]}"
+      cap_iso_bg "$CAP_SRC" "${STARTS[$j]}"
       EP[$j]="$(cap_epoch_of "$CAP_ISO")"
     done
     cap_seg_assign_sidecars "$sdir" "$base" "$n" || return 1
@@ -1842,10 +1890,11 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
 capture_pass() {
   hook_deadline_init # per-session budget (a backfill runs many)
   local tpath="$1" sid="${2:-}" cwd="${3:-}" force="${4:-0}" base="${5:-}"
-  [ -f "$tpath" ] || return 0
+  cap_pick_source "$tpath" "$sid"
+  [ -f "$CAP_SRC" ] || return 0
 
   local hdr created cts fp=""
-  hdr="$(head -c 262144 "$tpath" \
+  hdr="$(head -c 262144 "$CAP_SRC" \
     | jq -c 'select(.type == "session") | {id, cwd, timestamp}' 2>/dev/null | head -1)"
   # Caller-provided sid (hook mode / TS) wins; CLI mode falls back to the
   # file's own session header.
@@ -1862,7 +1911,7 @@ capture_pass() {
   [ -n "${cts:-}" ] || cts="$(date -u +%Y%m%dT%H%M%SZ)"
 
   if [ -n "$base" ]; then
-    fp="$(cap_fingerprint "$tpath")" || fp=""
+    fp="$(cap_fingerprint "$CAP_SRC" "$tpath")" || fp=""
     if [ "$force" != 1 ] && [ -n "$fp" ] \
       && [ "$(cat "$base.done" 2>/dev/null)" = "$fp" ] && cap_capture_exists "$sid"; then
       return 0 # nothing changed since the last successful landing
@@ -1890,7 +1939,7 @@ capture_pass() {
   tmpclean="$scratch/clean.jsonl"
   tmpjsonl="$scratch/transcript.jsonl"
 
-  cap_bg cap_edited_set "$tpath" >"$scratch/edited.json"
+  cap_bg cap_edited_set "$CAP_SRC" >"$scratch/edited.json"
   erc=$?
   cap_fatal_rc "$erc" && { cap_untrack "$scratch"; return 1; }
   edited=""
@@ -1900,7 +1949,7 @@ capture_pass() {
   # Lenient pre-clean (same policy as omp's own loader): drop unparsable
   # lines instead of aborting - a torn trailing line from a crash or an
   # active append must never kill the whole capture.
-  if ! cap_bg capt jq -R -c 'fromjson? // empty' "$tpath" >"$tmpclean" 2>/dev/null; then
+  if ! cap_bg capt jq -R -c 'fromjson? // empty' "$CAP_SRC" >"$tmpclean" 2>/dev/null; then
     cap_untrack "$scratch"; return 1
   fi
   # jq -s streams its output, so a data error part-way through leaves every
@@ -1908,7 +1957,7 @@ capture_pass() {
   # (as the former script did) rather than the whole session being lost and
   # retried forever. Only a deadline kill / TERM aborts the pass.
   local lin
-  lin="$(cap_lineage "$tpath" || true)"
+  lin="$(cap_lineage "$tpath" "$CAP_SRC" || true)"
   [ -n "$lin" ] || lin='{}'
   cap_bg capt jq -c -s --arg file "$tpath" --argjson lineage "$lin" "$TRANSLATE" "$tmpclean" >"$tmpjsonl" 2>/dev/null
   trc=$?
@@ -2014,7 +2063,9 @@ capture_pass() {
 # never skips on an unchanged fingerprint.
 capture_one() {
   local tpath="$1" sid="${2:-}" cwd="${3:-}" force="${4:-0}"
-  [ -f "$tpath" ] || return 0
+  SECONDS=0
+  cap_pick_source "$tpath" "$sid"
+  [ -f "$CAP_SRC" ] || return 0
   local ldir key base g cur first=1
   if command -v flock >/dev/null 2>&1 && ldir="$(hook_capture_lock_dir 2>/dev/null)" \
     && key="$(hook_capture_key "$tpath" 2>/dev/null)" \
@@ -2089,7 +2140,7 @@ else
   tpath="$(printf '%s' "$input" | jq -r '.session_file // .transcript_path // empty' 2>/dev/null)"
   sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
   cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
-  [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
+  [ -n "$tpath" ] || exit 0
   capture_one "$tpath" "$sid" "$cwd" 0
 fi
 exit 0

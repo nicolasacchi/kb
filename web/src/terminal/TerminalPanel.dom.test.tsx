@@ -2543,13 +2543,16 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-term-release")).toBeNull();
   });
 
-  it("TERMUI: the Conversation icon is disabled with the menu row's reason in a full-screen program, and live otherwise", async () => {
+  it("TERMUI: the Conversation icon is disabled with the menu row's reason in a full-screen Claude, and live otherwise", async () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
-    await mountWith();
+    await mountWith({ harness: "claude" });
     const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
     expect(conv().disabled).toBe(true);
     expect(conv().title).toBe("Conversation: Not available in full screen");
     expect(conv().getAttribute("aria-pressed")).toBe("false");
+    // A full-screen omp keeps its prompt at the bottom of the screen: the view is offered.
+    renderPanel({ harness: "omp" });
+    expect(conv().disabled).toBe(false);
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
     renderPanel();
     expect(conv().disabled).toBe(false);
@@ -2896,9 +2899,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-term-end")!.className).toContain("kb-menu__item--danger");
   });
 
-  it("FSR2: the Conversation row of a full-screen terminal is disabled with its reason; a classic terminal's row is live", async () => {
+  it("FSR2: the Conversation row of a full-screen Claude is disabled with its reason; a full-screen omp's and a classic terminal's are live", async () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
-    await mountWith();
+    await mountWith({ harness: "claude" });
     openMore();
     const conv = q("kb-term-conversation") as HTMLButtonElement;
     expect(conv.disabled).toBe(true);
@@ -2907,6 +2910,8 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(reason.textContent).toBe("Not available in full screen");
     expect(conv.getAttribute("aria-describedby")).toBe(reason.id);
     expect(items()[0]).toBe("kb-term-conversation");
+    renderPanel({ harness: "omp" });
+    expect((q("kb-term-conversation") as HTMLButtonElement).disabled).toBe(false);
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
     renderPanel();
     const classic = q("kb-term-conversation") as HTMLButtonElement;

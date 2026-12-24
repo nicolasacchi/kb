@@ -126,9 +126,10 @@ pub struct ValidatedLaunch {
     /// Source session id of a cross-harness handoff (validated plain
     /// token; `claude`/`omp` only; exclusive with `resume_sid`).
     pub handoff_from: Option<String>,
-    /// Claude renderer. `None` is classic; `Some(Fullscreen)` is claude only
-    /// and never with `handoff_from` (validated). `classic` is normalised
-    /// to `None`, so a classic launch is indistinguishable from an old one.
+    /// The harness's renderer. `None` is classic; `Some(Fullscreen)` is for
+    /// claude and omp, and for claude never with `handoff_from` (validated).
+    /// `classic` is normalised to `None`, so a classic launch is
+    /// indistinguishable from an old one.
     pub renderer: Option<Renderer>,
     /// Working directory.
     pub cwd: std::path::PathBuf,
@@ -271,20 +272,21 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         }
     }
     // The renderer is a closed enum (the wire type refuses anything else at
-    // parse time); `fullscreen` is Claude only and handoff stays classic.
+    // parse time); `fullscreen` is for Claude and omp, and a handoff into
+    // Claude stays classic.
     // `classic` normalises to `None` so `@kb_renderer` is never written for
     // it and the listing is identical to a launch from an older caller.
     let renderer = match renderer {
         None | Some(Renderer::Classic) => None,
         Some(Renderer::Fullscreen) => {
-            if !matches!(harness, Harness::Claude) {
+            if !Renderer::fullscreen_fits(*harness, false) {
                 return Err(RunnerError::BadRequest(
-                    "renderer fullscreen requires harness claude".to_string(),
+                    "renderer fullscreen requires harness claude or omp".to_string(),
                 ));
             }
-            if handoff_from.is_some() {
+            if !Renderer::fullscreen_fits(*harness, handoff_from.is_some()) {
                 return Err(RunnerError::BadRequest(
-                    "renderer fullscreen does not combine with handoff_from".to_string(),
+                    "renderer fullscreen excludes a handoff into claude".to_string(),
                 ));
             }
             Some(Renderer::Fullscreen)
@@ -1574,19 +1576,36 @@ mod tests {
         );
     }
 
-    /// FSR2: the runner re-validates the renderer: fullscreen is claude
-    /// only and never with a handoff (bad-request, before any tmux call).
+    /// FSR2: the runner re-validates the renderer: fullscreen is for claude
+    /// and omp, and never with a handoff into claude (bad-request, before
+    /// any tmux call).
     #[test]
-    fn validate_rejects_fullscreen_for_non_claude_and_handoff() {
+    fn validate_takes_fullscreen_for_claude_and_omp_only() {
         let cfg = cfg();
-        let mut other = claude_launch(Some(Renderer::Fullscreen), None);
-        if let Request::Launch { harness, .. } = &mut other {
-            *harness = Harness::Omp;
+        let with = |to: Harness, handoff: Option<&str>| {
+            let mut req = claude_launch(Some(Renderer::Fullscreen), handoff);
+            if let Request::Launch { harness, .. } = &mut req {
+                *harness = to;
+            }
+            validate_launch(&req, &cfg)
+        };
+        for other in [Harness::Codex, Harness::Opencode, Harness::Grok] {
+            assert!(
+                matches!(with(other, None), Err(RunnerError::BadRequest(_))),
+                "{other:?}"
+            );
         }
-        assert!(matches!(
-            validate_launch(&other, &cfg),
-            Err(RunnerError::BadRequest(_))
-        ));
+        // omp keeps the choice, started by itself or by a handoff, and it is
+        // recorded for the listing.
+        for handoff in [None, Some("sid-1")] {
+            let spec = with(Harness::Omp, handoff).unwrap();
+            assert_eq!(spec.renderer, Some(Renderer::Fullscreen));
+            let opts = user_option_pairs(&spec, &[], None, 7).unwrap();
+            assert!(
+                opts.contains(&("@kb_renderer", "fullscreen".to_string())),
+                "{opts:?}"
+            );
+        }
         assert!(matches!(
             validate_launch(
                 &claude_launch(Some(Renderer::Fullscreen), Some("sid-1")),

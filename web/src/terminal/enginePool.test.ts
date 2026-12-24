@@ -23,6 +23,8 @@ import {
   type EngineKind,
 } from "./enginePool";
 import { fakeEngine, type FakeEngine } from "./enginePool.testkit";
+import { mkTerm } from "./hub/switchTestKit";
+import { chooseView, noteTerms, resetOpenAsForTest } from "./openAs";
 
 const D = POOL_LIMITS.desktop;
 
@@ -283,6 +285,21 @@ describe("prepareTerminal", () => {
     const shown = show("c");
     prepareTerminal("c");
     expect(shown.engine.log).toEqual([]);
+  });
+
+  it("one that opens as its conversation is not made ready: no ticket, and its kept engine sleeps on", () => {
+    noteTerms([mkTerm("a", { harness: "omp" }), mkTerm("b", { harness: "omp" })]);
+    chooseView("a", "conversation");
+    chooseView("b", "conversation");
+    const engine = visit("a");
+    vi.advanceTimersByTime(D.sleepAfterMs);
+    prepareTerminal("a");
+    prepareTerminal("b");
+    expect(engine.log).toEqual(["park", "sleep"]);
+    expect(premint).not.toHaveBeenCalled();
+    resetOpenAsForTest();
+    prepareTerminal("b");
+    expect(premint.mock.calls).toEqual([["b"]]);
   });
 
   it("a press that leads nowhere: it sleeps again after its minute", () => {

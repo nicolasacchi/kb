@@ -752,6 +752,95 @@ impl CaptureNote {
     }
 }
 
+/// Whether the agent still writes a running session to its own file.
+/// `saved` is stored on purpose: it is what clears an earlier `behind`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveState {
+    Saved,
+    Behind,
+}
+
+impl SaveState {
+    /// Parse one of the two lowercase words; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "saved" => Some(Self::Saved),
+            "behind" => Some(Self::Behind),
+            _ => None,
+        }
+    }
+}
+
+/// A content-free note that a session's own file fell behind the session:
+/// the state, the unix second of the first thing missing from the file, and
+/// whether kb holds a copy of the rest. Surfaced only; never a
+/// [`derive_state`] input, never scored, never persisted.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SaveNote {
+    pub state: SaveState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub since: Option<i64>,
+    pub copy: bool,
+}
+
+impl SaveNote {
+    /// Parse the wire `status.save` object. `state` is required; a `since`
+    /// out of range is dropped alone and a `copy` that is not `true` is
+    /// `false`, so a skewed producer never claims a copy. Unknown keys are
+    /// ignored.
+    pub fn from_wire(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let state = o
+            .get("state")
+            .and_then(Value::as_str)
+            .and_then(SaveState::parse)?;
+        Some(
+            Self {
+                state,
+                since: o.get("since").and_then(Value::as_i64),
+                copy: o.get("copy").and_then(Value::as_bool).unwrap_or(false),
+            }
+            .sanitized(),
+        )
+    }
+
+    /// Re-run the validators over an already-typed note (the non-loopback
+    /// scrub floor). A `saved` note carries nothing but its state.
+    pub fn sanitized(&self) -> Self {
+        let behind = self.state == SaveState::Behind;
+        Self {
+            state: self.state,
+            since: self.since.filter(|_| behind).and_then(capture_at),
+            copy: behind && self.copy,
+        }
+    }
+
+    /// The one sentence every text surface prints; `None` when the file is
+    /// up to date.
+    pub fn text(&self) -> Option<String> {
+        if self.state != SaveState::Behind {
+            return None;
+        }
+        let since = self
+            .since
+            .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+            .map(|d| format!(" since {}", d.format("%Y-%m-%d %H:%M UTC")))
+            .unwrap_or_default();
+        let copy = if self.copy {
+            "kb keeps a copy"
+        } else {
+            "kb has no copy"
+        };
+        Some(format!(
+            "not saved: the agent no longer saves this session{since}; {copy}"
+        ))
+    }
+}
+
 /// A typed, display-only status snapshot a `status` beat carries (model,
 /// context %, cost, permission mode, branch, capture outcome). In-memory only;
 /// never a [`derive_state`] input and never persisted.
@@ -777,6 +866,10 @@ pub struct LiveStatusInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub capture: Option<CaptureNote>,
+    /// Set once the session's own file fell behind (`saved` clears it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub save: Option<SaveNote>,
 }
 
 fn status_text(t: &str) -> Option<String> {
@@ -806,6 +899,7 @@ impl LiveStatusInfo {
             && self.permission_mode.is_none()
             && self.branch.is_none()
             && self.capture.is_none()
+            && self.save.is_none()
     }
 
     /// Parse the wire `status` object. Each field is validated on its own
@@ -833,6 +927,7 @@ impl LiveStatusInfo {
                 .and_then(Value::as_str)
                 .and_then(status_text),
             capture: o.get("capture").and_then(CaptureNote::from_wire),
+            save: o.get("save").and_then(SaveNote::from_wire),
         };
         if s.is_empty() {
             None
@@ -851,6 +946,7 @@ impl LiveStatusInfo {
             permission_mode: self.permission_mode,
             branch: self.branch.as_deref().and_then(status_text),
             capture: self.capture.map(|c| c.sanitized()),
+            save: self.save.map(|s| s.sanitized()),
         };
         if s.is_empty() {
             None
@@ -2342,6 +2438,7 @@ mod tests {
             permission_mode: Some(PermissionMode::Other),
             branch: Some("ok".into()),
             capture: None,
+            save: None,
         };
         let c = s.sanitized().unwrap();
         assert_eq!(c.model, None);
@@ -2423,6 +2520,58 @@ mod tests {
             (Some(CaptureReason::Error), None, None)
         );
     }
+
+    #[test]
+    fn save_note_from_wire_keeps_only_what_it_can_trust() {
+        use serde_json::json;
+        let sn = |v: serde_json::Value| {
+            LiveStatusInfo::from_wire(&json!({"save": v})).and_then(|s| s.save)
+        };
+        let n = sn(json!({"state": "behind", "since": 1_800_000_000, "copy": true})).unwrap();
+        assert_eq!(
+            (n.state, n.since, n.copy),
+            (SaveState::Behind, Some(1_800_000_000), true)
+        );
+        // a bad time is dropped alone; a copy is claimed only by a plain `true`
+        let n = sn(json!({"state": "behind", "since": 5, "copy": "yes", "file": "/x/y"})).unwrap();
+        assert_eq!((n.since, n.copy), (None, false));
+        assert_eq!(
+            serde_json::to_value(n).unwrap(),
+            json!({"state": "behind", "copy": false})
+        );
+        // `saved` clears, and carries nothing else
+        let n = sn(json!({"state": "saved", "since": 1_800_000_000, "copy": true})).unwrap();
+        assert_eq!((n.state, n.since, n.copy), (SaveState::Saved, None, false));
+        for bad in [
+            json!({"state": "lost"}),
+            json!({"copy": true}),
+            json!("behind"),
+        ] {
+            assert_eq!(sn(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn save_note_text_says_since_when_and_whether_a_copy_exists() {
+        let mut n = SaveNote {
+            state: SaveState::Behind,
+            since: Some(1_800_000_000),
+            copy: true,
+        };
+        assert_eq!(
+            n.text().as_deref(),
+            Some("not saved: the agent no longer saves this session since 2027-01-15 08:00 UTC; kb keeps a copy")
+        );
+        n.since = None;
+        n.copy = false;
+        assert_eq!(
+            n.text().as_deref(),
+            Some("not saved: the agent no longer saves this session; kb has no copy")
+        );
+        n.state = SaveState::Saved;
+        assert_eq!(n.text(), None);
+    }
+
     /// A synthetic classic-PAT-shaped token: long enough for the intake lint
     /// (floor 20) yet shorter than the transcript scrub's own floor (36), so
     /// it SURVIVES the scrub and must drop the whole unit.
