@@ -16,12 +16,14 @@ pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
 pub mod conv_tail_cache;
+pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
 pub mod exec;
 pub mod files_diff;
 pub mod files_read;
 pub mod gate;
+pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod media;
@@ -72,6 +74,9 @@ pub struct TerminalState {
     /// both pass the `max_terms` check. Held across those runner calls
     /// only; never across the terminal's lifetime.
     pub(crate) launch_lock: tokio::sync::Mutex<()>,
+    /// Whose turn it is to type into a terminal over REST: one fair lock per
+    /// terminal in use. In memory only; see [`input_turn`].
+    pub(crate) input_turns: input_turn::InputTurns,
     /// TAILCORE — the per-terminal Conversation-tail state
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.

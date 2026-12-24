@@ -371,6 +371,18 @@ seed was taken at.
 - **A join prefers silence but does not insist on it.** It first waits for 50 ms
   without output. A program that never pauses that long is joined after 250 ms, as
   soon as all the other conditions hold. The seed is just as exact then.
+- **A viewer can ask for a short history.** `history` in `viewer-open` is the most
+  history lines its full joins send (on a resume it counts only if that ends in a full
+  join). The seed then holds the newest lines and says `partial: true`, but only when
+  there are more. `profile.scrollback` stays the same, so a client keeps its terminal
+  when it fetches the rest. Without the field a viewer gets all the history, as before:
+  up to 50,000 lines, 20,000 with the phone profile. `kb-term attach` never asks for less.
+- **Older parts on the way:** a daemon or runner that does not know `history` sends or
+  gets no such field, and the viewer gets all the history. An older runner refuses the
+  field, so kb-server asks it once more without it. A running terminal keeps the tap it
+  was started with, and an older tap closes the connection on the field before it sends a
+  byte. The runner then joins once more without it, and remembers that for as long as this
+  tap lives.
 - **The seed is sent at the viewer's pace,** in 64 KiB steps that stop while the
   socket is full and go on when it drains. Markers and live bytes wait behind it.
   The seed does not count as lag, and until the viewer has caught up after it the
@@ -382,6 +394,19 @@ seed was taken at.
   its first resume would replay every old grid change. It is absent from older taps.
 - **Every binary frame starts with an 8-byte big-endian absolute offset.** Text
   frames are JSON with a `t` tag.
+- **Large binary frames can travel compressed** between kb-server and the browser.
+  A browser that can expand them adds `deflate=1` to the socket URL. kb-server then
+  compresses each binary frame of 16 KiB or more on its own: the steps of a seed, a
+  long replay, a flood of output. The frame is the offset with its top bit set, the
+  length of the plain payload (4 bytes, big-endian), then the payload as raw deflate.
+  A plain offset never has that bit. Smaller frames, text frames and frames that
+  would not shrink stay as they are, so the echo of a key is never compressed.
+  Offsets, `seed.len` and `mseq` always describe the plain bytes. The browser
+  expands frames asynchronously, so everything that arrives behind such a frame waits
+  for it: no frame overtakes another. If a frame does not expand to exactly its
+  length, the browser joins again in full and asks for plain frames. The tap, the
+  runner and `kb-term attach` know nothing of this, and without `deflate=1` the
+  browser gets the bytes of the tap.
 - **Resume:** the browser reconnects with `?from=<offset>&epoch=<epoch>` (and
   `mseq`, the newest marker sequence it applied). The tap keeps a 32 MiB ring of
   post-transform bytes (picture payloads are references, not bytes). It resumes
@@ -406,8 +431,8 @@ seed was taken at.
     other viewer, and one that never had its whole seed, gets the current screen:
     `resize` with the current grid (`seq: 0`), one `imagedef` per picture
     (`seq: 0`), then a `seed` with about 2,000 lines of history and
-    `partial: true`. `partial` means older history exists that this terminal does
-    not have; a full join brings it. An unpark without a park does nothing.
+    `partial: true` if there is more. `partial` means older history exists that this
+    terminal does not have; a full join brings it. An unpark without a park does nothing.
   - The current screen waits for the same quiescent point as a join. If that is not
     reached the tap answers `error{busy}` and closes, and the client resumes by
     offset. A park during that wait returns to silence.
@@ -467,8 +492,20 @@ seed was taken at.
 - **Quiet viewers:** a tap that says `park: true` in `hello` is told `{"t":"park"}` when
   its terminal leaves the screen, and `{"t":"unpark"}` when it is back. It sends nothing in
   between, so that socket may stay open until the terminal is let go of. When much was
-  missed it answers with the current screen and a short history; the rest is fetched when
-  you scroll to the top.
+  missed it answers with the current screen and a short history.
+- **Newest lines first:** a terminal is opened with its screen and the last 2,000 lines
+  (`history=2000` on the socket URL), on the desktop and on the phone, so the first screen
+  does not wait for the whole history. The older lines are fetched when somebody reads
+  them: when you scroll to the top, open Find, or open the phone's Read view (and so Copy
+  all). That is a new full join, and the view returns to the row it was at. Until they are
+  there, Find counts "3+ matches in the last 2,000 lines, loading the rest", Read says the
+  same under its time, and a copy is labelled "Copied last 2,000 lines only". Then the
+  search is made again and the snapshot is taken again by themselves. Once a terminal has
+  its whole history, its later full joins ask for all of it, until the terminal is let go
+  of. A terminal that comes back after a long absence is treated the same way. When the
+  program clears its history (`CSI 3 J` on the normal screen, or a reset) nothing is
+  missing any more. A terminal that ends while it holds the last 2,000 lines keeps those;
+  closing it and opening it again brings the rest.
 - **Refusal captions:** the relay close reasons are `idle` (1001), `slow consumer`
   (1013) and `service restart` (1012) and the reconnect caption names them; a bare
   1001 with no reason is a plain reconnect, not "idle". A
@@ -3216,6 +3253,24 @@ composer stay and Fit to phone floats over the pane.
     in the same invocation instead of pasting. The old sequence spawned four tmux
     processes (flag, load, paste, delete), which cost 0.7-1.3 s on a loaded host.
     What remains on a Send is the 400 ms quiet guard and one round trip.
+  - **Input keeps its order.** Everything one page types into one terminal (keys, Enter,
+    pastes, answers, and text typed straight into the terminal) stands in one line
+    (`web/src/terminal/inputLine.ts`). Two requests can use two connections, so the second
+    could arrive first; the daemon keeps only the order in which input reaches it.
+    - An input that finds the line empty is sent at once. Otherwise it waits for the
+      answer to the one before it. Keys that wait together go in one `keys` request,
+      but nothing joins behind an Esc.
+    - Typing over the WebSocket waits behind a request that is on its way. A request made
+      after such typing first waits for one ping and its pong, which the runner passes
+      on only after the typed input. An older tap has no pong and is not asked.
+    - When an input fails, is refused (also the Enter of a Send) or has no answer after
+      10 s (25 s with an Enter), those that wait for it are **not** sent, and one message
+      says so. The next input starts afresh.
+    - Ctrl-C never waits, and Esc does not wait for an Enter that the runner holds. Both
+      drop what was not sent yet.
+    - An answer to a prompt checks when its turn comes that the prompt is still the same.
+    - Each terminal has its own line, and it goes on when another terminal is shown. Two
+      browser tabs do not know of each other.
   - The key bar sends key **names** from a closed vocabulary (it includes
     Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` (or the More
     sheet's Commands row) opens the Commands sheet: the harness's effective command catalogue, whose entries

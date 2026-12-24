@@ -16,6 +16,7 @@
 
 import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
+import type { HistoryState } from "../shortHistory";
 import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
 import { PhoneFindContext, type PhoneFind } from "./phoneFind";
@@ -147,6 +148,10 @@ export interface PhoneTerminalProps {
   progTitle?: string;
   /** BHEAD: the typed live status chips (the panel header's single home, D7). */
   chips?: StatusChip[];
+  /** How much of its history the terminal holds (default: all of it), for Find and Read. */
+  history?: HistoryState;
+  /** Find or Read needs the rest of a short history. */
+  onNeedHistory?: () => void;
   /**
    * T18 — the Drive dock, rendered below the Watch grid (kept mounted, only
    * hidden, in Read mode so a half-typed message survives a mode switch).
@@ -678,13 +683,15 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         />
       ) : null}
       {findOpen && mode === "watch" && term ? (
-        <PhoneFindBar term={term} onClose={() => setFindOpen(false)} restoreFocus={() => (proxyOn ? proxyHandle.current?.focus() : undefined)} />
+        <PhoneFindBar term={term} history={props.history} onNeedHistory={props.onNeedHistory} onClose={() => setFindOpen(false)} restoreFocus={() => (proxyOn ? proxyHandle.current?.focus() : undefined)} />
       ) : null}
       {mode === "read" && term ? (
         <ReadView
           read={() => termRef.current?.buffer.normal ?? term.buffer.normal}
           fontSize={font}
           cols={profile?.cols ?? term.cols}
+          history={props.history}
+          onNeedHistory={props.onNeedHistory}
           onWatch={() => onMode("watch")}
         />
       ) : null}

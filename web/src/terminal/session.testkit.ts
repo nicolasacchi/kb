@@ -26,13 +26,15 @@ export class FakeTermSession implements Pick<TermSession, keyof TermSession> {
   isQuiet(): boolean {
     return false;
   }
-  isPartial(): boolean {
-    return false;
-  }
+  loadHistory(): void {}
+  historyCleared(): void {}
   release(): void {}
   dispose(): void {}
-  sendInput(_data: string | Uint8Array): boolean {
+  sendInput(_data: string | Uint8Array, _held?: boolean): boolean {
     return true;
+  }
+  typedArrived(): Promise<boolean> | null {
+    return null;
   }
   rejoinFull(): void {}
   block(): void {}

@@ -97,9 +97,9 @@ function collect(t: MockTransport): S2CFrame[] {
   return out;
 }
 
-function openViewer(server: TapServer, t: MockTransport, id: string, profile: 'desktop' | 'phone' = 'desktop', resume: { offset: number; mseq: number; epoch: string } | null = null) {
+function openViewer(server: TapServer, t: MockTransport, id: string, profile: 'desktop' | 'phone' = 'desktop', resume: { offset: number; mseq: number; epoch: string } | null = null, history?: number) {
   const conn = server.attachTransport(t);
-  server.feedTransport(conn, encodeEnvelope(ENV_CONTROL, enc(encodeControlMessage({ t: 'viewer-open', viewer: id, profile, resume }))));
+  server.feedTransport(conn, encodeEnvelope(ENV_CONTROL, enc(encodeControlMessage({ t: 'viewer-open', viewer: id, profile, resume, history }))));
   return conn;
 }
 
@@ -1771,7 +1771,8 @@ test('viewers_twin_feed_failure_cause_reaches_the_debug_sink', async () => {
 const sendText = (server: TapServer, conn: Connection, id: string, raw: string): void =>
   server.feedTransport(conn, encodeEnvelope(ENV_TEXT, wrapS2C(id, enc(raw))));
 const seedOf = (t: MockTransport) => collect(t).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
-const instantTwin = (): Twin => ({ feed: async () => {}, resize: () => {}, serialize: { serialize: () => '' } }) as unknown as Twin;
+/** Parses at once; its history is as long as a twin keeps. */
+const instantTwin = (): Twin => ({ feed: async () => {}, resize: () => {}, rows: 40, lineCount: () => 50_040, serialize: { serialize: () => '' } }) as unknown as Twin;
 const MIB = 1024 * 1024;
 
 test('viewers_seed_names_the_newest_marker_so_the_first_resume_replays_none_of_them', async () => {
@@ -1802,6 +1803,62 @@ test('viewers_seed_names_the_newest_marker_so_the_first_resume_replays_none_of_t
   expect(kinds(t3)).toEqual(['hello', 'resize']);
   expect(collect(t3)[1].text).toMatchObject({ t: 'resize', seq: 3, cols: 80, rows: 24 });
   await server.close();
+});
+
+test('viewers_short_history_is_what_the_viewer_asked_for_and_says_it_is_partial', async () => {
+  const seeds: number[] = [];
+  const epoch = 'e'.repeat(32);
+  const server = new TapServer({ session: 'shorthist', harness: 'omp', epoch, twin: instantTwin(), now: fakeClock().now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: (_twin, scrollback) => {
+    seeds.push(scrollback);
+    return enc('SEED');
+  } });
+  server.feed([{ kind: 'bytes', data: enc('text') }]);
+  // A resume that cannot be served is a full join: short as well.
+  const stale = { offset: 1, mseq: 0, epoch: 'f'.repeat(32) };
+  for (const { profile, resume, history, lines, keeps } of [
+    { profile: 'desktop', resume: null, history: 2000, lines: 2000, keeps: 50_000 },
+    { profile: 'phone', resume: null, history: 2000, lines: 2000, keeps: 20_000 },
+    { profile: 'desktop', resume: stale, history: 2000, lines: 2000, keeps: 50_000 },
+    { profile: 'desktop', resume: null, history: 0, lines: 0, keeps: 50_000 },
+    // Today's join, and one that asks for more than there is.
+    { profile: 'desktop', resume: null, history: undefined, lines: 50_000, keeps: 50_000 },
+    { profile: 'phone', resume: null, history: undefined, lines: 20_000, keeps: 20_000 },
+    { profile: 'phone', resume: null, history: 60_000, lines: 20_000, keeps: 20_000 },
+  ] as const) {
+    const what = `${profile} ${history} ${resume === null ? 'new' : 'resume'}`;
+    const t = new MockTransport();
+    openViewer(server, t, 'v1', profile, resume, history);
+    await waitUntil(() => kinds(t).includes('seed'), what);
+    expect(seeds.at(-1), what).toBe(lines);
+    expect(seedOf(t).partial, what).toBe(lines < keeps ? true : undefined);
+    // The terminal the browser builds is the same one either way.
+    expect(collect(t).find((f) => f.text?.t === 'profile')?.text, what).toMatchObject({ scrollback: keeps });
+  }
+  await server.close();
+});
+
+test('viewers_short_history_holds_the_newest_lines_and_is_whole_when_there_are_no_more', async () => {
+  const twin = makeTwin(80, 24);
+  const server = new TapServer({ session: 'shortreal', harness: 'omp', epoch: 'e'.repeat(32), twin, now: fakeClock().now, quiesceMs: 0, joinWaitMs: 5000 });
+  let text = '';
+  for (let i = 1; i <= 300; i++) text += `L${String(i).padStart(4, '0')}\r\n`;
+  server.feed([{ kind: 'bytes', data: enc(text) }]);
+  // 301 rows with the empty one the cursor is on: 24 on screen, 277 above.
+  for (const [history, partial, first] of [
+    [100, true, 178],
+    [276, true, 2],
+    [277, undefined, 1],
+    [2000, undefined, 1],
+  ] as const) {
+    const t = new MockTransport();
+    openViewer(server, t, 'v1', 'desktop', null, history);
+    await waitUntil(() => kinds(t).includes('binary'), `history ${history}`);
+    expect(seedOf(t).partial, String(history)).toBe(partial);
+    const got = binaries(t).map((b) => b.text).join('').match(/L\d{4}/g) ?? [];
+    expect([got[0], got.at(-1), got.length], String(history)).toEqual([`L${String(first).padStart(4, '0')}`, 'L0300', 301 - first]);
+  }
+  await server.close();
+  twin.dispose();
 });
 
 test('viewers_join_mid_sequence_or_with_held_bytes_lands_once_the_producer_is_silent_and_is_busy_while_it_is_not', async () => {

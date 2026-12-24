@@ -10,7 +10,9 @@
 //     0, then payload. Shorter than 8 bytes is a protocol error. Offsets
 //     are JS-safe integers (`< 2^53`, matching the Rust `MAX_OFFSET`).
 //     The viewer-id prefix the tap adds to S→C bodies is stripped by
-//     kb-server (`strip_s2c_id`); the browser only ever sees this shape.
+//     kb-server (`strip_s2c_id`); the browser only ever sees this shape,
+//     or, when it asked for it, a large frame compressed by kb-server
+//     (`splitDeflated`).
 //   * Server→client text: JSON `{"t": "<kind>", ...}` with unknown
 //     fields tolerated on read (newer servers stay readable). Unknown
 //     kinds are ignored by the session machine, never thrown.
@@ -53,6 +55,35 @@ export function decodeBinaryFrame(frame: ArrayBuffer | Uint8Array): DecodedBinar
     throw new WireProtocolError("offset-out-of-range", `offset ${offsetBig.toString()} >= 2^53`);
   }
   return { offset: Number(offsetBig), payload: bytes.subarray(8) };
+}
+
+/** Longest payload a compressed frame may declare: the tap's own frame limit. */
+const MAX_INFLATED = 1024 * 1024 + 512;
+
+/** A compressed binary frame, taken apart. */
+export interface DeflatedFrame {
+  /** Room for the plain frame: its header is written, the payload is still to come. */
+  plain: Uint8Array;
+  /** The payload part of `plain`. */
+  payload: Uint8Array;
+  /** The raw deflate data. */
+  body: Uint8Array;
+}
+
+/**
+ * Take a frame that kb-server compressed apart: the 8-byte offset with its top
+ * bit set, the length of the payload (u32, big-endian), then the payload as raw
+ * deflate. An offset never has that bit, so any other frame gives null. So does
+ * a length no frame can have: read as a plain frame it is a protocol error.
+ */
+export function splitDeflated(frame: Uint8Array): DeflatedFrame | null {
+  if (frame.length < 12 || (frame[0] & 0x80) === 0) return null;
+  const size = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(8, false);
+  if (size > MAX_INFLATED) return null;
+  const plain = new Uint8Array(8 + size);
+  plain.set(frame.subarray(0, 8));
+  plain[0] &= 0x7f;
+  return { plain, payload: plain.subarray(8), body: frame.subarray(12) };
 }
 
 /** Encode one binary frame (used by tests and the e2e fake tap). */
