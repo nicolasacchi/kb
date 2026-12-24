@@ -11,9 +11,9 @@
 //     every POST. The SPA constant spells the canonical case.
 //   * `crates/kb-server/src/routes/terms.rs`: `TicketResponse`
 //     (`{ticket, expires_in, term}`, 32 lowercase-hex chars, single-use
-//     ~30 s TTL) and the list envelope `{terms: [...]}` whose items are
-//     `SessionInfo` plus the T13-enriched `session_id`/`state`/
-//     `blocked` fields.
+//     ~30 s TTL) and the list envelope `{terms: [...]}` whose items are the
+//     generated `TermItem` (the runner's facts, each nullable, plus the
+//     T13-enriched `session_id`/`state`/`blocked`/`session_hint`).
 //
 // Terminal BYTES never enter TanStack Query; this module only mints
 // tickets and lists rows. The per-panel WebSocket lives in
@@ -22,7 +22,9 @@
 
 import { BROWSER_HEADER, browserId } from "../terminal/browserId";
 import { currentDaemonBase } from "./base";
+import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
+import type { TermItem } from "./generated/TermItem";
 
 /**
  * The intent-header pair the terminal gate requires on every POST and
@@ -54,31 +56,22 @@ export interface TicketResult {
 }
 
 /**
- * One `GET /api/terms` row. There is no ts-rs-generated type for the
- * list (`TermsList` is private server-side), so this is copied from the
- * `SessionInfo` struct (`crates/kb-server/src/terminal/wire.rs`) plus
- * the three fields T13 enriches each item with (`routes/terms.rs`
- * `enrich_terms`): `session_id` (bound session, if any), the derived
- * `state`, and `blocked`.
+ * One `GET /api/terms` row: the generated `TermItem` (ts-rs, from
+ * `routes/terms.rs`), so every runner fact is as nullable here as on the wire
+ * (a stale holder, a socket on disk that nothing answers, reports `{id,
+ * stale: true}` with every fact `null`; consumers must handle that, the compiler
+ * enforces it). Three deliberate differences, all checked in `drift.ts`:
+ *
+ *   * the enrichment fields (`session_id`, `state`, `blocked`, `session_hint`)
+ *     are optional, so a reader tolerates a daemon from before them;
+ *   * `renderer` is narrowed to the one value the SPA acts on. The wire carries
+ *     any string (a newer runner may add one); `decodeTermRow` keeps
+ *     `"fullscreen"` and treats every other value as the classic renderer;
+ *   * `label`, `pinned` and `title` are not in the generated type: the daemon
+ *     passes them through as the runner sends them, absent when it does not
+ *     know them, so they are optional here.
  */
-export interface TermRow {
-  id: string;
-  harness: string;
-  cwd: string;
-  started_unix: number;
-  resume_sid: string | null;
-  pane_pid: number;
-  cols: number;
-  rows: number;
-  bracket_paste_flag: boolean;
-  pane_dead: boolean;
-  exit_code: number | null;
-  grid_owner: string | null;
-  /** The browser that took the size last, and whether it still has the terminal open; absent when none is known. */
-  grid_browser?: { id: string; here: boolean } | null;
-  conf_version: number;
-  anchor_pid: number | null;
-  stale: boolean;
+export type TermRow = Omit<TermItem, "renderer" | "session_id" | "state" | "blocked" | "session_hint"> & {
   session_id?: string | null;
   state?: LiveState | null;
   blocked?: boolean;
@@ -90,8 +83,9 @@ export interface TermRow {
   session_hint?: TermSessionHint | null;
   /**
    * FSR2: the terminal's renderer. Present (as `"fullscreen"`) only for a
-   * Claude terminal launched with Claude's own full-screen renderer; absent
-   * means the classic main-screen renderer (and every older runner).
+   * Claude or omp terminal launched with the harness's own full-screen
+   * renderer; absent means the classic main-screen renderer (and every older
+   * runner).
    */
   renderer?: "fullscreen";
   /**
@@ -102,7 +96,7 @@ export interface TermRow {
   label?: string | null;
   pinned?: boolean;
   title?: string | null;
-}
+};
 
 /** The `PATCH /api/terms/{id}` body: only the fields to change; a null label clears it. */
 export interface TermPrefsPatch {
@@ -110,7 +104,7 @@ export interface TermPrefsPatch {
   pinned?: boolean;
 }
 
-/** The Claude renderer choice (`classic` is the default and is never sent). */
+/** The renderer choice of Claude and omp (`classic` is the default and is never sent). */
 export type Renderer = "classic" | "fullscreen";
 
 /** A guessed session link: same harness and exactly the same cwd. */
@@ -175,9 +169,9 @@ export interface LaunchResult {
   cols?: number;
   rows?: number;
   /**
-   * FSR2: only ever `"fullscreen"` (classic is the absent value). Claude
-   * only, never with `handoff_from`; the server and the runner both refuse
-   * anything else.
+   * FSR2: only ever `"fullscreen"` (classic is the absent value). Claude and
+   * omp only, and for Claude never with `handoff_from`; the server and the
+   * runner both refuse anything else.
    */
   renderer?: "fullscreen";
 }
@@ -195,7 +189,7 @@ export interface LaunchBody {
   resume_sid?: string;
   cols?: number;
   rows?: number;
-  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude only, never with `handoff_from`. */
+  /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude and omp only, for Claude never with `handoff_from`. */
   renderer?: "fullscreen";
 }
 
@@ -227,9 +221,9 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  * list is refused 403 and no row ever reaches the panel.
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
-  const { terms, limit, launchRenderers } = await listTermsEnvelope(signal);
+  const { terms, limit, fullscreenHarnesses } = await listTermsEnvelope(signal);
   setTermsLimit(limit);
-  setLaunchRenderers(launchRenderers);
+  setFullscreenHarnesses(fullscreenHarnesses);
   return terms;
 }
 
@@ -240,76 +234,129 @@ function nonNegInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
+const LIVE_STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
+
+/**
+ * Decode one wire row, or null when it is not a terminal row at all (no id).
+ * Total: it never throws and never invents a value. A fact the runner did not
+ * report stays `null`; a fact of the wrong type is read as not reported; a
+ * `state` or `renderer` this build does not know is read as absent. A stale
+ * row is a valid row (it is the only way the operator can remove it).
+ */
+export function decodeTermRow(raw: unknown): TermRow | null {
+  if (!isRecord(raw)) return null;
+  const id = str(raw.id);
+  if (id === null || id === "") return null;
+  const h = raw.session_hint;
+  const hintSid = isRecord(h) ? str(h.session_id) : null;
+  const hint: TermSessionHint | null =
+    isRecord(h) && h.via === "cwd" && hintSid !== null && hintSid !== "" ? { session_id: hintSid, via: "cwd" } : null;
+  const row: TermRow = {
+    id,
+    harness: str(raw.harness),
+    cwd: str(raw.cwd),
+    started_unix: num(raw.started_unix),
+    resume_sid: str(raw.resume_sid),
+    pane_pid: num(raw.pane_pid),
+    cols: num(raw.cols),
+    rows: num(raw.rows),
+    bracket_paste_flag: raw.bracket_paste_flag === true,
+    pane_dead: raw.pane_dead === true,
+    exit_code: num(raw.exit_code),
+    grid_owner: str(raw.grid_owner),
+    conf_version: num(raw.conf_version) ?? 0,
+    anchor_pid: num(raw.anchor_pid),
+    stale: raw.stale === true,
+    session_id: str(raw.session_id),
+    state: oneOf(raw.state, LIVE_STATES),
+    blocked: raw.blocked === true,
+    session_hint: hint,
+  };
+  if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  // Label, pin and title stay ABSENT unless the runner reported them; a value
+  // of the wrong type is read as not reported.
+  if (raw.label === null || typeof raw.label === "string") row.label = raw.label;
+  if (typeof raw.pinned === "boolean") row.pinned = raw.pinned;
+  if (raw.title === null || typeof raw.title === "string") row.title = raw.title;
+  // Which browser took the size last: absent when nobody named one (or an older daemon).
+  const by = raw.grid_browser;
+  const browser = isRecord(by) ? str(by.id) : null;
+  if (isRecord(by) && browser !== null && typeof by.here === "boolean") row.grid_browser = { id: browser, here: by.here };
+  return row;
+}
+
+// Rows the list left out (the daemon could not parse them, or this client could
+// not): said once per change on the console, never a render error and never silent.
+let reportedDropped = 0;
+function reportDroppedRows(n: number): void {
+  if (n === reportedDropped) return;
+  reportedDropped = n;
+  if (n > 0) console.warn(`kb: ${n} terminal row${n === 1 ? "" : "s"} could not be read and ${n === 1 ? "was" : "were"} left out of the list`);
+}
+
+const NO_HARNESS: readonly string[] = [];
+/** What a runner means that lists `fullscreen` and does not say for whom: it takes it for Claude alone. */
+const CLAUDE_ALONE: readonly string[] = ["claude"];
+
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
 /** `GET /api/terms` with the additive limit fields kept: `limit` is null unless BOTH are valid. */
-export async function listTermsEnvelope(
-  signal?: AbortSignal,
-): Promise<{ terms: TermRow[]; limit: TermsLimit | null; launchRenderers: readonly string[] | null }> {
+export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
+  terms: TermRow[];
+  limit: TermsLimit | null;
+  fullscreenHarnesses: readonly string[];
+  /** Rows left out: the daemon's own count plus the ones this client could not decode. */
+  dropped: number;
+}> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
   });
   if (!res.ok) throw await termsError(res);
   const body = (await res.json()) as {
-    terms?: TermRow[];
+    terms?: unknown;
+    dropped_rows?: unknown;
     max_terms?: unknown;
     live_count?: unknown;
     launch_renderers?: unknown;
+    fullscreen_harnesses?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
       ? { max: body.max_terms, live: body.live_count }
       : null;
-  // FSR2: absent (an older runner or daemon, or a failed probe) is `null`:
-  // the launcher then hides the Claude full-screen choice.
-  const launchRenderers =
-    Array.isArray(body.launch_renderers) && body.launch_renderers.every((r) => typeof r === "string")
-      ? (body.launch_renderers as string[])
-      : null;
-  return { terms: (body.terms ?? []).map(normalizeTermRow), limit, launchRenderers };
+  // FSR2: without `launch_renderers` (an older runner or daemon, or a failed
+  // probe) no harness can: the launcher then hides the full-screen choice.
+  const canFullscreen = strings(body.launch_renderers) && body.launch_renderers.includes("fullscreen");
+  const fullscreenHarnesses = !canFullscreen
+    ? NO_HARNESS
+    : strings(body.fullscreen_harnesses)
+      ? body.fullscreen_harnesses
+      : CLAUDE_ALONE;
+  const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
+  const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
+  reportDroppedRows(dropped);
+  return { terms: ok, limit, fullscreenHarnesses, dropped };
 }
 
-// The runner facts a stale row sends as explicit nulls (see normalizeTermRow).
-const TERM_STRING_FACTS = ["harness", "cwd"] as const;
-const TERM_NUMBER_FACTS = ["started_unix", "pane_pid", "cols", "rows"] as const;
+// The harnesses the runner can launch full screen ride beside the `["terms"]`
+// query like the limit does (same publish-on-read pattern, no new SSE, no new
+// query).
+let fullscreenHarnesses = NO_HARNESS;
+const fullscreenListeners = new Set<() => void>();
 
-/**
- * Fill in the runner facts of a STALE row. A session whose socket is still on
- * disk but whose holder no longer answers (an OOM-killed holder, say) is listed
- * as `{id, stale: true}` with every fact an explicit `null` (the `SessionInfo`
- * stale golden in `crates/kb-server/src/terminal/wire.rs`). `TermRow` types those
- * facts as plain strings and numbers, so the list read is the one place that
- * makes the type true: `""` for a string fact, `0` for a number fact. A row
- * without nulls comes back unchanged. Without this, one stale row's `cwd: null`
- * reached `cwd.split("/")` in the app-wide notifier and blanked every page.
- */
-export function normalizeTermRow(row: TermRow): TermRow {
-  const raw = row as unknown as Record<string, unknown>;
-  const hasNull = [...TERM_STRING_FACTS, ...TERM_NUMBER_FACTS].some((k) => raw[k] === null);
-  if (!hasNull) return row;
-  const out = { ...row };
-  for (const k of TERM_STRING_FACTS) if (raw[k] === null) out[k] = "";
-  for (const k of TERM_NUMBER_FACTS) if (raw[k] === null) out[k] = 0;
-  return out;
+export function setFullscreenHarnesses(next: readonly string[]): void {
+  const prev = fullscreenHarnesses;
+  if (next.length === prev.length && next.every((h, i) => h === prev[i])) return;
+  fullscreenHarnesses = next;
+  fullscreenListeners.forEach((l) => l());
 }
-
-// The launch renderers the runner reports ride beside the `["terms"]` query
-// like the limit does (same publish-on-read pattern, no new SSE, no new query).
-let launchRenderers: readonly string[] | null = null;
-const rendererListeners = new Set<() => void>();
-
-export function setLaunchRenderers(next: readonly string[] | null): void {
-  const prev = launchRenderers;
-  const same = next === prev || (next !== null && prev !== null && next.length === prev.length && next.every((r, i) => r === prev[i]));
-  if (same) return;
-  launchRenderers = next;
-  rendererListeners.forEach((l) => l());
+export function getFullscreenHarnesses(): readonly string[] {
+  return fullscreenHarnesses;
 }
-export function getLaunchRenderers(): readonly string[] | null {
-  return launchRenderers;
-}
-export function subscribeLaunchRenderers(l: () => void): () => void {
-  rendererListeners.add(l);
-  return () => rendererListeners.delete(l);
+export function subscribeFullscreenHarnesses(l: () => void): () => void {
+  fullscreenListeners.add(l);
+  return () => fullscreenListeners.delete(l);
 }
 
 // The limit rides beside the `["terms"]` query (whose cache value stays a

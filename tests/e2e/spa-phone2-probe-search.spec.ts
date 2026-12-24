@@ -1,4 +1,4 @@
-import { test } from "@playwright/test";
+import { test } from "./test";
 import { BASE } from "./helpers";
 import { SIZES, answer, attachAggregate, boxOf, probeSurface, type Region } from "./fixtures/phone2-probe";
 

@@ -21,6 +21,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { fetchSessionHandoff } from "../api/sessions";
 import { launchTerm } from "../api/terms";
+import { fullscreenGivesUp, useCanLaunchFullscreen } from "../terminal/hub/useLaunchRenderers";
 import type { HandoffOut } from "../api/generated/HandoffOut";
 
 // Same lazy seam as `TerminalSlot`: the panel chunk (xterm) loads only after
@@ -96,6 +97,9 @@ export function HandoffPanel({
   const [term, setTerm] = useState<TermState>({ kind: "idle" });
   const ctl = useRef<AbortController | null>(null);
   const termCtl = useRef<AbortController | null>(null);
+  // Only a handoff into omp can be full screen; one into Claude stays classic.
+  const canFullscreen = useCanLaunchFullscreen("omp") && targets.some((t) => t.to === "omp");
+  const [fullscreen, setFullscreen] = useState(false);
   useEffect(
     () => () => {
       ctl.current?.abort();
@@ -113,7 +117,8 @@ export function HandoffPanel({
     const c = new AbortController();
     termCtl.current = c;
     setTerm({ kind: "launching", to });
-    launchTerm({ harness: to, cwd, handoff_from: sessionId }, c.signal).then(
+    const renderer = canFullscreen && fullscreen ? { renderer: "fullscreen" as const } : {};
+    launchTerm({ harness: to, cwd, handoff_from: sessionId, ...renderer }, c.signal).then(
       (r) => {
         if (!c.signal.aborted) setTerm({ kind: "open", to, termId: r.id });
       },
@@ -170,6 +175,17 @@ export function HandoffPanel({
               Open in terminal
             </button>
           ))}
+        {canLaunch && canFullscreen && (
+          <label className="kb-ses__handoff-meta" title={fullscreenGivesUp("omp")}>
+            <input
+              type="checkbox"
+              data-testid="session-handoff-fullscreen"
+              checked={fullscreen}
+              onChange={(e) => setFullscreen(e.target.checked)}
+            />{" "}
+            Full screen
+          </label>
+        )}
         {state.kind === "loading" && (
           <span className="kb-ses__handoff-meta" data-testid="session-handoff-loading">
             building brief…

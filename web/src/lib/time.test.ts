@@ -96,6 +96,12 @@ describe("relativeAge", () => {
     expect(relativeAge(null, now)).toBe("");
     expect(relativeAge(undefined, now)).toBe("");
   });
+  it("returns '' for a time that is not a real instant (0, negative, NaN), never '31y'", () => {
+    // A stale terminal row's start is filled with 0 by the hub (coerceTermFacts).
+    expect(relativeAge(0, now)).toBe("");
+    expect(relativeAge(-5, now)).toBe("");
+    expect(relativeAge(Number.NaN, now)).toBe("");
+  });
   it("collapses the last minute (and the future) to 'now'", () => {
     expect(relativeAge(agoSecs(0), now)).toBe("now");
     expect(relativeAge(agoSecs(3), now)).toBe("now");

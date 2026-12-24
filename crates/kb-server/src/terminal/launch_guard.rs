@@ -15,7 +15,6 @@
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
-use serde_json::Value;
 
 use crate::routes::terms::{no_store, plain_token, TermItem};
 use crate::terminal::gate::Problem;
@@ -27,11 +26,23 @@ use crate::terminal::gate::Problem;
 pub(crate) const ERR_TERMINAL_CAP: &str = "urn:kb:errors:terminal-cap";
 
 /// Problem type of a `fullscreen` launch refused because the runner is too
-/// old to know the renderer option (HTTP 409). The SPA hides the choice when
-/// the list lacks `launch_renderers`, so this is the typed backstop for a
-/// launch that raced a runner downgrade.
+/// old to know the renderer option, or knows it for Claude alone (HTTP 409).
+/// The SPA hides the choice when the list does not name the harness, so this
+/// is the typed backstop for a saved launch, or one that raced a runner
+/// downgrade.
 pub(crate) const ERR_TERMINAL_RENDERER_UNSUPPORTED: &str =
     "urn:kb:errors:terminal-renderer-unsupported";
+
+/// What a runner says that knows the renderer for Claude alone. A newer one
+/// says "claude or omp", so the whole text is compared.
+const CLAUDE_ONLY_RUNNER: &str = "renderer fullscreen requires harness claude";
+
+/// Whether a runner's `bad-request` to a `fullscreen` launch means that the
+/// runner is too old for it: it does not know the field
+/// (`deny_unknown_fields`), or takes it for Claude alone.
+pub(crate) fn runner_predates_renderer(message: &str) -> bool {
+    message.contains("unknown field `renderer`") || message == CLAUDE_ONLY_RUNNER
+}
 
 /// The typed 409 for a renderer the runner does not support.
 pub(crate) fn renderer_unsupported() -> Response<Body> {
@@ -39,8 +50,7 @@ pub(crate) fn renderer_unsupported() -> Response<Body> {
         ERR_TERMINAL_RENDERER_UNSUPPORTED,
         StatusCode::CONFLICT,
         "Conflict",
-        "the terminal runner does not support the full-screen renderer; update the runner"
-            .to_string(),
+        "the terminal runner cannot start this agent full screen; update the runner".to_string(),
     ))
 }
 
@@ -71,13 +81,7 @@ pub(crate) fn cap_refusal(live: u64, cap: u64) -> Response<Body> {
 /// merely slow can read as stale for a moment: that lets one extra launch
 /// through, never refuses one wrongly, and the limit itself is unchanged.
 pub(crate) fn count_live(items: &[TermItem]) -> u64 {
-    items
-        .iter()
-        .filter(|i| {
-            i.extra.get("pane_dead") != Some(&Value::Bool(true))
-                && i.extra.get("stale") != Some(&Value::Bool(true))
-        })
-        .count() as u64
+    items.iter().filter(|i| !i.pane_dead && !i.stale).count() as u64
 }
 
 /// The one comparison a launch is refused on: `live >= cap` (so `cap == 0`

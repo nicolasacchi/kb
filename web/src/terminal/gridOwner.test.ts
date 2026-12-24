@@ -51,7 +51,7 @@ describe("trustedOwner (FUTERMPOLISH W1)", () => {
     ["this browser", { id: browserId(), here: true }, "kb-term"],
     ["another one that is there", { id: "phone000phone000", here: true }, ELSEWHERE_OWNER],
     ["another one that is gone", { id: "phone000phone000", here: false }, "kb-term"],
-    ["one nobody named", null, "kb-term"],
+    ["one nobody named", undefined, "kb-term"],
   ])("a size the web owns, chosen by %s", (_who, grid_browser, want) => {
     const row = { cols: 120, rows: 40, grid_owner: "kb-term", grid_browser };
     expect(trustedOwner(row, grid)).toBe(want);

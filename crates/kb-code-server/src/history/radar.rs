@@ -15,7 +15,7 @@
 //! * ONE scratch ODB per pair, dropped before the next runs (the Drop
 //!   guard, plus the boot sweep, is what keeps a panic mid-fan-out from
 //!   leaving 40 directories behind);
-//! * the caller holds a `git_fanout` permit per child, exactly as
+//! * the caller holds a `git_fanout` place for all of its children, as
 //!   `merge_check_route` does.
 //!
 //! # A richer parse than `--name-only`
@@ -294,8 +294,8 @@ pub struct Candidate {
 /// (`candidate_total` is what the cap was applied to, and is what the
 /// budget reports).
 ///
-/// Blocking: the caller runs this inside `spawn_blocking` while holding a
-/// `git_fanout` permit.
+/// Blocking: the caller runs this through `crate::exec::fan_out`, which holds
+/// one `git_fanout` place for the whole run.
 pub fn radar(
     repo_root: &dyn GitRoot,
     scratch_root: &Path,
@@ -352,7 +352,11 @@ pub fn radar(
                     }
                     hunk_probes_used += 1;
                     let spec = format!("{tree}:{}", cp.path);
-                    if let Ok(show) = git_in_scratch(repo_root, &scratch, &["show", &spec]) {
+                    // Without a count the field is absent, which the wire
+                    // already has for a probe that was not made.
+                    let show =
+                        crate::exec::told(|| git_in_scratch(repo_root, &scratch, &["show", &spec]));
+                    if let Ok(show) = show {
                         if show.status == 0 {
                             cp.hunks = Some(count_markers(&show.stdout));
                         }

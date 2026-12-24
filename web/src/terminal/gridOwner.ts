@@ -61,7 +61,13 @@ export function chipText(grid: { cols: number; rows: number }, owner: string | n
  */
 export function trustedOwner(
   row:
-    | { cols: number; rows: number; grid_owner?: string | null; stale?: boolean; grid_browser?: { id: string; here: boolean } | null }
+    | {
+        cols: number | null;
+        rows: number | null;
+        grid_owner?: string | null;
+        stale?: boolean;
+        grid_browser?: { id: string; here: boolean };
+      }
     | undefined,
   grid: { cols: number; rows: number } | null,
 ): string | null | undefined {

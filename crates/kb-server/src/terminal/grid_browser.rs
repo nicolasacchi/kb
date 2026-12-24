@@ -29,11 +29,13 @@ pub(crate) const BROWSER_HEADER: &str = "x-kb-browser";
 /// whose screen went dark for a moment, a page that was loaded again.
 pub(crate) const GRACE: Duration = Duration::from_secs(60);
 
-/// What the list says of the browser that took the size last.
+// What the list says of the browser that took the size last. `here`: it has the
+// terminal open, or had a moment ago. (Plain comments: ts-rs would copy a doc
+// comment into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct GridBrowser {
     pub id: String,
-    /// It has the terminal open, or had a moment ago.
     pub here: bool,
 }
 

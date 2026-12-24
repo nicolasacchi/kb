@@ -246,7 +246,9 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         // here (this fixture drives `routes::identity`, not a guard).
         host_policy: kb_code_server::security::origin::HostPolicy::default(),
         secret_policy: kb_code_server::security::secrets::SecretPolicy::default(),
-        git_fanout: Arc::new(tokio::sync::Semaphore::new(4)),
+        git_gate: Arc::new(kb_code_server::exec::Gate::from_config(
+            &kb_code_server::config::ServerSection::default(),
+        )),
         event_streams: Arc::new(tokio::sync::Semaphore::new(
             kb_code_server::routes::MAX_EVENT_STREAMS,
         )),

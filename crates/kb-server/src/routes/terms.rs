@@ -49,7 +49,7 @@ use crate::terminal::keys_allow::{
 };
 use crate::terminal::launch_guard::{
     at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, renderer_unsupported,
-    Outcome,
+    runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
@@ -114,46 +114,94 @@ fn not_found(detail: impl Into<String>) -> Response<Body> {
     ))
 }
 
-/// The `{"terms": ...}` list envelope (typed, no `json!`).
-/// One runner `list` item as a compile-checked struct: `id` and `pane_pid`
-/// are typed; every other runner field is preserved verbatim through the
-/// `extra` flatten so a newer runner's fields stay additive-readable. The
-/// additive enrichment fields (`session_id`, `state`, `blocked`) are real
-/// fields — never `obj.insert` on an opaque value — and always serialize
-/// (`None` as `null`, `blocked` as `bool`), never skipped.
+// The `{"terms": ...}` list envelope (typed, no `json!`).
+//
+// One runner `list` item as a compile-checked struct, and the SPA's generated
+// row type (`TermItem.ts`). EVERY fact the runner reports is named here and
+// typed as the runner sends it: a stale holder (socket on disk, nothing
+// answering) arrives as `{id, stale: true}` with every fact an explicit
+// `null`, so each runner fact is an `Option`. `harness` and `renderer` stay
+// plain strings on this path (not the closed `Harness`/`Renderer` enums): a
+// newer runner may report a value this daemon does not know yet, and a row
+// that fails to deserialize is dropped (see `parse_term_items_counted`), so a
+// closed enum here would make that terminal vanish from the list. Fields
+// this struct does not name still pass through `extra`, which is not part
+// of the generated type. The enrichment fields (`session_id`, `state`,
+// `blocked`, `session_hint`) are real fields, never `obj.insert` on an opaque
+// value, and always serialize (`None` as `null`, `blocked` as `bool`).
+// (Plain comments, not doc comments: ts-rs would copy a doc comment into the
+// generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TermItem {
     pub(crate) id: String,
-    pane_pid: Option<i64>,
-    #[serde(flatten)]
-    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
-    session_id: Option<String>,
+    pub(crate) harness: Option<String>,
     #[serde(default)]
-    state: Option<LiveState>,
+    pub(crate) cwd: Option<String>,
     #[serde(default)]
-    blocked: bool,
+    pub(crate) started_unix: Option<i64>,
+    #[serde(default)]
+    pub(crate) resume_sid: Option<String>,
+    #[serde(default)]
+    pub(crate) pane_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) cols: Option<i64>,
+    #[serde(default)]
+    pub(crate) rows: Option<i64>,
+    #[serde(default)]
+    pub(crate) bracket_paste_flag: bool,
+    #[serde(default)]
+    pub(crate) pane_dead: bool,
+    #[serde(default)]
+    pub(crate) exit_code: Option<i64>,
+    #[serde(default)]
+    pub(crate) grid_owner: Option<String>,
+    #[serde(default)]
+    pub(crate) conf_version: i64,
+    #[serde(default)]
+    pub(crate) anchor_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) stale: bool,
+    // FSR2 — present (as "fullscreen") only for a full-screen Claude terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) renderer: Option<String>,
+    #[serde(default)]
+    pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) state: Option<LiveState>,
+    #[serde(default)]
+    pub(crate) blocked: bool,
     // CONVBIND — a derived folder-match guess on an UNBOUND row; always
     // serialized (`null` when absent), computed per request, never stored,
     // never read by any gate.
     #[serde(default)]
-    session_hint: Option<SessionHint>,
+    pub(crate) session_hint: Option<SessionHint>,
     // Which browser took the size last (`terminal::grid_browser`); absent when
     // no browser is known to have, never carried over from the runner's reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    grid_browser: Option<GridBrowser>,
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) grid_browser: Option<GridBrowser>,
+    // A newer runner's fields stay additive-readable on the wire but are
+    // not part of the generated type.
+    #[serde(flatten)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// CONVBIND — the label on a guessed session link.
+// CONVBIND — the label on a guessed session link.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum HintVia {
     Cwd,
 }
 
-/// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionHint {
+pub(crate) struct SessionHint {
     session_id: String,
     via: HintVia,
 }
@@ -162,13 +210,17 @@ struct SessionHint {
 /// array and the `{"terms": array}` envelope. `None` means the shape is
 /// neither (malformed): the caller must not replace the directory nor
 /// enrich. A valid array — including an empty one — is `Some`; a record
-/// without an `id` is dropped but its siblings are kept.
-pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
-    fn from_values(items: &[serde_json::Value]) -> Vec<TermItem> {
-        items
+/// that does not parse (no `id`, a fact of the wrong type) is dropped but
+/// its siblings are kept. The second value counts those dropped records, so
+/// a caller can say that rows went missing instead of dropping them silently.
+pub(crate) fn parse_term_items_counted(data: &serde_json::Value) -> Option<(Vec<TermItem>, usize)> {
+    fn from_values(items: &[serde_json::Value]) -> (Vec<TermItem>, usize) {
+        let parsed: Vec<TermItem> = items
             .iter()
             .filter_map(|item| serde_json::from_value(item.clone()).ok())
-            .collect()
+            .collect();
+        let dropped = items.len() - parsed.len();
+        (parsed, dropped)
     }
     if let Some(items) = data.as_array() {
         return Some(from_values(items));
@@ -177,6 +229,12 @@ pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>
         return Some(from_values(items));
     }
     None
+}
+
+/// [`parse_term_items_counted`] without the dropped count, for the callers
+/// that only need the rows.
+pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
+    parse_term_items_counted(data).map(|(items, _)| items)
 }
 
 /// Serialize typed items back into the envelope shape `data` had (bare
@@ -192,35 +250,56 @@ fn serialize_items(items: &[TermItem], envelope: &serde_json::Value) -> serde_js
 }
 #[derive(Debug, Serialize)]
 struct TermsList {
+    // The rows (`TermItem`, see its comment), in the runner's own envelope
+    // shape; a malformed runner reply is relayed verbatim, which is why this
+    // stays an untyped value (counted by the wire ratchet).
     terms: serde_json::Value,
+    // How many runner rows did not parse and were left out. Absent when none
+    // were; the SPA says so instead of showing a shorter list silently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_rows: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
-    /// FSR2: the launch renderers the runner's `ping` reports (the Claude
-    /// full-screen capability). Absent when the runner predates the option
-    /// or the probe failed; the SPA then hides the choice.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    launch_renderers: Option<Vec<String>>,
+    #[serde(flatten)]
+    renderers: LaunchRenderers,
 }
 
-/// FSR2: the launch renderers a runner supports, from its `ping` reply.
-/// `None` for an older runner (no field) and for any failure: the probe
-/// never fails the list, it only withholds the capability.
-async fn runner_launch_renderers(state: &Arc<KbHandles>) -> Option<Vec<String>> {
-    match call(state, &RunnerRequest::Ping {}).await {
-        Ok(RunnerReply::Ok { data }) => {
-            let names = data.get("launch_renderers")?.as_array()?;
-            Some(
-                names
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|n| Renderer::parse(n).is_some())
-                    .map(str::to_string)
-                    .collect(),
-            )
-        }
-        _ => None,
+/// FSR2: what a runner's `ping` says of full-screen launches. Both lists are
+/// absent for a runner that predates the option and for any failure: the
+/// probe never fails the list, it only withholds the capability, and the SPA
+/// then hides the choice.
+#[derive(Debug, Default, Serialize)]
+struct LaunchRenderers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_renderers: Option<Vec<String>>,
+    /// The harnesses that may be launched full screen. Absent beside a
+    /// present `launch_renderers`: a runner that takes it for Claude alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fullscreen_harnesses: Option<Vec<String>>,
+}
+
+async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
+    let Ok(RunnerReply::Ok { data }) = call(state, &RunnerRequest::Ping {}).await else {
+        return LaunchRenderers::default();
+    };
+    let known = |key: &str, is_known: fn(&str) -> bool| -> Option<Vec<String>> {
+        let names = data.get(key)?.as_array()?;
+        Some(
+            names
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|n| is_known(n))
+                .map(str::to_string)
+                .collect(),
+        )
+    };
+    LaunchRenderers {
+        launch_renderers: known("launch_renderers", |n| Renderer::parse(n).is_some()),
+        fullscreen_harnesses: known("fullscreen_harnesses", |n| {
+            parse_harness(n).is_some_and(Renderer::has_fullscreen)
+        }),
     }
 }
 
@@ -565,10 +644,9 @@ fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
         item.blocked = gate.blocked;
         // Neither is ever carried over from the runner's reply.
         item.session_hint = None;
-        item.grid_browser = (item.extra.get("grid_owner").and_then(|o| o.as_str())
-            == Some(WEB_GRID_OWNER))
-        .then(|| state.terminals.grid_browsers.holder(&item.id, now))
-        .flatten();
+        item.grid_browser = (item.grid_owner.as_deref() == Some(WEB_GRID_OWNER))
+            .then(|| state.terminals.grid_browsers.holder(&item.id, now))
+            .flatten();
     }
 }
 
@@ -580,13 +658,12 @@ fn hint_wanted(items: &[TermItem]) -> Vec<(usize, String, String, String, Option
         .iter()
         .enumerate()
         .filter(|(_, i)| i.session_id.is_none())
-        .filter(|(_, i)| i.extra.get("pane_dead").and_then(|v| v.as_bool()) != Some(true))
-        .filter(|(_, i)| i.extra.get("stale").and_then(|v| v.as_bool()) != Some(true))
+        .filter(|(_, i)| !i.pane_dead)
+        .filter(|(_, i)| !i.stale)
         .filter_map(|(n, i)| {
-            let harness = i.extra.get("harness")?.as_str()?.to_string();
-            let cwd = i.extra.get("cwd")?.as_str()?.to_string();
-            let started = i.extra.get("started_unix").and_then(|v| v.as_i64());
-            Some((n, i.id.clone(), harness, cwd, started))
+            let harness = i.harness.clone()?;
+            let cwd = i.cwd.clone()?;
+            Some((n, i.id.clone(), harness, cwd, i.started_unix))
         })
         .collect()
 }
@@ -733,8 +810,13 @@ pub async fn list(
             // verbatim — never a directory wipe, never an enrichment pass.
             let cap = state.config.read().await.terminal.max_terms();
             let mut facts: Option<(u64, u64)> = None;
-            let terms = match parse_term_items(&data) {
-                Some(mut items) => {
+            let mut dropped_rows: Option<u64> = None;
+            let terms = match parse_term_items_counted(&data) {
+                Some((mut items, dropped)) => {
+                    if dropped > 0 {
+                        tracing::warn!(dropped, "runner list rows did not parse and were left out");
+                        dropped_rows = Some(dropped as u64);
+                    }
                     facts = Some(cap_facts(&items, cap));
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
@@ -743,13 +825,14 @@ pub async fn list(
                 }
                 None => data,
             };
-            let launch_renderers = runner_launch_renderers(&state).await;
+            let renderers = runner_launch_renderers(&state).await;
             no_store(
                 axum::Json(TermsList {
                     terms,
+                    dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
-                    launch_renderers,
+                    renderers,
                 })
                 .into_response(),
             )
@@ -769,7 +852,7 @@ struct LaunchBody {
     cwd: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
-    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude only.
+    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude and omp.
     /// Parsed against the closed set below; never echoed back.
     renderer: Option<String>,
 }
@@ -855,20 +938,20 @@ async fn launch_admitted(
             return bad(bad_request("handoff_from requires an absolute cwd"));
         }
     }
-    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`), Claude
-    // only, never with a handoff (which always stays classic). `classic` is
-    // forwarded as ABSENT so an older runner keeps working.
+    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`) for
+    // Claude and omp. A handoff into Claude always stays classic. `classic`
+    // is forwarded as ABSENT so an older runner keeps working.
     let renderer_fwd = match parsed.renderer.as_deref() {
         None => None,
         Some(name) => {
             let Some(renderer) = Renderer::parse(name) else {
                 return bad(bad_request("unknown renderer"));
             };
-            if harness != Harness::Claude {
-                return bad(bad_request("renderer requires harness claude"));
+            if !Renderer::has_fullscreen(harness) {
+                return bad(bad_request("renderer requires harness claude or omp"));
             }
-            if parsed.handoff_from.is_some() {
-                return bad(bad_request("renderer excludes handoff_from"));
+            if parsed.handoff_from.is_some() && harness == Harness::Claude {
+                return bad(bad_request("renderer excludes handoff_from to claude"));
             }
             Some(renderer).filter(|r| *r == Renderer::Fullscreen)
         }
@@ -961,12 +1044,9 @@ async fn launch_admitted(
             )
         }
         Ok(RunnerReply::Err { code, message }) => {
-            // An older runner rejects the unknown `renderer` field at parse
-            // time (`deny_unknown_fields`): name it as a typed refusal
-            // instead of a generic 400.
-            if renderer_fwd.is_some()
-                && code == "bad-request"
-                && message.contains("unknown field `renderer`")
+            // A runner too old for this launch: a typed refusal instead of
+            // a generic 400.
+            if renderer_fwd.is_some() && code == "bad-request" && runner_predates_renderer(&message)
             {
                 return (renderer_unsupported(), Outcome::BadRequest);
             }
@@ -2482,6 +2562,65 @@ mod tests {
         let wrapped = serialize_items(&items, &serde_json::json!({"terms": []}));
         assert!(wrapped.get("terms").is_some(), "{wrapped}");
         assert_eq!(wrapped["terms"][0]["id"], "abc123");
+    }
+
+    fn fixture_rows() -> Vec<(String, serde_json::Value)> {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(doc["schema"], "terms-list-v1");
+        doc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["name"].as_str().unwrap().to_string(), e["row"].clone()))
+            .collect()
+    }
+
+    /// The shared goldens (read by the SPA's vitest too) round-trip through
+    /// the typed row unchanged: a live row, a stale row (every fact an
+    /// explicit null), a dead pane, and a harness/renderer this build does
+    /// not know. Only the last carries a field the struct does not name.
+    #[test]
+    fn shared_goldens_round_trip_through_the_typed_row() {
+        for (name, row) in fixture_rows() {
+            let item: TermItem = serde_json::from_value(row.clone())
+                .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
+            assert_eq!(serde_json::to_value(&item).unwrap(), row, "{name}");
+            let named_by_the_struct = name != "unknown_harness";
+            assert_eq!(
+                item.extra.is_empty(),
+                named_by_the_struct,
+                "{name}: {:?}",
+                item.extra
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_harness_or_renderer_does_not_make_a_terminal_vanish() {
+        let rows: Vec<serde_json::Value> = fixture_rows().into_iter().map(|(_, r)| r).collect();
+        let (items, dropped) = parse_term_items_counted(&serde_json::json!(rows)).unwrap();
+        assert_eq!((items.len(), dropped), (4, 0));
+        let unknown = items.iter().find(|i| i.id == "feed0002").unwrap();
+        assert_eq!(unknown.harness.as_deref(), Some("hermes"));
+        assert_eq!(unknown.renderer.as_deref(), Some("wide"));
+    }
+
+    #[test]
+    fn rows_that_do_not_parse_are_counted_not_silently_lost() {
+        let data = serde_json::json!({"terms": [
+            {"id": "a1"},
+            {"harness": "omp"},
+            {"id": "b2", "cols": "wide"},
+            {"id": "c3", "pane_pid": null},
+        ]});
+        let (items, dropped) = parse_term_items_counted(&data).unwrap();
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "c3"]);
+        assert_eq!(dropped, 2);
+        assert!(parse_term_items_counted(&serde_json::json!({"oops": 1})).is_none());
     }
 
     #[test]

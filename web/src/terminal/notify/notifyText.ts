@@ -2,6 +2,7 @@
 // title (the operator's own label, else the scrubbed live title, else the
 // fallback) and a project basename only.
 
+import type { ContextReading } from "./contextFull";
 import type { AttnEvent } from "./derive";
 import { buildHubUrl } from "../hub/termHub";
 
@@ -20,6 +21,21 @@ export function eventText(e: AttnEvent): string {
   }
   const who = `${clip(e.title)} (${clip(e.project)})`;
   return e.kind === "asks" ? `${who} needs you` : `${who} finished`;
+}
+
+/** `group`: one session, or all of a burst. */
+export function contextText(group: readonly ContextReading[]): string {
+  if (group.length !== 1) return `${group.length} sessions have an almost full context`;
+  const [r] = group;
+  return `${clip(r.title)} (${clip(r.project)}): context ${Math.floor(r.pct ?? 0)}% full`;
+}
+
+export function contextLabel(group: readonly ContextReading[]): string {
+  return group.length === 1 ? "Go" : "Terminals";
+}
+
+export function contextTag(group: readonly ContextReading[]): string {
+  return group.length === 1 ? `kb-term-context-${group[0].termId}` : "kb-term-context-summary";
 }
 
 export function eventLabel(e: AttnEvent): string {

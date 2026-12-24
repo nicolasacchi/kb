@@ -48,7 +48,7 @@ use kb_core::sessions::tail::swap_inline_images;
 use kb_core::sessions::view::{
     view_append, view_snapshot, InputView, Item, Turn, TurnStability, ViewCarry, ViewEvent,
 };
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::routes::sessions_lean::LeanTurn;
 
@@ -161,6 +161,18 @@ pub struct TailAnswer {
     /// one, which replaces the open one the reader holds.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub delta: bool,
+    /// When the newest entry of the transcript was written (unix seconds, the
+    /// harness's clock).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_entry_unix: Option<i64>,
+    /// The same for the newest entry of the agent: a tool it called there and
+    /// that has no result yet has been running since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_answer_unix: Option<i64>,
+    /// omp's own start time of the newest answer in the transcript: what
+    /// tells that a text being written has landed. Never on the wire.
+    #[serde(skip)]
+    pub last_answer_ms: Option<i64>,
 }
 
 impl TailAnswer {
@@ -179,6 +191,9 @@ impl TailAnswer {
             cursor: None,
             unchanged: false,
             delta: false,
+            last_entry_unix: None,
+            last_answer_unix: None,
+            last_answer_ms: None,
         }
     }
 }
@@ -272,6 +287,8 @@ pub struct Entry {
     read_unix: i64,
     failure: Option<&'static str>,
     capture_newest: Option<String>,
+    last_entry_unix: Option<i64>,
+    last_answer_unix: Option<i64>,
     cached: Option<(ComposeKey, Arc<TailAnswer>)>,
     /// OMPTAIL: the session's cwd when this is an omp session, which is what
     /// marks the runner's lines as omp JSONL. Survives a reset.
@@ -463,6 +480,7 @@ impl Entry {
         let swapped = swap_inline_images(raw);
         let (scrubbed, _report) = scrub_transcript(&swapped, &ScrubOptions::secrets_only());
         self.stability.observe(&scrubbed);
+        self.note_times(&scrubbed);
         let carry = std::mem::take(&mut self.carry);
         let (events, carry) = view_append(carry, &scrubbed);
         self.carry = carry;
@@ -473,6 +491,39 @@ impl Entry {
             }
         }
         self.generation += 1;
+    }
+
+    /// Remember when the newest entry and the newest answer of `lines` were
+    /// written. Reads from the end, so a delta costs a line or two.
+    fn note_times(&mut self, lines: &str) {
+        #[derive(Deserialize)]
+        struct Head {
+            #[serde(rename = "type", default)]
+            kind: Option<String>,
+            #[serde(default)]
+            timestamp: Option<String>,
+        }
+        let mut newest = None;
+        for line in lines.lines().rev() {
+            let Ok(head) = serde_json::from_str::<Head>(line) else {
+                continue;
+            };
+            let at = head
+                .timestamp
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                .map(|t| t.timestamp());
+            if at.is_none() {
+                continue;
+            }
+            newest = newest.or(at);
+            if head.kind.as_deref() == Some("assistant") {
+                self.last_answer_unix = at;
+                break;
+            }
+        }
+        if newest.is_some() {
+            self.last_entry_unix = newest;
+        }
     }
 
     fn push_closed(&mut self, t: TailTurn) {
@@ -557,6 +608,12 @@ impl Entry {
             cursor: Some(cursor.encode()),
             unchanged: false,
             delta: false,
+            last_entry_unix: self.last_entry_unix,
+            last_answer_unix: self.last_answer_unix,
+            last_answer_ms: self
+                .omp
+                .as_ref()
+                .and_then(OmpTailTranslator::last_answer_ms),
         }
     }
 
@@ -752,6 +809,27 @@ mod tests {
             .iter()
             .map(|t| (t.turn.id.clone(), t.provisional, t.stable))
             .collect()
+    }
+
+    #[test]
+    fn an_answer_says_when_the_newest_entry_and_the_newest_answer_were_written() {
+        let at = |s: u32| 1_779_868_800 + i64::from(s);
+        let mut e = Entry::new("s1");
+        e.ingest(&format!("{}{}", user(1, "q"), asst(2, "m1", "a")));
+        let a = e.compose(None);
+        assert_eq!(a.last_entry_unix, Some(at(2)));
+        assert_eq!(a.last_answer_unix, Some(at(2)));
+        // A line without a time changes nothing; a later entry of another kind
+        // moves only the first of the two.
+        e.ingest("{\"type\":\"summary\"}\n");
+        e.ingest(&user(7, "more"));
+        let b = e.compose(None);
+        assert_eq!(b.last_entry_unix, Some(at(7)));
+        assert_eq!(b.last_answer_unix, Some(at(2)));
+        assert_eq!(b.last_answer_ms, None, "omp's own number, omp only");
+        let part = e.compose_since(None, b.cursor.as_deref());
+        assert!(part.unchanged);
+        assert_eq!(part.last_entry_unix, Some(at(7)), "said with no turn too");
     }
 
     #[test]

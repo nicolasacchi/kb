@@ -127,9 +127,32 @@
           } catch (e) {}
           return false;
         }
+        // BPH-B2: best-effort boot report to the daemon (at most 3 per load; the bundle's own
+        // beacon covers kinds other than "boot", which it can never send when it did not load).
+        var bootPosts = 0;
+        function postBoot(info) {
+          try {
+            if (info.kind !== "boot" || bootPosts >= 3) return;
+            bootPosts++;
+            W.fetch("/api/client-errors", {
+              method: "POST",
+              keepalive: true,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                kind: "boot",
+                label: info.label || "boot",
+                message: info.message || "",
+                stack: info.stack || "",
+                build_sha: info.build || W.__kbBuild || "unknown",
+                path: W.location.pathname
+              })
+            }).catch(function () {});
+          } catch (e) {}
+        }
         function show(info, reason, count) {
           var card = $("kb-crash");
           if (!card) return;
+          postBoot(info);
           var auto = count ? countCrash() : false;
           var ls = store("localStorage");
           var flag = null;

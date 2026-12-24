@@ -20,6 +20,30 @@ Related: [CLI reference](cli.md) · [kb-code](kb-code.md) ·
 ```
 GET  /healthz                               unauthenticated liveness probe → {status,daemon,uptime_secs,kbs}
                                             (top-level route, NOT behind bearer-auth or rate-limiting)
+POST /api/client-errors                     BPH-B2: the SPA's error beacon. Body <= 4 KiB (413
+                                            problem+json past it) from a CLOSED field set
+                                            {kind: root|boundary|window|unhandledrejection|boot,
+                                            label, name, message, stack, component_stack,
+                                            build_sha, path, ua_family}; unknown fields are
+                                            ignored, a bad kind or a non-object body is 400.
+                                            `path` loses any `?`/`#`; `stack` and
+                                            `component_stack` keep their top 10 lines; text
+                                            fields go through the sessions secrets floor (a
+                                            surviving token pattern drops the whole field).
+                                            204. An ordinary `auth_bearer` /api route in its
+                                            own rate-limited sub-router (60/min/token,
+                                            loopback bypass like its neighbours). Memory-only:
+                                            nothing is indexed or written but one tracing line.
+GET  /api/client-errors                     the in-memory ring (newest 200 posts, empty after a
+                                            restart), newest first:
+                                            `{schema:"kb-client-errors/1", since_boot:{total,
+                                            distinct, by_kind}, errors:[{fingerprint, kind,
+                                            label, name, message, stack, component_stack,
+                                            build_sha, path, ua_family, at_unix, count}]}`.
+                                            `fingerprint` is a stable hash of kind + label +
+                                            name + first stack frame (the message when there
+                                            is no stack); `count` is its running count.
+                                            `kb daemon doctor` prints one `browser` line from it.
 GET  /api/identity                          daemon name + version + kbs, plus
                                             the caller's resolved `user`,
                                             `identity_source` (header|token|
@@ -723,6 +747,18 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             beside the queue.
                                             curl-able companion to the
                                             metrics.tick SSE.
+GET  /metrics                               the same snapshot as Prometheus text
+                                            0.0.4 (top-level, same auth). Also
+                                            carries BPH-B2's
+                                            `kb_client_errors_total{kind}`: a
+                                            counter of ACCEPTED browser error
+                                            reports since boot, one series per
+                                            kind in the closed set root|
+                                            boundary|window|unhandledrejection|
+                                            boot (zeros included; a refused
+                                            post never counts; memory-only, so
+                                            it resets on restart). Prometheus
+                                            only; the JSON snapshot is unchanged.
 GET  /api/settings                          ui prefs (theme/accent/density/
                                             theme_family)
 PATCH /api/settings                         update ui prefs. OL S1: body may
@@ -2008,6 +2044,14 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             bad `reason`/`bytes`/`at` is dropped alone, never a 400).
                                             `ok` is stored: it clears a refusal. In memory only;
                                             surfaced (the Conversation view footer), never a state input.
+                                            `status.save:{state:"saved"|"behind", since?, copy}` says
+                                            whether the agent still writes the session to its own file:
+                                            `since` is the unix second of the first thing missing from
+                                            it, `copy` whether kb keeps the rest. The same rules (a bad
+                                            `state` drops the note, `saved` is stored and clears, memory
+                                            only, never a state input). The session card's `live` lane
+                                            carries it as `save`, and its `text` as a sentence, only
+                                            while it is `behind`.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).
@@ -2096,6 +2140,36 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             timeout, unconditional exit 0 —
                                             see
                                             docs/live-sessions.md).
+POST /api/sessions/writing                  LIVEWORDS — kb's omp extension reports
+                                            the message omp is writing, which is in
+                                            no transcript until it is finished. Body
+                                            `{session_id, phase: "asking"|"writing"|
+                                            "ended", began_ms?, age_ms?, blocks?:
+                                            [{kind: "text"|"thinking", text,
+                                            ended?}], cut?}`; unknown keys are
+                                            ignored, a body off this shape is 400.
+                                            Answers `{watched}`: whether somebody
+                                            polled `/api/terms/{id}/conversation/tail`
+                                            of the terminal this session is the
+                                            VERIFIED binding of, within 10 s. False
+                                            for any other harness, an unbound session
+                                            and with terminals off; nothing is kept
+                                            then, and the extension sends no text
+                                            before it was told true. `blocks` hold the
+                                            whole text so far each time: it is
+                                            scrubbed as a whole, and the last word (or
+                                            a private key without its end) is held
+                                            back, because half of a secret matches no
+                                            rule. `began_ms` is omp's own start time
+                                            of the message, which tells when the
+                                            transcript holds it. At most 200 KiB and
+                                            64 blocks per message, 16 terminals; kept
+                                            in memory only and dropped at `ended`, a
+                                            `turn_end` or `end` beat, 15 s of silence,
+                                            another session in the terminal, or when
+                                            nobody looks. Read back by that one tail
+                                            route and nothing else. `auth_bearer`,
+                                            like `/api/sessions/beat`. No CLI verb.
 GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
      [?state=&harness=&project=&limit=      every beat-tracked registry row
       &blocked=1]
@@ -2258,7 +2332,8 @@ GET    /api/terms                           Relay the runner's session
                                             list as `{"terms":[...],
                                             "max_terms":N,
                                             "live_count":N,
-                                            "launch_renderers":[...]}`
+                                            "launch_renderers":[...],
+                                            "fullscreen_harnesses":[...]}`
                                             (`max_terms`/`live_count`
                                             omitted on a malformed
                                             runner list;
@@ -2267,12 +2342,17 @@ GET    /api/terms                           Relay the runner's session
                                             list, e.g. `["classic",
                                             "fullscreen"]`, omitted
                                             when the runner predates
-                                            it or the probe fails; the
-                                            SPA offers the Claude
+                                            it or the probe fails;
+                                            `fullscreen_harnesses` are
+                                            the harnesses it takes
+                                            `fullscreen` for, e.g.
+                                            `["claude", "omp"]`,
+                                            omitted by a runner that
+                                            takes it for Claude
+                                            alone; the SPA offers the
                                             full-screen choice only
-                                            when `fullscreen` is
-                                            listed). A full-screen
-                                            Claude row carries
+                                            for those). A full-screen
+                                            Claude or omp row carries
                                             `renderer:"fullscreen"`;
                                             a classic row has no
                                             `renderer` key. `live_count` is
@@ -2301,21 +2381,44 @@ GET    /api/terms                           Relay the runner's session
                                             `/take-size`): compare the
                                             id with your own; `here`
                                             is false 60 s after its
-                                            last socket closed. A row
-                                            also
-                                            carries `label` (string or
-                                            `null`), `pinned` (bool)
-                                            and `title` (string or
-                                            `null`: the title the
-                                            program set on its own
-                                            terminal, cleaned, at most
-                                            120 characters, `null` when
-                                            there is none or it is the
+                                            last socket closed.
+                                            Each row is the generated
+                                            `TermItem` (the runner's
+                                            facts, plus `session_id`,
+                                            `state`, `blocked`,
+                                            `session_hint`, always
+                                            present). Every runner fact
+                                            is nullable: a stale holder
+                                            (socket on disk, nothing
+                                            answering) is `{id,
+                                            stale:true}` with every
+                                            fact `null`, and a client
+                                            must show it as ended, never
+                                            invent a value. `harness` and
+                                            `renderer` are plain strings
+                                            (a newer runner may report
+                                            one this daemon does not
+                                            know). A row that does not
+                                            parse is left out and
+                                            counted in `dropped_rows`
+                                            (omitted when 0). The shared
+                                            goldens are
+                                            `tests/fixtures/terms-list-v1.json`.
+                                            A row also carries `label`
+                                            (string or `null`), `pinned`
+                                            (bool) and `title` (string or
+                                            `null`: the title the program
+                                            set on its own terminal,
+                                            cleaned, at most 120
+                                            characters, `null` when there
+                                            is none or it is the
                                             machine's host name). All
                                             three keys are ABSENT when
-                                            they are not known: an
-                                            older runner, or a stale
-                                            row.
+                                            they are not known: an older
+                                            runner, or a stale row. They
+                                            pass through as the runner
+                                            sends them and are not part
+                                            of the generated `TermItem`.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
@@ -2323,13 +2426,16 @@ POST   /api/terms                           Launch: body `{harness,
                                             is `"classic"` (the
                                             default, forwarded as
                                             absent) or `"fullscreen"`
-                                            (Claude's own full-screen
-                                            renderer): Claude only
-                                            and never with
+                                            (the harness's own
+                                            full-screen renderer):
+                                            Claude and omp only, and
+                                            for Claude never with
                                             `handoff_from` (400), any
                                             other value is 400, and a
-                                            runner that predates it
-                                            answers 409 problem type
+                                            runner that predates it,
+                                            or takes it for Claude
+                                            alone, answers 409
+                                            problem type
                                             `urn:kb:errors:terminal-renderer-unsupported`.
                                             `harness` must be
                                             one of the six known
@@ -2925,7 +3031,23 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             `{schema, available, reason?,
                                             session_id?, turns, capture_newest_turn_id,
                                             next_from, size, gap, cursor?, unchanged?,
-                                            delta?, as_of_unix}`.
+                                            delta?, as_of_unix, last_entry_unix?,
+                                            last_answer_unix?, writing?}`.
+                                            `last_entry_unix` and `last_answer_unix`
+                                            say when the newest entry of the
+                                            transcript, and the newest one of the
+                                            agent, were written.
+                                            `writing` `{secs, blocks: [{kind:
+                                            "text"|"thinking", text}], cut?}` is the
+                                            message an omp session is writing now
+                                            (`POST /api/sessions/writing`): in no
+                                            transcript yet, never a turn, `secs` since
+                                            it began, `cut` when it is longer than
+                                            what is kept. It also comes with
+                                            `not-found`, since omp makes the
+                                            transcript with the first answer, and
+                                            never beside a turn that holds the same
+                                            message. A guest is never given it.
                                             `cursor` is opaque and names what the
                                             caller now holds. A poll that sends it
                                             back is answered `unchanged:true` with
@@ -5024,7 +5146,7 @@ GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
-GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, kb-conv-tail/1 [terminal]
+GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, the message being written, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
@@ -5128,6 +5250,33 @@ DELETE /api/term-launches/{id}              remove one, answer the list;
                                             500 `launches-corrupt` (`launches-io`
                                             when it cannot be read or written)
                                             on every route [terminal]
+GET    /api/term-push                       {public_key, devices:[{id, name,
+                                            finished, created_unix}]}: what a
+                                            browser subscribes with (made at the
+                                            first call) and the devices that get
+                                            push messages. A device's address and
+                                            keys never leave the daemon. Kept in
+                                            one 0600 file (`kb-term-push/1`),
+                                            not packed by backup [terminal]
+POST   /api/term-push                       {name, endpoint, p256dh, auth,
+                                            finished}: register this browser's
+                                            `PushSubscription`, 200 {id}. The
+                                            same endpoint keeps its id, so this
+                                            also changes `finished` (messages at
+                                            the end of a turn too). The endpoint
+                                            must be the https address of a push
+                                            service: 400 `bad-push-device`; the
+                                            21st is 409 `push-devices-full`
+                                            [terminal]
+DELETE /api/term-push/{id}                  forget a device: 204, 404
+                                            `push-device-not-found` [terminal]
+POST   /api/term-push/{id}/test             send it a test message now:
+                                            {outcome: accepted | gone | refused |
+                                            unreachable, status?}. `gone` also
+                                            forgets the device. An unknown schema
+                                            is 500 `push-corrupt`, a failed read
+                                            or write 500 `push-io`, on every
+                                            route [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:
@@ -5613,6 +5762,11 @@ corpus state. The reader's Settings → Traffic page, its degraded chip, and
   *before* the next search rather than on the user's request. A model that
   cannot start is tried less and less often by the probe (1 s, doubling to
   5 min); a search or an index pass still tries at once.
+- **`spa.error`** — BPH-B2: a browser reported a failure to
+  `POST /api/client-errors`. Fires only on a NEW fingerprint or a count step
+  (1, 2, 5, 10, 25, 50, then every 100th), never per post. Payload
+  `{fingerprint, kind, label, build_sha, count}` only (token-grammar values);
+  the message and stack stay in the memory-only ring and never ride SSE.
 - **`index.embedding`** — carries an `index.embedding.bytes` field with the
   body byte count about to be embedded; consumers sum it per daemon.
 

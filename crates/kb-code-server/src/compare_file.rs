@@ -230,7 +230,7 @@ pub async fn compare_file_route(
     let a_for_task = a.clone();
     let b_for_task = b.clone();
     let path_for_task = path.clone();
-    let (a_sha, b_sha, diff_text) = tokio::task::spawn_blocking(move || {
+    let (a_sha, b_sha, diff_text) = crate::exec::spawn_blocking(move || {
         let a_sha = resolve_side(&ctx_for_task, &a_for_task)?;
         let b_sha = resolve_side(&ctx_for_task, &b_for_task)?;
         // Two OBJECT IDS: content-addressed, so whichever ODB answers it

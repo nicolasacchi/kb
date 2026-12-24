@@ -984,7 +984,7 @@ async fn the_sync_route_answers_503_while_seeding() {
     let paths = kb_core::paths::KbPaths::rooted_at(&fx.home, "kb-code");
     let state = crate::build_state_for_test(cfg, paths).await.unwrap();
     let st = state.clone();
-    let id = tokio::task::spawn_blocking(move || {
+    let id = crate::exec::spawn_blocking(move || {
         member_id(
             &st.review_stores
                 .register_repo(&st.store, "widgets-02", None),

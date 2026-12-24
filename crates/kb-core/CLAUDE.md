@@ -65,6 +65,16 @@ subtly at runtime.
    once the reads that were running when it ended are done
    (`clean_index_dirs`); do not move that back into the pass.
 
+   **Old lance versions go after 24 h, with or without a compaction.** A
+   compaction prunes, but it only runs when fragments pile up. Where the same
+   few documents are edited they never do, so every 6 h without a compaction
+   the actor prunes on its own (`PruneSchedule`, `prune_off_loop`). It is a
+   maintenance pass like the others, and it first waits for the reads that are
+   running: one of them may be on a version that has aged out. Lance's own
+   clean-up stays off: a table made by an older lance carries the setting, and
+   with it every twentieth commit reads all manifests inside the write
+   (`drop_lance_auto_cleanup`, at open).
+
    **No request builds a search index.** A write marks the indexes behind;
    once writes settle the actor updates them on a spawned task, the way
    compaction runs, parking lance mutations and serving reads meanwhile
@@ -90,11 +100,36 @@ subtly at runtime.
    `tests/fts_upkeep.rs` (ignored; the `perf-fts` workflow) measures the ways
    side by side.
 
+   **One edit is two commits: its own and one for all indexes.** Every commit
+   writes the whole manifest. `update_fts_index` builds each column that is
+   behind without committing, and `publish_indexes` puts them in one
+   `CreateIndex`; a column that failed does not hold the others back. A pass
+   that finds every index current commits nothing. Do not build an index with
+   lancedb's `create_index` here, which is a commit per column. Pinned by
+   `an_edit_and_its_index_update_are_two_commits`.
+
+   **A vector index has one part or does not exist.** Lance joins only
+   fragments that the same index parts cover, so a part per fragment stops
+   compaction for good, and every search opens every part. Lance's
+   `optimize(Index)` makes such parts: never call it, and never
+   `OptimizeAction::All`, which ends with it. `VectorIndexState::upkeep`
+   decides: below `VECTOR_INDEX_MIN_ROWS` there is no index (half that for a
+   table that has one), above it one that is trained again when it lacks a
+   tenth of the rows; until then those rows are scanned. A compaction removes
+   an index in several parts before it starts (`clear_vector_segments`), as it
+   may run before the first index update; it adds nothing to any index, and
+   what is behind afterwards waits for the next update.
+
    **Every merge on `id` says `use_index(false)`.** `id` has a BTree index for
    lookups. If a merge joins through it, lance switches from writing the changed
    rows to rewriting the touched columns of whole fragments, so one edited
    document would cost up to 2048 rows of text and vectors. Pinned by
-   `a_one_row_upsert_does_not_rewrite_its_fragment`.
+   `a_one_row_upsert_does_not_rewrite_its_fragment`. The atlas columns the source
+   lacks do not cause that: lance copies them from the old row.
+   `tests/upsert_cost.rs` (ignored; the `perf-fts` workflow with
+   `measure: upserts`) measures the other ways to store a row side by side, and
+   with `measure: old-table` a table full of vector index parts before and after
+   its repair.
 
 3. **Atlas determinism**: `compute_layout(embeddings, k, seed)` must
    return bit-identical output across machines for the same inputs.

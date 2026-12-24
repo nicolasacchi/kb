@@ -17,6 +17,7 @@ pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
 pub mod conv_tail_cache;
+pub mod conv_tail_words;
 pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
@@ -32,6 +33,7 @@ pub mod launches;
 pub mod media;
 pub mod operator_input;
 pub mod prompts;
+pub mod push;
 pub mod rebind;
 pub mod runner_client;
 pub mod search;
@@ -76,6 +78,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of the devices
+    /// that get push messages (`push::change`), held like `prompts_lock`.
+    pub(crate) push_lock: tokio::sync::Mutex<()>,
     /// kbt2 HUBGUARD — the ONE daemon-wide lock serialising the launch
     /// route's `list` -> count -> `launch` so concurrent launches cannot
     /// both pass the `max_terms` check. Held across those runner calls
@@ -94,6 +99,10 @@ pub struct TerminalState {
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
     pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
+    /// LIVEWORDS — what the omp session of a terminal somebody looks at is
+    /// writing now, scrubbed. In memory only (LF-7), bounded, short-lived; see
+    /// [`conv_tail_words`].
+    pub(crate) words: conv_tail_words::WordsBook,
     /// DRAFTQ — last operator input per terminal, stamped by the WebSocket
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].

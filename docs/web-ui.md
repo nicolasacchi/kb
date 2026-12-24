@@ -197,7 +197,8 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   command palette.
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
-  the waiting chip; no push, no service worker).
+  the waiting chip). With kb closed, a device can get a message instead: see
+  [Push messages](kb-term.md#push-messages).
 - **The Now band on `/sessions`.** Live sessions sit grouped by folder (or by state) in one-line rows that fill the viewport height, in columns from 1280px wide, with a sticky counts bar (not sticky on a phone) and only a session waiting on you taking a second line. On a phone the band is part of the page scroll rather than a scroller of its own, and folders start collapsed except those with a session waiting on you; each header shows the folder name, its session count and a need-you count.
 - **Themes.** The theme family comes from the shared kbc-theme/1 generator: the
   default **kb-classic** plus 13 other families (29 themes, each with dark and
@@ -628,7 +629,10 @@ list and **Keep in kb**; Changes expands an edited file to its diff; Conversatio
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
 full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
-Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
+With **Open agents as: Conversation** (this browser only, Terminal by default) an agent's terminal opens as that
+conversation alone, with a composer and the answers under it, and connects the terminal only when you press **Show
+terminal** (see [kb-term.md](kb-term.md#conversation-first)).
+Settings has a **Terminal** tab (how agents open, phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
 the command palette, Alt+Down/Alt+Up/Alt+N switch terminals,
 Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`

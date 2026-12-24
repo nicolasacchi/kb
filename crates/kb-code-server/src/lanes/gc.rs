@@ -79,7 +79,7 @@ pub async fn run_pass(
             break;
         }
         let s = store.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
+        let outcome = crate::exec::spawn_blocking(move || {
             s.sweep_lane_retention_page(&cutoffs, LANE_GC_PAGE)
         })
         .await;
