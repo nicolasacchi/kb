@@ -38,18 +38,18 @@
 //! file-writes and its `HEAD` update across two flushes on a heavily loaded
 //! box). `process_flush` processes every repo's git-dir-domain events
 //! BEFORE its working-tree-domain events within a flush (the common
-//! same-flush case is handled for free), and [`POST_RECONCILE_QUIET`]
-//! extends that: every reconcile (gate-exit or an idle HEAD move) opens a
-//! quiet window on that repo's [`RepoRuntime`], and any working-tree event
-//! arriving before the deadline — same flush or a handful of flushes later
-//! — is dropped as a presumed residual of the operation just reconciled.
+//! same-flush case is handled for free), and [`Reported`] extends that: for
+//! [`POST_RECONCILE_QUIET`] after a reconcile (gate-exit or an idle HEAD
+//! move), an event of a path that this reconcile reported, for a file that did
+//! not change since, is dropped as a residue of the operation. Every other
+//! event is work that goes on after the commit, and it counts at once.
 //!
 //! What this CANNOT catch, by construction: because the write-then-HEAD
 //! order means the working-tree events for an operation can be fully
 //! delivered and processed BEFORE the triggering HEAD event ever arrives,
 //! there is nothing yet to suppress with — no gate transition and no
-//! reconcile has happened for those events to fall inside the quiet window
-//! of. A plain (non-marker) operation like `git checkout` therefore has no
+//! reconcile has happened yet that could have reported them. A plain
+//! (non-marker) operation like `git checkout` therefore has no
 //! PRE-signal (unlike a rebase, where the marker directory's creation
 //! precedes the risky content writes and sets `suspended` before they can
 //! leak — see `gate::RepoGate`). The follow-up reconcile is still always
@@ -65,12 +65,9 @@
 //!
 //! `notify` watches a new directory only after it appeared and reports
 //! nothing for the files it already holds. [`scan_new_dirs`] therefore lists
-//! those files once and sends them through the same skip, hold and quiet
+//! those files once and sends them through the same skip, hold and residue
 //! rules as live events. A top-level directory is first added to the watch
 //! set, because the root watch is not recursive.
-//!
-//! Inside the quiet window a new directory is watched but not listed: the
-//! reconcile that opened the window already reported what git wrote.
 //!
 //! # Lost events
 //!
@@ -102,7 +99,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default debounce window (`notify-debouncer-full`'s coalescing window).
 pub const DEFAULT_DEBOUNCE_MS: u64 = 250;
@@ -394,14 +391,11 @@ fn arm_entries<T: notify::Watcher>(
 /// operation can arrive in a LATER debounce flush than the one that
 /// contained the HEAD move/gate-exit (under load, or simply because a
 /// real git operation's writes aren't atomic with its HEAD update) — see
-/// the module doc's "same-flush coalescing" note. `quiet_until` bridges
-/// that gap: any working-tree event for a repo arriving before this
-/// deadline is dropped as "presumably already covered by the reconcile
-/// that just ran", rather than replayed as an individual upsert/remove.
-/// Generous relative to a local git operation's real duration, short
-/// relative to human/agent edit cadence. This is best-effort NOISE
-/// SUPPRESSION, not a correctness boundary: a residual event arriving after
-/// the window closes still lands on an already-correct path (the reconcile
+/// the module doc's "same-flush coalescing" note. [`Reported`] bridges
+/// that gap: until this long after the reconcile it knows which events are
+/// already covered, so they are not replayed as individual upserts/removes.
+/// This is best-effort NOISE SUPPRESSION: a residual event arriving after
+/// this time still lands on an already-correct path (the reconcile
 /// already reported it), so the worst case is a redundant, harmless
 /// re-upsert — never a wrong or missing path. Under adversarial scheduling
 /// (a starved git process can, in principle, take arbitrarily long between
@@ -409,6 +403,62 @@ fn arm_entries<T: notify::Watcher>(
 /// redundant re-upsert entirely; this value is sized for real local git
 /// operations under ordinary load, not as a hard guarantee.
 const POST_RECONCILE_QUIET: Duration = Duration::from_millis(3000);
+
+/// File times come from a clock that only moves every few milliseconds, so a
+/// file changed this shortly before a reconcile may as well have changed after
+/// it began.
+const FILE_CLOCK_SLACK: Duration = Duration::from_millis(50);
+
+/// What the last reconcile handed to the sink.
+struct Reported {
+    /// See [`POST_RECONCILE_QUIET`].
+    until: Instant,
+    /// A file that did not change since then is as the reconcile saw it.
+    before: SystemTime,
+    changed: HashSet<PathBuf>,
+    removed: HashSet<PathBuf>,
+}
+
+impl Reported {
+    /// `began`: when the reconcile started to look at the repo.
+    fn new(began: SystemTime, changed: &[PathBuf], removed: &[PathBuf]) -> Self {
+        Self {
+            until: Instant::now() + POST_RECONCILE_QUIET,
+            before: began - FILE_CLOCK_SLACK,
+            changed: changed.iter().cloned().collect(),
+            removed: removed.iter().cloned().collect(),
+        }
+    }
+
+    /// Did the reconcile report `path` as it is on disk now?
+    fn covers(&self, root: &Path, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(root) else {
+            return false;
+        };
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                self.changed.contains(rel) && !meta.is_dir() && changed_at(&meta) < self.before
+            }
+            Err(_) => self.removed.contains(rel) && is_gone(path),
+        }
+    }
+}
+
+/// When a file last changed in any way: its content, its name or its mode. Not
+/// the mtime, which a file that is moved or copied into place can keep.
+#[cfg(unix)]
+fn changed_at(meta: &std::fs::Metadata) -> SystemTime {
+    use std::os::unix::fs::MetadataExt;
+    let secs = u64::try_from(meta.ctime()).unwrap_or(0);
+    let nanos = u32::try_from(meta.ctime_nsec()).unwrap_or(0);
+    UNIX_EPOCH + Duration::new(secs, nanos)
+}
+
+/// Unknown there, so no event counts as an echo.
+#[cfg(not(unix))]
+fn changed_at(_meta: &std::fs::Metadata) -> SystemTime {
+    SystemTime::now()
+}
 
 /// An overflow reported this soon after a recovery is put down to it.
 const RECOVERY_ECHO: Duration = Duration::from_secs(1);
@@ -463,16 +513,16 @@ impl Recoveries {
 }
 
 /// Per-repo mutable runtime state — the gate plus whatever's needed to act
-/// on it (the repo's own paths, the dirty-check cache, the
-/// [`POST_RECONCILE_QUIET`] deadline, the working-tree event skip patterns,
-/// and whether events were lost since the last reconcile).
+/// on it (the repo's own paths, the dirty-check cache, what the last
+/// reconcile reported, the working-tree event skip patterns, and whether
+/// events were lost since the last reconcile).
 struct RepoRuntime {
     repo_ref: RepoRef,
     git_dir: PathBuf,
     common_dir: PathBuf,
     gate: RepoGate,
     dirty_cache: reconcile::DirtyCache,
-    quiet_until: Option<Instant>,
+    reported: Option<Reported>,
     /// Working-tree events under these path patterns are dropped before
     /// they can reach the sink (see `watchset::event_skip_patterns`'s doc —
     /// git-ignored directory churn: agent-session worktrees, log/, tmp/,
@@ -494,15 +544,17 @@ impl RepoRuntime {
             common_dir,
             gate: RepoGate::new(),
             dirty_cache: reconcile::DirtyCache::new(),
-            quiet_until: None,
+            reported: None,
             event_skips,
             events_lost: false,
         }
     }
 
-    fn in_quiet_window(&self) -> bool {
-        self.quiet_until
-            .is_some_and(|deadline| Instant::now() < deadline)
+    /// Is an event of `path` only an echo of the operation reconciled last?
+    fn is_residue(&self, path: &Path) -> bool {
+        self.reported
+            .as_ref()
+            .is_some_and(|reported| reported.covers(&self.repo_ref.root, path))
     }
 }
 
@@ -690,8 +742,11 @@ fn process_flush(
         handle_git_dir_event(&mut runtimes[idx], &path, sink);
     }
 
-    // After the git-dir events, so that a reconcile from this flush already
-    // opened its quiet window.
+    let now = Instant::now();
+    for rt in runtimes.iter_mut() {
+        rt.reported.take_if(|reported| reported.until <= now);
+    }
+
     let first_scanned = wt_order.len();
     for key in scan_new_dirs(runtimes, new_dirs, watches) {
         note_seen(&mut wt_order, &mut wt_latest, key, false);
@@ -710,7 +765,7 @@ fn process_flush(
         if is_event_skipped(rt, path) {
             // Git-ignored directory churn (agent-session worktrees, log/,
             // tmp/, nested build output — see `watchset::event_skip_patterns`).
-            // Dropped BEFORE the suspended/quiet dispatch below: ignored
+            // Dropped BEFORE the suspended/residue dispatch below: ignored
             // churn must neither reach the sink NOR fill the gate's held
             // buffer (which would only make the next reconcile's dirty
             // check stat-and-hash paths git will never report). Filtered
@@ -725,11 +780,11 @@ fn process_flush(
             rt.gate.held.insert(path.clone());
             continue;
         }
-        if rt.in_quiet_window() {
+        if rt.is_residue(path) {
             tracing::trace!(
                 repo = %rt.repo_ref.name, path = %path.display(),
-                "mirror watcher: dropping working-tree event inside the post-reconcile quiet \
-                 window (presumably a residual write from the operation just reconciled)",
+                "mirror watcher: dropping a working-tree event that the last reconcile \
+                 already reported",
             );
             continue;
         }
@@ -843,12 +898,10 @@ fn scan_new_dirs(
                 recursive: true,
             }]);
         }
-        if rt.gate.suspended || !rt.in_quiet_window() {
-            let found = watchset::files_under(dir, |sub| {
-                is_dir_skipped(rt, sub) || watchset::is_foreign_dir(sub)
-            });
-            files.extend(found.into_iter().map(|file| (idx, file)));
-        }
+        let found = watchset::files_under(dir, |sub| {
+            is_dir_skipped(rt, sub) || watchset::is_foreign_dir(sub)
+        });
+        files.extend(found.into_iter().map(|file| (idx, file)));
     }
     files
 }
@@ -911,17 +964,9 @@ fn recover_lost_events(
         watches.arm(&working_tree_watch_set(&rt.repo_ref.root));
     }
     rt.events_lost = true;
-    let was_suspended = rt.gate.suspended;
     rt.gate.suspended = gate::markers_present(&rt.git_dir);
-    if rt.gate.suspended {
-        return;
-    }
-    let (head, quiet_until) = (rt.gate.last_head, rt.quiet_until);
-    reconcile_now(rt, sink);
-    if !was_suspended && rt.gate.last_head == head {
-        // No git operation ran, so the next events are real edits and not
-        // residue of one.
-        rt.quiet_until = quiet_until;
+    if !rt.gate.suspended {
+        reconcile_now(rt, sink);
     }
 }
 
@@ -1065,11 +1110,8 @@ fn reconcile_now(rt: &mut RepoRuntime, sink: &dyn MirrorSink) {
             // The op left the repo unborn (pathological — an aborted
             // rebase/cherry-pick on a repo with zero commits). Nothing to
             // diff against; drop the held buffer, the next real commit
-            // will surface as an ordinary idle HEAD move. Still opens a
-            // quiet window — the op that just exited may have left residual
-            // working-tree writes in flight.
+            // will surface as an ordinary idle HEAD move.
             rt.gate.held.clear();
-            rt.quiet_until = Some(Instant::now() + POST_RECONCILE_QUIET);
         }
     }
 }
@@ -1081,6 +1123,7 @@ fn do_reconcile(
     new: gix::ObjectId,
     sink: &dyn MirrorSink,
 ) {
+    let began = SystemTime::now();
     let held: Vec<PathBuf> = rt.gate.held.drain().collect();
     let (mut changed, mut removed) = reconcile::committed_delta(repo, &rt.repo_ref.root, old, new);
     let (dirty_changed, dirty_removed) = reconcile::dirty_check(
@@ -1112,10 +1155,8 @@ fn do_reconcile(
             }
         }
     }
+    rt.reported = Some(Reported::new(began, &changed, &removed));
     sink.full_reconcile(&rt.repo_ref, changed, removed);
-    // Opens (or extends) the post-reconcile quiet window — see
-    // `POST_RECONCILE_QUIET`'s doc.
-    rt.quiet_until = Some(Instant::now() + POST_RECONCILE_QUIET);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1460,7 +1501,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_directory_during_a_git_op_is_held_and_one_after_it_is_not_listed() {
+    fn a_new_directory_during_a_git_op_is_held_and_one_after_it_adds_what_is_new() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         write(root.join("new/a.rs"));
@@ -1476,13 +1517,72 @@ mod tests {
         assert!(sink.upserts.lock().unwrap().is_empty());
 
         runtimes[0].gate.suspended = false;
-        runtimes[0].quiet_until = Some(Instant::now() + Duration::from_secs(3600));
-        let scanned = flush(&mut runtimes, vec![dir_event(root.join("new"))], &sink);
-        assert!(
-            scanned.is_empty(),
-            "the reconcile that just ran already reported the file",
+        std::thread::sleep(FILE_CLOCK_SLACK * 2);
+        let ended = SystemTime::now();
+        runtimes[0].reported = Some(Reported::new(ended, &["new/a.rs".into()], &[]));
+        write(root.join("new/b.rs"));
+        flush(&mut runtimes, vec![dir_event(root.join("new"))], &sink);
+        assert_eq!(
+            sink.sorted_upserts(),
+            vec![root.join("new/b.rs")],
+            "the reconcile that just ran already reported the other file",
         );
-        assert!(sink.upserts.lock().unwrap().is_empty());
+    }
+
+    /// The events of a commit and those of the work after it come within the
+    /// same seconds. Only the first are old news.
+    #[test]
+    fn work_right_after_a_commit_counts_and_the_echo_of_the_commit_does_not() {
+        let (_tmp, root, rt) = committed_repo();
+        for name in ["b.rs", "c.rs", "d.rs"] {
+            write(root.join(name));
+        }
+        git(&root, &["rm", "-q", "--cached", "a.rs"]);
+        std::fs::remove_file(root.join("a.rs")).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "c2"]);
+        std::thread::sleep(FILE_CLOCK_SLACK * 2);
+        let mut runtimes = vec![rt];
+        let sink = RecordingSink::default();
+        let removed = |name: &str| {
+            event(
+                EventKind::Remove(notify::event::RemoveKind::File),
+                root.join(name),
+            )
+        };
+
+        let echo = ["b.rs", "c.rs", "d.rs"].map(|name| wt_modify_event(root.join(name)));
+        let mut events = vec![wt_modify_event(root.join(".git/HEAD")), removed("a.rs")];
+        events.extend(echo.clone());
+        flush(&mut runtimes, events, &sink);
+        assert_eq!(sink.reconciles.lock().unwrap().len(), 1);
+        flush(&mut runtimes, echo.into(), &sink);
+        assert_eq!(sink.sorted_upserts(), Vec::<PathBuf>::new());
+        assert!(sink.removes.lock().unwrap().is_empty());
+
+        // An edit, a delete, a new file, a file that comes back, and one that
+        // is moved in and keeps its old mtime.
+        write(root.join("b.rs"));
+        std::fs::remove_file(root.join("c.rs")).unwrap();
+        write(root.join("new.rs"));
+        write(root.join("a.rs"));
+        let elsewhere = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+        let old = elsewhere.path().join("old.rs");
+        write(old.clone());
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        std::fs::rename(&old, root.join("d.rs")).unwrap();
+        let written = ["a.rs", "b.rs", "d.rs", "new.rs"].map(|name| root.join(name));
+        let mut events = Vec::from(written.clone().map(wt_modify_event));
+        events.push(removed("c.rs"));
+        flush(&mut runtimes, events, &sink);
+        assert_eq!(sink.sorted_upserts(), written);
+        assert_eq!(*sink.removes.lock().unwrap(), vec![root.join("c.rs")]);
     }
 
     #[test]
@@ -1639,7 +1739,7 @@ mod tests {
         );
         assert!(removed.is_empty());
 
-        // No git operation ran, so this is an edit and not its residue.
+        write(root.join("a.rs"));
         flush(
             &mut runtimes,
             vec![wt_modify_event(root.join("a.rs"))],

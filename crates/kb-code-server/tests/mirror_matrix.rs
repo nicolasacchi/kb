@@ -353,10 +353,10 @@ fn checkout_produces_head_moved_and_one_reconcile_matching_diff() {
     // that triggers the reconcile, in which case no post-reconcile quiet
     // window can retroactively suppress it (that ordering is a kernel/OS
     // delivery property this watcher does not control, not a design flaw:
-    // `POST_RECONCILE_QUIET` only ever suppresses events arriving AFTER a
-    // reconcile it already ran). By the time notify delivers such an event
-    // the file's on-disk content is already the correct post-checkout
-    // content, so a stray upsert here is redundant, never WRONG data. Give
+    // an event can only be known as the echo of a reconcile that already
+    // ran). By the time notify delivers such an event the file's on-disk
+    // content is already the correct post-checkout content, so a stray
+    // upsert here is redundant, never WRONG data. Give
     // any such stray event a further generous window, then check the
     // invariant that actually matters: every stray upsert names a file the
     // reconcile ALREADY reported (no unrelated/incorrect path), and at most
@@ -1023,21 +1023,52 @@ fn a_top_level_directory_from_a_checkout_is_watched() {
             .any(|c| matches!(c, Call::FullReconcile(_, changed, _) if *changed == written))
     }));
 
-    // Events are dropped for a while after a reconcile, so keep editing until
-    // one gets through.
-    let edited = dir.join("feat/edited.rs");
-    let mut last_edit = None::<Instant>;
-    let mut round = 0;
+    write(&dir.join("feat/edited.rs"), "x");
+    wait_for_upsert(&sink, &dir.join("feat/edited.rs"));
+}
+
+// ---- matrix case 11: work goes on right after a commit --------------------
+
+#[test]
+fn changes_right_after_a_commit_are_all_reported() {
+    let _serial = serial();
+    let (_tmp, dir) = canon_tempdir();
+    let (sink, _watcher) = watch_repo(&dir, "", WatchMode::Auto);
+    write(&dir.join("edited.rs"), "v1");
+    write(&dir.join("deleted.rs"), "v1");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "c2"]);
+    assert!(wait_until(Duration::from_secs(20), || {
+        sink.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::FullReconcile(..)))
+            .count()
+            >= 2
+    }));
+    let before = sink.calls().len();
+
+    write(&dir.join("edited.rs"), "v2");
+    write(&dir.join("created.rs"), "v1");
+    write(&dir.join("folder/inside.rs"), "v1");
+    std::fs::remove_file(dir.join("deleted.rs")).unwrap();
+
+    let reported = |wanted: &dyn Fn(&Call) -> bool| sink.calls()[before..].iter().any(wanted);
+    for name in ["edited.rs", "created.rs", "folder/inside.rs"] {
+        let path = dir.join(name);
+        assert!(
+            wait_until(Duration::from_secs(20), || {
+                reported(&|c| matches!(c, Call::Upsert(_, p) if *p == path))
+            }),
+            "{name}: {:?}",
+            sink.calls()
+        );
+    }
+    let path = dir.join("deleted.rs");
     assert!(
-        wait_until(Duration::from_secs(30), || {
-            if last_edit.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
-                round += 1;
-                write(&edited, &format!("round {round}"));
-                last_edit = Some(Instant::now());
-            }
-            upserted(&sink, &edited)
+        wait_until(Duration::from_secs(20), || {
+            reported(&|c| matches!(c, Call::Remove(_, p) if *p == path))
         }),
-        "an edit in the new directory was never reported: {:?}",
+        "deleted.rs: {:?}",
         sink.calls()
     );
 }
