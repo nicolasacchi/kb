@@ -97,6 +97,10 @@ pub struct Params {
     /// `None` is today's behaviour, byte for byte.
     #[serde(skip)]
     pub dedup: Option<DedupSpec>,
+    /// Never a query parameter: `/api/turn` and the context pack share one
+    /// list between the lanes they compose.
+    #[serde(skip)]
+    pub(crate) embed_misses: crate::routes::context::EmbedMisses,
 }
 
 /// SG-Q3 — "drop what this session already got" request. An EXCLUSION
@@ -984,7 +988,7 @@ pub(crate) async fn recall_compose(
     // jina-v2-base-code and bge-base-en-v1.5 are both 768), and feeding
     // one model's vector to another model's index returns garbage.
     let mut vec_by_model: HashMap<&'static str, Vec<f32>> = HashMap::new();
-    // A3-5 — models whose query embed failed or missed `deadline_ms`. Every
+    // A3-5 — models whose query embed failed or was too slow. Every
     // corpus on such a model falls back to BM25 and says so in `degraded[]`
     // (lane `recall.vector`) instead of returning a silent keyword-only 200.
     let mut embed_failures: HashMap<&'static str, crate::routes::context::QueryErrorClass> =
@@ -997,10 +1001,13 @@ pub(crate) async fn recall_compose(
                     continue;
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) = vec_by_model.entry(model) {
-                    // Bounded by the request's `deadline_ms`; the embed IPC
-                    // timeout alone is 60 s, longer than the hook's own cap.
-                    match crate::routes::context::within_deadline(
+                    // Bounded by a share of the request's `deadline_ms`, so the
+                    // keyword arms below still have time to answer; the embed
+                    // IPC timeout alone is 60 s, longer than the hook's own cap.
+                    match crate::routes::context::embed_within_share(
                         deadline,
+                        &params.embed_misses,
+                        model,
                         crate::embed_cache::embed_query(&state.embed_cache, emb, &params.q),
                     )
                     .await
@@ -1014,7 +1021,7 @@ pub(crate) async fn recall_compose(
                                 .insert(model, crate::routes::context::QueryErrorClass::Embed);
                         }
                         Err(()) => {
-                            tracing::warn!(model, "recall: query embed missed deadline_ms; vector lanes fall back to keyword");
+                            tracing::warn!(model, "recall: query embed missed its share of deadline_ms; vector lanes fall back to keyword");
                             embed_failures
                                 .insert(model, crate::routes::context::QueryErrorClass::Timeout);
                         }

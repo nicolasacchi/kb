@@ -5556,6 +5556,10 @@ pub struct RecollectParams {
     /// dropped and named in `degraded` (`error_class: timeout`); absent
     /// means no cap.
     pub deadline_ms: Option<u64>,
+    /// Never a query parameter: the context pack shares one list between the
+    /// lanes it composes.
+    #[serde(skip)]
+    pub(crate) embed_misses: crate::routes::context::EmbedMisses,
 }
 
 /// R3 — one recollected session: the match + the SURFACED signals the agent
@@ -5993,7 +5997,7 @@ pub(crate) async fn recollect_compose(
     // Embed the query once per distinct embedder model (mirrors recall).
     let mut vec_by_model: std::collections::HashMap<&'static str, Vec<f32>> =
         std::collections::HashMap::new();
-    // A3-5 — models whose query embed failed or missed `deadline_ms`; their
+    // A3-5 — models whose query embed failed or was too slow; their
     // corpora fall back to BM25 and are named (lane `recollect.vector`).
     let mut embed_failures: std::collections::HashMap<
         &'static str,
@@ -6006,8 +6010,10 @@ pub(crate) async fn recollect_compose(
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = vec_by_model.entry(model) {
-                match crate::routes::context::within_deadline(
+                match crate::routes::context::embed_within_share(
                     deadline,
+                    &params.embed_misses,
+                    model,
                     crate::embed_cache::embed_query(&state.embed_cache, emb, &q),
                 )
                 .await
@@ -6023,7 +6029,7 @@ pub(crate) async fn recollect_compose(
                     Err(()) => {
                         tracing::warn!(
                             model,
-                            "recollect: query embed missed deadline_ms; falling back to keyword"
+                            "recollect: query embed missed its share of deadline_ms; falling back to keyword"
                         );
                         embed_failures
                             .insert(model, crate::routes::context::QueryErrorClass::Timeout);

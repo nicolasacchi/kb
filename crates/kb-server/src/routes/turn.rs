@@ -35,7 +35,7 @@
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{
     self, deadline_at, degraded_of, remaining_ms, within_deadline, ContextParams, DegradedLane,
-    QueryErrorClass,
+    EmbedMisses, QueryErrorClass,
 };
 use crate::routes::memory::{self, Params as RecallParams, RecallResult};
 use crate::state::KbHandles;
@@ -270,7 +270,8 @@ pub async fn get(
     };
     let mut dedup_removed = 0usize;
     // Before the pack, not beside it: both lanes embed the same text, and this
-    // one leaves the vector in the cache.
+    // one leaves the vector in the cache, or its model here when it was too slow.
+    let embed_misses = EmbedMisses::default();
     let hits = if !want_recall {
         Vec::new()
     } else {
@@ -288,6 +289,7 @@ pub async fn get(
             with_weekly: false,
             deadline_ms: remaining_ms(deadline),
             dedup,
+            embed_misses: embed_misses.clone(),
         };
         match run_recall(&state, identity.clone(), asked, deadline).await {
             Ok(recall) => {
@@ -312,6 +314,7 @@ pub async fn get(
             memory_project,
             memory_visible_to,
             deadline_ms: remaining_ms(deadline),
+            embed_misses,
             ..ContextParams::default()
         };
         match run_context(&state, identity, pack, deadline).await {
