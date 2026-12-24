@@ -4,10 +4,12 @@
 # `git commit` but `kb remember` never SUCCEEDED, surface a one-line
 # suggestion to distill the session into durable memory.
 #
-# Deterministic and LLM-free: two greps over the omp session JSONL named by
-# .session_file, no daemon round-trip. An omp assistant toolCall block carries
+# Deterministic and LLM-free: a grep over the omp session JSONL named by
+# .session_file, no daemon round-trip. In hook mode only what was appended since
+# the last stop is read (kb-hook-lib.sh hook_scan_new). An omp assistant toolCall block carries
 # its shell command as plain text inside .arguments.command, so this selects
-# bash toolCalls via jq and greps those commands for `git commit`; the
+# bash toolCalls via jq (from the few lines that name `git commit` at all) and
+# greps those commands for `git commit`; the
 # `remembered <12-hex-id>` success marker is plain text either way, so it's
 # the same regex every sibling uses.
 #
@@ -24,37 +26,52 @@
 # Modes:
 #   hook mode : stdin carries {session_file, session_id, cwd}   (from kb-omp.ts)
 #   CLI mode  : kb-distill-nudge-omp.sh <session.jsonl>         (backfill/tests;
-#               sid read from the file's own session header)
+#               sid read from the file's own session header; always reads the
+#               whole file)
 set -u
 
 # Shared helpers; a standalone copy without the lib runs without them.
-. "$(dirname "$0")/kb-hook-lib.sh" 2>/dev/null || true
+hook_dir="${0%/*}"
+[ "$hook_dir" != "$0" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || true
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 ledger="$marker_dir/distill-pending"
 
-check_one() {
-  local tpath="$1" sid="$2" cwd="${3:-}"
+check_one() { # <session file> <session id> <hook|cli>
+  local tpath="$1" sid="$2" mode="$3" lines scan=""
   [ -f "$tpath" ] || return 0
   [ -n "$sid" ] || return 0
 
   # Once per session, like every sibling nudge.
-  mkdir -p "$marker_dir" 2>/dev/null || return 0
+  [ -d "$marker_dir" ] || mkdir -p "$marker_dir" 2>/dev/null || return 0
   local marker="$marker_dir/distill-nudged-omp-$sid"
   [ -e "$marker" ] && return 0
 
-  # 1) Did the session run git commit through a Bash tool call?
-  #    (arguments.command is plain text inside the omp toolCall block)
-  if ! jq -r 'select(.type == "message") | .message.content[]?
-              | select(.type == "toolCall"
-                       and ((.name // "") | ascii_downcase) == "bash")
-              | .arguments.command // empty' "$tpath" 2>/dev/null \
-      | grep -q 'git commit'; then
+  # The lines that can matter. In hook mode the new ones are enough: the first
+  # remember or the first commit settles the session.
+  if [ "$mode" = hook ] && command -v hook_scan_new >/dev/null 2>&1; then
+    scan="$marker_dir/distill-scan-omp-$sid"
+    lines="$(hook_scan_new "$scan" "$tpath")" || return 0
+  else
+    lines="$(LC_ALL=C grep -aE 'git commit|remembered [0-9a-f]{12}' -- "$tpath" 2>/dev/null)"
+  fi
+  [ -n "$lines" ] || return 0
+
+  if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
+    [ -z "$scan" ] || hook_scan_done "$scan"
     return 0
   fi
-  if grep -qE 'remembered [0-9a-f]{12}' "$tpath" 2>/dev/null; then
+  # Did the session run git commit through a Bash tool call?
+  # (arguments.command is plain text inside the omp toolCall block)
+  if ! LC_ALL=C grep -aF 'git commit' <<<"$lines" 2>/dev/null \
+      | jq -r 'select(.type == "message") | .message.content[]?
+              | select(.type == "toolCall"
+                       and ((.name // "") | ascii_downcase) == "bash")
+              | .arguments.command // empty' 2>/dev/null \
+      | grep -q 'git commit'; then
     return 0
   fi
 
@@ -70,18 +87,17 @@ check_one() {
 
 if [ "$#" -gt 0 ]; then
   for arg in "$@"; do
-    hdr="$(head -c 262144 "$arg" 2>/dev/null \
-      | jq -c 'select(.type == "session") | {id: (.id // ""), cwd: (.cwd // "")}' 2>/dev/null \
+    sid="$(head -c 262144 "$arg" 2>/dev/null \
+      | jq -r 'select(.type == "session") | .id // ""' 2>/dev/null \
       | head -1)"
-    sid="$(jq -r '.id // empty' <<<"$hdr" 2>/dev/null)"
-    cwd="$(jq -r '.cwd // empty' <<<"$hdr" 2>/dev/null)"
-    check_one "$arg" "$sid" "$cwd"
+    check_one "$arg" "$sid" cli
   done
 else
-  input="$(cat)"
-  tpath="$(printf '%s' "$input" | jq -r '.session_file // .transcript_path // empty' 2>/dev/null)"
-  sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
-  cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
-  check_one "$tpath" "$sid" "$cwd"
+  # ONE jq, reading the hook's stdin itself. The third field only ends the second.
+  fields="$(jq -r '[(.session_file // .transcript_path), .session_id, ""] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)" || true
+  tpath=""
+  sid=""
+  IFS=$'\x1f' read -r -d '' tpath sid _ <<<"$fields" || true
+  check_one "$tpath" "$sid" hook
 fi
 exit 0
