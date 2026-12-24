@@ -5,6 +5,7 @@ import { test, expect } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  type ClientFrame,
   EnvelopeDecoder,
   decodeBinaryFrame,
   decodeTextFrame,
@@ -20,13 +21,21 @@ import {
   FrameError,
   MAX_ENVELOPE_LEN,
   type ServerFrame,
+  type TextFrame,
 } from '../src/wire.ts';
 
 const GOLDEN = join(import.meta.dir, '../../tests/golden');
 const enc = (s: string) => new TextEncoder().encode(s);
 
-function goldenBytes(name: string): Uint8Array {
+function goldenBytes(name: string): Buffer {
   return readFileSync(join(GOLDEN, name));
+}
+
+/** Decode a text frame whose kind the tap must know. */
+function knownFrame(raw: string): Extract<TextFrame, { kind: 'known' }>['frame'] {
+  const decoded = decodeTextFrame(raw);
+  if (decoded.kind !== 'known') throw new Error(`not a known frame: ${raw}`);
+  return decoded.frame;
 }
 
 const SERVER = ['sframe_hello', 'sframe_profile', 'sframe_imagedef', 'sframe_seed', 'sframe_resize', 'sframe_sizechanged', 'sframe_gfxreset', 'sframe_exit', 'sframe_clipboard', 'sframe_error'];
@@ -41,9 +50,7 @@ test('wire_server_goldens_roundtrip_byte_identical', () => {
   for (const name of SERVER) {
     const bytes = goldenBytes(`${name}.json`);
     const text = bytes.toString('utf-8');
-    const decoded = decodeTextFrame(text);
-    expect(decoded.kind, name).toBe('known');
-    const re = encodeServerFrame(decoded.frame as ServerFrame);
+    const re = encodeServerFrame(knownFrame(text) as ServerFrame);
     expect(re, name).toBe(text);
     expect(Buffer.from(re, 'utf-8').equals(Buffer.from(bytes)), name).toBe(true);
   }
@@ -52,9 +59,7 @@ test('wire_server_goldens_roundtrip_byte_identical', () => {
 test('wire_client_goldens_roundtrip_byte_identical', () => {
   for (const name of CLIENT) {
     const text = goldenBytes(`${name}.json`).toString('utf-8');
-    const decoded = decodeTextFrame(text);
-    expect(decoded.kind, name).toBe('known');
-    expect(encodeClientFrame(decoded.frame as never), name).toBe(text);
+    expect(encodeClientFrame(knownFrame(text) as ClientFrame), name).toBe(text);
   }
 });
 
@@ -245,9 +250,7 @@ test('wire_text_offsets_at_2pow53_rejected_like_rust', () => {
 });
 
 test('wire_pong_is_a_known_server_frame_and_hello_may_carry_the_capability_bit', () => {
-  const pong = decodeTextFrame('{"t":"pong"}');
-  expect(pong.kind).toBe('known');
-  expect(encodeServerFrame(pong.frame as ServerFrame)).toBe('{"t":"pong"}');
+  expect(encodeServerFrame(knownFrame('{"t":"pong"}') as ServerFrame)).toBe('{"t":"pong"}');
   expect(decodeTextFrame('{"t":"pong","extra":1}').kind).toBe('known');
   const base = '{"t":"hello","proto":"kb-term/1","session":"s","epoch":"e","harness":"omp","bound_sid":null';
   expect(decodeTextFrame(`${base},"pong":true}`).kind).toBe('known');
