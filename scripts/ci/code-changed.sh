@@ -83,6 +83,8 @@ EXACT=(
   "rust-toolchain.toml"
   ".github/workflows/ci.yml"
   ".github/actions/setup-rust/action.yml"
+  # the system packages of code-e2e's browser
+  ".github/actions/browser-deps/action.yml"
   # the profile code-test compiles this workspace's crates with
   "ci/dev-profile.toml"
   # the profile build-fast compiles code-e2e's binaries with
