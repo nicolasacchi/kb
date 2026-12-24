@@ -102,6 +102,7 @@ test.describe("quick capture (U6)", () => {
       )
       .toBe(200);
   });
+
   test("capturing a markdown file toasts success and indexes into the canon gallery with the capture category + provenance tag", async ({
     page,
   }) => {
