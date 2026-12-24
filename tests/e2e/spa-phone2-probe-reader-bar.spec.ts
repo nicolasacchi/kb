@@ -1,4 +1,4 @@
-import { test } from "@playwright/test";
+import { test } from "./test";
 import { BASE } from "./helpers";
 import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, sweepTargets, type Region } from "./fixtures/phone2-probe";
 import { ARTIFACT } from "./fixtures/phone2-fixtures";

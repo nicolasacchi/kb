@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE, PORT } from "./helpers";
 
 // W3.F-c — the DUAL-FIELD atlas (the operator's own map, onion-skinned

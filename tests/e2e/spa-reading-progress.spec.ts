@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { PORT } from "./helpers";
 
 // G5: reading-progress chip. After a recordOpen + recordScroll round

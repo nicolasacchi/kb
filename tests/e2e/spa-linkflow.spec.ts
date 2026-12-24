@@ -1,4 +1,4 @@
-import { test, expect, type Page, type FrameLocator } from "@playwright/test";
+import { test, expect, type Page, type FrameLocator } from "./test";
 import { BASE } from "./helpers";
 
 // link-flow — the reader's link PEEK + reading FLOW.
