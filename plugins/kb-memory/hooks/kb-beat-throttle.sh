@@ -45,6 +45,7 @@
 # Usage: kb-beat-throttle.sh <harness>   (stdin = the PostToolUse payload,
 # forwarded to `kb-beat.sh <harness> tool` when not throttled)
 set -u
+export KB_BEAT_PID="$PPID" # the harness, not this script (see kb-beat.sh)
 
 case "${KB_BEAT:-}" in
   0 | false | FALSE | no | NO) exit 0 ;;

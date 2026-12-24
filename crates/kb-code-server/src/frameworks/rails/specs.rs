@@ -51,7 +51,7 @@ const APP_ROLE_DIRS: &[&str] = &[
 
 /// `path` must already be gated to `spec/**/*_spec.rb` (`rails::is_spec_file`).
 pub fn extract(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    if let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) {
+    if let Ok(tree) = crate::lang::parse("ruby", bytes) {
         if let Some(edge) = resolve_described_class(&tree, bytes, path, repo_root) {
             return vec![edge];
         }
