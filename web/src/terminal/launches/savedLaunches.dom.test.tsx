@@ -43,7 +43,7 @@ const TESTS: TermLaunch = {
   id: "l_000000000002",
   name: "Run the tests",
   harness: "claude",
-  cwd: "/srv/tests",
+  cwd: "/srv/checks",
   renderer: "fullscreen",
   prompt: "run the tests",
 };
@@ -171,7 +171,7 @@ describe("launching a saved one", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(takeFirstPrompt("t9")).toBe("run the tests");
     expect(loadLastTermHarness()).toBe("claude");
-    expect(loadRecentTermCwds()).toContain("/srv/tests");
+    expect(loadRecentTermCwds()).toContain("/srv/checks");
     const bySaved = launches().map((c) => c.body);
     expect(JSON.stringify(calls)).not.toContain("run the tests");
 
@@ -179,7 +179,7 @@ describe("launching a saved one", () => {
     calls = [];
     await dialog();
     click("launch-harness-claude");
-    set("launch-cwd", "/srv/tests");
+    set("launch-cwd", "/srv/checks");
     await waitFor(() => expect(screen.queryByTestId("launch-fullscreen")).not.toBeNull());
     click("launch-fullscreen");
     click("launch-review");
@@ -355,7 +355,7 @@ describe("changing one", () => {
     const note = screen.getByTestId("launch-editing");
     expect(note.textContent).toContain("Run the tests");
     expect(document.activeElement).toBe(note);
-    expect((screen.getByTestId("launch-cwd") as HTMLInputElement).value).toBe("/srv/tests");
+    expect((screen.getByTestId("launch-cwd") as HTMLInputElement).value).toBe("/srv/checks");
     expect(screen.getByTestId("launch-harness-claude").getAttribute("aria-checked")).toBe("true");
     set("launch-cwd", "/srv/elsewhere");
     click("launch-review");
@@ -483,13 +483,13 @@ describe("the menu beside New session", () => {
 
   it("names each with its harness and folder, walks with the arrows and launches the chosen one", async () => {
     const { onLaunched, items } = await menu();
-    expect(items().map((i) => i.textContent)).toEqual(["Demo (Codex), /srv/demo", "Run the tests (Claude Code), /srv/tests"]);
+    expect(items().map((i) => i.textContent)).toEqual(["Demo (Codex), /srv/demo", "Run the tests (Claude Code), /srv/checks"]);
     expect(document.activeElement).toBe(items()[0]);
     fireEvent.keyDown(items()[0], { key: "ArrowDown" });
     expect(document.activeElement).toBe(items()[1]);
     fireEvent.click(items()[1]);
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "claude"));
-    expect(launches().map((c) => c.body)).toEqual([{ harness: "claude", cwd: "/srv/tests", renderer: "fullscreen" }]);
+    expect(launches().map((c) => c.body)).toEqual([{ harness: "claude", cwd: "/srv/checks", renderer: "fullscreen" }]);
     expect(takeFirstPrompt("t9")).toBe("run the tests");
   });
 
