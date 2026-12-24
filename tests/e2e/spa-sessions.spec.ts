@@ -1455,6 +1455,22 @@ test.describe("DK-SESS-A - desktop /sessions chrome", () => {
       },
     });
     expect(seed.ok()).toBeTruthy();
+
+    const deadline = Date.now() + 15_000;
+    let surfaced = false;
+    while (Date.now() < deadline) {
+      const r = await page.request.get(`${base}/api/sessions`);
+      if (r.ok()) {
+        const b = (await r.json()) as { sessions: { session_id: string }[] };
+        if (b.sessions.some((s) => s.session_id === sid)) {
+          surfaced = true;
+          break;
+        }
+      }
+      await new Promise((rs) => setTimeout(rs, 200));
+    }
+    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
+
     await page.goto(`${base}/sessions`);
     const row = page.locator(`[data-session-id="${sid}"]`);
     await expect(row).toBeVisible({ timeout: 15_000 });

@@ -1,4 +1,4 @@
-import { test, expect, devices, type Page } from "./test";
+import { test, expect, devices, type Page, type Request } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { tapMoreRow } from "./fixtures/phone-more";
@@ -22,6 +22,8 @@ test.beforeEach(async ({ page }) => {
 
 const T0 = 1_760_000_000;
 const VIEWER = "ws-e2eviewer01";
+/** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
+const LIVE_POLL_MS = 10_000;
 const id = (t: string) => `[data-testid="${t}"]`;
 const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
 
@@ -260,7 +262,59 @@ async function mockLiveAsk(page: Page): Promise<void> {
   );
 }
 
+/**
+ * The requests in flight of each page `openPhone` opened, and how many it has started. The SharedWorker's script is
+ * left out: Chromium announces it on the page but reports its end only to the worker, which Playwright does not follow.
+ */
+const nets = new WeakMap<Page, { pending: Set<Request>; started: number }>();
+
+function trackRequests(page: Page): void {
+  const net = { pending: new Set<Request>(), started: 0 };
+  const done = (r: Request): void => void net.pending.delete(r);
+  page.on("request", (r) => {
+    if (/\/sse\.worker[-.][^/]*$/.test(new URL(r.url()).pathname)) return;
+    net.pending.add(r);
+    net.started += 1;
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  nets.set(page, net);
+}
+
+/**
+ * Let `ms` pass for the page: wait for its requests (never longer than `ms`), run every page timer due in the rest
+ * of that time, then wait for what those timers requested. The answers are drawn when this returns.
+ */
+async function elapse(page: Page, ms: number): Promise<void> {
+  const net = nets.get(page)!;
+  const deadline = Date.now() + ms;
+  const quiet = async (): Promise<void> => {
+    let seen: number;
+    do {
+      seen = net.started;
+      while (net.pending.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      // Two rendered frames: the page clock owns requestAnimationFrame, a ResizeObserver still follows the frames.
+      await page.evaluate(async () => {
+        for (let i = 0; i < 2; i++) {
+          await new Promise<void>((done) => {
+            const ro = new ResizeObserver(() => {
+              ro.disconnect();
+              done();
+            });
+            ro.observe(document.documentElement);
+          });
+        }
+      });
+    } while ((net.pending.size > 0 || net.started !== seen) && Date.now() < deadline);
+  };
+  await quiet();
+  const left = deadline - Date.now();
+  if (left > 0) await page.clock.runFor(left);
+  await quiet();
+}
+
 async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refuse?: boolean } = {}): Promise<Stats> {
+  trackRequests(page);
   ask.blocked = o.blocked ?? false;
   ask.since = T0 - 90;
   await page.clock.setFixedTime(T0 * 1000);
@@ -279,8 +333,12 @@ async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refus
   return stats;
 }
 
-async function refetchLive(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+/** The page's next live-status read, now: no focus or visibility event triggers it, only the poll timer does. */
+async function pollLive(page: Page): Promise<void> {
+  // A jump that lands while a read is settling requests nothing; the next poll then comes a full interval later.
+  const read = page.waitForResponse((r) => r.url().endsWith("/api/sessions/live-status"), { timeout: 20_000 });
+  await page.clock.fastForward(LIVE_POLL_MS);
+  await (await read).finished();
 }
 
 const typed = (s: Stats): string =>
@@ -300,7 +358,6 @@ for (const vp of [
 
     test("collapsed under the header; Close and More stay clickable; Show expands inside the screen; Dismiss is per ask", async ({ page }) => {
       await openPhone(page, { blocked: true });
-      await refetchLive(page);
       const strip = page.locator(id("needs-you"));
       await expect(strip).toBeVisible({ timeout: 25_000 });
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
@@ -355,11 +412,12 @@ for (const vp of [
       await expect(strip).toHaveCount(0);
       const after = await box(page, ".kb-term-phone__watch");
       expect(after.height, "the strip never resized the Watch pane").toBeCloseTo(watch.height, 0);
-      await refetchLive(page);
-      await page.waitForTimeout(1500);
+      // The same ask is read again: the strip stays away while the page takes the answer in.
+      await pollLive(page);
+      await page.waitForTimeout(500);
       await expect(strip).toHaveCount(0);
       ask.since = T0 - 30;
-      await refetchLive(page);
+      await pollLive(page);
       await expect(strip).toBeVisible({ timeout: 25_000 });
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
     });
@@ -455,7 +513,9 @@ test.describe("PHONEMIN paste collapses the sheet", () => {
     stats.replyDrive("paste", 409, { type: "urn:kb:errors:terminal-conflict", title: "Conflict", status: 409, detail: "synthetic refusal" });
     await page.locator('[data-act="paste"]').first().click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
-    await page.waitForTimeout(800);
+    // The toast is raised where a success would have closed the sheet, so after it nothing is left to close it.
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("synthetic refusal");
+    await elapse(page, 800);
     await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "1");
   });
 
@@ -518,7 +578,7 @@ test.describe("PHONEMIN 44 px touch targets (360x640)", () => {
       await openPhone(page, { tab });
       await page.locator(id("term-sheet-handle")).click();
       await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
-      await page.waitForTimeout(800);
+      await elapse(page, 800);
       expect(await undersized(page, ".kb-termshell__sheet-body")).toEqual([]);
     });
   }

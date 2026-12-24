@@ -4,6 +4,7 @@ import {
   groupRegistry,
   initialKeymapState,
   isEditableTarget,
+  isSingleKey,
   resetPending,
   resolve,
   type Binding,
@@ -304,15 +305,22 @@ describe("groupRegistry", () => {
 describe("terminals scope (HUBSWITCH)", () => {
   const rows = REGISTRY.filter((b) => b.scope === "terminals");
 
-  test("the two switcher rows exist, doc-only, in a Terminals group", () => {
+  test("the two switcher rows and the pane's way out exist, doc-only, in a Terminals group", () => {
     expect(rows.map((b) => [b.keys, b.actionId])).toEqual([
       ["[ / ]", "terminals.stepLive"],
       ["n / N", "terminals.stepNeeds"],
+      ["F6", "terminals.leavePane"],
     ]);
     for (const b of rows) {
       expect(b.group).toBe("Terminals");
-      expect(b.when).toMatch(/never while the pane or a text field has focus/);
+      // The switcher's bare keys stay out of the pane; F6 is the one key the pane itself answers.
+      if (b.actionId === "terminals.leavePane") expect(b.when).toMatch(/never sent to the program/);
+      else expect(b.when).toMatch(/never while the pane or a text field has focus/);
     }
+  });
+
+  test("F6 is not dispatched globally: the pane and its title bar handle it", () => {
+    expect(resolve(initialKeymapState(), { key: "F6" }, "global").kind).toBe("none");
   });
 
   test("none of them is globally dispatched, and bare n / N / [ / ] stay unbound at global", () => {
@@ -327,6 +335,24 @@ describe("terminals scope (HUBSWITCH)", () => {
     expect(gn.kind === "matched" && gn.binding.actionId).toBe("nav.notes");
     const gt = REGISTRY.find((b) => b.scope === "global" && b.keys === "g t");
     expect(gt?.actionId).not.toMatch(/^terminals\./);
+  });
+});
+
+describe("isSingleKey", () => {
+  const bare = { ctrlKey: false, altKey: false, metaKey: false };
+
+  test.each(["n", "N", "?", "[", "`", "5", " ", "é"])("%s alone is one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(true);
+  });
+
+  test.each(["Escape", "Enter", "Tab", "ArrowDown", "F6", "Dead", "Process"])("%s is a named key, not one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(false);
+  });
+
+  test("Ctrl, Alt or Cmd makes it a chord", () => {
+    expect(isSingleKey({ ...bare, key: "k", ctrlKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", altKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", metaKey: true })).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -71,6 +71,12 @@ test.describe("HUBDOOR Terminals door and hub", () => {
     await expect(rows).toHaveCount(2, { timeout: 15_000 });
     await expect(rows.first()).toHaveAttribute("data-term", OTHER_ID);
     await expect(rows.first()).toHaveAttribute("data-tier", "needs");
+    // TERMUI: the state is the run badge's word (a mark alone never says it), and it leads the link's name.
+    await expect(rows.first()).toHaveAttribute("data-run", "needs");
+    await expect(rows.first().locator('[data-testid="run-badge"]')).toContainText("needs you");
+    // The link is named by what it shows (no aria-label over its content).
+    await expect(rows.first()).not.toHaveAttribute("aria-label", /.*/);
+    for (const part of [/needs you/, /starting…/, /Waiting for you/]) await expect(rows.first()).toHaveAccessibleName(part);
     await rows.nth(1).click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -307,11 +313,24 @@ const SW_A = "t-sw-a";
 const SW_C = "t-sw-c";
 const SW_D = "t-sw-d";
 
-// The column opens by default only at >= 1600px; the 1280px cases ask for it.
+// With no stored choice the column is the 44 px mini rail at every width; the cases about the list ask for it.
 async function columnOpen(page: Page): Promise<void> {
   await page.addInitScript(() => {
     if (window.localStorage.getItem("kb-term-switch-open") === null) window.localStorage.setItem("kb-term-switch-open", "1");
   });
+}
+
+/** The peek card's screen read, answered with a fixed synthetic tail (a rail mark that takes focus may ask for it). */
+async function screenRead(page: Page, seen: string[] = []): Promise<string[]> {
+  await page.route("**/api/terms/*/read", (route) => {
+    seen.push(/\/api\/terms\/([^/]+)\/read/.exec(route.request().url())?.[1] ?? "");
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ text: "line one\nline two\n", truncated: false }),
+    });
+  });
+  return seen;
 }
 
 async function switchTerms(page: Page): Promise<void> {
@@ -345,9 +364,18 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(here).toHaveCount(2);
     await expect(here.first()).toHaveAttribute("data-term", SW_A);
     await expect(here.first()).toHaveAttribute("data-tier", "needs");
+    // TERMUI: a row says what its terminal is doing: the run state in a word, then the headline.
+    await expect(here.first()).toHaveAttribute("data-run", "needs");
+    await expect(here.first().locator('[data-testid="run-badge"]')).toContainText("needs you");
+    await expect(here.first().locator('[data-testid="switch-headline"]')).toHaveText("Waiting for you");
     await expect(page.locator(`[data-testid="switch-this"] [data-term="${TERM_ID}"]`)).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(`[data-testid="switch-this"] [data-term="${TERM_ID}"] [data-testid="run-badge"]`)).toHaveAttribute("data-run", "working");
+    await expect(page.locator('[data-testid="switch-this"] [data-testid="switch-group-summary"]')).toHaveText("1 needs you · 1 working");
     await expect(page.locator('[data-testid="switch-everywhere"] [data-switch-row]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="switch-ended"] summary')).toHaveText("Ended (1)");
+    await expect(page.locator('[data-testid="switch-everywhere"] [data-testid="switch-group-summary"]')).toHaveText("1 working");
+    await expect(page.locator('[data-testid="switch-tally"]')).toBeVisible();
+    await expect(page.locator('[data-testid="switch-ended"] summary')).toHaveText("Completed (1)");
+    await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-label", "Collapse terminals");
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     // Focus leaves the pane (the toggle is a plain button), then ] goes next: A, B | C.
     await page.locator('[data-testid="hub-switch-toggle"]').focus();
@@ -355,17 +383,147 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(page).toHaveURL(new RegExp(`/terminals/${SW_C}$`));
   });
 
-  test("below 1600px the column starts collapsed, and the keys still work", async ({ page }) => {
+  // TERMUI: two modes only. Nothing stored (or "0") is the 44 px mini rail, at 1280 exactly as at 1920.
+  for (const width of [1280, 1920]) {
+    test(`with no stored choice the column is the mini rail at ${width}px, and the keys still work`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await switchTerms(page);
+      await screenRead(page);
+      await page.goto(`${BASE}/terminals/${TERM_ID}`);
+      const toggle = page.locator('[data-testid="hub-switch-toggle"]');
+      await expect(toggle).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
+      await expect(toggle).toHaveAttribute("aria-label", "Expand terminals");
+      await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="hub-frame"]')).toHaveAttribute("data-rail", "1");
+      const rail = page.locator('[data-testid="hub-rail"]');
+      await expect(rail).toBeVisible();
+      const side = (await page.locator(".kb-hubframe__side").boundingBox())!;
+      expect(Math.abs(side.width - 44), `side column width ${side.width}`).toBeLessThanOrEqual(1);
+      // One mark per terminal in the list's order: this project (needs you first), everywhere, then the ended one.
+      const marks = rail.locator('[data-testid="hub-rail-mark"]');
+      await expect(marks).toHaveCount(4);
+      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-term")))).toEqual([SW_A, TERM_ID, SW_C, SW_D]);
+      expect(await marks.evaluateAll((els) => els.map((e) => e.getAttribute("data-run")))).toEqual(["needs", "working", "working", "ended"]);
+      await expect(rail.locator('[data-testid="hub-rail-sep"]')).toHaveCount(2);
+      await expect(rail.locator('[data-testid="hub-rail-needs"]')).toContainText("1");
+      await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+      await toggle.focus();
+      await page.keyboard.press("n");
+      await expect(page).toHaveURL(new RegExp(`/terminals/${SW_A}$`));
+      // The keys never open the list or store a choice.
+      await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.localStorage.getItem("kb-term-switch-open"))).toBeNull();
+    });
+  }
+
+  // TERMUI: a rail mark IS the switch (a link to its terminal). It used to open the list and store that choice.
+  test("a rail mark switches terminal: a history push, the list stays closed and no choice is stored", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await switchTerms(page);
+    await screenRead(page);
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
-    await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
-    await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+    const mark = (id: string) => page.locator(`[data-testid="hub-rail-mark"][data-term="${id}"]`);
+    await expect(mark(TERM_ID)).toHaveAttribute("aria-current", "page", { timeout: 20_000 });
+    await expect(mark(SW_C)).toHaveAttribute("href", `/terminals/${SW_C}`);
+    await expect(mark(SW_C)).not.toHaveAttribute("aria-current", /.*/);
+    // The name is the mark's own (title, run word, project): no native tooltip, the hover preview names it.
+    // (Attention words may follow: ", asks for you" / ", finished".)
+    await expect(mark(SW_C)).toHaveAccessibleName(/^starting…, working, p2/);
+    await expect(mark(SW_A)).toHaveAccessibleName(/^starting…, needs you, p1/);
+    await expect(mark(SW_D)).toHaveAccessibleName(/^p2, [a-z]+, \d\d:\d\d, ended, p2/);
+    await expect(mark(SW_C)).not.toHaveAttribute("title", /.*/);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-    await page.locator('[data-testid="hub-switch-toggle"]').focus();
-    await page.keyboard.press("n");
-    await expect(page).toHaveURL(new RegExp(`/terminals/${SW_A}$`));
+    const before = await page.evaluate(() => history.length);
+
+    await mark(SW_C).click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${SW_C}$`));
+    await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-term", SW_C);
+    await expect(mark(SW_C)).toHaveAttribute("aria-current", "page");
+    await expect(mark(TERM_ID)).not.toHaveAttribute("aria-current", /.*/);
+    await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator('[data-testid="hub-rail"]')).toBeVisible();
+    expect(await page.evaluate(() => window.localStorage.getItem("kb-term-switch-open"))).toBeNull();
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
+    await expect(mark(TERM_ID)).toHaveAttribute("aria-current", "page");
+  });
+
+  test("the rail is one tab stop: arrows, Home and End move between marks; the foot links lead to the launcher and the list page", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await switchTerms(page);
+    await screenRead(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const mark = (id: string) => page.locator(`[data-testid="hub-rail-mark"][data-term="${id}"]`);
+    await expect(mark(TERM_ID)).toHaveAttribute("aria-current", "page", { timeout: 20_000 });
+    // Roving tabindex: the open terminal's mark is the stop until focus is inside the rail.
+    await expect(page.locator('[data-testid="hub-rail-mark"][tabindex="0"]')).toHaveCount(1);
+    await expect(mark(TERM_ID)).toHaveAttribute("tabindex", "0");
+    await mark(TERM_ID).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(mark(SW_C)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(mark(SW_D)).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(mark(SW_A)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(mark(SW_A)).toBeFocused();
+    // Moving focus never switched terminal.
+    await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
+    await expect(page.locator('[data-testid="hub-rail-new"]')).toHaveAttribute("href", "/terminals?launch=1");
+    await expect(page.locator('[data-testid="hub-rail-new"]')).toHaveAccessibleName("New session");
+    await expect(page.locator('[data-testid="hub-rail-all"]')).toHaveAccessibleName("All terminals");
+    await page.locator('[data-testid="hub-rail-all"]').click();
+    await expect(page).toHaveURL(/\/terminals$/);
+    await expect(page.locator('[data-testid="hub-page"]')).toBeVisible();
+  });
+
+  test("the list is one Tab away when the open terminal has ended and Completed is folded; unfolded, the open terminal's row is the stop", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await columnOpen(page);
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await screenRead(page);
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [
+            row(SW_A, { cwd: "/synthetic/p1", started_unix: 1760000100 }),
+            row(TERM_ID, { cwd: "/synthetic/p1", pane_dead: true, started_unix: 1760000300 }),
+            row(SW_C, { cwd: "/synthetic/p2", started_unix: 1760000200 }),
+          ],
+        }),
+      });
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const col = page.locator('[data-testid="hub-switcher"]');
+    const ended = col.locator('[data-testid="switch-ended"]');
+    await expect(ended.locator("summary")).toHaveText("Completed (1)", { timeout: 20_000 });
+    await expect(ended).not.toHaveAttribute("open", /.*/);
+    await expect(ended.locator(`[data-term="${TERM_ID}"]`)).toHaveAttribute("aria-current", "page");
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    // One stop, on a row that shows: the open terminal's own row is folded away.
+    const stop = col.locator('[data-switch-row][tabindex="0"]');
+    await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveAttribute("data-term", SW_A);
+    const toggle = page.locator('[data-testid="hub-switch-toggle"]');
+    await toggle.focus();
+    await page.keyboard.press("Tab");
+    await expect(col.locator(`[data-term="${SW_A}"]`)).toBeFocused();
+
+    await toggle.focus();
+    await ended.locator("summary").click();
+    await expect(ended).toHaveAttribute("open", /.*/);
+    await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveAttribute("data-term", TERM_ID);
+    await ended.locator("summary").click();
+    await expect(stop).toHaveAttribute("data-term", SW_A);
   });
 
   test("n from outside the pane lands on the blocked terminal", async ({ page }) => {
@@ -400,11 +558,25 @@ test.describe("HUBSWITCH switcher column", () => {
     await switchTerms(page);
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible({ timeout: 20_000 });
-    await page.locator('[data-testid="hub-switch-toggle"]').click();
+    const toggle = page.locator('[data-testid="hub-switch-toggle"]');
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toHaveAttribute("aria-label", "Collapse terminals");
+    await expect(page.locator('[data-testid="hub-rail"]')).toHaveCount(0);
+    await toggle.click();
     await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+    // Collapsed is the mini rail, never an empty handle column.
+    await expect(page.locator('[data-testid="hub-rail"]')).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-label", "Expand terminals");
+    expect(await page.evaluate(() => window.localStorage.getItem("kb-term-switch-open"))).toBe("0");
     await page.reload();
     await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
     await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="hub-rail"]')).toBeVisible();
+    // And back: the handle opens the list and stores that.
+    await page.locator('[data-testid="hub-switch-toggle"]').click();
+    await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
+    await expect(page.locator('[data-testid="hub-rail"]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.localStorage.getItem("kb-term-switch-open"))).toBe("1");
   });
 
   test("no column at 390px", async ({ page }) => {
@@ -415,6 +587,7 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(page.locator("[data-kb-term-viewport]")).toBeVisible({ timeout: 30_000 });
     await expect(page.locator('[data-testid="hub-switcher"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="hub-rail"]')).toHaveCount(0);
   });
 });
 
@@ -460,13 +633,15 @@ test.describe("HUBACT hub row actions", () => {
     return { kills, launches };
   }
 
-  test("Remove an ended row asks first and the row leaves the Ended group", async ({ page }) => {
+  test("Remove an ended row asks first and the row leaves its project's Completed group", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     const s = await stub(page, { cap: false });
     await page.goto(`${BASE}/terminals`);
-    const ended = page.locator('[data-testid="hub-ended"]');
+    // Both terminals share one project: its Completed group is folded while something still runs there.
+    const ended = page.locator('[data-testid="hub-group-ended"]');
     await expect(ended).toBeVisible({ timeout: 20_000 });
+    await expect(ended.locator("summary")).toHaveText("Completed (1)");
     expect(await ended.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
     await ended.locator("summary").click();
     const item = ended.locator(`[data-testid="hub-item"][data-term="${DEAD}"]`);
@@ -476,7 +651,7 @@ test.describe("HUBACT hub row actions", () => {
     expect(s.kills).toEqual([]);
     await item.locator('[data-testid="kb-term-end"]').click();
     await page.locator(".confirm__go").click();
-    await expect(page.locator('[data-testid="hub-ended"]')).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator('[data-testid="hub-group-ended"]')).toHaveCount(0, { timeout: 15_000 });
     expect(s.kills).toEqual([DEAD]);
     await expect(page.locator(`[data-testid="hub-item"][data-term="${LIVE}"]`)).toBeVisible();
   });
@@ -486,7 +661,7 @@ test.describe("HUBACT hub row actions", () => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     const s = await stub(page, { cap: true });
     await page.goto(`${BASE}/terminals`);
-    const ended = page.locator('[data-testid="hub-ended"]');
+    const ended = page.locator('[data-testid="hub-group-ended"]');
     await ended.locator("summary").click({ timeout: 20_000 });
     const item = ended.locator(`[data-testid="hub-item"][data-term="${DEAD}"]`);
     await item.locator('[data-testid="hub-actions-menu"]').click();
@@ -504,7 +679,7 @@ test.describe("HUBACT hub row actions", () => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     const s = await stub(page, { cap: false });
     await page.goto(`${BASE}/terminals`);
-    const item = page.locator(`[data-testid="hub-live"] [data-testid="hub-item"][data-term="${LIVE}"]`);
+    const item = page.locator(`[data-testid="hub-group-live"] [data-testid="hub-item"][data-term="${LIVE}"]`);
     await item.locator('[data-testid="hub-actions-menu"]').click({ timeout: 20_000 });
     await item.locator('[data-testid="hub-act-copy"]').click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`kb-term attach ${LIVE}`);
@@ -513,5 +688,332 @@ test.describe("HUBACT hub row actions", () => {
     await item.locator('[data-testid="hub-act-duplicate"]').click();
     await expect(page).toHaveURL(/\/terminals\/t-new$/, { timeout: 15_000 });
     expect(s.launches).toEqual([{ harness: "omp", cwd: "/synthetic" }]);
+  });
+});
+
+// TERMUI — /terminals is always grouped by project: a header that says how the project is doing, its running
+// terminals, then its completed ones folded underneath (shown at once when nothing runs there). A row says what
+// its terminal is doing. Synthetic rows; the live-status read is stubbed so every headline is the fixture's.
+// CHROMIUM desktop only (the phone layout of the same data is in spa-terminals-hub-phone.spec.ts).
+test.describe("TERMUI hub page grouped by project", () => {
+  const G_NEEDS = "t-grp-needs";
+  const G_WORK = "t-grp-work";
+  const G_IDLE = "t-grp-idle";
+  const G_DEAD = "t-grp-dead";
+  const G_OK = "t-grp-ok";
+  const G_FAIL = "t-grp-fail";
+  const SID_WORK = "sid-e2e-grp-work";
+  const SID_IDLE = "sid-e2e-grp-idle";
+
+  const liveRow = (sid: string, o: Record<string, unknown>) => ({
+    session_id: sid,
+    harness: "omp",
+    holder: "agent",
+    state: "working",
+    source: "hook",
+    confidence: "observed",
+    since_unix: 1760000000,
+    since_secs: 10,
+    resume: "",
+    blocked: false,
+    ...o,
+  });
+
+  async function grouped(page: Page): Promise<void> {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [
+            row(G_NEEDS, { cwd: "/synthetic/alpha", blocked: true, started_unix: 1760000100 }),
+            row(G_WORK, { cwd: "/synthetic/alpha", session_id: SID_WORK, started_unix: 1760000300 }),
+            row(G_DEAD, { cwd: "/synthetic/alpha", pane_dead: true, started_unix: 1760000050 }),
+            row(G_IDLE, { cwd: "/synthetic/beta", session_id: SID_IDLE, state: "waiting", started_unix: 1760000200 }),
+            row(G_OK, { cwd: "/synthetic/gamma", pane_dead: true, exit_code: 0, started_unix: 1760000400 }),
+            row(G_FAIL, { cwd: "/synthetic/gamma", pane_dead: true, exit_code: 2, started_unix: 1760000350 }),
+          ],
+        }),
+      });
+    });
+    await page.route("**/api/sessions/live-status", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sessions: [
+            liveRow(SID_WORK, { term: G_WORK, last_tool: "Bash", name: "Synthetic parser refactor", name_source: "native", status: { model: "synth-model", branch: "feat/synthetic", context_pct: 42, cost_usd: 1.5 } }),
+            liveRow(SID_IDLE, { term: G_IDLE, state: "waiting", last_line: "Synthetic last line of the turn" }),
+          ],
+        }),
+      }),
+    );
+    await page.goto(`${BASE}/terminals`);
+    await expect(page.locator('[data-testid="hub-group"]')).toHaveCount(3, { timeout: 20_000 });
+  }
+
+  const item = (page: Page, id: string) => page.locator(`[data-testid="hub-item"][data-term="${id}"]`);
+
+  test("projects in attention order, each with its state word and counts; Completed folds only where something still runs", async ({ page }) => {
+    await grouped(page);
+    // The removed flat lists are gone for good.
+    await expect(page.locator('[data-testid="hub-live"], [data-testid="hub-ended"]')).toHaveCount(0);
+    const groups = page.locator('[data-testid="hub-groups"] > [data-testid="hub-group"]');
+    expect(await groups.evaluateAll((els) => els.map((e) => `${e.getAttribute("data-project")}:${e.getAttribute("data-run")}`))).toEqual([
+      "alpha:needs",
+      "beta:idle",
+      "gamma:ended",
+    ]);
+    const group = (project: string) => page.locator(`[data-testid="hub-group"][data-project="${project}"]`);
+    await expect(page.getByRole("region", { name: "alpha" })).toHaveCount(1);
+    await expect(group("alpha").locator('[data-testid="hub-group-run"]')).toHaveText("needs you");
+    await expect(group("alpha").locator('[data-testid="hub-group-summary"]')).toHaveText("1 needs you · 1 working · 1 completed");
+    await expect(group("beta").locator('[data-testid="hub-group-run"]')).toHaveText("idle");
+    await expect(group("beta").locator('[data-testid="hub-group-summary"]')).toHaveText("1 idle");
+    await expect(group("gamma").locator('[data-testid="hub-group-run"]')).toHaveText("ended");
+    await expect(group("gamma").locator('[data-testid="hub-group-summary"]')).toHaveText("2 completed");
+
+    // Running terminals first (needs you leads), completed ones in a <details> under them.
+    const liveIds = (project: string) =>
+      group(project).locator('[data-testid="hub-group-live"] [data-testid="hub-item"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-term")));
+    expect(await liveIds("alpha")).toEqual([G_NEEDS, G_WORK]);
+    expect(await liveIds("beta")).toEqual([G_IDLE]);
+    await expect(group("beta").locator('[data-testid="hub-group-ended"]')).toHaveCount(0);
+    await expect(group("gamma").locator('[data-testid="hub-group-live"]')).toHaveCount(0);
+    const alphaDone = group("alpha").locator('details[data-testid="hub-group-ended"]');
+    await expect(alphaDone.locator("summary")).toHaveText("Completed (1)");
+    await expect(alphaDone).toHaveJSProperty("open", false);
+    await expect(item(page, G_DEAD)).toBeHidden();
+    // A project with nothing running shows its completed terminals at once.
+    const gammaDone = group("gamma").locator('details[data-testid="hub-group-ended"]');
+    await expect(gammaDone.locator("summary")).toHaveText("Completed (2)");
+    await expect(gammaDone).toHaveJSProperty("open", true);
+    await expect(item(page, G_OK)).toBeVisible();
+
+    // The tally counts every terminal by state, whatever the filter.
+    const tally = page.locator('[data-testid="hub-tally"]');
+    await expect(tally.getByRole("img", { name: "Terminals by state" })).toBeVisible();
+    expect(await tally.locator(".kb-chart__entry").evaluateAll((els) => els.map((e) => `${e.getAttribute("data-run")} ${(e.textContent ?? "").replace(/\s+/g, " ").trim()}`))).toEqual([
+      "needs needs you 1",
+      "working working 1",
+      "idle idle 1",
+      "ended ended 3",
+    ]);
+    await page.goto(`${BASE}/terminals?project=beta`);
+    await expect(page.locator('[data-testid="hub-group"]')).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.locator('[data-testid="hub-tally"] .kb-chart__entry')).toHaveCount(4);
+
+    // Under the groups: End all live and Clear completed, in words, never inside a group.
+    await page.goto(`${BASE}/terminals`);
+    const tools = page.locator('[data-testid="hub-tools"]');
+    await expect(tools.locator('[data-testid="hub-end-all"]')).toBeVisible({ timeout: 20_000 });
+    const clear = tools.locator('[data-testid="hub-clear-ended"]');
+    await expect(clear).toHaveAccessibleName("Clear completed");
+    await expect(clear.locator("svg")).toHaveCount(1);
+    await expect(page.locator('[data-testid="hub-group"] [data-testid="hub-clear-ended"]')).toHaveCount(0);
+    const lastGroup = (await groups.last().boundingBox())!;
+    const cb = (await clear.boundingBox())!;
+    expect(cb.y, "Clear completed sits under the last project").toBeGreaterThanOrEqual(lastGroup.y + lastGroup.height - 0.5);
+    await clear.click();
+    await expect(page.getByRole("dialog")).toContainText("Remove 3 ended terminals");
+  });
+
+  test("a row says what its terminal is doing: name, run badge, headline, facts, and one accessible name", async ({ page }) => {
+    await grouped(page);
+    const link = (id: string) => item(page, id).locator('[data-testid="hub-row"]');
+    // Working, bound, named by the harness: the last tool is the headline and the reported facts follow.
+    const work = link(G_WORK);
+    await expect(work).toHaveAttribute("data-run", "working");
+    await expect(work.locator(".kb-hub__name")).toHaveText("Synthetic parser refactor");
+    await expect(work.locator('[data-testid="hub-harness"]')).toHaveText("omp");
+    const badge = work.locator('[data-testid="run-badge"]');
+    await expect(badge).toHaveAttribute("data-run", "working");
+    await expect(badge.locator(".kb-runbadge__word")).toHaveText("working");
+    // The word is the state's one announcement: the mark beside it is hidden from assistive tech, so it is
+    // no image to it either (no role, no name).
+    await expect(badge.getByRole("img")).toHaveCount(0);
+    const mark = badge.locator('[data-state="working"]');
+    await expect(mark).toHaveCount(1);
+    await expect(mark).toHaveAttribute("aria-hidden", "true");
+    await expect(mark).not.toHaveAttribute("role", /.*/);
+    await expect(work.locator('[data-testid="hub-headline"]')).toHaveText("Last tool started: Bash");
+    const facts = work.locator('[data-testid="hub-facts"]');
+    await expect(facts.locator('[data-fact="model"]')).toHaveText("synth-model");
+    await expect(facts.locator('[data-fact="branch"]')).toHaveText("feat/synthetic");
+    await expect(facts.locator('[data-fact="cost"]')).toHaveText("$1.50");
+    await expect(facts.locator('[data-fact="context"]')).toContainText("Context 42%");
+    await expect(facts.locator('[data-fact="started"]')).toHaveText(/^started .+/);
+    // One accessible name, the row's own content (no aria-label over it): state, name, headline.
+    const named = async (row: Locator, parts: RegExp[]): Promise<void> => {
+      await expect(row).not.toHaveAttribute("aria-label", /.*/);
+      for (const part of parts) await expect(row).toHaveAccessibleName(part);
+    };
+    await named(work, [/working/, /Synthetic parser refactor/, /Last tool started: Bash/]);
+
+    // Idle: the turn's last line. Needs you: the request (here only the daemon's flag, so the stock line).
+    await named(link(G_IDLE), [/idle/, /beta/, /Synthetic last line of the turn/]);
+    await expect(link(G_IDLE).locator('[data-testid="hub-headline"]')).toHaveText("Synthetic last line of the turn");
+    await named(link(G_NEEDS), [/needs you/, /starting…/, /Waiting for you/]);
+    await expect(link(G_NEEDS).locator('[data-testid="run-badge"]')).toHaveAttribute("data-run", "needs");
+
+    // Ended: how it exited; a dead unbound terminal is named by its project, never "starting…".
+    await named(link(G_OK), [/ended/, /gamma/, /Exited cleanly/]);
+    await named(link(G_FAIL), [/ended/, /gamma/, /Exited with code 2/]);
+    await expect(link(G_OK).locator('[data-testid="hub-facts"] [data-fact="model"]')).toHaveCount(0);
+    await page.locator('[data-testid="hub-group"][data-project="alpha"] [data-testid="hub-group-ended"] summary').click();
+    await named(link(G_DEAD), [/ended/, /alpha/, /Ended/]);
+    await expect(link(G_DEAD)).not.toHaveAccessibleName(/starting…/);
+
+    // The removed columns stay removed: no leading state mark, no trailing age, no meta line.
+    await expect(page.locator(".kb-hub__lead, .kb-hub__state, .kb-hub__meta, .kb-hub__age, .kb-hub__main, .kb-hub__ended-wrap")).toHaveCount(0);
+    // Every row still opens its terminal.
+    await work.click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${G_WORK}$`));
+  });
+});
+
+// TERMUI — the hover preview. Resting the pointer on ANOTHER terminal's rail mark shows one card (a tooltip,
+// portalled to body) with that terminal's name, state, headline and the tail of its screen; leaving the mark
+// or pressing Escape puts it away, and the open terminal's own mark never shows one. The screen read is
+// stubbed with fixed text. CHROMIUM desktop only (a phone has no hover and no column).
+test.describe("TERMPEEK hover preview on the rail", () => {
+  const PEEK_OTHER = "t-peek-other";
+  const PEEK_SID = "sid-e2e-peek";
+  const TITLE = "Synthetic parser refactor";
+
+  async function openTwo(page: Page): Promise<string[]> {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [row(TERM_ID, { cwd: "/synthetic/p1" }), row(PEEK_OTHER, { cwd: "/synthetic/p2", session_id: PEEK_SID })],
+        }),
+      });
+    });
+    await page.route("**/api/sessions/live-status", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sessions: [
+            {
+              session_id: PEEK_SID,
+              harness: "omp",
+              holder: "agent",
+              state: "working",
+              source: "hook",
+              confidence: "observed",
+              since_unix: 1760000000,
+              since_secs: 10,
+              resume: "",
+              blocked: false,
+              term: PEEK_OTHER,
+              last_tool: "Bash",
+              name: TITLE,
+              name_source: "native",
+            },
+          ],
+        }),
+      }),
+    );
+    const reads = await screenRead(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await expect(page.locator('[data-testid="hub-rail-mark"]')).toHaveCount(2);
+    return reads;
+  }
+
+  test("another terminal's mark shows its name, state, headline and screen tail; leaving the mark hides it; the open terminal's mark shows none", async ({ page }) => {
+    const reads = await openTwo(page);
+    const other = page.locator(`[data-testid="hub-rail-mark"][data-term="${PEEK_OTHER}"]`);
+    const own = page.locator(`[data-testid="hub-rail-mark"][data-term="${TERM_ID}"]`);
+    const peek = page.locator('[data-testid="term-peek"]');
+    await expect(own).toHaveAttribute("aria-current", "page");
+    await expect(peek).toHaveCount(0);
+
+    await other.hover();
+    await expect(peek).toBeVisible();
+    await expect(peek).toHaveCount(1);
+    await expect(peek).toHaveAttribute("role", "tooltip");
+    await expect(peek).toHaveAttribute("data-term", PEEK_OTHER);
+    await expect(peek.locator(".kb-termpeek__title")).toHaveText(TITLE);
+    await expect(peek.locator('[data-testid="run-badge"]')).toHaveAttribute("data-run", "working");
+    await expect(peek.locator('[data-testid="term-peek-headline"]')).toHaveText("Last tool started: Bash");
+    // The facts are one line of text (harness · project · model · …): the project is in it.
+    await expect(peek.locator('[data-testid="term-peek-facts"]')).toContainText("p2");
+    const screen = peek.locator('[data-testid="term-peek-screen"]');
+    await expect(screen).toContainText("line two");
+    expect(await screen.evaluate((el) => el.tagName)).toBe("PRE");
+    expect(await screen.evaluate((el) => el.textContent)).toBe("line one\nline two");
+    // A tooltip: portalled to body and inside the window.
+    expect(await peek.evaluate((el) => el.parentElement === document.body)).toBe(true);
+    const pb = (await peek.boundingBox())!;
+    expect(pb.x, "card left").toBeGreaterThanOrEqual(0);
+    expect(pb.x + pb.width, "card right").toBeLessThanOrEqual(1280 + 0.5);
+    expect(pb.y + pb.height, "card bottom").toBeLessThanOrEqual(800 + 0.5);
+    // While it shows it re-reads the screen (every 2 s); nothing else ever asks.
+    await expect.poll(() => reads.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+
+    // The card can be read with the pointer on it: from the mark onto the card it stays.
+    await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2, { steps: 6 });
+    await page.waitForTimeout(400);
+    await expect(peek).toBeVisible();
+
+    // Pointer away, off the mark AND off the card (the far corner of the terminal): the card goes.
+    const pane = (await page.locator("[data-kb-term]").boundingBox())!;
+    const away = { x: pane.x + pane.width - 20, y: pane.y + pane.height - 20 };
+    expect(away.x > pb.x + pb.width || away.y > pb.y + pb.height, "the point is really off the card").toBe(true);
+    await page.mouse.move(away.x, away.y, { steps: 6 });
+    await expect(peek).toHaveCount(0);
+
+    // Back on the mark it shows again; from there straight onto the open terminal's own mark it goes and no
+    // card takes its place (a trigger reached while a card shows would show at once, so this needs no sleep).
+    await other.hover();
+    await expect(peek).toBeVisible();
+    await own.hover();
+    await expect(peek).toHaveCount(0);
+    expect(new Set(reads), "only the other terminal's screen was ever read").toEqual(new Set([PEEK_OTHER]));
+    // The preview is not navigation.
+    await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
+  });
+
+  test("Escape puts the card away until the mark is left; a press on the mark switches without a card", async ({ page }) => {
+    await openTwo(page);
+    const other = page.locator(`[data-testid="hub-rail-mark"][data-term="${PEEK_OTHER}"]`);
+    const peek = page.locator('[data-testid="term-peek"]');
+    await other.hover();
+    await expect(peek).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(peek).toHaveCount(0);
+    // Leave and come back: it may show again.
+    const pane = (await page.locator("[data-kb-term]").boundingBox())!;
+    await page.mouse.move(pane.x + pane.width - 20, pane.y + pane.height - 20);
+    await other.hover();
+    await expect(peek).toBeVisible();
+    // The press dismisses the card and the link still opens its terminal.
+    await other.click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${PEEK_OTHER}$`));
+    await expect(peek).toHaveCount(0);
+  });
+
+  test("a click on the card opens the terminal it previews", async ({ page }) => {
+    await openTwo(page);
+    const other = page.locator(`[data-testid="hub-rail-mark"][data-term="${PEEK_OTHER}"]`);
+    const peek = page.locator('[data-testid="term-peek"]');
+    await other.hover();
+    await expect(peek).toBeVisible();
+    const pb = (await peek.boundingBox())!;
+    await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2, { steps: 6 });
+    await expect(peek).toBeVisible();
+    await page.mouse.click(pb.x + pb.width / 2, pb.y + pb.height / 2);
+    await expect(page).toHaveURL(new RegExp(`/terminals/${PEEK_OTHER}$`));
+    await expect(peek).toHaveCount(0);
   });
 });

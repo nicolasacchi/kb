@@ -96,6 +96,59 @@ describe("at rest (DK-HUB)", () => {
     mount(rowOf(term("t2", { pane_dead: true })));
     expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
   });
+
+  it("a row that is only not answering shows End, in the word and in the accessible name", () => {
+    const r = rowOf(term("t3", { stale: true }));
+    mount(r);
+    const end = screen.getByTestId("kb-term-end");
+    expect(end.textContent).toBe("End");
+    expect(end.getAttribute("aria-label")).toBe(`End ${r.title}`);
+  });
+});
+
+describe("a terminal that is not answering may be alive", () => {
+  const SENTENCE = "This terminal is not answering. If it is still running, this ends it.";
+
+  it("End asks with that truth, then kills once", async () => {
+    mount(rowOf(term("s1", { stale: true })));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "End terminal", confirmLabel: "End terminal" });
+    expect(String(confirmMock.mock.calls[0][0].body).startsWith(SENTENCE)).toBe(true);
+    expect(kills()[0].url).toBe("/api/terms/s1/kill");
+  });
+
+  it("Restart asks with the same truth BEFORE anything is launched, then resumes and kills the old one", async () => {
+    let answer: (v: boolean) => void = () => {};
+    confirmMock.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+    mount(rowOf(term("s1", { stale: true, session_id: "sess-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({
+      title: "Restart terminal",
+      body: `${SENTENCE} Its session is resumed in a new terminal.`,
+      confirmLabel: "Restart",
+    });
+    // Nothing has been sent while the question is open.
+    expect(posts()).toEqual([]);
+    await act(async () => answer(true));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "sess-1" });
+    expect(kills()[0].url).toBe("/api/terms/s1/kill");
+  });
+
+  it("Restart declined launches nothing and kills nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    mount(rowOf(term("s1", { stale: true, session_id: "sess-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+  });
 });
 
 let clipboard: { writeText: ReturnType<typeof vi.fn> };
@@ -131,6 +184,28 @@ afterEach(async () => {
 });
 
 const openMenu = () => fireEvent.click(screen.getByTestId("hub-actions-menu"));
+
+describe("the menu's side", () => {
+  /** jsdom has no layout: an 80 px row at `top` and the 160 px menu under it, in a window of `win` px. */
+  const menuFor = (top: number, win = 900): HTMLElement => {
+    vi.stubGlobal("innerHeight", win);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.getAttribute("role") === "menu" ? new DOMRect(0, top + 84, 220, 160) : new DOMRect(0, top, 180, 80);
+    });
+    mount(rowOf(term("a1")));
+    openMenu();
+    return screen.getByRole("menu");
+  };
+  it("opens downwards while it fits the window", () => {
+    expect(menuFor(600).hasAttribute("data-up")).toBe(false);
+  });
+  it("opens upwards for a row at the window's bottom edge", () => {
+    expect(menuFor(690).hasAttribute("data-up")).toBe(true);
+  });
+  it("stays below when there is less room above than below", () => {
+    expect(menuFor(20, 240).hasAttribute("data-up")).toBe(false);
+  });
+});
 
 describe("End and Remove", () => {
   it("End on a live row asks first, then POSTs kill exactly once", async () => {
@@ -394,6 +469,24 @@ describe("Rename and Pin", () => {
     expect(loadPrefs().labels.a1).toBeUndefined();
   });
 
+  it("Rename: an empty field shows the name the terminal has; a cleared label promises no name", async () => {
+    const r = rowOf(term("a1"));
+    mount(r);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe(r.title);
+    cleanup();
+    setLabel("a1", "build box");
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const named = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(named.value).toBe("build box");
+    expect(named.placeholder).toBe("Label (kept in this browser)");
+  });
+
   it("Rename: Esc cancels without saving", async () => {
     mount(rowOf(term("a1")));
     openMenu();
@@ -425,6 +518,50 @@ describe("Rename and Pin", () => {
     expect(screen.getByTestId("hub-pin").getAttribute("aria-pressed")).toBe("true");
     expect(posts()).toEqual([]);
   });
+
+  it("the pin is one toggle with one name: pinned or not, only aria-pressed changes", () => {
+    setLabel("a1", "Fix flaky tests");
+    mount(rowOf(term("a1")));
+    const before = screen.getByRole("button", { name: "Pin Fix flaky tests" });
+    expect(before.getAttribute("aria-pressed")).toBe("false");
+    const tip = before.getAttribute("title");
+    togglePin("a1");
+    cleanup();
+    mount(rowOf(term("a1")));
+    const after = screen.getByRole("button", { name: "Pin Fix flaky tests" });
+    expect(after.getAttribute("aria-pressed")).toBe("true");
+    expect(after.getAttribute("title")).toBe(tip);
+    expect(screen.queryByRole("button", { name: /Unpin/ })).toBeNull();
+  });
+});
+
+describe("accessible names carry the terminal's title", () => {
+  it("two rows' controls are told apart by name, and each visible word starts its name", () => {
+    setLabel("a1", "Fix flaky tests");
+    setLabel("d1", "Importer");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <HubRowActions row={rowOf(term("a1"))} onPrefs={() => {}} />
+          <HubRowActions row={rowOf(term("d1", { pane_dead: true }))} onPrefs={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual([
+      "Pin Fix flaky tests",
+      "End Fix flaky tests",
+      "Actions for Fix flaky tests",
+      "Pin Importer",
+      "Remove Importer",
+      "Actions for Importer",
+    ]);
+    expect(new Set(names).size).toBe(names.length);
+    // Label in name: what is printed on the button is how its name begins.
+    for (const b of screen.getAllByTestId("kb-term-end")) {
+      expect(b.getAttribute("aria-label")!.startsWith(`${b.textContent} `)).toBe(true);
+    }
+  });
 });
 
 describe("the menu", () => {
@@ -440,6 +577,10 @@ describe("the menu", () => {
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
     fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "End" });
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(btn));
@@ -472,7 +613,7 @@ describe("phone width: one More button and a bottom sheet", () => {
     expect(screen.queryByTestId("hub-pin")).toBeNull();
     expect(screen.queryByTestId("kb-term-end")).toBeNull();
     const more = screen.getByTestId("hub-actions-menu");
-    expect(more.getAttribute("aria-label")).toBe("Actions");
+    expect(more.getAttribute("aria-label")).toBe(`Actions for ${rowOf(term("a1")).title}`);
     expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 
@@ -512,6 +653,17 @@ describe("phone width: one More button and a bottom sheet", () => {
     mount(rowOf(term("d1", { pane_dead: true })));
     openMenu();
     expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
+  });
+
+  it("a row that is only not answering: the sheet's last verb says End, offers Restart, and End asks with the truth", async () => {
+    mount(rowOf(term("s1", { stale: true, session_id: "sess-1" })));
+    openMenu();
+    expect(within(sheet()).getByTestId("kb-term-end").textContent).toBe("End");
+    expect(within(sheet()).getByTestId("hub-act-restart")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "End terminal" });
+    expect(String(confirmMock.mock.calls[0][0].body)).toContain("If it is still running, this ends it.");
   });
 
   it("declining the confirm from the sheet sends nothing", async () => {

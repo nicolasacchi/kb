@@ -1,13 +1,17 @@
 import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { touchDrag } from "./fixtures/touch-drag";
-import { pressTermMoreRow } from "./fixtures/term-more";
+import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-more";
+import { BAR_CONVERSATION, MORE_CONVERSATION, PANEL, READER_CLOSE, openPhoneReader, openReader, seedReaderMode, type ReaderMode } from "./fixtures/reader";
 
-// CVVIEW - the Conversation view over the terminal. The daemon's `/view` read is mocked with
-// SYNTHETIC turns; the xterm, its real onScroll sequencing, the panel wiring, the geometry and the
+// CVVIEW - the Conversation view (the reader) over the terminal. The daemon's `/view` read is mocked
+// with SYNTHETIC turns; the xterm, its real onScroll sequencing, the panel wiring, the geometry and the
 // fake tap's recorded input are all real. CHROMIUM desktop only (Firefox measurements are the
 // operator's, by hand).
+//
+// The reader opens only by the title bar's Conversation icon (fixtures/reader.ts) and never by a
+// scroll. This file is about the reader IN THE PANE (today's geometry, the panel's title bar visible),
+// so `openTerm` stores that mode; the full-screen window has its own file (spa-terminal-reader.spec.ts).
 
 interface Stats {
   inputs: string[];
@@ -187,8 +191,9 @@ async function mockView(page: Page, st: State): Promise<void> {
 
 async function openTerm(
   page: Page,
-  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string } = {},
+  opts: { turns?: number; missing?: boolean; rich?: boolean; shell?: boolean; uuid?: string; mode?: ReaderMode } = {},
 ): Promise<{ stats: Stats; st: State }> {
+  await seedReaderMode(page, opts.mode ?? "pane");
   const turns = opts.rich ? makeRichTurns() : makeTurns(opts.turns ?? 24);
   if (opts.uuid) turns.push(richTurn(turns.length, "assistant", [{ item: "Prose", text: `Compare with session ${opts.uuid} before you continue.` }]));
   const st: State = { turns, gen: freshGen(turns.length), missing: opts.missing ?? false, turns40Bytes: null };
@@ -233,7 +238,24 @@ async function lastLine(page: Page): Promise<string> {
   });
 }
 
-const geo = (page: Page) =>
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The terminal's grid, its host box, its screen box, and where its viewport stands in the buffer. */
+interface Geo {
+  cols: number;
+  rows: number;
+  host: Box;
+  screen: Box;
+  y: number;
+  base: number;
+}
+
+const geo = (page: Page): Promise<Geo> =>
   page.evaluate(() => {
     const t = (document.querySelector("[data-kb-term]") as unknown as TermSeam).__kbTerm;
     const r = (sel: string) => {
@@ -242,6 +264,16 @@ const geo = (page: Page) =>
     };
     return { cols: t.cols, rows: t.rows, host: r(".kb-term__view"), screen: r(".xterm-screen"), y: t.buffer.active.viewportY, base: t.buffer.active.baseY };
   });
+
+/**
+ * While the reader is open the terminal's screen keeps its size and stands at the BOTTOM of its host: the
+ * room a host taller than its grid has left goes to the reader above, and the prompt is where the eye
+ * expects it, at the pane's foot. (Closed, the screen stands at the host's top.)
+ */
+function expectScreenAtBottom(after: Geo, before: Geo): void {
+  expect({ x: after.screen.x, w: after.screen.w, h: after.screen.h }).toEqual({ x: before.screen.x, w: before.screen.w, h: before.screen.h });
+  expect(Math.abs(after.screen.y + after.screen.h - (after.host.y + after.host.h)), JSON.stringify({ screen: after.screen, host: after.host })).toBeLessThanOrEqual(1);
+}
 
 const typed = (stats: Stats): string =>
   stats.inputs
@@ -259,15 +291,6 @@ async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void>
   }
 }
 
-/** One notch starts the lazy eligibility read; the long wheel after it opens the view. */
-async function openByWheel(page: Page): Promise<void> {
-  await wheelOverTerm(page, -30);
-  // The mocked read is local; give the eligibility answer time to land before the long wheel.
-  await page.waitForTimeout(600);
-  await wheelOverTerm(page, -300, 4);
-  await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-}
-
 test.describe("CVVIEW desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
@@ -277,7 +300,7 @@ test.describe("CVVIEW desktop 1280x720", () => {
     if (log) await info.attach("fit-log.json", { body: JSON.stringify(log, null, 1), contentType: "application/json" });
   });
 
-  test("one notch does not open; a long wheel opens it, pins the xterm and leaves the host box alone", async ({ page }, info) => {
+  test("a wheel of any length scrolls the terminal's own history and opens nothing; the icon opens it, pins the xterm and leaves the host box alone", async ({ page }, info) => {
     // Diagnostic only (FLAKEE2E3): intermittently `.xterm-screen` was bigger after the view opened
     // while cols, rows and the host box were equal, i.e. the font moved. Sample the font, the chip,
     // both boxes and the font-load state on every frame from page load; attached on failure only.
@@ -311,18 +334,23 @@ test.describe("CVVIEW desktop 1280x720", () => {
     });
     const { st } = await openTerm(page);
     const before = await geo(page);
+    // The gesture that used to open it (one notch, a pause, a long wheel) is xterm's own scroll-back now.
     await wheelOverTerm(page, -30);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(600);
+    await wheelOverTerm(page, -300, 4);
+    await expect.poll(async () => (await geo(page)).y).toBeLessThan(before.base);
+    await page.waitForTimeout(600);
     await expect(page.locator(VIEW)).toHaveCount(0);
 
-    await openByWheel(page);
+    await openReader(page);
+    await expect(page.locator(PANEL)).toHaveAttribute("data-kb-reader", "pane");
     const after = await geo(page);
     // The real onScroll sequencing: the xterm is back at the bottom underneath.
     await expect.poll(async () => (await geo(page)).y).toBe(after.base);
     expect(after.cols).toBe(before.cols);
     expect(after.rows).toBe(before.rows);
     expect(after.host).toEqual(before.host);
-    expect(after.screen).toEqual(before.screen);
+    expectScreenAtBottom(after, before);
 
     // The view's bottom edge is a row boundary of the xterm screen, and the strip holds the prompt box.
     const v = (await page.locator(VIEW).boundingBox())!;
@@ -335,24 +363,28 @@ test.describe("CVVIEW desktop 1280x720", () => {
 
   test("a wheel over the view scrolls the view, a wheel over the strip is forwarded to it, a wheel over the chrome is re-pinned", async ({ page }) => {
     await openTerm(page, { turns: 40 });
-    await openByWheel(page);
+    await openReader(page);
     const scroll = page.locator(SCROLL);
     await expect.poll(() => scroll.evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(true);
     const base = (await geo(page)).base;
 
-    const end0 = await scroll.evaluate((e) => e.scrollTop);
+    // How far the list stands from its end: older turns load above while it is scrolled toward them, which
+    // moves `scrollTop` and not the text, so the distance from the end is what a wheel up makes grow.
+    const fromEnd = (): Promise<number> => scroll.evaluate((e) => Math.round(e.scrollHeight - e.clientHeight - e.scrollTop));
+    await expect.poll(fromEnd).toBeLessThanOrEqual(2);
     const vb = (await page.locator(VIEW).boundingBox())!;
     await page.mouse.move(vb.x + vb.width / 2, vb.y + vb.height / 2);
     await page.mouse.wheel(0, -200);
-    await expect.poll(() => scroll.evaluate((e) => e.scrollTop)).toBeLessThan(end0);
+    await expect.poll(fromEnd).toBeGreaterThan(100);
     expect((await geo(page)).y).toBe(base);
 
     // Over the strip: xterm does not scroll, the view does.
     const g = await geo(page);
-    const mid = await scroll.evaluate((e) => e.scrollTop);
+    await page.waitForTimeout(400);
+    const mid = await fromEnd();
     await page.mouse.move(g.screen.x + g.screen.w / 2, g.screen.y + g.screen.h - 20);
     await page.mouse.wheel(0, -200);
-    await expect.poll(() => scroll.evaluate((e) => e.scrollTop)).toBeLessThan(mid);
+    await expect.poll(fromEnd).toBeGreaterThan(mid + 100);
     expect((await geo(page)).y).toBe(base);
 
     // Over the title bar SCROLLPIN scrolls the terminal; the view's pin brings it back.
@@ -363,41 +395,60 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect.poll(async () => (await geo(page)).y).toBe(base);
   });
 
-  test("typing reaches the tap while it is open; Esc closes it AND reaches the agent; a bare Enter closes it", async ({ page }) => {
+  test("typing reaches the tap while it is open; Esc and a bare Enter typed in the terminal reach the agent and do NOT close it", async ({ page }) => {
     const { stats } = await openTerm(page);
-    await openByWheel(page);
+    await openReader(page);
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.type("hello");
     await expect.poll(() => typed(stats)).toContain("hello");
     await expect(page.locator(VIEW)).toBeVisible();
 
+    // Esc is the agent's (it interrupts): the reader is not what it closes.
     await page.keyboard.press("Escape");
-    await expect(page.locator(VIEW)).toHaveCount(0);
-    expect(typed(stats)).toContain("\u001b");
-
-    await openByWheel(page);
-    await page.locator(".xterm-helper-textarea").focus();
+    await expect.poll(() => typed(stats)).toContain("\u001b");
     await page.keyboard.press("Enter");
-    await expect(page.locator(VIEW)).toHaveCount(0);
-    expect(typed(stats)).toContain("\r");
+    await expect.poll(() => typed(stats)).toContain("\r");
+    await page.waitForTimeout(400);
+    await expect(page.locator(VIEW)).toBeVisible();
   });
 
-  test("Back to live closes it and the keyboard goes back to the terminal", async ({ page }) => {
+  test("Close closes it and the keyboard goes back to the terminal; the title bar's icon closes it too", async ({ page }) => {
     const { stats } = await openTerm(page);
-    await openByWheel(page);
-    await page.locator('[data-testid="convview-back"]').click();
+    await openReader(page);
+    await page.locator(READER_CLOSE).click();
     await expect(page.locator(VIEW)).toHaveCount(0);
+    await expect(page.locator(PANEL)).not.toHaveAttribute("data-kb-reader", /.+/);
     await page.keyboard.type("z");
     await expect.poll(() => typed(stats)).toContain("z");
+
+    // In the pane the panel's title bar is there: the same icon is the way out as well.
+    await openReader(page);
+    await expect(page.locator(BAR_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
+    await page.locator(BAR_CONVERSATION).click();
+    await expect(page.locator(VIEW)).toHaveCount(0);
   });
 
-  test("a blocked beat closes it; the Needs you banner is the explanation", async ({ page, request }) => {
+  test("a permission question does not close it: it stays open, collapsed to its bar or over a strip that shows the question", async ({ page, request }) => {
     await openTerm(page);
     await beat(request, "start");
     await beat(request, "prompt");
-    await openByWheel(page);
+    await openReader(page);
+    const before = (await page.locator(VIEW).boundingBox())!;
     await beat(request, "blocked", { reason: "Claude needs your permission to use Bash", tool: "Bash" });
-    await expect(page.locator(VIEW)).toHaveCount(0, { timeout: 25_000 });
+    // The page learns of the question on its next live-status read: the title bar says so.
+    await expect(page.locator('[data-testid="kb-term-state"]')).toHaveText("needs you", { timeout: 25_000 });
+    await page.waitForTimeout(400);
+    const view = page.locator(VIEW);
+    await expect(view).toHaveCount(1);
+    if ((await view.getAttribute("data-collapsed")) !== null) {
+      // Collapsed: only its bar, and one sentence that says why.
+      await expect(page.locator('[data-testid="convview-collapsed"]')).toBeVisible();
+      await expect(page.locator('[data-testid="convview-collapsed"]')).not.toHaveText("");
+      await expect(page.locator(READER_CLOSE)).toBeVisible();
+    } else {
+      // Or the strip grew for the question: the reader gave room, it took none.
+      expect((await view.boundingBox())!.height).toBeLessThanOrEqual(before.height + 0.5);
+    }
     await beat(request, "unblocked");
     await beat(request, "end");
   });
@@ -405,7 +456,7 @@ test.describe("CVVIEW desktop 1280x720", () => {
   test("a capture right after a state change appends the new turn to an open view", async ({ page, request }) => {
     const { st } = await openTerm(page);
     await beat(request, "start");
-    await openByWheel(page);
+    await openReader(page);
     await expect(page.locator(VIEW)).toContainText("synthetic answer 23");
     st.turns = makeTurns(26);
     st.gen = freshGen(26);
@@ -426,36 +477,42 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await beat(request, "end");
   });
 
-  test("a missing conversation keeps plain scrolling and says so once", async ({ page }) => {
+  test("a missing conversation: the wheel scrolls the terminal and says nothing; the icon says why nothing opens", async ({ page }) => {
     await openTerm(page, { missing: true });
     const before = (await geo(page)).y;
-    await wheelOverTerm(page, -30);
-    await page.waitForTimeout(400);
     await wheelOverTerm(page, -300, 4);
     await page.waitForTimeout(400);
     await expect(page.locator(VIEW)).toHaveCount(0);
     expect((await geo(page)).y).toBeLessThan(before);
+    // No scroll hint any more: a wheel is only a wheel.
+    await expect(page.locator('[data-testid="kb-term-status"]')).toHaveText("");
+
+    await page.locator(BAR_CONVERSATION).click();
     await expect(page.locator('[data-testid="kb-term-status"]')).toContainText("not available yet");
+    await expect(page.locator(VIEW)).toHaveCount(0);
   });
 
-  test("Raw terminal turns auto-open off, the manual entry still works, Raw scrollback closes it", async ({ page }) => {
+  test("the desktop has no Raw terminal switch and no Raw scrollback: the More row and the icon are one action, Close is the way out", async ({ page }) => {
     await openTerm(page);
-    await pressTermMoreRow(page, "kb-term-raw");
-    await wheelOverTerm(page, -30);
-    await page.waitForTimeout(300);
-    await wheelOverTerm(page, -300, 4);
-    await page.waitForTimeout(400);
-    await expect(page.locator(VIEW)).toHaveCount(0);
-
-    await pressTermMoreRow(page, "kb-term-conversation");
+    await expect(page.locator('[data-testid="kb-term-bar-raw"]')).toHaveCount(0);
+    await openTermMore(page);
+    await expect(page.locator(`${TERM_MORE_MENU} [data-testid="kb-term-raw"]`)).toHaveCount(0);
+    await expect(page.locator(`${TERM_MORE_MENU} [data-testid="${MORE_CONVERSATION}"]`)).toBeVisible();
+    await pressTermMoreRow(page, MORE_CONVERSATION);
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-    await page.locator('[data-testid="convview-raw-scrollback"]').click();
+    await expect(page.locator(BAR_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-back"]')).toHaveCount(0);
+    await expect(page.locator(VIEW)).not.toContainText("Raw scrollback");
+    await expect(page.locator(VIEW)).not.toContainText("Back to live");
+    // The row is the icon's action: pressed again it closes.
+    await pressTermMoreRow(page, MORE_CONVERSATION);
     await expect(page.locator(VIEW)).toHaveCount(0);
   });
 
   test("CONVFOLD a tool block opens from its fold line and folds again from its chevron, and the list does not move", async ({ page }) => {
     await openTerm(page, { rich: true });
-    await openByWheel(page);
+    await openReader(page);
     await page.waitForTimeout(400);
     // CVRICH1: by default the two folded tool calls of the first answer stand under ONE Worked row and
     // have no fold line of their own. This test is about the per-item fold, so the work fold is turned
@@ -515,7 +572,7 @@ test.describe("CVVIEW desktop 1280x720", () => {
   test("CONVLINKS a session id in the text is a link: a click goes to /sessions/:sid and Back returns to the terminal", async ({ page }) => {
     const other = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     await openTerm(page, { rich: true, uuid: other });
-    await openByWheel(page);
+    await openReader(page);
     const link = page.locator(`${VIEW} a[data-kind="session"]`).first();
     await link.scrollIntoViewIfNeeded();
     await expect(link).toHaveText(other);
@@ -527,11 +584,12 @@ test.describe("CVVIEW desktop 1280x720", () => {
     await expect(page.locator(HOST)).toBeVisible();
   });
 
-  test("DK-TERM-B the toolbar: icon chips with count badges, Raw as an icon, Back to live in words, no sideways scroll with the rail open", async ({ page }) => {
+  test("DK-TERM-B the reader's bar: icon chips with count badges, then find, text size, copy, full screen and Close in that order; no sideways scroll with the rail open", async ({ page }) => {
     await openTerm(page, { rich: true, shell: true });
     await expect(page.locator(".kb-termshell__rail")).toBeVisible();
-    await openByWheel(page);
-    const m = await page.locator('[data-testid="convview-bar"]').evaluate((bar) => {
+    await openReader(page);
+    const ORDER = ["convview-find-input", "convview-font-down", "convview-font-size", "convview-font-up", "convview-copy-all", "convview-full", "convview-close"];
+    const m = await page.locator('[data-testid="convview-bar"]').evaluate((bar, ids) => {
       const chips = bar.querySelector(".kb-convview__chips") as HTMLElement;
       const visibleWords = (el: Element): string =>
         Array.from(el.querySelectorAll("span"))
@@ -539,34 +597,76 @@ test.describe("CVVIEW desktop 1280x720", () => {
           .map((s) => (s.textContent ?? "").trim())
           .filter(Boolean)
           .join("|");
+      const box = bar.getBoundingClientRect();
       return {
         barOverflow: bar.scrollWidth - bar.clientWidth,
         chipsOverflow: chips.scrollWidth - chips.clientWidth,
         chipWords: visibleWords(chips),
+        chipsRight: chips.getBoundingClientRect().right,
         badges: Array.from(chips.querySelectorAll(".kb-convview__count")).map((c) => getComputedStyle(c, "::after").content),
-        rawWords: visibleWords(bar.querySelector('[data-testid="convview-raw-scrollback"]')!),
-        backText: (bar.querySelector('[data-testid="convview-back"]') as HTMLElement).innerText,
+        controls: ids.map((id) => {
+          const el = bar.querySelector(`[data-testid="${id}"]`);
+          const r = el?.getBoundingClientRect();
+          return { id, left: r?.left ?? null, right: r?.right ?? null, inside: !!r && r.width > 0 && r.left >= box.left - 0.5 && r.right <= box.right + 0.5 };
+        }),
       };
-    });
+    }, ORDER);
     expect(m.barOverflow).toBeLessThanOrEqual(0);
     expect(m.chipsOverflow).toBeLessThanOrEqual(0);
     expect(m.chipWords).toBe("");
     expect(m.badges.length).toBeGreaterThan(0);
     expect(m.badges.every((b) => b !== "none" && b !== "normal" && b !== '""')).toBe(true);
-    expect(m.rawWords).toBe("");
-    expect(m.backText).toBe("Back to live");
+    // At this width nothing folds: every control is drawn inside the bar, after the chips, left to right.
+    expect(m.controls.filter((c) => !c.inside).map((c) => c.id), "controls missing from the bar or past its edge").toEqual([]);
+    const lefts = m.controls.map((c) => c.left as number);
+    expect([...lefts].sort((a, b) => a - b), `bar order ${JSON.stringify(m.controls)}`).toEqual(lefts);
+    expect(lefts[0]).toBeGreaterThanOrEqual(m.chipsRight - 0.5);
+    await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-back"]')).toHaveCount(0);
+    await expect(page.locator(READER_CLOSE)).toHaveAccessibleName(/close/i);
     await expect(page.locator('[data-testid="convview-kind-claude"]')).toHaveAttribute("aria-label", /^Claude, \d+, (shown|folded)$/);
+  });
+
+  test("DK-TERM-B the reader's bar in a 480 px pane: nothing scrolls sideways, the five chips are whole, Close is still in it", async ({ page }) => {
+    // The terminal list and the side panel both open: the pane is what is left between them.
+    await page.addInitScript(() => window.localStorage.setItem("kb-term-switch-open", "1"));
+    await openTerm(page, { rich: true, shell: true });
+    await openReader(page);
+    const paneWidth = (): Promise<number> => page.locator(".kb-term__pane").evaluate((e) => e.getBoundingClientRect().width);
+    await page.setViewportSize({ width: Math.round(1280 - ((await paneWidth()) - 480)), height: 720 });
+    await expect.poll(async () => Math.abs((await paneWidth()) - 480)).toBeLessThanOrEqual(8);
+    await page.waitForTimeout(400);
+    const m = await page.locator('[data-testid="convview-bar"]').evaluate((bar) => {
+      const chips = bar.querySelector(".kb-convview__chips") as HTMLElement;
+      const box = bar.getBoundingClientRect();
+      const cb = chips.getBoundingClientRect();
+      const close = bar.querySelector('[data-testid="convview-close"]')!.getBoundingClientRect();
+      return {
+        barOverflow: bar.scrollWidth - bar.clientWidth,
+        chipsOverflow: chips.scrollWidth - chips.clientWidth,
+        chipsCut: Array.from(chips.querySelectorAll<HTMLElement>(".kb-convview__chip--kind"))
+          .filter((c) => c.getBoundingClientRect().right > cb.right + 0.5)
+          .map((c) => c.dataset.testid),
+        chips: chips.querySelectorAll(".kb-convview__chip--kind").length,
+        closeInside: close.width > 0 && close.left >= box.left - 0.5 && close.right <= box.right + 0.5,
+      };
+    });
+    const note = JSON.stringify(m);
+    expect(m.chips, note).toBe(5);
+    expect(m.barOverflow, note).toBeLessThanOrEqual(0);
+    expect(m.chipsOverflow, note).toBeLessThanOrEqual(0);
+    expect(m.chipsCut, note).toEqual([]);
+    expect(m.closeInside, "Close never folds").toBe(true);
   });
 
   test("the open view, golden", async ({ page }) => {
     await openTerm(page, { rich: true });
-    await openByWheel(page);
+    await openReader(page);
     await page.evaluate(() => document.fonts.ready);
     // Tools and Shell start folded: open both so the tool lines are in the frame.
     await page.locator('[data-testid="convview-kind-tools"]').click();
     await page.locator('[data-testid="convview-kind-shell"]').click();
-    // The rest of the opening gesture is forwarded to the view and scrolls it up: pin the offset
-    // so the frame does not depend on how many wheel events landed after the open.
+    // The list opens at its end: pin the offset so the frame starts at the first turn.
     await page.waitForTimeout(400);
     await page.locator(SCROLL).evaluate((e) => {
       e.scrollTop = 0;
@@ -587,17 +687,17 @@ test.describe("CVVIEW desktop 1280x720", () => {
 
   test("the look: terminal face and colours, roles, Markdown, tool lines, copy on hover", async ({ page }) => {
     await openTerm(page, { rich: true });
-    await openByWheel(page);
+    await openReader(page);
     await page.locator('[data-testid="convview-kind-tools"]').click();
     await page.locator('[data-testid="convview-kind-shell"]').click();
     const view = page.locator(VIEW);
-    // The terminal's own face and size.
+    // The terminal's own face, at the text size chosen for the terminal (14 px by default), not at the
+    // font a fit shrank the 120-column grid to: the reader reads the same in the pane and full screen.
     const fonts = await page.evaluate(() => {
-      const t = (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { options: { fontSize: number } } }).__kbTerm;
       const v = getComputedStyle(document.querySelector("[data-kb-convview]")!);
-      return { term: t.options.fontSize, view: parseFloat(v.fontSize), family: v.fontFamily };
+      return { view: parseFloat(v.fontSize), family: v.fontFamily };
     });
-    expect(fonts.view).toBeCloseTo(fonts.term, 1);
+    expect(fonts.view).toBeCloseTo(14, 1);
     expect(fonts.family).toContain("JetBrains Mono");
     // The answer is Markdown: heading, list, code panel, table.
     await expect(view.locator("h2.kb-cvmd__h")).toHaveText("Plan");
@@ -716,12 +816,12 @@ for (const vp of [
     test("opening changes neither the grid nor the host box, and the edge lies on a row", async ({ page }) => {
       await openTerm(page);
       const before = await geo(page);
-      await openByWheel(page);
+      await openReader(page);
       const after = await geo(page);
       expect(after.cols).toBe(before.cols);
       expect(after.rows).toBe(before.rows);
       expect(after.host).toEqual(before.host);
-      expect(after.screen).toEqual(before.screen);
+      expectScreenAtBottom(after, before);
       const v = (await page.locator(VIEW).boundingBox())!;
       const cell = after.screen.h / after.rows;
       const edgeRows = (v.y + v.height - after.screen.y) / cell;
@@ -752,7 +852,6 @@ async function beat(request: APIRequestContext, event: string, detail?: object):
 
 const VP = "[data-kb-term-viewport]";
 const CONV = ".kb-term-phone__conv";
-const WATCH = ".kb-term-phone__watch";
 
 test.describe("CVLOOK phone 390x844", () => {
   // PHUI-TERM: the phone chrome shrank by about 200 px (direct typing, keyboard closed: the old three header rows, the
@@ -776,8 +875,7 @@ test.describe("CVLOOK phone 390x844", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await expect(page.locator(".kb-drive")).toBeVisible();
-    const w = (await page.locator(WATCH).boundingBox())!;
-    await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + 20), Math.round(w.y + 320));
+    await openPhoneReader(page);
     await expect(page.locator(CONV)).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await page.locator('[data-testid="convview-kind-tools"]').click();
@@ -807,12 +905,12 @@ test.describe("CVLOOK phone 390x844", () => {
     expect(await pre.evaluate((e) => getComputedStyle(e).touchAction)).toBe("pan-x pan-y");
     expect(await page.locator(".kb-cvmd__tablewrap").first().evaluate((e) => getComputedStyle(e).overflowX)).toBe("auto");
 
-    // PHUICONV: one 44 px icon row: Back to live, five 48 px kind chips (no sideways scroll), Find and
-    // Raw scrollback; every control sits in the same band and the row fits the phone.
+    // PHUICONV: one 44 px icon row: Close, five 48 px kind chips (no sideways scroll), Find and
+    // "Text size and copy"; every control sits in the same band and the row fits the phone.
     const bar = await page.evaluate(() => {
       const r = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
       const bar = r('[data-testid="convview-bar"]');
-      const parts = ['[data-testid="convview-kind-claude"]', '[data-testid="convview-find-open"]', '[data-testid="convview-raw-scrollback"]', '[data-testid="convview-back"]'].map((s) => {
+      const parts = ['[data-testid="convview-kind-claude"]', '[data-testid="convview-find-open"]', '[data-testid="convview-options"]', '[data-testid="convview-close"]'].map((s) => {
         const b = r(s);
         return { sel: s, mid: b.top + b.height / 2, w: b.width, h: b.height, right: b.right };
       });
@@ -825,14 +923,17 @@ test.describe("CVLOOK phone 390x844", () => {
     const find = bar.parts[1];
     expect(find.w).toBeGreaterThanOrEqual(43.5);
     expect(find.h).toBeGreaterThanOrEqual(43.5);
-    const back = bar.parts[3];
-    expect(back.right).toBeLessThanOrEqual(390);
-    // The tail row, the return hint and the banner button are gone from the phone view.
+    for (const p of bar.parts) expect(p.right, p.sel).toBeLessThanOrEqual(390);
+    // The tail row, the return hint, the banner button, Back to live and Raw scrollback are gone from the phone view;
+    // there is no full-screen button here (the phone's title bar stays).
     await expect(page.locator('[data-testid="convview-tail"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="convview-hint"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="convview-banner-raw"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="convview-back"]')).toBeVisible();
-    await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveAttribute("aria-label", "Raw scrollback");
+    await expect(page.locator('[data-testid="convview-back"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-raw-scrollback"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="convview-full"]')).toHaveCount(0);
+    await expect(page.locator(READER_CLOSE)).toBeVisible();
+    await expect(page.locator('[data-testid="convview-options"]')).toHaveAttribute("aria-label", "Text size and copy");
     // Both blocks that scroll sideways are keyboard stops here.
     expect(await page.locator(".kb-cvmd__pre").first().getAttribute("tabindex")).toBe("0");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -901,7 +1002,7 @@ test.describe("CONVREADER the declared repo map", () => {
   async function openWithChips(page: Page): Promise<void> {
     const { st } = await openTerm(page, { rich: true });
     st.turns.push(richTurn(st.turns.length, "assistant", [{ item: "Prose", text: `Edited src/a.rs:42 in ${FULL_SHA.slice(0, 7)} today.` }]));
-    await openByWheel(page);
+    await openReader(page);
   }
 
   test("a file chip opens the reader at the line and a commit chip its commit page, in a new tab with no opener", async ({ page }) => {

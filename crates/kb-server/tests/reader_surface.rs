@@ -82,6 +82,8 @@ struct Opts {
     comment_corpora: Vec<&'static str>,
     /// `[reader] comments_per_hour`.
     comments_per_hour: u32,
+    /// `[reader] frame_ancestors`.
+    frame_ancestors: Vec<&'static str>,
     /// Extra `pub` documents for the search tests (a redacted value, the same
     /// word in plain prose beside a redacted value, a term only in a kb-prompt,
     /// a kb-prompt written with markup, a value straddling the excerpt cap).
@@ -104,6 +106,7 @@ impl Default for Opts {
             unsafe_personal: false,
             comment_corpora: vec!["pub"],
             comments_per_hour: 500,
+            frame_ancestors: Vec::new(),
             search_docs: false,
             typo: false,
         }
@@ -305,6 +308,7 @@ async fn boot(opts: Opts) -> Fx {
             ],
             comment_corpora: opts.comment_corpora.iter().map(|c| c.to_string()).collect(),
             comments_per_hour: opts.comments_per_hour,
+            frame_ancestors: opts.frame_ancestors.iter().map(|o| o.to_string()).collect(),
             unsafe_allow_personal_corpora: opts.unsafe_personal,
             tokens_dir: tokens_dir.to_string_lossy().into_owned(),
             page_size: opts.page_size,
@@ -1772,9 +1776,23 @@ async fn a_valid_token_with_an_empty_grant_is_a_404_everywhere() {
     )
     .unwrap();
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    // A second record, written after it, with a grant that works: once this one
+    // answers, the store has read both, so the 404s below are the empty grant.
+    let (probe, probe_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "probe",
+        vec!["pub".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    reader_tokens::write_record(&fx.tokens_dir, &probe_rec).unwrap();
+    let home = r(&probe, "/");
+    let (fxr, home) = (&fx, &home);
+    common::poll_until("the store to read the new records", || async move {
+        (get(fxr, home).await.status == 200).then_some(())
+    })
     .await;
     for tail in ["/", "/k/pub/", "/k/other/", "/k/pub/search?q=a"] {
         assert_uniform_404(&get(&fx, &r(&tok, tail)).await, tail);
@@ -1832,9 +1850,10 @@ async fn two_records_with_one_hash_are_honoured_only_when_both_are_live() {
     dup.revoked = true;
     dup.revoked_at = Some(now);
     reader_tokens::write_record(&fx.tokens_dir, &dup).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    let fxr = &fx;
+    common::poll_until("the store to read the revoked twin", || async move {
+        (get(fxr, &r(&fxr.good, "/")).await.status == 404).then_some(())
+    })
     .await;
     assert_uniform_404(
         &get(&fx, &r(&fx.good, "/")).await,
@@ -3287,6 +3306,223 @@ async fn comment_logs_carry_ids_never_the_text() {
         line.contains(&fx.commenter_id) && line.contains(&cid),
         "{line}"
     );
+}
+
+// ======================================================================
+// The reader inside another page's frame
+// ======================================================================
+
+/// The origin of an e-reader's own page that shows the reader in a frame.
+const FRAMING_PAGE: &str = "http://reader.local:8765";
+
+/// Budgets small enough for [`one_answer_of_every_kind`] to run into them.
+fn framing_opts(frame_ancestors: Vec<&'static str>) -> Opts {
+    Opts {
+        frame_ancestors,
+        fail_per_minute: 1,
+        comments_per_hour: 1,
+        spa: true,
+        ..Opts::default()
+    }
+}
+
+/// One answer of each common kind the reader gives, each with the status that
+/// proves it is that kind.
+async fn one_answer_of_every_kind(fx: &Fx) -> Vec<(&'static str, Resp)> {
+    let beta = fx.pub_ids.get("Beta Notes").unwrap();
+    let big = fx.pub_ids.get("Big Document").unwrap();
+    let doc = r(&fx.commenter, &format!("/k/pub/d/{beta}"));
+    let comment = comment_path(&fx.commenter, "pub", beta);
+    let bad = r(&format!("kbr_{}", "E".repeat(43)), "/");
+    let huge = format!("text={}", "a".repeat(70 * 1024));
+    let mut out = Vec::new();
+    for (what, status, path) in [
+        ("home", 200, r(&fx.good, "/")),
+        ("list", 200, r(&fx.good, "/k/pub/")),
+        ("search", 200, r(&fx.good, "/k/pub/search?q=beta")),
+        ("document", 200, doc.clone()),
+        ("stub", 200, r(&fx.good, &format!("/k/pub/d/{big}"))),
+        ("view change", 303, format!("{doc}?fs=5")),
+        ("unknown path", 404, "/nothing/here".to_string()),
+        ("health probe", 404, "/healthz".to_string()),
+        ("corpus outside the grant", 404, r(&fx.good, "/k/other/")),
+        ("bad token", 404, bad.clone()),
+        ("bad token over budget", 429, bad),
+    ] {
+        let resp = get(fx, &path).await;
+        assert_eq!(resp.status, status, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    for (what, status, origin, body) in [
+        ("foreign post", 404, "https://evil.example", form("x", "")),
+        ("comment too large", 413, "null", huge),
+        ("empty comment", 422, "null", form("", "")),
+        ("saved comment", 303, "null", form("first", "")),
+        ("comment over budget", 429, "null", form("second", "")),
+    ] {
+        let origin = [("Origin", origin)];
+        let resp = send_form(fx.addr, &comment, READER_HOST, &origin, &body).await;
+        assert_eq!(resp.status, status, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    for (what, method, path) in [
+        ("wrong method", "DELETE", doc.as_str()),
+        ("health probe by post", "POST", "/healthz"),
+    ] {
+        let resp = send(fx.addr, method, path, READER_HOST, &[]).await;
+        assert_eq!(resp.status, 404, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    out
+}
+
+fn all_values<'a>(resp: &'a Resp, name: &str) -> Vec<&'a str> {
+    resp.headers
+        .iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn without_frame_ancestors_no_page_may_frame_any_reader_answer() {
+    let fx = boot(framing_opts(vec![])).await;
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+                  form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    for (what, resp) in one_answer_of_every_kind(&fx).await {
+        assert_eq!(
+            all_values(&resp, "content-security-policy"),
+            [policy],
+            "{what}"
+        );
+        assert_eq!(all_values(&resp, "x-frame-options"), ["DENY"], "{what}");
+    }
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_every_reader_answer_names_them_and_nothing_else_changes() {
+    let origins = vec![FRAMING_PAGE, "https://pages.example.com"];
+    let fx = boot(framing_opts(origins)).await;
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+                  form-action 'self'; base-uri 'none'; \
+                  frame-ancestors http://reader.local:8765 https://pages.example.com";
+    for (what, resp) in one_answer_of_every_kind(&fx).await {
+        assert_eq!(
+            all_values(&resp, "content-security-policy"),
+            [policy],
+            "{what}"
+        );
+        // It knows no origins: left in place it would still forbid the frame.
+        assert!(all_values(&resp, "x-frame-options").is_empty(), "{what}");
+        for (name, value) in [
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+            ("cache-control", "private, no-store"),
+            ("x-robots-tag", "noindex, nofollow"),
+        ] {
+            assert_eq!(all_values(&resp, name), [value], "{what}: {name}");
+        }
+    }
+    // The operator's web app is not the reader: it still cannot be framed.
+    let app = send(fx.addr, "GET", "/", PARENT_HOST, &[]).await;
+    assert!(app.body.contains(SPA_MARKER), "{app:?}");
+    assert_eq!(
+        app.header("content-security-policy"),
+        Some("frame-ancestors 'none'")
+    );
+    assert_eq!(app.header("x-frame-options"), Some("DENY"));
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_every_refusal_is_still_the_same_404() {
+    let fx = boot(framing_opts(vec![FRAMING_PAGE])).await;
+    let answers = one_answer_of_every_kind(&fx).await;
+    let baseline = unknown_404(&fx).await;
+    for (what, resp) in answers.iter().filter(|(_, resp)| resp.status == 404) {
+        assert_eq!(resp, &baseline, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_the_text_size_is_a_cookie_a_browser_keeps_inside_a_frame() {
+    let fx = boot(framing_opts(vec![FRAMING_PAGE])).await;
+    let list = r(&fx.good, "/k/pub/");
+    let resp = get(&fx, &format!("{list}?fs=5")).await;
+    assert_eq!(resp.status, 303, "{resp:?}");
+    assert_eq!(
+        resp.header("set-cookie"),
+        Some("kbr_view=f5a0; Path=/r/; Max-Age=31536000; HttpOnly; Secure; SameSite=None")
+    );
+    let big = get_with_cookie(&fx, &list, "kbr_view=f5a0").await;
+    assert!(big.body.contains("class=\"f5\""), "{}", big.body);
+}
+
+#[tokio::test]
+async fn a_comment_sent_from_the_reader_inside_a_frame_is_saved() {
+    let fx = boot(Opts {
+        frame_ancestors: vec![FRAMING_PAGE],
+        ..Opts::default()
+    })
+    .await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let path = comment_path(&fx.commenter, "pub", &id);
+    // The form belongs to the reader's page in the frame, so a browser calls
+    // the post same-origin, whatever page is around it.
+    let own = format!("https://{READER_HOST}");
+    let from_the_frame = [
+        vec![("Origin", "null")],
+        vec![
+            ("Origin", "null"),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+        vec![
+            ("Origin", own.as_str()),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    ];
+    for (n, extra) in from_the_frame.iter().enumerate() {
+        let body = form(&format!("from the frame {n}"), "");
+        let resp = send_form(fx.addr, &path, READER_HOST, extra, &body).await;
+        let cid = sent_id(&resp);
+        let doc = r(&fx.commenter, &format!("/k/pub/d/{id}?sent={cid}"));
+        let page = get(&fx, &doc).await;
+        assert!(page.body.contains(&format!("from the frame {n}")));
+    }
+    // A post that names a foreign origin or says cross-site is refused.
+    for extra in [
+        vec![("Origin", FRAMING_PAGE)],
+        vec![("Origin", "null"), ("Sec-Fetch-Site", "cross-site")],
+    ] {
+        let resp = send_form(fx.addr, &path, READER_HOST, &extra, &form("forged", "")).await;
+        assert_uniform_404(&resp, "a post by the framing page itself");
+    }
+    assert_eq!(stored_count(&fx, "pub", &id).await, from_the_frame.len());
+}
+
+#[tokio::test]
+async fn an_invalid_frame_ancestors_entry_leaves_the_reader_unmounted() {
+    for bad in [
+        vec!["http://reader.local:8765/"],
+        vec![FRAMING_PAGE, "https://*.example.com"],
+        vec!["http://reader.local; script-src http://evil.example"],
+        vec![FRAMING_PAGE; 5],
+    ] {
+        let fx = boot(Opts {
+            frame_ancestors: bad.clone(),
+            wait_for_index: false,
+            ..Opts::default()
+        })
+        .await;
+        let resp = get(&fx, &r(&fx.good, "/")).await;
+        assert_eq!(resp.status, 404, "{bad:?}: {resp:?}");
+        assert!(
+            resp.header("content-security-policy").is_none(),
+            "{bad:?}: the reader answered although its config is invalid: {resp:?}"
+        );
+    }
 }
 
 #[tokio::test]

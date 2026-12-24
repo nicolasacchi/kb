@@ -112,7 +112,8 @@ async function mockTerminal(page: Page): Promise<void> {
 }
 
 async function openShell(page: Page, layout: "desktop" | "phone", tab = "now"): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
-  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  // The card names the project the mocked detail names (the rail reads it off the card).
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, project: "demo" });
   await mockTerminal(page);
   await page.addInitScript((t) => {
     localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));
@@ -147,6 +148,13 @@ for (const vp of [
       // Icon-only tabs keep their name; the selected one shows its label.
       await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", /^Board(, \d+ pending)?$/);
       await expect(page.locator(id("term-tab-now"))).toContainText("Now");
+      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
+      const shrink = await box(page, id("term-rail-shrink"));
+      expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+      for (const t of TABS) {
+        const b = await box(page, id(`term-tab-${t}`));
+        expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
+      }
     });
 
     // V2: Open in Board is a small link on the asks header row.
@@ -178,7 +186,10 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
         { message: "no chip is ellipsized", timeout: 10_000 },
       )
       .toEqual([]);
-    await expect(page.locator('.kb-term__schip[data-chip="context"]')).toHaveText("ctx 42%");
+    // The chip shows its value; where the value came from follows as visually hidden text (and is its title).
+    const ctx = page.locator('.kb-term__schip[data-chip="context"]');
+    expect(await ctx.evaluate((el) => [...el.childNodes].filter((n) => !(n instanceof Element && n.classList.contains("kb-term__sr"))).map((n) => n.textContent ?? "").join("").trim())).toBe("ctx 42%");
+    await expect(ctx.locator(".kb-term__sr")).toContainText("Context window used");
     // DK-TERM-A: the menu always has these verbs as rows (the bar's copy folds away under width pressure).
     await openTermMore(page);
     const body = page.locator(".kb-menu__surface");
@@ -189,17 +200,30 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
     await expect(page.locator("[data-kb-term-fullscreen]")).toHaveCount(1);
   });
 
-  // V7: one "live" word in the header, and a real caption still shows.
-  test("V7 the bar never repeats live as a word; a reconnect caption still shows", async ({ page }) => {
+  // V7: no "live" word in the header. A lost connection is the state's own word, and the caption adds when.
+  test("V7 the bar never repeats live as a word; a lost connection reads reconnecting, and the caption says when", async ({ page }) => {
     const stats = await openShell(page, "desktop");
-    // DK-TERM-A: the state is a mark with a name, not a word: a live terminal says "live" nowhere in text.
-    const live = await page.locator(id("kb-term-bar")).innerText();
+    // TERMUI: the state is a pill of mark + run word ("working" here, "idle" for a quiet terminal); the
+    // connection phase "live" is still said nowhere in text, and the word is said exactly once.
+    const state = page.locator(id("kb-term-state"));
+    await expect(state).toHaveText("working", { timeout: 25_000 });
+    // What the bar SHOWS: the chips' visually hidden provenance ("... the last live-status poll ...") is not on it.
+    const live = await page.locator(id("kb-term-bar")).evaluate((bar) => {
+      const copy = bar.cloneNode(true) as HTMLElement;
+      for (const sr of copy.querySelectorAll(".kb-term__sr")) sr.remove();
+      document.body.append(copy);
+      const text = copy.innerText;
+      copy.remove();
+      return text;
+    });
     expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(0);
+    expect(live.match(/\bworking\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
     await expect(page.locator(`${id("kb-term-state")} [role="img"]`)).toBeVisible();
     await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
     stats.refuse(503);
     stats.dropNow();
-    await expect(page.locator(id("kb-term-caption"))).toContainText("reconnecting", { timeout: 20_000 });
+    await expect(state).toHaveText("reconnecting", { timeout: 20_000 });
+    await expect(page.locator(id("kb-term-caption"))).toHaveText(/^in \d+s/);
   });
 });
 
@@ -263,6 +287,13 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
       }
       const svg = await box(items.nth(i).locator(`${id("hub-pin")} svg`));
       expect(svg.width, "pin icon at the standard size").toBeGreaterThanOrEqual(14);
+      // Each action says which terminal it is for: three buttons, one name.
+      const names = await Promise.all(
+        ["hub-pin", "kb-term-end", "hub-actions-menu"].map((t) => items.nth(i).locator(id(t)).evaluate((el) => el.getAttribute("aria-label") ?? "")),
+      );
+      const who = names[0].replace(/^Pin /, "");
+      expect(who).not.toBe("");
+      expect(names).toEqual([`Pin ${who}`, `End ${who}`, `Actions for ${who}`]);
     }
     await items.first().locator(id("hub-pin")).click();
     const pressed = page.locator(`${id("hub-pin")}[aria-pressed="true"]`);

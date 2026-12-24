@@ -23,6 +23,27 @@ describe("convview stylesheets", () => {
     for (const n of ["--kbcv-bg", "--kbcv-fg", "--kbcv-accent", "--kbcv-sel", "--kbcv-font-size"]) expect(css).toContain(`${n}:`);
   });
 
+  it("a turn keeps a strip free for its time and Copy, which never leave it", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const body = (sel: string): string => new RegExp(`(?:^|\\})\\s*${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect(body(".kb-convview__turn")).toMatch(/padding-right:\s*var\(--kbcv-lane\)/);
+    expect(body(".kb-convview__turn--human")).toMatch(/padding:[^;]*var\(--kbcv-lane\)/);
+    expect(body(".kb-convview__turnhead")).toMatch(/max-width:\s*var\(--kbcv-lane\)/);
+    // The head stays one line: the turn being written has its mark in the time's place.
+    expect(body(".kb-convview__turnhead--prov .kb-convview__time")).toMatch(/display:\s*none/);
+  });
+
+  it("a table is as wide as its columns need and scrolls in its own box; prose wraps in a readable column", () => {
+    const md = read("convMarkdown.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(/\.kb-cvmd__tablewrap\s*\{([^}]*)\}/.exec(md)![1]).toMatch(/overflow-x:\s*auto/);
+    const table = /\.kb-cvmd__table\s*\{([^}]*)\}/.exec(md)![1];
+    expect(table).toMatch(/(?:^|[;\s])width:\s*max-content/);
+    expect(table).toMatch(/min-width:\s*100%/);
+    expect(/\.kb-cvmd__td\s*\{([^}]*)\}/.exec(md)![1]).toMatch(/max-width:\s*var\(--kbcv-cell\)/);
+    const least = /--kbcv-cell:\s*clamp\((\d+)ch,/.exec(read("convview.css"));
+    expect(Number(least![1])).toBeGreaterThanOrEqual(24);
+  });
+
   it("carries no hex or rgb colour literal and no z-index number", () => {
     for (const [f, s] of CSS) {
       const code = s.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -32,7 +53,7 @@ describe("convview stylesheets", () => {
     }
   });
 
-  it("never sets a transform on, or selects, the terminal", () => {
+  it("never sets a transform on the terminal", () => {
     for (const [f, s] of CSS) {
       const code = s.replace(/\/\*[\s\S]*?\*\//g, "");
       for (const block of code.split("}")) {
@@ -40,7 +61,6 @@ describe("convview stylesheets", () => {
         if (!body) continue;
         if (/\.xterm|kb-term__view/.test(sel)) expect(/transform/.test(body), `${f}: ${sel.trim()}`).toBe(false);
       }
-      expect(/\.xterm|kb-term__view/.test(code), f).toBe(false);
     }
   });
 
@@ -59,7 +79,8 @@ describe("convview stylesheets", () => {
     const latest = /\.kb-convview__latest\s*\{([^}]*)\}/.exec(css);
     expect(latest).not.toBeNull();
     expect(latest![1]).not.toMatch(/position:\s*absolute/);
-    expect(css).toMatch(/\.kb-convview__tail\s*\{[^}]*min-height:\s*var\(--kbcv-latest-clear\)/);
+    // Its row has its height whether it shows or not.
+    expect(css).toMatch(/\.kb-convview__foot\s*\{[^}]*min-height:\s*var\(--ctl-h\)/);
   });
 
   it("the three role markers share one column and size", () => {

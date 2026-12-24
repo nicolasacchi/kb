@@ -1,10 +1,15 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { strayStops, tabStops, takesFocus } from "./fixtures/tab-walk";
+import { awaitFitSettled } from "./fixtures/term-fit";
+import { pressTermMoreRow } from "./fixtures/term-more";
 
 // BSHELL — the terminal's own page (/terminals/:id; /term/:id redirects): the Terminals list and the
 // session page both lead to it, the legacy `?term=` link redirects to it, and
-// the rail's collapsed flag survives a reload. CHROMIUM desktop only (the
+// the rail's collapsed flag survives a reload. TERMUI: the right rail has three
+// modes (open, a 44 px mini strip, closed) and the title bar says the run state
+// in a word and leads with the terminal's automatic name. CHROMIUM desktop only (the
 // phone layer is in spa-terminal-phone.spec.ts). Transport is the fake tap.
 
 async function admit(page: Page): Promise<void> {
@@ -16,6 +21,37 @@ async function admit(page: Page): Promise<void> {
 }
 
 const VIEW = "[data-kb-term]";
+const RAIL_TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
+
+/** One synthetic live-status row for the fixture terminal (bound by session id, named by `term`). */
+async function mockLive(page: Page, extra: Record<string, unknown> = {}): Promise<void> {
+  await page.route("**/api/sessions/live-status", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        sessions: [
+          {
+            session_id: SID,
+            harness: "omp",
+            holder: "agent",
+            state: "working",
+            source: "hook",
+            confidence: "observed",
+            since_unix: 1760000000,
+            since_secs: 10,
+            resume: "",
+            blocked: false,
+            term: TERM_ID,
+            ...extra,
+          },
+        ],
+      }),
+    }),
+  );
+}
+
+const stored = (page: Page, key: string): Promise<string | null> => page.evaluate((k) => window.localStorage.getItem(k), key);
 
 async function expectLive(page: Page): Promise<void> {
   await expect(page.locator(VIEW)).toBeVisible({ timeout: 15_000 });
@@ -70,6 +106,229 @@ test.describe("BSHELL /terminals/:id", () => {
     await expect(page.locator('[data-testid="term-rail-toggle"]')).toHaveAttribute("aria-expanded", "false", {
       timeout: 15_000,
     });
+    await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-rail", "closed");
+  });
+
+  // TERMUI: three modes on `term-shell[data-rail]`. Shrink keeps a 44 px strip that still informs and mounts
+  // no tab body; a tab icon brings the full rail back on that tab; Hide closes it; the title-bar toggle
+  // returns to the LAST visible mode.
+  test("(e) Shrink panels -> the mini strip; a tab icon -> open on that tab; Hide -> closed; the toggle returns to the strip", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await mockLive(page, {
+      status: { model: "opus-synth", context_pct: 42, cost_usd: 1.5 },
+      background: { agent: 1, shell: 1, other: 0 },
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const shell = page.locator('[data-testid="term-shell"]');
+    const toggle = page.locator('[data-testid="term-rail-toggle"]');
+    const mini = page.locator('[data-testid="term-rail-mini"]');
+    const shrink = page.locator('[data-testid="term-rail-shrink"]');
+    const pane = page.locator(".kb-termshell__pane");
+    const paneWidth = async (): Promise<number> => (await pane.boundingBox())!.width;
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(mini).toHaveCount(0);
+    const openWidth = await paneWidth();
+
+    // Shrink is a control beside the tablist, never an eighth tab.
+    await expect(shrink).toHaveAttribute("aria-label", "Shrink panels");
+    await expect(page.locator('.kb-termshell__strip > [role="tablist"]')).toHaveCount(1);
+    await expect(page.locator('[role="tablist"] [data-testid="term-rail-shrink"]')).toHaveCount(0);
+    await expect(page.getByRole("tablist").getByRole("tab")).toHaveCount(7);
+    await shrink.click();
+    await expect(shell).toHaveAttribute("data-rail", "mini");
+    await expect(mini).toBeVisible();
+    expect(Math.abs((await mini.boundingBox())!.width - 44), "the strip is 44 px wide").toBeLessThanOrEqual(1);
+    // No tab body is mounted in the strip (tab bodies fetch).
+    await expect(page.getByRole("tabpanel")).toHaveCount(0);
+    await expect(page.getByRole("tablist")).toHaveCount(0);
+    await expect(page.locator('[data-testid="conv-rail"]')).toHaveCount(0);
+    // The strip is the rail the toggle names: still shown, and focus moved to the control that undoes Shrink.
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toHaveAttribute("aria-label", "Hide panels");
+    expect(await toggle.getAttribute("aria-controls")).toBe(await mini.getAttribute("id"));
+    await expect(page.locator('[data-testid="term-rail-expand"]')).toBeFocused();
+    expect(await stored(page, "kb-term-rail-mini")).toBe("1");
+    expect(await stored(page, "kb-term-rail-open")).toBe("1");
+    // What the strip says about this terminal: state in a word, context, cost, background work.
+    const state = page.locator('[data-testid="mini-state"]');
+    await expect(state).toHaveAttribute("data-run", "working", { timeout: 25_000 });
+    await expect(state).toContainText("working");
+    await expect(page.locator('[data-testid="mini-context"]')).toContainText("42");
+    await expect(page.locator('[data-testid="mini-cost"]')).toHaveText("$1.50");
+    await expect(page.locator('[data-testid="mini-cost"]')).toHaveAttribute("aria-label", "Cost $1.50");
+    await expect(page.locator('[data-testid="mini-background"]')).toHaveAttribute("aria-label", "2 background tasks");
+    for (const t of RAIL_TABS) await expect(page.locator(`[data-testid="mini-tab-${t}"]`)).toBeVisible();
+    await expect(page.locator('[data-testid="mini-tab-changes"]')).toHaveAttribute("aria-label", "Open Changes");
+    // The pane takes the room the rail gave up.
+    await expect.poll(paneWidth).toBeGreaterThan(openWidth);
+    const miniWidth = await paneWidth();
+
+    // A tab icon: the full rail again, on that tab, focus on it.
+    await page.locator('[data-testid="mini-tab-changes"]').click();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(mini).toHaveCount(0);
+    const changes = page.locator('[data-testid="term-tab-changes"]');
+    await expect(changes).toHaveAttribute("aria-selected", "true");
+    await expect(changes).toBeFocused();
+    await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", (await changes.getAttribute("id")) ?? "");
+    expect(await stored(page, "kb-term-rail-mini")).toBe("0");
+    expect(await stored(page, "kb-term-rail-tab")).toBe("changes");
+    await expect.poll(async () => Math.abs((await paneWidth()) - openWidth), { message: "the pane is back at its open-rail width" }).toBeLessThanOrEqual(0.5);
+
+    // Shrink again, then Hide: closed, focus on the toggle that brings it back.
+    await shrink.click();
+    await expect(mini).toBeVisible();
+    await page.locator('[data-testid="term-rail-hide"]').click();
+    await expect(shell).toHaveAttribute("data-rail", "closed");
+    await expect(mini).toHaveCount(0);
+    await expect(page.locator(".kb-termshell__rail")).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toHaveAttribute("aria-label", "Show panels");
+    await expect(toggle).toBeFocused();
+    expect(await stored(page, "kb-term-rail-open")).toBe("0");
+    expect(await stored(page, "kb-term-rail-mini")).toBe("1");
+    await expect.poll(paneWidth).toBeGreaterThan(miniWidth);
+
+    // The toggle returns to the last visible mode (the strip), and that survives a reload.
+    await toggle.click();
+    await expect(shell).toHaveAttribute("data-rail", "mini");
+    await expect(mini).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.reload();
+    await expect(shell).toHaveAttribute("data-rail", "mini", { timeout: 15_000 });
+    await expect(mini).toBeVisible();
+    await expect(page.getByRole("tabpanel")).toHaveCount(0);
+
+    // Expand: the full rail on the tab it had, focus on Shrink.
+    await page.locator('[data-testid="term-rail-expand"]').click();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(changes).toHaveAttribute("aria-selected", "true");
+    await expect(shrink).toBeFocused();
+    expect(await stored(page, "kb-term-rail-mini")).toBe("0");
+  });
+
+  test("(f) a stored kb-term-rail-open choice still decides open or closed when no mini choice is stored", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await page.addInitScript(() => {
+      if (window.localStorage.getItem("kb-term-rail-open") === null) window.localStorage.setItem("kb-term-rail-open", "0");
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const shell = page.locator('[data-testid="term-shell"]');
+    const toggle = page.locator('[data-testid="term-rail-toggle"]');
+    await expect(shell).toHaveAttribute("data-rail", "closed", { timeout: 15_000 });
+    await expect(page.locator('[data-testid="term-rail-mini"]')).toHaveCount(0);
+    await toggle.click();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(page.locator('[data-testid="conv-rail"]')).toBeVisible();
+    expect(await stored(page, "kb-term-rail-mini")).toBeNull();
+  });
+
+  // Chromium starts the first Tab from the last element `scrollIntoView` was called on, even when nothing had to
+  // scroll: neither the panel nor the panels' tabs may use it while the page opens.
+  for (const panels of ["open", "hidden"] as const) {
+    test(`(g) the first Tab on a freshly opened terminal page reaches the skip link, panels ${panels}`, async ({ page }) => {
+      await page.addInitScript((v) => window.localStorage.setItem("kb-term-rail-open", v), panels === "open" ? "1" : "0");
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      await page.goto(`${BASE}/terminals/${TERM_ID}`);
+      await expectLive(page);
+      await awaitFitSettled(page);
+      await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-rail", panels === "open" ? "open" : "closed");
+      expect(await page.evaluate(() => document.activeElement === document.body), "opening a terminal takes no focus").toBe(true);
+      await page.keyboard.press("Tab");
+      await expect(page.locator("a.skip-link")).toBeFocused();
+    });
+  }
+
+  test("(h) the maximised terminal keeps Tab and Shift+Tab in its panel and the page behind takes no focus; leaving it gives the page back", async ({ page }) => {
+    // Without Keyboard Lock the panel never asks for native full screen: it is maximised by CSS.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
+      window.localStorage.setItem("kb-term-switch-open", "1");
+    });
+    const stats = await installFakeTerminal(page, { total: 300, seedLines: 300, drive: true, followTakes: true });
+    await admit(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    await awaitFitSettled(page);
+    const PANEL = '[data-testid="kb-terminal"]';
+    const list = page.locator('[data-testid="hub-switcher"] [data-switch-row]').first();
+    await expect(list).toBeVisible();
+    expect(await takesFocus(list)).toBe(true);
+
+    await pressTermMoreRow(page, "kb-term-more-fullscreen");
+    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(1);
+    expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+    await expect.poll(() => takesFocus(list), { message: "the page behind the terminal takes no focus" }).toBe(false);
+    // The grid is fitted to the new box by one take; the terminal is scrolled only once it has followed.
+    const taken = (): { cols: number; rows: number } | undefined => stats.drive.find((c: { op: string }) => c.op === "take-size")?.json;
+    await expect.poll(taken).toBeTruthy();
+    await expect(page.locator('[data-testid="kb-term-grid"]')).toContainText(`${taken()!.cols}x${taken()!.rows}`);
+    await awaitFitSettled(page);
+
+    // Back from the panel's first stop (F6 leaves the terminal for it).
+    const input = page.locator(`${VIEW} .xterm-helper-textarea`);
+    await input.focus();
+    await page.keyboard.press("F6");
+    await expect(page.locator('[data-testid="kb-term-bar"] :focus')).toHaveCount(1);
+    expect(strayStops(await tabStops(page, PANEL, "Shift+Tab", 6))).toEqual([]);
+    // And on from its last one: Jump to latest, which stands after the terminal while that is scrolled up.
+    await input.focus();
+    await page.keyboard.press("Shift+PageUp");
+    const jump = page.locator('[data-testid="kb-term-jump"]');
+    await expect(jump).toBeVisible();
+    await jump.focus();
+    await expect(jump).toBeFocused();
+    expect(strayStops(await tabStops(page, PANEL, "Tab", 6))).toEqual([]);
+
+    await page.locator('[data-testid="kb-term-fullscreen"]').click();
+    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(0);
+    await expect.poll(() => takesFocus(list)).toBe(true);
+  });
+
+  // Only the panel scrolls. A visually hidden element of a tab body is absolute: laid out from outside the
+  // panel it stands below the window, the page itself scrolls, and opening the terminal scrolls the banner
+  // under the app bar.
+  test("(i) a Now tab taller than the window leaves the page still, and the banner's Show button can be pressed", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "now"));
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await mockLive(page, {
+      blocked: true,
+      blocked_tool: "Bash",
+      detail_reason: "Synthetic permission needed",
+      status: { model: "opus-synth", context_pct: 42, cost_usd: 1.5, branch: "synthetic/branch" },
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const show = page.locator('[data-testid="needs-you-toggle"]');
+    await expect(show).toBeVisible({ timeout: 25_000 });
+    const panel = page.getByRole("tabpanel");
+    const hidden = panel.locator(".kb-nowrail__sr");
+    await expect(hidden.first()).toBeAttached({ timeout: 25_000 });
+    await awaitFitSettled(page);
+    // The case is real: the tab is taller than the panel, and a hidden element belongs below the panel's lower edge.
+    const below = await panel.evaluate((el) => {
+      el.scrollTop = 0;
+      const last = [...el.querySelectorAll(".kb-nowrail__sr")].at(-1)!.parentElement!;
+      return last.getBoundingClientRect().top - el.getBoundingClientRect().bottom;
+    });
+    expect(below, "how far below the panel the last hidden element's line is").toBeGreaterThan(0);
+
+    const view = page.locator(".view");
+    await expect
+      .poll(() => view.evaluate((v) => ({ scrolled: v.scrollTop, room: v.scrollHeight - v.clientHeight })), { message: "the page has nothing to scroll" })
+      .toEqual({ scrolled: 0, room: 0 });
+    const atShow = await show.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return hit !== null && el.contains(hit) ? "the button" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
+    });
+    expect(atShow, "what is at the middle of the banner's Show button").toBe("the button");
   });
 
   test("an unknown terminal id shows the not-found card with a way back", async ({ page }) => {
@@ -120,7 +379,16 @@ test.describe("BHEAD terminal header", () => {
     await expectLive(page);
     const bar = page.locator('[data-testid="kb-term-bar"]');
     await expect(bar).toBeVisible();
-    await expect(page.locator('[data-testid="kb-term-state"]')).toHaveAttribute("data-phase", "live");
+    const state = page.locator('[data-testid="kb-term-state"]');
+    await expect(state).toHaveAttribute("data-phase", "live");
+    // TERMUI: the state says its word in a tinted pill (it was a bare mark for everything but needs you / ended).
+    await expect(state).toHaveText("working", { timeout: 25_000 });
+    await expect(state).toHaveAttribute("data-mark", "working");
+    await expect(state).toHaveClass(/kb-term__state--pill/);
+    // No automatic name is known for this terminal: the bar leads with harness and project, as does the tab title.
+    await expect(page.locator('[data-testid="kb-term-name"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="kb-term-harness"]')).toHaveText("omp");
+    await expect(page).toHaveTitle("omp · synthetic — terminal");
     await expect(page.locator('[data-testid="kb-term-status-chips"]')).toHaveCount(0);
     const before = (await bar.boundingBox())!;
     on = true;
@@ -134,6 +402,154 @@ test.describe("BHEAD terminal header", () => {
     expect(close.x + close.width).toBeLessThanOrEqual(after.x + after.width + 1);
     expect(close.y).toBeGreaterThanOrEqual(after.y - 1);
     expect(close.y + close.height).toBeLessThanOrEqual(after.y + after.height + 1);
+  });
+
+  // TERMUI: the narrowest desktop pane is the one between the terminals list (left) and the panels (right).
+  // The bar folds its icons into More in two tiers and squeezes its text, so what it still shows, and always
+  // More and Close, lies inside its own box: nothing is painted past its right edge, under the panels.
+  // The fixture is the hard case: a session name (the widest text a bar leads with), three status chips, a
+  // grid the web owns (Release grid is on offer) and a grid that does not match the window (Fit asks for
+  // attention, which holds it in the bar the longest). With a name, Panels folds too at the narrow end.
+  test("list and panels open: from 1130 down to 862 px every control the bar shows is inside it and can be pressed; folded Terminals and Panels work from More", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100, gridOwner: "kb-term" });
+    await mockLive(page, { name: "Synthetic parser refactor", name_source: "native", status: STATUS });
+    await admit(page);
+    await page.addInitScript(() => {
+      if (window.localStorage.getItem("kb-term-switch-open") === null) window.localStorage.setItem("kb-term-switch-open", "1");
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const shell = page.locator('[data-testid="term-shell"]');
+    const bar = page.locator('[data-testid="kb-term-bar"]');
+    await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(page.locator('[data-testid="kb-term-name"]')).toHaveText("Synthetic parser refactor", { timeout: 25_000 });
+    await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("ctx 42%");
+
+    /** "ok", or what is wrong with the bar right now (a condition to poll: the fold is measured after a resize). */
+    const barState = (): Promise<string> =>
+      bar.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const drawn = (e: Element): boolean => {
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden";
+        };
+        const name = (e: Element): string => e.getAttribute("data-testid") ?? e.getAttribute("class") ?? e.tagName.toLowerCase();
+        const pick = '[data-testid="kb-term-tools"] button, [data-testid="kb-term-more"], [data-testid="kb-term-close"]';
+        const controls = [...new Set(el.querySelectorAll(pick))].filter(drawn);
+        const wrong: string[] = [];
+        if (el.scrollWidth !== el.clientWidth) wrong.push(`the bar scrolls: scrollWidth ${el.scrollWidth}, clientWidth ${el.clientWidth}`);
+        if (Math.abs(box.height - 28) > 0.5) wrong.push(`the bar is ${box.height} px high`);
+        for (const c of controls) {
+          const r = c.getBoundingClientRect();
+          if (r.right > box.right + 0.5 || r.left < box.left - 0.5) wrong.push(`${name(c)} ${Math.round(r.left - box.left)}..${Math.round(r.right - box.left)} outside the ${Math.round(box.width)} px bar`);
+        }
+        for (const id of ["kb-term-more", "kb-term-close"]) {
+          const b = controls.find((c) => c.getAttribute("data-testid") === id);
+          if (!b) {
+            wrong.push(`${id} is not drawn`);
+            continue;
+          }
+          const r = b.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!hit || !b.contains(hit)) wrong.push(`${id} is covered by ${hit ? name(hit) : "nothing"}`);
+        }
+        return wrong.length === 0 ? "ok" : `fold=${el.getAttribute("data-fold")} squeeze=${el.getAttribute("data-squeeze")}: ${wrong.join("; ")}`;
+      });
+
+    for (const width of [1130, 1000, 960, 920, 880, 862]) {
+      await page.setViewportSize({ width, height: 720 });
+      await expect.poll(barState, { message: `the title bar at ${width} px`, timeout: 10_000 }).toBe("ok");
+      // Not a passing moment between two measurements: still right a few frames later.
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+      expect(await barState(), `the title bar at ${width} px, settled`).toBe("ok");
+    }
+
+    // At 862 the switcher and the panels toggle are folded: More names both, and each does its job.
+    const folded = ((await bar.getAttribute("data-fold")) ?? "").split(" ");
+    expect(folded, "Terminals and Panels are folded at 862").toEqual(expect.arrayContaining(["terminals", "panels"]));
+    await expect(page.locator('[data-testid="term-rail-toggle"]')).toHaveCount(0);
+    const more = page.locator('[data-testid="kb-term-more"]');
+    const menu = page.locator(".kb-menu__surface");
+    await more.click();
+    await expect(menu.locator('[data-testid="kb-term-more-terminals"]')).toContainText("Terminals");
+    await expect(menu.locator('[data-testid="kb-term-more-panels"]')).toHaveText("Hide panels");
+    await menu.locator('[data-testid="kb-term-more-terminals"]').click();
+    const pop = page.locator('[data-testid="kb-term-switcher-pop"]');
+    await expect(pop).toBeVisible();
+    await expect(page.locator('[data-testid="kb-term-switcher-row"]')).toHaveCount(1);
+    const pb = (await pop.boundingBox())!;
+    expect(pb.x, "the switcher popover's left edge").toBeGreaterThanOrEqual(0);
+    expect(pb.y, "the switcher popover's top edge").toBeGreaterThanOrEqual(0);
+    expect(pb.x + pb.width, "the switcher popover's right edge").toBeLessThanOrEqual(862);
+    expect(pb.y + pb.height, "the switcher popover's bottom edge").toBeLessThanOrEqual(720);
+    await page.keyboard.press("Escape");
+    await expect(pop).toHaveCount(0);
+
+    await more.click();
+    await menu.locator('[data-testid="kb-term-more-panels"]').click();
+    await expect(shell).toHaveAttribute("data-rail", "closed");
+    await expect(page.locator(".kb-termshell__rail")).toBeHidden();
+    // The pane took the panels' room: the toggle is back in the bar, and the bar is still whole.
+    await expect(page.locator('[data-testid="term-rail-toggle"]')).toHaveAttribute("aria-label", "Show panels");
+    await expect.poll(barState, { message: "the title bar at 862 px with the panels hidden" }).toBe("ok");
+  });
+
+  test("a live idle terminal reads idle; the harness's session name leads the bar and the tab title", async ({ page }) => {
+    const NAME = "Synthetic parser refactor";
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await mockLive(page, { state: "waiting", name: NAME, name_source: "native" });
+    await admit(page);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expectLive(page);
+    const bar = page.locator('[data-testid="kb-term-bar"]');
+    const state = bar.locator('[data-testid="kb-term-state"]');
+    await expect(state).toHaveAttribute("data-phase", "live");
+    await expect(state).toHaveAttribute("data-mark", "idle");
+    await expect(state).toHaveText("idle");
+    // The word is the state's name: the mark beside it is not announced a second time.
+    await expect(state.getByRole("img")).toHaveCount(0);
+    await expect(state.locator('[role="img"][data-state="idle"]')).toHaveCount(1);
+    await expect(bar.locator('[data-testid="kb-term-caption"]')).toHaveCount(0);
+
+    const name = bar.locator('[data-testid="kb-term-name"]');
+    await expect(name).toHaveText(NAME, { timeout: 25_000 });
+    const harness = bar.locator('[data-testid="kb-term-harness"]');
+    await expect(harness).toHaveText("omp");
+    await expect(bar.locator('[data-testid="kb-term-project"]')).toHaveText("synthetic");
+    const nb = (await name.boundingBox())!;
+    const hb = (await harness.boundingBox())!;
+    const sb = (await state.boundingBox())!;
+    const bb = (await bar.boundingBox())!;
+    expect(nb.x + nb.width, "the name leads, the harness/project heading follows").toBeLessThanOrEqual(hb.x + 0.5);
+    expect(hb.x + hb.width, "the state pill follows the heading").toBeLessThanOrEqual(sb.x + 0.5);
+    // Still ONE row of control height: name, heading and pill share the bar's line.
+    for (const [what, b] of [["name", nb], ["harness", hb], ["state", sb]] as const) {
+      expect(b.y, `${what} top inside the bar`).toBeGreaterThanOrEqual(bb.y - 0.5);
+      expect(b.y + b.height, `${what} bottom inside the bar`).toBeLessThanOrEqual(bb.y + bb.height + 0.5);
+    }
+    await expect(page).toHaveTitle(`${NAME} · omp — terminal`);
+  });
+
+  test("the program's own terminal title names the terminal: once in the bar, remembered for the hub", async ({ page }) => {
+    const TITLE = "Synthetic task title";
+    // OSC 0 after the numbered lines: the program sets its terminal title.
+    await installFakeTerminal(page, { total: 300, seedLines: 100, tailText: `\u001b]0;${TITLE}\u0007` });
+    await mockLive(page);
+    await admit(page);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expectLive(page);
+    const bar = page.locator('[data-testid="kb-term-bar"]');
+    await expect(bar.locator('[data-testid="kb-term-name"]')).toHaveText(TITLE, { timeout: 25_000 });
+    // The program title says the same as the name: it is not drawn a second time.
+    await expect(bar.locator('[data-testid="kb-term-title"]')).toHaveCount(0);
+    expect((await bar.innerText()).split(TITLE).length - 1, "the title appears once in the bar").toBe(1);
+    await expect(page).toHaveTitle(`${TITLE} · omp — terminal`);
+    // Remembered in this browser, so the Terminals page names the row by it without opening the terminal.
+    expect(await stored(page, "kb-term-names")).toContain(TITLE);
+    await page.goto(`${BASE}/terminals`);
+    const row = page.locator(`[data-testid="hub-row"][data-term="${TERM_ID}"]`);
+    await expect(row.locator(".kb-hub__name")).toHaveText(TITLE, { timeout: 20_000 });
   });
 
   test.describe("phone chrome", () => {
@@ -315,6 +731,15 @@ test.describe("TERMSWITCH header switcher", () => {
     await expect(rows).toHaveCount(2);
     await expect(rows.first()).toHaveAttribute("data-term", OTHER_ID);
     await expect(rows.first()).toContainText("needs you");
+    // TERMUI: every row says what its terminal is doing (run word, then the headline), and the popover
+    // opens with a tally of the live terminals by state. A needs-you row's attention mark IS the words
+    // "needs you" (asserted above), so its line is the headline alone: the popover never says them twice.
+    await expect(rows.first()).toHaveAttribute("data-run", "needs");
+    await expect(rows.first().locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("Waiting for you");
+    expect(((await rows.first().innerText()).match(/needs you/gi) ?? []).length, "needs you is said once in the row").toBe(1);
+    await expect(rows.nth(1)).toHaveAttribute("data-run", "working");
+    await expect(rows.nth(1).locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("working");
+    await expect(page.locator('[data-testid="kb-term-switcher-tally"]')).toBeVisible();
     await rows.first().click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER_ID}$`));
     await expectLive(page);

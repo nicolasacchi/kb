@@ -1,14 +1,14 @@
 // kb-term tap: the reseed (A/B capture) recipe with mode restore. Pure
 // orchestration over a ControlLike and a Twin.
 //
-// Why: whenever the tap lost bytes (pause, `%exit too far behind`, restart,
-// new control client), the twin is rebuilt from tmux itself. The recipe
-// (spike T6: 12/12 identical reconstructions, 10/10 concurrent, and after a
-// >300 s disconnect) is: wait for a quiescent point, then in ONE stdin
-// write capture the pane twice around a `capture-pane`, retry if output
-// interleaves, feed the capture to the twin, restore modes, then feed every
-// %output that arrived after B, in order, with no gap. Live %output during
-// a reseed is queued here; the caller must not feed the twin meanwhile.
+// Why: whenever the tap lost bytes (pause, restart), the twin is rebuilt
+// from tmux itself. The recipe (spike T6: 12/12 identical reconstructions,
+// 10/10 concurrent, and after a >300 s disconnect) is: wait for a quiescent
+// point, then in ONE stdin write capture the pane twice around a
+// `capture-pane`, retry if output interleaves, feed the capture to the twin,
+// restore modes, then feed every %output that arrived after B, in order,
+// with no gap. Live %output during a reseed is queued here; the caller must
+// not feed the twin meanwhile.
 //
 // The capture is joined with CRLF and NOT sliced by history_size+cursor_y:
 // with `-J` wrapped rows are joined, so the capture has fewer lines than
@@ -16,6 +16,11 @@
 // the twin's total line count is compared to B.history_size + rows, blank
 // tail rows are padded with CRLFs, and an overflow counts a discard and
 // retries from statement 2.
+//
+// The same recipe can build a second twin (`ReseedOpts.twin`) beside the live
+// one. That is how the tap finds output tmux dropped when a pane closed:
+// `sameScreen` compares the two and `catchUpBytes` takes a receiver of the
+// stream from the live twin's screen to the captured one.
 
 import type { Twin } from './twin.ts';
 import { PANE_ID_RE } from './control.ts';
@@ -128,6 +133,9 @@ export interface ReseedOpts {
   quiescentMaxMs?: number;
   maxAttempts?: number;
   onReseeded?: (r: ReseededResult) => void;
+  /** Called when a capture is complete, once per attempt: the output seen so
+   * far is in it (output during the capture itself fails the attempt). */
+  onCaptured?: () => void;
   /**
    * Feed the post-B queued bytes to the twin after the mode restore
    * (default true: the standalone T5 behaviour). createTapStack sets
@@ -137,6 +145,10 @@ export interface ReseedOpts {
    * and reintroduce withheld bytes.
    */
   feedQueued?: boolean;
+  /** `reseed` only: the twin to rebuild instead of the constructor's. */
+  twin?: Twin;
+  /** `reseed` only: how many scrollback lines to capture (default: all). */
+  history?: number;
 }
 
 export class ReseedError extends Error {
@@ -459,7 +471,7 @@ export class Reseeder {
       const active = { pane: paneId, queue: [] as Uint8Array[], interleaved: false, aResolved: false, bResolved: false, closed: false };
       this.active = active;
       try {
-        const result = await this.attempt(paneId, active);
+        const result = await this.attempt(paneId, active, opts);
         if (result.ok) {
           const out: ReseededResult = { attempts: attempt, quiescent, ...result.ok };
           opts?.onReseeded?.(out);
@@ -484,10 +496,13 @@ export class Reseeder {
   private async attempt(
     pane: string,
     active: { pane: string; queue: Uint8Array[]; interleaved: boolean; aResolved: boolean; bResolved: boolean; closed: boolean },
+    opts?: ReseedOpts,
   ): Promise<{ ok?: Omit<ReseededResult, 'attempts' | 'quiescent'>; reason?: string }> {
+    const twin = opts?.twin ?? this.twin;
+    const from = `-${opts?.history ?? ''}`;
     const aCmd = `display-message -p -t ${pane} 'A #{history_size} #{cursor_x} #{cursor_y}'`;
-    const capture = `capture-pane -p -e -J -S - -t ${pane}`;
-    const altCapture = `capture-pane -p -e -J -S - -a -t ${pane}`;
+    const capture = `capture-pane -p -e -J -S ${from} -t ${pane}`;
+    const altCapture = `capture-pane -p -e -J -S ${from} -a -t ${pane}`;
     const bCmd = `display-message -p -t ${pane} 'B #{history_size} #{cursor_x} #{cursor_y}'`;
     const modeCmd = `display-message -p -t ${pane} 'M ${MODE_FORMATS.map((f) => `#{${f}}`).join(' ')} ${EXTRA_MODE_FORMATS.map((f) => `x#{${f}}`).join(' ')}'`;
     const ps = this.control.write([aCmd, capture, altCapture, bCmd, modeCmd]);
@@ -502,6 +517,7 @@ export class Reseeder {
     ps[3].then(
       () => {
         active.bResolved = true;
+        opts?.onCaptured?.();
       },
       () => {
         active.bResolved = true;
@@ -556,55 +572,70 @@ export class Reseeder {
     let bytesFed = 0;
     const feed = async (text: string): Promise<void> => {
       bytesFed += new TextEncoder().encode(text).length;
-      await this.twin.feed(text);
+      await twin.feed(text);
     };
     const feedBytes = async (bytes: Uint8Array): Promise<void> => {
       bytesFed += bytes.length;
-      await this.twin.feed(bytes);
+      await twin.feed(bytes);
     };
     const padTo = async (which: 'normal' | 'alt', expected: number): Promise<boolean> => {
-      let n = this.twin.lineCount(which);
+      let n = twin.lineCount(which);
       if (n > expected) return false;
       if (n === expected) return true;
       // Blank-tail padding must append from the bottom row: CRLFs fed with
       // the cursor mid-screen only move the cursor down and never add a
       // line, so park it on the last row first. Each LF at the bottom then
       // scrolls exactly one blank row into the buffer.
-      await feed(`${ESC}[${this.twin.rows};1H`);
-      n = this.twin.lineCount(which);
+      await feed(`${ESC}[${twin.rows};1H`);
+      n = twin.lineCount(which);
       if (n > expected) return false;
       while (n < expected) {
         const before = n;
         await feed('\r\n'.repeat(Math.min(1024, expected - n)));
-        n = this.twin.lineCount(which);
+        n = twin.lineCount(which);
         if (n === before) return n === expected; // no progress (scrollback cap)
       }
       return n === expected;
     };
-    this.twin.reset();
+    twin.reset();
+    const normalLines = Math.min(b.history, opts?.history ?? b.history) + twin.rows;
+    const captured = joinLines(captureLines);
+    // `-e` spells line drawing as SO ... SI around the DEC letters, so G1
+    // must be the DEC graphics set while the capture is parsed.
+    const lineDrawing = captured.includes('\x0e') || (altLines ?? []).some((l) => l.includes('\x0e'));
+    if (lineDrawing) await feed(`${ESC})0`);
     if (mode?.alternateOn) {
       if (altLines === null) {
         return { reason: `alternate screen on but -a capture failed: ${errorText(altError)}` };
       }
+      if (normalLines > twin.rows) {
+        // `-a` captures only the hidden screen; the history precedes the
+        // alternate screen in the other capture. Once that is fed, the
+        // history is above the screen, which makes room for the hidden one.
+        await feed(`${captured}${lineDrawing ? '\x0f' : ''}${ESC}[m${ESC}[H${ESC}[J`);
+      }
       await feed(joinLines(altLines));
-      if (!(await padTo('normal', b.history + this.twin.rows))) {
+      if (!(await padTo('normal', normalLines))) {
         this.st.overflowRetries++;
         return { reason: 'normal-buffer line count overflow' };
       }
-      await feed(`${ESC}[?1049h`);
-      await feed(joinLines(captureLines));
-      if (!(await padTo('alt', this.twin.rows))) {
+      if (lineDrawing) await feed('\x0f'); // each capture starts outside SO
+      // The switch keeps the cursor where the normal screen left it.
+      await feed(`${ESC}[?1049h${ESC}[H`);
+      await feed(joinLines(captureLines.slice(-twin.rows)));
+      if (!(await padTo('alt', twin.rows))) {
         this.st.overflowRetries++;
         return { reason: 'alt-buffer line count overflow' };
       }
     } else {
-      await feed(joinLines(captureLines));
-      if (!(await padTo('normal', b.history + this.twin.rows))) {
+      await feed(captured);
+      if (!(await padTo('normal', normalLines))) {
         this.st.overflowRetries++;
         return { reason: 'normal-buffer line count overflow' };
       }
     }
-    await feed(modeRestoreBytes(mode, b.cursorX, b.cursorY, this.twin.rows));
+    if (lineDrawing) await feed(`\x0f${ESC})B`);
+    await feed(modeRestoreBytes(mode, b.cursorX, b.cursorY, twin.rows));
     const inputModes = inputModeRestoreBytes(mode);
     if (inputModes !== '') await feed(inputModes);
     // Drain until the queue is empty, then close the slot in the same
@@ -628,6 +659,66 @@ export class Reseeder {
     active.closed = true;
     return { ok: { bytesFed, historySize: b.history, mode, a, b, altUnsupported: altLines === null } };
   }
+}
+
+/** The public xterm buffer API these helpers read. */
+interface ScreenBuffer {
+  active: {
+    type: 'normal' | 'alternate';
+    baseY: number;
+    getLine(i: number): { translateToString(trimRight: boolean): string } | undefined;
+  };
+}
+
+const activeBuffer = (twin: Twin): ScreenBuffer['active'] => (twin.term.buffer as ScreenBuffer).active;
+
+/** Whether the twin shows the alternate screen. */
+export function onAltScreen(twin: Twin): boolean {
+  return activeBuffer(twin).type === 'alternate';
+}
+
+/** The scrollback, in screens, that `sameScreen` reads above the screen. */
+export const COMPARED_SCREENS = 3;
+
+/** The text of the screen and of `above` lines before it, without the
+ * whitespace. */
+function endText(twin: Twin, above: number): string {
+  const buf = activeBuffer(twin);
+  let text = '';
+  for (let i = Math.max(0, buf.baseY - above); i < buf.baseY + twin.rows; i++) text += buf.getLine(i)?.translateToString(true) ?? '';
+  return text.replace(/\s+/g, '');
+}
+
+/** Whether two twins show the same screen: the same buffer, with text that
+ * ends the same. After a resize tmux and xterm wrap the cursor's line
+ * differently, so one screen can start further up in the same text: each
+ * screen must be the end of the other twin's text. Colours, blanks and the
+ * cursor do not count: a capture spells them differently from the program. */
+export function sameScreen(a: Twin, b: Twin): boolean {
+  if (onAltScreen(a) !== onAltScreen(b)) return false;
+  const [screenA, screenB] = [endText(a, 0), endText(b, 0)];
+  if (screenA === screenB) return true;
+  if (screenA === '' || screenB === '') return false;
+  return endText(a, COMPARED_SCREENS * a.rows).endsWith(screenB) && endText(b, COMPARED_SCREENS * b.rows).endsWith(screenA);
+}
+
+/** Most scrollback lines one catch-up sends. The tap drops a viewer that is
+ * 8 MiB behind the stream, so a catch-up must stay well below that. */
+export const CATCH_UP_LINES = 10_000;
+
+/** Stream bytes that take a receiver to the screen of `to`: leave the
+ * program's modes and the alternate screen, clear the screen, then print the
+ * last `scrollback` history lines of `to` (the ones the receiver has not
+ * scrolled past yet) and its screen. The receiver keeps its own scrollback.
+ * CAN first, because the stream can end inside a sequence; one synchronized
+ * frame, so nothing half drawn shows. The soft reset (`CSI ! p`) ends such a
+ * frame in xterm, so it goes ahead of it; the scroll region and the pen are
+ * per screen, so they follow the switch. */
+export function catchUpBytes(to: Twin, scrollback: number): Uint8Array {
+  return new TextEncoder().encode(
+    `\x18${ESC}[!p${ESC}[?2026h${ESC}[?1049l${ESC}[?1000;1002;1003;1004;1005;1006;1015;1016;2004l` +
+      `${ESC}[r${ESC}[m${ESC}[?7h${ESC}[H${ESC}[J${to.serialize.serialize({ scrollback })}${FRAME_END}`,
+  );
 }
 
 /** One-shot convenience for tests that do not need a persistent reseeder. */

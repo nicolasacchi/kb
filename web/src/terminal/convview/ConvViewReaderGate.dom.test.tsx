@@ -14,7 +14,7 @@ const fake = vi.hoisted(() => ({ value: undefined as unknown }));
 
 vi.mock("./ConvViewList", () => ({
   ConvViewList: forwardRef(function ConvViewListStub(_p: unknown, ref): ReactElement {
-    useImperativeHandle(ref, () => ({ jumpTo: () => false, scrollToEnd: () => undefined, scrollByPx: () => undefined, isAtEnd: () => true, scroller: () => null }));
+    useImperativeHandle(ref, () => ({ jumpTo: () => false, scrollToEnd: () => undefined, scrollByPx: () => undefined, isAtEnd: () => true }));
     return <div data-testid="convview-scroll" />;
   }),
 }));
@@ -50,14 +50,13 @@ function tree(qc: QueryClient) {
         presumed={false}
         harness="claude"
         termId="t1"
-        rows={30}
+        termFontPx={14}
         stripRows={8}
         onStripRows={() => undefined}
         onClose={() => undefined}
         height={300}
         cellPx={17}
         maxStripRows={20}
-        onRawScrollback={() => undefined}
         onFocusTerm={() => undefined}
       />
     </QueryClientProvider>

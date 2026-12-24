@@ -11,6 +11,7 @@
 // owner of any other class), and Release gives the grid back.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
@@ -34,6 +35,8 @@ export { LANDSCAPE_PHONE_QUERY };
 /** How long the guard line holds a key's answer while direct typing is on (no composer to keep it). */
 export const GUARD_LINE_MS = 5000;
 
+const gridKey = (g: { cols: number; rows: number }): string => `${g.cols}x${g.rows}`;
+
 export interface DriveDockProps {
   termId: string;
   harness: string;
@@ -45,12 +48,8 @@ export interface DriveDockProps {
   grid?: { cols: number; rows: number } | null;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
-  /**
-   * The operator typed (the client half of the OSC 52 typing clock). CVTYPE: `submit` is true only when
-   * the call SENT a line (composer Send with Enter, a REST Enter, a choice pick); typing and Fit to phone
-   * leave it absent, and only a submit closes the Conversation view.
-   */
-  onTyped?: (submit?: boolean) => void;
+  /** The operator typed, sent, answered or fitted (the client half of the OSC 52 typing clock). */
+  onTyped?: () => void;
   /**
    * The owner the runner last named in a take/release answer, when it is newer than
    * the list row (`{owner: null}` = released). Absent: the row's `grid_owner` rules.
@@ -119,11 +118,16 @@ export function DriveDock(props: DriveDockProps) {
   }, [sheetOpen]);
   // The landscape key bar's reply host, and the portrait slots above the key bar (replies, guard line).
   // Direct typing has no composer to hold a key's answer: the dock shows it for a few seconds, then lets go.
+  // An accepted fit's own line ("Grid set to 57x50.") lets go the same way with the composer too: the line is
+  // in flow above the keys, so while it shows the view is one line shorter than the one the grid was just
+  // fitted to. A refusal stays, as every other answer of the composer does.
+  const said = useRef<string | null>(null);
+  const [fitLine, setFitLine] = useState<string | null>(null);
   useEffect(() => {
-    if (!directEffective || caption === null) return;
+    if (caption === null || !(directEffective || caption === fitLine)) return;
     const t = window.setTimeout(() => setCaption(null), GUARD_LINE_MS);
     return () => window.clearTimeout(t);
-  }, [directEffective, caption]);
+  }, [directEffective, caption, fitLine]);
   const [repliesHost, setRepliesHost] = useState<HTMLElement | null>(null);
   const [repliesSlot, setRepliesSlot] = useState<HTMLElement | null>(null);
   const [guardSlot, setGuardSlot] = useState<HTMLElement | null>(null);
@@ -134,32 +138,62 @@ export function DriveDock(props: DriveDockProps) {
   const blocked = liveRow?.blocked === true;
   // The owner the runner/list can vouch for; unknown (undefined) while the row is
   // behind the live grid. Release needs a vouched web owner; the chip says "checking".
-  const vouched: string | null | undefined = ownerHint ? ownerHint.owner : liveGrid ? trustedOwner(row, liveGrid) : (row?.grid_owner ?? null);
-  const owner = vouched ?? null;
+  const vouched: string | null | undefined = ownerHint ? ownerHint.owner : trustedOwner(row, liveGrid);
 
-  const grid = useMemo<GridCtx>(
-    () => ({
-      drive,
-      owner,
-      say: setCaption,
-      owned: onOwner,
-      refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
-    }),
-    [drive, owner, onOwner, queryClient],
-  );
+  // The grid this dock's last accepted take set, with the owner the runner named for it: `then` is the live
+  // grid when the take was accepted, `shown` says the live grid has been the take's since. Forgotten once the
+  // live grid is neither (somebody else resized the session: a grid of the same size later is not ours) and
+  // while the stream is not live.
+  const mine = useRef<{ termId: string; grid: string; then: string; shown: boolean; owner: string | null | undefined } | null>(null);
+  const liveKey = liveGrid ? gridKey(liveGrid) : "";
+  const liveKeyRef = useRef(liveKey);
+  useEffect(() => {
+    liveKeyRef.current = liveKey;
+    const m = mine.current;
+    if (m === null) return;
+    if (m.termId !== termId || !ownerKnown) mine.current = null;
+    else if (liveKey === m.grid) m.shown = true;
+    else if (m.shown || liveKey !== m.then) mine.current = null;
+  }, [termId, liveKey, ownerKnown]);
+
+  const grid: GridCtx = {
+    drive,
+    owner: vouched,
+    say: (message) => {
+      said.current = message;
+      setCaption(message);
+    },
+    sized: (set) => {
+      const key = gridKey(set);
+      const then = liveKeyRef.current;
+      mine.current = { termId, grid: key, then, shown: then === key, owner: undefined };
+    },
+    owned: (owner) => {
+      if (mine.current) mine.current.owner = owner;
+      onOwner?.(owner);
+    },
+    refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
+  };
 
   // The shared take helper owns the ruling (no confirm for a free, web or
-  // local-attach owner; one for any other class) and says every outcome.
+  // local-attach owner; one for any other class and for an unknown owner)
+  // and says every outcome.
   const fit = async (): Promise<void> => {
+    // The view is measured as it is at rest: without the line of an earlier answer, which is about to go.
+    flushSync(() => setCaption(null));
     const dims = fitDims(measure());
     if (dims === null) {
       setCaption("Cannot measure the screen yet.");
       return;
     }
     setFitting(true);
-    setCaption(null);
     try {
-      if (await takeGrid(grid, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) onTyped?.();
+      // The list row is behind the grid of our own take for a moment: the runner's answer to that take holds.
+      const owner = vouched === undefined && mine.current?.shown ? mine.current.owner : vouched;
+      if (await takeGrid({ ...grid, owner }, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) {
+        setFitLine(said.current);
+        onTyped?.();
+      }
     } finally {
       setFitting(false);
     }
@@ -177,7 +211,7 @@ export function DriveDock(props: DriveDockProps) {
 
   // PHUI-TERM: the More sheet's Fit to phone / Release grid rows run the very same handlers; Release is
   // offered only while the web owns the grid and the owner is known (the old head row's rule).
-  const canRelease = ownerKnown && ownerClass(owner) === "web";
+  const canRelease = ownerKnown && ownerClass(vouched) === "web";
   useRegisterGridActions(
     () => void fit(),
     canRelease ? () => void release() : null,
@@ -185,7 +219,7 @@ export function DriveDock(props: DriveDockProps) {
   );
 
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
-  const composer = (host: HTMLElement | null, typed: ((submit?: boolean) => void) | undefined, sent?: () => void) => (
+  const composer = (host: HTMLElement | null, typed: (() => void) | undefined, sent?: () => void) => (
     <Composer
       drive={drive}
       bracketPaste={row?.bracket_paste_flag ?? null}

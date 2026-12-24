@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
 import type { ITheme } from "@xterm/xterm";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { FLOOR_TEXT, repairContrast, toHex, type Rgb } from "@kb/ui/themes/derive";
 import { readTheme } from "../theme";
 
 const ANSI_SLOTS = [
@@ -39,15 +40,90 @@ export function convThemeVars(theme: ITheme): Record<string, string> {
     const v = theme[slot];
     if (v) out[`--kbcv-ansi-${i}`] = v;
   });
+  return Object.assign(out, readable(theme));
+}
+
+/** The shares the stylesheets mix by themselves, in percent (convContrast.test.ts holds the two together). */
+const DIM_PCT = 72;
+const BAND_PCT = 13;
+const TINT_PCT = 7;
+const TINT_2_PCT = 10;
+const CALLOUT_PCT = 9;
+const DIFF_PCT = 12;
+/** What a colour may lose of its contrast when it is written as a hex. */
+const HEX_SLACK = 0.05;
+
+/**
+ * What a theme needs changed so its text still reads (4.5:1); nothing where the stylesheet's own shares
+ * and the terminal's own colours do.
+ *   - The band under a prompt gets less accent, then secondary text more ink: the least that holds on
+ *     the ground, on a tinted row and on that band.
+ *   - The terminal's colours are made to read on its ground, which leaves no room for a tint. Text in
+ *     one of them on a tinted ground wears `--kbcv-tone-N`: the same hue, moved away from the ground.
+ *   - A diff line's text (red, green) and Confirm (the accent) stand on a ground no other text in their
+ *     colour has: they get a tone of their own.
+ *   - A callout's ground gets less of its tone, so its text, secondary text and links read on it.
+ */
+function readable(theme: ITheme): Record<string, string> {
+  const [bg, fg, accent] = [theme.background, theme.foreground, theme.cursor].map((c) => (c ? parseColor(c) : null));
+  if (!bg || !fg) return {};
+  const reads = (text: Channels, ground: Channels): boolean => contrastRatio(text, ground) >= FLOOR_TEXT;
+  let band = BAND_PCT;
+  if (accent && reads(fg, bg)) while (!reads(fg, mixSrgb(accent, bg, band))) band -= 1;
+  const grounds = [bg, mixSrgb(fg, bg, TINT_PCT)];
+  if (accent) grounds.push(mixSrgb(accent, bg, band));
+  let dim = DIM_PCT;
+  while (dim < 100 && !grounds.every((g) => reads(mixSrgb(fg, bg, dim), g))) dim += 1;
+  const out: Record<string, string> = {};
+  if (band !== BAND_PCT) out["--kbcv-band-mix"] = `${band}%`;
+  if (dim !== DIM_PCT) out["--kbcv-dim-mix"] = `${dim}%`;
+
+  const rgb = ([r, g, b]: Channels): Rgb => ({ r, g, b });
+  const appearance = luminance(bg) > luminance(fg) ? "light" : "dark";
+  const legible = (text: Rgb, on: Rgb[]): Rgb => repairContrast(text, on, FLOOR_TEXT + HEX_SLACK, appearance);
+  const tint = rgb(grounds[1]);
+  const tint2 = rgb(mixSrgb(fg, bg, TINT_2_PCT));
+  // Blue is also a table's header, and a link in a prompt.
+  const blueGrounds = [tint, tint2, ...grounds.slice(2).map(rgb)];
+  const tones: Channels[] = [];
+  const inCallout = [fg, mixSrgb(fg, bg, dim)];
+  for (let slot = 1; slot <= 6; slot += 1) {
+    const own = parseColor(theme[ANSI_SLOTS[slot]] ?? "");
+    if (!own) continue;
+    const from = rgb(own);
+    let tone = from;
+    // A callout's ground is mixed from its own tone, so it follows: a few passes settle it.
+    for (let pass = 0; pass < 4; pass += 1) {
+      const callout = rgb(mixSrgb([tone.r, tone.g, tone.b], bg, CALLOUT_PCT));
+      const next = legible(tone, [...(slot === 4 ? blueGrounds : [tint]), callout]);
+      if (next === tone) break;
+      tone = next;
+    }
+    if (tone !== from) out[`--kbcv-tone-${slot}`] = toHex(tone);
+    tones.push([tone.r, tone.g, tone.b]);
+    if (slot === 4) inCallout.push([tone.r, tone.g, tone.b]);
+    if (slot <= 2) {
+      const line = legible(tone, [rgb(mixSrgb([tone.r, tone.g, tone.b], grounds[1], DIFF_PCT))]);
+      if (line !== tone) out[slot === 1 ? "--kbcv-diff-del" : "--kbcv-diff-add"] = toHex(line);
+    }
+  }
+  if (accent) {
+    const own = rgb(accent);
+    const armed = legible(own, [tint2]);
+    if (armed !== own) out["--kbcv-armed"] = toHex(armed);
+  }
+  let callout = CALLOUT_PCT;
+  if (reads(fg, bg)) while (callout > 0 && tones.some((t) => !inCallout.every((text) => reads(text, mixSrgb(t, bg, callout))))) callout -= 1;
+  if (callout !== CALLOUT_PCT) out["--kbcv-callout-mix"] = `${callout}%`;
   return out;
 }
 
-type TermSeam = HTMLElement & { __kbTerm?: { options?: { fontSize?: number; theme?: ITheme } } };
+type TermSeam = HTMLElement & { __kbTerm?: { options?: { theme?: ITheme } } };
 
 /**
  * CVLOOK2: the theme the panel handed the xterm under this view (the profile's palette over the
- * app tokens), read from the live terminal on the nearest ancestor that holds one: the same walk
- * `readTermFontPx` makes. Null when there is no live xterm (the phone terminal publishes none),
+ * app tokens), read from the live terminal on the nearest ancestor that holds one. Null when there
+ * is no live xterm (the phone terminal publishes none),
  * and the view then falls back to `readTheme(null)`.
  */
 export function readPanelTheme(root: HTMLElement | null): ITheme | null {
@@ -101,36 +177,9 @@ export function useConvTheme(rootRef: RefObject<HTMLElement | null>): CSSPropert
   return vars;
 }
 
-const positive = (n: number): n is number => Number.isFinite(n) && n > 0;
+// ----- contrast (WCAG 2.x) -----
 
-/**
- * The font size (px) of the terminal this view covers, or null when it cannot be read.
- * Walks up from the view to the nearest ancestor that holds the terminal: the phone's
- * viewport publishes `data-kb-term-font` (its pinch-set step), the desktop host's e2e seam
- * holds the live xterm (`options.fontSize`, what the fit sets), and the DOM renderer's rows
- * are the last resort.
- */
-export function readTermFontPx(root: HTMLElement | null): number | null {
-  let el = root?.parentElement ?? null;
-  for (let depth = 0; el && depth < 8; depth += 1, el = el.parentElement) {
-    const vp = el.querySelector<HTMLElement>("[data-kb-term-viewport][data-kb-term-font]");
-    if (vp) {
-      const px = Number(vp.getAttribute("data-kb-term-font"));
-      if (positive(px)) return px;
-    }
-    const host = el.querySelector<TermSeam>("[data-kb-term]");
-    const live = host?.__kbTerm?.options?.fontSize;
-    if (typeof live === "number" && positive(live)) return live;
-    const rows = el.querySelector<HTMLElement>(".xterm-rows");
-    if (rows) {
-      const px = parseFloat(getComputedStyle(rows).fontSize);
-      if (positive(px)) return px;
-    }
-  }
-  return null;
-}
-
-// ----- contrast (WCAG 2.x), used by the dim-text test -----
+type Channels = [number, number, number];
 
 /** `#rgb`, `#rrggbb` or `rgb(r, g, b)` as 0-255 channels; null when it is anything else. */
 export function parseColor(c: string): [number, number, number] | null {

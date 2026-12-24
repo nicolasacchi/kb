@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The ONE docs-only list of ci.yml's UNFILTERED compile jobs. build-fast calls
-# this script, and its verdict is also the one the lanes consuming its binaries
-# gate on (e2e-shard, e2e, term-e2e read `needs.build-fast.outputs.run` instead
-# of calling this script again). The five Rust-only lanes (workspace-lint,
+# this script and ANDs the verdict with each consumer's own (the module
+# verdicts of scripts/ci/impact.py for the e2e shards and term-e2e, the
+# kb-code filter for code-e2e) into its `e2e` / `term_e2e` / `code_e2e`
+# outputs; e2e-shard and term-e2e are skipped at job level from those, so
+# they never call this script. The five Rust-only lanes (workspace-lint,
 # workspace-test, drift, embedder-lint, embedder-test) call
 # scripts/ci/no-rust.sh, which reads THIS allowlist through `--regex` and adds
 # the SPA directories to it -- so a path allowlisted here skips those lanes
@@ -33,14 +35,18 @@
 #                         last two in an error string)
 # Deliberately NOT on it, because a job or test consumes them: the top-level
 # docs/*.md (doc-anchor gate, api-docs-check <- docs/api-routes.md +
-# http-api.md, docs/configuration.md and docs/cli.md asserted by kb-core,
-# kb-code-server and kb-cli tests, docs/public-mirror.md include_str!'d,
+# http-api.md, docs/configuration.md, docs/cli.md and docs/self-host.md
+# asserted by kb-core, kb-code-server, kb-cli and kb-server tests,
+# docs/public-mirror.md include_str!'d,
 # architecture-invariants.md / invariant-test-map.md read by check-invariants
 # and the kb-server/kb-cli test harnesses, web-ui.md by check-kt-amendments),
 # README.md, CLAUDE.md (any depth), AGENTS.md, THIRD-PARTY-LICENSES.md (the
 # NOTICE drift gate), plugin and skill markdown (kb-code-cli parses the skills).
 # The always-on `supply-chain` job runs the doc gates themselves, so a change
 # to those docs is still checked even though it also runs the compile jobs.
+# This list decides a change made ONLY of documentation. Beside code, the wider
+# `[prose]` class of ci/impact.toml applies: no-rust.sh and impact.py let such a
+# path ride along with a change that skips a lane, never cause the skip.
 #
 # Usage:
 #   EVENT_NAME=pull_request BASE_SHA=... HEAD_SHA=... scripts/ci/docs-only.sh

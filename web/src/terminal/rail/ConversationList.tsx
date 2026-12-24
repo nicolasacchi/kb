@@ -8,15 +8,24 @@
 // first visible row id + its offset are recorded on scroll and restored after
 // the rows change (virtual coordinates first, then a few animation frames of
 // DOM drift correction).
+//
+// Rows are memoised: a row re-renders for its own data, its match mark and the
+// shared bookmark/note/resend state, never for the rail's freshness tick or a
+// find keystroke that leaves its mark alone. The scroll anchor is measured at
+// most once per animation frame; a row change flushes a measurement still
+// pending before React writes the new rows, so a prepend always restores the
+// row that was at the top when it landed.
 
 import {
+  Component,
   forwardRef,
+  memo,
+  useEffect,
   useImperativeHandle,
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   type Ref,
@@ -100,11 +109,12 @@ interface RowProps {
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
   windowedIndex?: number;
-  style?: CSSProperties;
+  /** Windowed only: the row's offset in the list (px). A number, so an unmoved row keeps equal props. */
+  start?: number;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, style, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
@@ -177,7 +187,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
       data-bm-cursor={bookmarks && bookmarks.cursor === row.id ? "true" : undefined}
       data-index={windowedIndex}
       data-phone={phone ? "" : undefined}
-      style={style}
+      style={start === undefined ? undefined : { transform: `translateY(${start}px)` }}
       ref={measureRef}
     >
       <div className="kb-convrail__card">
@@ -423,7 +433,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
       </div>
     </li>
   );
-}
+});
 
 interface WindowedHandle {
   scrollToIndex: (index: number, align: "start" | "center" | "end" | "auto") => void;
@@ -478,7 +488,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             notes={notes}
             copyAnswer={copyAnswer}
             windowedIndex={v.index}
-            style={{ transform: `translateY(${v.start}px)` }}
+            start={v.start}
             measureRef={virt.measureElement}
           />
         );
@@ -492,7 +502,32 @@ interface Anchor {
   offset: number;
 }
 
-export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
+interface BeforeRowsCommitProps {
+  rows: readonly ConvRow[];
+  flush: () => void;
+}
+
+/**
+ * Runs `flush` when the rows changed, BEFORE React writes that change into the
+ * DOM: the one moment the old rows are still laid out and the new ones are
+ * known to be coming. Hooks have no such phase; `getSnapshotBeforeUpdate` is it.
+ */
+class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
+  getSnapshotBeforeUpdate(prev: Readonly<BeforeRowsCommitProps>): null {
+    if (prev.rows !== this.props.rows) this.props.flush();
+    return null;
+  }
+
+  componentDidUpdate(): void {
+    // Declared because React requires it beside getSnapshotBeforeUpdate.
+  }
+
+  render(): null {
+    return null;
+  }
+}
+
+const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
   { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
   handleRef,
 ) {
@@ -510,6 +545,8 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
   const settlingRef = useRef(false);
   const settleGenRef = useRef(0);
   const prevFirstRef = useRef<string | null>(null);
+  /** The animation frame a scroll scheduled its anchor measurement on; 0 = none pending. */
+  const captureFrameRef = useRef(0);
   const windowed = rows.length > WINDOW_THRESHOLD;
 
   const markOf = (id: string): MatchMark => (id === current ? "current" : matches.has(id) ? "match" : undefined);
@@ -519,6 +556,11 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
   const rowEl = (id: string): HTMLElement | null => rowEls().find((e) => e.dataset.turn === id) ?? null;
 
   const captureAnchor = (): void => {
+    // Measuring now answers a measurement still scheduled.
+    if (captureFrameRef.current !== 0) {
+      cancelAnimationFrame(captureFrameRef.current);
+      captureFrameRef.current = 0;
+    }
     const sc = scrollerRef.current;
     if (!sc || settlingRef.current) return;
     const top = sc.getBoundingClientRect().top;
@@ -530,6 +572,30 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
       }
     }
   };
+
+  // Scroll events arrive several per frame and a measurement reads every mounted row's box:
+  // one per frame is all the anchor needs.
+  const scheduleCapture = (): void => {
+    if (captureFrameRef.current !== 0) return;
+    if (typeof requestAnimationFrame !== "function") {
+      captureAnchor();
+      return;
+    }
+    captureFrameRef.current = requestAnimationFrame(() => {
+      captureFrameRef.current = 0;
+      captureAnchor();
+    });
+  };
+  // A scroll whose measurement has not run yet must still count before the rows change under it.
+  const flushCapture = (): void => {
+    if (captureFrameRef.current !== 0) captureAnchor();
+  };
+  useEffect(
+    () => () => {
+      if (captureFrameRef.current !== 0) cancelAnimationFrame(captureFrameRef.current);
+    },
+    [],
+  );
 
   // An explicit scroll (match, edge, focus) outranks a pending anchor settle.
   const cancelSettle = (): void => {
@@ -666,8 +732,9 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
       data-testid="conv-scroll"
       data-windowed={windowed ? "true" : "false"}
       ref={setScrollerRef}
-      onScroll={captureAnchor}
+      onScroll={scheduleCapture}
     >
+      <BeforeRowsCommit rows={rows} flush={flushCapture} />
       {windowed ? (
         scroller === null ? null : (
         <WindowedBody
@@ -696,3 +763,6 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
     </div>
   );
 });
+
+/** Memoised: the rail re-renders every 30 s for its freshness caption, with nothing here to redraw. */
+export const ConversationList = memo(ConversationListImpl);

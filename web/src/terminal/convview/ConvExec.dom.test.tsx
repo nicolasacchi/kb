@@ -392,6 +392,74 @@ describe("two steps", () => {
     expect(calls).toEqual([]);
   });
 
+  // The terminal reads its keys in the capture phase of its own textarea, as xterm does.
+  function withTerminal(): { container: HTMLElement; terminal: HTMLElement; agent: string[]; view: string[] } {
+    const agent: string[] = [];
+    const view: string[] = [];
+    const { container } = render(
+      <div>
+        <div onKeyDown={(e) => view.push(e.key)}>
+          <Host />
+        </div>
+        <textarea data-testid="terminal" />
+      </div>,
+    );
+    const terminal = q(container, "terminal")!;
+    terminal.addEventListener("keydown", (e) => agent.push(e.key), true);
+    return { container, terminal, agent, view };
+  }
+  const ACTIONS = ["convmd-run", "convmd-exec"];
+
+  it.each(ACTIONS)("the Escape that disarms %s is not sent to the agent when the keyboard is in the terminal; the next one is", (id) => {
+    const { container, terminal, agent } = withTerminal();
+    const b = q(container, id)!;
+    terminal.focus();
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    expect(fireEvent.keyDown(terminal, { key: "Escape" })).toBe(false);
+    expect(b.textContent).not.toBe("Confirm");
+    // Held down, it is still the same Escape.
+    expect(fireEvent.keyDown(terminal, { key: "Escape", repeat: true })).toBe(false);
+    fireEvent.keyUp(terminal, { key: "Escape" });
+    expect(agent).toEqual([]);
+    expect(fireEvent.keyDown(terminal, { key: "Escape" })).toBe(true);
+    expect(fireEvent.keyDown(terminal, { key: "Escape", repeat: true })).toBe(true);
+    expect(agent).toEqual(["Escape", "Escape"]);
+  });
+
+  it.each(ACTIONS)("the Escape that disarms %s from the button is not the view's; the next one is", (id) => {
+    const { container, agent, view } = withTerminal();
+    const b = q(container, id)!;
+    b.focus();
+    fireEvent.click(b);
+    expect(fireEvent.keyDown(b, { key: "Escape" })).toBe(false);
+    fireEvent.keyUp(b, { key: "Escape" });
+    expect(b.textContent).not.toBe("Confirm");
+    expect(view).toEqual([]);
+    expect(fireEvent.keyDown(b, { key: "Escape" })).toBe(true);
+    expect(view).toEqual(["Escape"]);
+    expect(agent).toEqual([]);
+  });
+
+  it("with nothing armed no Escape is touched, also after a button disarmed by itself", () => {
+    const { container, terminal, agent } = withTerminal();
+    expect(fireEvent.keyDown(terminal, { key: "Escape" })).toBe(true);
+    fireEvent.click(execBtn(container)!);
+    pass(RUN_ARM_MS);
+    expect(fireEvent.keyDown(terminal, { key: "Escape" })).toBe(true);
+    expect(agent).toEqual(["Escape", "Escape"]);
+  });
+
+  it("an Escape of an input method is left to it", () => {
+    const { container, terminal, agent } = withTerminal();
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.click(execBtn(container)!);
+      expect(fireEvent.keyDown(terminal, { key: "Escape", ...composing })).toBe(true);
+      expect(execBtn(container)!.textContent).toBe("Run here");
+    }
+    expect(agent).toEqual(["Escape", "Escape"]);
+  });
+
   it("blur, another key, a press elsewhere and the timeout disarm; a key on the button does not", () => {
     const { container } = render(<Host />);
     const here = execBtn(container)!;

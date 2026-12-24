@@ -1,4 +1,5 @@
-import type { Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
+import { BASE } from "../helpers";
 import { SID } from "./fake-tap.mjs";
 
 // The synthetic Conversation-view pieces shared by e2e specs that open the phone
@@ -30,12 +31,60 @@ function turn(ordinal: number): unknown {
   };
 }
 
+/** One lifecycle beat of the synthetic session, sent to the daemon as its harness hook would. */
+export async function beatSession(request: APIRequestContext, event: string): Promise<void> {
+  const r = await request.post(`${BASE}/api/sessions/beat`, {
+    data: { v: 1, session_id: SID, harness: "claude", event, at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), cwd: "/work/e2e-reader" },
+  });
+  expect(r.status(), `beat ${event}`).toBe(200);
+}
+
+/**
+ * A new capture of the synthetic session lands on the daemon (a turn ends, its transcript is stored): a page
+ * that has the conversation open reads it again. Pair it with `LiveView.grow`, which is what that read returns.
+ */
+export async function announceCapture(request: APIRequestContext): Promise<void> {
+  await beatSession(request, "turn_end");
+  const seed = await request.post(`${BASE}/api/kb/mem/artifacts`, {
+    data: {
+      title: `Session transcript 20260701T0900${Date.now() % 10000}Z`,
+      body_html: `<pre>${[
+        `{"type":"user","timestamp":"2026-07-01T09:00:00Z","cwd":"/work/synthetic","message":{"role":"user","content":"synthetic prompt"}}`,
+        `{"type":"assistant","timestamp":"2026-07-01T09:05:00Z","message":{"role":"assistant","content":[{"type":"text","text":"synthetic closing"}]}}`,
+      ].join("\n")}</pre>`,
+      category: "memory-session",
+      session_id: SID,
+    },
+  });
+  expect(seed.ok()).toBeTruthy();
+}
+
+export interface LiveView {
+  /** Append `n` SYNTHETIC turns and move the capture generation on, as a new capture of the session would. */
+  grow(n: number): void;
+  /** The query string of every `/view` read answered so far, in order. */
+  reads: string[];
+}
+
 /** Mock the session `/view` read with `total` SYNTHETIC turns. `delayFirstMs` delays only the FIRST answer. */
 export async function mockView(page: Page, total: number, delayFirstMs = 0): Promise<void> {
-  const turns = Array.from({ length: total }, (_, i) => turn(i));
-  const gen = `${Math.floor(Date.now() / 1000) - 30}-${total}`;
+  await mockLiveView(page, total, delayFirstMs);
+}
+
+/**
+ * `mockView`, with a handle that lets the conversation grow while the page has it open. `lastText`: what the
+ * last turn says (Markdown), instead of the filler.
+ */
+export async function mockLiveView(page: Page, total: number, delayFirstMs = 0, lastText?: string): Promise<LiveView> {
+  let turns = Array.from({ length: total }, (_, i) => turn(i));
+  if (lastText !== undefined) turns[total - 1] = { ...(turns[total - 1] as object), items: [{ item: "Prose", text: lastText }] };
+  // Old enough that "now" is not inside the capture, young enough to never be stale.
+  const genOf = (): string => `${Math.floor(Date.now() / 1000) - 30}-${turns.length}`;
+  let gen = genOf();
   let first = true;
+  const reads: string[] = [];
   await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    reads.push(new URL(route.request().url()).search);
     if (first) {
       first = false;
       if (delayFirstMs > 0) await new Promise((r) => setTimeout(r, delayFirstMs));
@@ -78,4 +127,12 @@ export async function mockView(page: Page, total: number, delayFirstMs = 0): Pro
       body: JSON.stringify({ session_id: SID, kb: "mem", source_relative: "sessions/synthetic-convview.html" }),
     }),
   );
+  return {
+    grow(n) {
+      const from = turns.length;
+      turns = turns.concat(Array.from({ length: n }, (_, i) => turn(from + i)));
+      gen = genOf();
+    },
+    reads,
+  };
 }

@@ -1,0 +1,161 @@
+// TERMUI — one terminal on the Terminals page: the open link (name, run state
+// with its time in state, what the terminal is doing, a line of facts) and the
+// row actions beside it. Every string is a React text node; the state is the
+// daemon's (see termHub / activity), never read off the screen. On a phone the
+// row is the compact two-line card: name, then state and headline.
+// The link has NO aria-label: it is named by its content, so what is read is
+// what is shown (name, harness, state and time in state, asks / finished, the
+// headline, every fact), in that order. Anything that only repeats a word
+// beside it (the state mark, the context meter) is hidden from that name. The
+// project is the heading and the label of the group the row sits in.
+
+import { memo, type ReactElement } from "react";
+import { Link } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
+import { relativeAge } from "../../lib/time";
+import { Meter, toneForContext } from "../charts";
+import { usePeekTrigger } from "../peek";
+import { premintTicket } from "../ticketStash";
+import { AttentionMarks } from "./AttentionMarks";
+import { HubRowActions } from "./HubRowActions";
+import { RunBadge } from "./RunBadge";
+import { focusOpenedTerminal } from "./focusOpened";
+import { opensHere } from "./railModel";
+import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
+
+/** The prefs store announces its own changes (useTermPrefs): the row has nothing to tell the page. */
+const prefsAnnounced = (): void => undefined;
+
+interface HubItemProps {
+  row: HubRow;
+  /** Epoch milliseconds, the page's clock tick. */
+  now: number;
+  phone: boolean;
+  /** Phone: the row's rename input or sheet opened or closed. Must keep its identity between renders. */
+  onBusy: (id: string, busy: boolean) => void;
+}
+
+/**
+ * Every join builds every row anew, so a row's own identity says nothing. Its `term` and `live` keep theirs
+ * while the daemon's answer for them is unchanged, the rest are plain values, and `activity` is computed
+ * from those fields alone (describeActivity).
+ */
+function sameProps(a: HubItemProps, b: HubItemProps): boolean {
+  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy) return false;
+  let k: keyof HubRow;
+  for (k in a.row) if (k !== "activity" && a.row[k] !== b.row[k]) return false;
+  return true;
+}
+
+export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubItemProps): ReactElement {
+  const { term, activity } = row;
+  const { run } = row;
+  const { headline } = activity;
+  const peek = usePeekTrigger(term.id, { side: "below", disabled: phone });
+  const age = term.started_unix > 0 ? relativeAge(term.started_unix, now) : "";
+  const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
+  const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
+  const live = run !== "ended";
+  return (
+    <li
+      className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}`}
+      data-testid="hub-item"
+      data-term={term.id}
+      data-run={run}
+      {...(phone ? { "data-tier": row.tier } : {})}
+    >
+      <Link
+        className="kb-hub__row"
+        to={buildHubUrl({ id: term.id })}
+        state={FROM_HUB_STATE}
+        data-testid="hub-row"
+        data-tier={row.tier}
+        data-run={run}
+        data-term={term.id}
+        {...peek}
+        onPointerDown={(e) => {
+          // A touch press is as often the start of a scroll over the list as a tap: no ticket for it
+          // (the terminal page mints its own when the tap does open it).
+          if (e.pointerType !== "touch" && opensHere(e)) premintTicket(term.id);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") premintTicket(term.id);
+        }}
+        onClick={(e) => {
+          // This row goes away with its page: focus follows the terminal into the page that opens.
+          if (opensHere(e)) focusOpenedTerminal(term.id);
+        }}
+      >
+        <span className="kb-hub__nameline">
+          {/* dir="auto": a name that starts right-to-left is cut at its END, never at its beginning. */}
+          <span className="kb-hub__name" dir="auto">
+            {row.title}
+          </span>
+          {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
+          {/* A terminal that does not answer may have no harness to show: an unknown fact is left out. */}
+          {term.harness !== "" ? (
+            <span className="kb-hub__harness" data-testid="hub-harness">
+              {term.harness}
+            </span>
+          ) : null}
+        </span>
+        <span className="kb-hub__line2">
+          <RunBadge run={run} since={activity.since} now={now} />
+          <AttentionMarks termId={term.id} />
+          <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
+            {headline}
+          </span>
+        </span>
+        {phone ? null : (
+          <span className="kb-hub__facts" data-testid="hub-facts">
+            {live && activity.model !== null ? (
+              <span className="kb-hub__fact" data-fact="model">
+                <span className="kb-hub__fact-clip">{activity.model}</span>
+              </span>
+            ) : null}
+            {live && activity.branch !== null ? (
+              <span className="kb-hub__fact" data-fact="branch">
+                <span className="kb-hub__fact-clip" dir="auto">
+                  {activity.branch}
+                </span>
+              </span>
+            ) : null}
+            {live && activity.costUsd !== null ? (
+              <span className="kb-hub__fact" data-fact="cost">
+                ${activity.costUsd.toFixed(2)}
+              </span>
+            ) : null}
+            {live && ctxLabel !== null ? (
+              <span className="kb-hub__fact kb-hub__fact--ctx" data-fact="context">
+                {ctxLabel}
+                {/* The words beside it already say the reading: the bar is not read a second time. */}
+                <Meter
+                  value={activity.contextPct}
+                  decorative
+                  tone={toneForContext(activity.contextPct)}
+                  className="kb-hub__ctxmeter"
+                />
+              </span>
+            ) : null}
+            {started !== null ? (
+              <span className="kb-hub__fact" data-fact="started">
+                {started}
+              </span>
+            ) : null}
+            {live && term.renderer === "fullscreen" ? (
+              <span className="kb-hub__fact" data-fact="renderer">
+                full screen
+              </span>
+            ) : null}
+          </span>
+        )}
+      </Link>
+      <HubRowActions
+        className="kb-hub__actions"
+        row={row}
+        onPrefs={prefsAnnounced}
+        {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
+      />
+    </li>
+  );
+}, sameProps);

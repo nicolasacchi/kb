@@ -10,6 +10,7 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
+import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KeptFile } from "../../api/generated/KeptFile";
 import { artifactHref } from "../../lib/artifactHref";
@@ -55,12 +56,12 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
       const a = await sendKeptToTerminal(termId, f, { transport: currentUploadTransport(), signal: ac.signal });
       addRecent(termId, a);
       // The same up/ listing key the Files tab's own uploads refresh.
-      void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+      invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
       if (alive.current) setSent(a);
     } catch (e) {
       if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
         // A cancel is not a failure, but the upload may have landed first.
-        void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+        invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
         if (alive.current) setErr(SEND_CANCELLED);
       } else {
         const msg = uploadMessage(e);

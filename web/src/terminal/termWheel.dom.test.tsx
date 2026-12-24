@@ -121,6 +121,34 @@ describe("wheel routing", () => {
     wheel(f.bar, 6);
     expect(f.term.calls).toEqual([1]);
   });
+
+  it("moves the distance xterm moves for the same notch: 50 px a tick, not the browser's pixel delta", () => {
+    const f = fake("a");
+    offs.push(registerWheelPanel({ el: f.panel, scope: f.shell, term: () => f.term }));
+    // A real browser wheel event: deltaY 100 for the notch, 120 `wheelDelta` units. Rows are 10 px.
+    const notch = (deltaY: number): WheelEvent => {
+      const e = new WheelEvent("wheel", { deltaY, deltaMode: 0, bubbles: true, cancelable: true });
+      Object.defineProperty(e, "wheelDeltaY", { value: (-deltaY * 120) / 100 });
+      f.bar.dispatchEvent(e);
+      return e;
+    };
+    expect(notch(100).defaultPrevented).toBe(true);
+    notch(100);
+    notch(-100);
+    // 5 lines a notch (50 px), where the raw delta would have been 10.
+    expect(f.term.calls).toEqual([5, 5, -5]);
+  });
+
+  it("a wheel over a picture belongs to xterm like any other wheel over the grid", () => {
+    const f = fake("a");
+    offs.push(registerWheelPanel({ el: f.panel, scope: f.shell, term: () => f.term }));
+    const screen = f.xterm.querySelector(".xterm-screen")!;
+    screen.innerHTML = `<div class="kbgfx-overlay"><div class="kbgfx-clip"><img class="kbgfx-img" alt=""></div></div>`;
+    const e = wheel(screen.querySelector(".kbgfx-img")!, 30);
+    // Not taken here and not cancelled: it reaches xterm's own scroller.
+    expect(f.term.calls).toEqual([]);
+    expect(e.defaultPrevented).toBe(false);
+  });
 });
 
 describe("opt-outs and the phone touch guard", () => {

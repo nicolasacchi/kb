@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./test";
+import { test, expect, type BrowserContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { ARTIFACT } from "./fixtures/phone2-fixtures";
@@ -12,9 +12,39 @@ const SIZES = [
   { width: 1920, height: 1080 },
 ];
 
-test.beforeEach(({ browserName }) => {
+test.beforeEach(async ({ browserName, page }) => {
   test.skip(browserName !== "chromium", "desktop notices are Chromium only");
+  await page.clock.install();
 });
+
+/**
+ * Await `work` while the page's clock jumps a second at a time. The banners wait on page timers only (the
+ * new-build settle reads, the daemon-down grace, the stream's reconnect backoff; `?sse=direct` keeps the stream
+ * in this tab), so every timer still has to fire, in order, but nobody sits it out.
+ */
+async function withFastTimers<T>(page: Page, work: Promise<T>): Promise<T> {
+  let settled = false;
+  const mark = () => {
+    settled = true;
+  };
+  void work.then(mark, mark);
+  while (!settled) await page.clock.fastForward(1_000);
+  return work;
+}
+
+async function showBanners(page: Page, context: BrowserContext, ident: Parameters<typeof withBanners>[2]): Promise<void> {
+  // The daemon-down banner only shows on a page that has been connected once.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __KB_SSE__?: { status(): { daemons: { phase: string }[] } } }).__KB_SSE__?.status().daemons[0]?.phase ??
+          "disconnected",
+      ),
+    )
+    .not.toBe("disconnected");
+  await withFastTimers(page, withBanners(page, context, ident));
+}
 
 type Box = { top: number; bottom: number };
 
@@ -54,7 +84,7 @@ for (const size of SIZES) {
       const ident = await installIdentity(page);
       await page.goto(`${BASE}/?kb=canon&sse=direct`);
       await page.locator(".kb-head").waitFor({ state: "visible", timeout: 30_000 });
-      await withBanners(page, context, ident);
+      await showBanners(page, context, ident);
       await check(page, true);
       await context.setOffline(false);
     });
@@ -63,7 +93,7 @@ for (const size of SIZES) {
       const ident = await installIdentity(page);
       await page.goto(`${BASE}${ARTIFACT}?sse=direct`);
       await page.locator(".kb-ctxbar").waitFor({ state: "visible", timeout: 30_000 });
-      await withBanners(page, context, ident);
+      await showBanners(page, context, ident);
       await check(page, true);
       await context.setOffline(false);
     });
@@ -73,7 +103,7 @@ for (const size of SIZES) {
       const ident = await installIdentity(page, { terminal_admitted: true });
       await page.goto(`${BASE}/terminals/${TERM_ID}?sse=direct`);
       await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
-      await withBanners(page, context, ident);
+      await showBanners(page, context, ident);
       // The newer-version notice sits in the shell's own slot here (in flow), so only the daemon row is fixed.
       const m = await measure(page);
       expect(m.fit[0], `scrollHeight ${m.fit[0]} <= innerHeight ${m.fit[1]}`).toBeLessThanOrEqual(m.fit[1]);
@@ -84,14 +114,14 @@ for (const size of SIZES) {
       const ident = await installIdentity(page);
       await page.goto(`${BASE}/?kb=canon&sse=direct`);
       await page.locator(".kb-head").waitFor({ state: "visible", timeout: 30_000 });
-      await withBanners(page, context, ident);
+      await showBanners(page, context, ident);
       const both = parseFloat((await measure(page)).h);
       await page.locator('[data-testid="new-build-dismiss"]').click();
       const one = parseFloat((await measure(page)).h);
       expect(one).toBeGreaterThan(0);
       expect(one).toBeLessThan(both);
       await context.setOffline(false);
-      await expect(page.locator(".kb-daemon-down")).toHaveCount(0, { timeout: 20_000 });
+      await withFastTimers(page, expect(page.locator(".kb-daemon-down")).toHaveCount(0, { timeout: 20_000 }));
       await expect.poll(async () => (await measure(page)).h).toMatch(/^(0px|)$/);
     });
   });

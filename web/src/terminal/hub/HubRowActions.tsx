@@ -1,13 +1,18 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
-// End (live row) / Remove (ended row) button, and an "Actions" menu with
+// End / Remove button (Remove only for a pane reported dead; a row that is only
+// not answering may be alive, so it reads End), and an "Actions" menu with
 // Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
-// uses to re-read them. The root is a plain flex box so the phone layout can
-// place it; nothing here assumes a position. At the phone width (the same
+// uses to re-read them. The root is a plain flex box, the slot named
+// `hub-row-actions`, that the page places through `className`; nothing here
+// assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
 // button that opens a bottom sheet (PHUIHUB): Pin, Rename, Duplicate, Restart,
 // Copy attach command and End/Remove, an icon on each, through the same handlers
 // and testids, so the row link keeps the width the title needs.
+// Every row has the same three controls, so each one's accessible name carries
+// the terminal's title ("End <title>"); the visible word stays first in it. The
+// pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
@@ -25,19 +30,32 @@ import "./hubActions.css";
  */
 const PIN_PX = 18;
 
+/** The menu hangs under its row. It opens upwards when the window ends before it does and there is more room above. */
+function placeMenu(menu: HTMLDivElement | null): void {
+  const row = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !row) return;
+  const over = menu.getBoundingClientRect().bottom > window.innerHeight;
+  if (over && row.top > window.innerHeight - row.bottom) menu.dataset.up = "";
+}
+
 export function HubRowActions({
   row,
   onPrefs,
   onBusyChange,
+  className,
 }: {
   row: HubRow;
   onPrefs: () => void;
+  /** The class the page places the root with. */
+  className?: string;
   /** PHUIHUB: true while a rename input or this row's sheet is open (the page hides its New session button). */
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
   const ctl = useHubRowActions(row, onPrefs);
   const acts = rowActions(row);
+  // Filed under Completed (so Restart is offered): a dead pane, or a terminal that does not answer.
   const ended = isEndedRow(row);
+  const endWord = acts.remove ? "Remove" : "End";
   const phone = useIsMobile();
   const canEnd = ctl.canEnd && (acts.end || acts.remove);
   const menuId = useId();
@@ -90,14 +108,21 @@ export function HubRowActions({
       setOpen(false);
       return;
     }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
     const items = Array.from(
       root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
     );
     if (items.length === 0) return;
     const at = items.indexOf(document.activeElement as HTMLElement);
-    const next = e.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? items.length - 1
+          : e.key === "ArrowDown"
+            ? (at + 1) % items.length
+            : (at - 1 + items.length) % items.length;
     items[next]?.focus();
   };
 
@@ -113,14 +138,21 @@ export function HubRowActions({
   };
 
   return (
-    <div className="kb-hubact" ref={root} data-testid="hub-actions" data-term={row.term.id}>
+    <div
+      className={className ? `kb-hubact ${className}` : "kb-hubact"}
+      ref={root}
+      data-testid="hub-actions"
+      data-slot="hub-row-actions"
+      data-term={row.term.id}
+    >
       {renaming ? (
         <input
           ref={input}
           className="kb-hubact__input"
           data-testid="hub-rename-input"
           aria-label="Terminal label"
-          placeholder={phone ? "Label (kept in this browser)" : undefined}
+          // The name an empty field leaves in place; a row that carries a label falls back to another one.
+          placeholder={phone || row.label ? "Label (kept in this browser)" : row.title}
           maxLength={MAX_LABEL_CHARS}
           defaultValue={row.label ?? ""}
           onKeyDown={(e) => {
@@ -144,8 +176,8 @@ export function HubRowActions({
             className="kb-hubact__btn kb-hubact__pin"
             data-testid="hub-pin"
             aria-pressed={row.pinned}
-            aria-label={row.pinned ? "Unpin terminal" : "Pin terminal"}
-            title={row.pinned ? "Unpin" : "Pin to the top (this browser only)"}
+            aria-label={`Pin ${row.title}`}
+            title="Pin to the top (this browser only)"
             onClick={ctl.pin}
           >
             <Icon.Pin aria-hidden="true" width={PIN_PX} height={PIN_PX} />
@@ -155,10 +187,11 @@ export function HubRowActions({
               type="button"
               className="kb-hub__end kb-term__end"
               data-testid="kb-term-end"
+              aria-label={`${endWord} ${row.title}`}
               disabled={ctl.busy}
               onClick={() => void ctl.end()}
             >
-              {ended ? "Remove" : "End"}
+              {endWord}
             </button>
           ) : null}
         </>
@@ -168,7 +201,7 @@ export function HubRowActions({
         type="button"
         className="kb-hubact__btn"
         data-testid="hub-actions-menu"
-        aria-label="Actions"
+        aria-label={`Actions for ${row.title}`}
         aria-haspopup={phone ? "dialog" : "menu"}
         aria-expanded={open}
         aria-controls={open && !phone ? menuId : undefined}
@@ -266,8 +299,8 @@ export function HubRowActions({
                       void ctl.end();
                     }}
                   >
-                    {ended ? <Icon.Trash aria-hidden="true" /> : <Icon.Stop aria-hidden="true" />}
-                    <span>{ended ? "Remove" : "End"}</span>
+                    {acts.remove ? <Icon.Trash aria-hidden="true" /> : <Icon.Stop aria-hidden="true" />}
+                    <span>{endWord}</span>
                   </button>
                 </>
               ) : null}
@@ -276,7 +309,14 @@ export function HubRowActions({
         </HubSheet>
       ) : null}
       {open && !phone ? (
-        <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
+        <div
+          ref={placeMenu}
+          id={menuId}
+          className="kb-hubact__menu"
+          role="menu"
+          aria-label="Terminal actions"
+          onKeyDown={onMenuKey}
+        >
           {ended ? (
             <button
               type="button"

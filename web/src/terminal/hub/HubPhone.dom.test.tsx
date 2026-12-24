@@ -26,6 +26,16 @@ vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_a
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
+// Other units' seams the rows call: the hover preview, the panel warm-up, the ticket pre-mint.
+const peekOpts = vi.hoisted(() => [] as { id: string | null; disabled?: boolean }[]);
+vi.mock("../peek", () => ({
+  usePeekTrigger: (id: string | null, opts?: { disabled?: boolean }) => {
+    peekOpts.push({ id, disabled: opts?.disabled });
+    return { onPointerEnter: () => {}, onPointerLeave: () => {}, onFocus: () => {}, onBlur: () => {} };
+  },
+}));
+vi.mock("../prefetchPanel", () => ({ prefetchTerminalPanel: () => {} }));
+vi.mock("../ticketStash", () => ({ premintTicket: () => {} }));
 
 import TerminalsPageRoute from "../../routes/terminalsPage";
 import { __resetMarks, setMarks } from "../notify/attention";
@@ -100,6 +110,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  peekOpts.length = 0;
   calls = [];
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(false);
@@ -168,8 +179,8 @@ describe("hub header (phone)", () => {
     const end = screen.getByTestId("hub-end-all");
     expect(end.textContent).toBe("End all live (2)");
     expect(end.querySelector("svg")).not.toBeNull();
-    // Clear ended is not in this menu.
-    expect(within(screen.getByTestId("hub-menu-sheet")).queryByText(/Clear ended/)).toBeNull();
+    // Clear completed is not in this menu.
+    expect(within(screen.getByTestId("hub-menu-sheet")).queryByText(/Clear (ended|completed)/)).toBeNull();
   });
 
   it("below the cap the heading is quiet", () => {
@@ -232,27 +243,62 @@ describe("filters (phone)", () => {
 });
 
 describe("rows (phone)", () => {
-  it("no tier badge; state words only for needs you and ended; accessible names carry the state", () => {
+  it("each project is its own group; a project with only completed terminals comes last", () => {
     mount();
-    expect(document.querySelector(".kb-hub__tier")).toBeNull();
-    const a1 = within(rowOf("a1"));
-    expect(a1.getByTestId("hub-row").getAttribute("aria-label")).toMatch(/^needs you, .*, claude, alpha, /);
-    expect(rowOf("a1").querySelector(".kb-hub__state")!.textContent).toBe("needs you");
-    expect(rowOf("b2").querySelector(".kb-hub__state")).toBeNull();
-    expect(rowOf("b2").querySelector('[data-testid="hub-row"]')!.getAttribute("aria-label")).toMatch(/^working, .*, omp, beta, /);
-    expect(rowOf("c3").querySelector(".kb-hub__state")!.textContent).toBe("ended");
+    expect(screen.getAllByTestId("hub-group").map((g) => g.getAttribute("data-project"))).toEqual(["alpha", "beta", "gamma"]);
+    expect(rowOf("a1").closest('[data-testid="hub-group"]')!.getAttribute("data-project")).toBe("alpha");
+    expect(rowOf("c3").closest('[data-testid="hub-group-ended"]')).not.toBeNull();
   });
 
-  it("a leading StateMark per row, hidden from assistive tech (the name already says the state)", () => {
+  it("no tier badge; every row spells its state in a badge, and its accessible name carries state and headline", () => {
+    mount();
+    expect(document.querySelector(".kb-hub__tier")).toBeNull();
+    const word = (id: string) => within(rowOf(id)).getByTestId("run-badge").querySelector(".kb-runbadge__word")?.textContent;
+    expect(word("a1")).toBe("needs you");
+    expect(word("b2")).toBe("working");
+    expect(word("c3")).toBe("ended");
+    // The link is named by its content (no aria-label): the name, the harness, the state, the headline.
+    const spoken = (id: string): string => {
+      let name = "";
+      within(rowOf(id)).getByRole("link", {
+        name: (n) => {
+          name = n;
+          return true;
+        },
+      });
+      return name;
+    };
+    for (const id of ["a1", "b2", "c3"]) expect(within(rowOf(id)).getByTestId("hub-row").hasAttribute("aria-label"), id).toBe(false);
+    expect(spoken("a1")).toMatch(/claude.*needs you.*Waiting for you$/);
+    expect(spoken("b2")).toMatch(/omp.*working.*Working$/);
+    expect(spoken("c3")).toMatch(/claude.*ended.*Ended$/);
+  });
+
+  it("the compact row is two lines: the name, then state and headline; no facts line and no hover preview", () => {
     mount();
     for (const id of ["a1", "b2", "c3"]) {
-      const lead = rowOf(id).querySelector(".kb-hub__lead") as HTMLElement;
-      expect(lead.getAttribute("aria-hidden")).toBe("true");
-      expect(lead.querySelector(".kb-statemark")).not.toBeNull();
+      const link = within(rowOf(id)).getByTestId("hub-row");
+      expect(Array.from(link.children).map((c) => c.className), id).toEqual(["kb-hub__nameline", "kb-hub__line2"]);
+      expect(within(link).queryByTestId("hub-facts"), id).toBeNull();
+    }
+    expect(within(rowOf("b2")).getByTestId("hub-headline").textContent).toBe("Working");
+    expect(peekOpts.length).toBeGreaterThan(0);
+    expect(peekOpts.every((o) => o.disabled === true)).toBe(true);
+  });
+
+  it("the badge's StateMark is hidden from assistive tech (the word beside it says the state)", () => {
+    mount();
+    for (const id of ["a1", "b2", "c3"]) {
+      const mark = rowOf(id).querySelector(".kb-runbadge .kb-statemark") as HTMLElement;
+      expect(mark.getAttribute("aria-hidden")).toBe("true");
     }
     expect(rowOf("a1").querySelector(".kb-statemark")!.getAttribute("data-state")).toBe("needs");
     expect(rowOf("b2").querySelector(".kb-statemark")!.getAttribute("data-state")).toBe("working");
     expect(rowOf("c3").querySelector(".kb-statemark")!.getAttribute("data-state")).toBe("ended");
+    // The card's edge follows the same state.
+    expect(rowOf("a1").getAttribute("data-run")).toBe("needs");
+    expect(rowOf("b2").getAttribute("data-run")).toBe("working");
+    expect(rowOf("c3").getAttribute("data-run")).toBe("ended");
   });
 
   it("a pinned row shows a 12 px pin by its name", () => {
@@ -277,7 +323,7 @@ describe("rows (phone)", () => {
     const link = item.querySelector('[data-testid="hub-row"]')!;
     const more = item.querySelector('[data-testid="hub-actions-menu"]')!;
     expect(link.contains(more)).toBe(false);
-    expect(more.getAttribute("aria-label")).toBe("Actions");
+    expect(more.getAttribute("aria-label")).toMatch(/^Actions for \S/);
     expect(item.querySelectorAll('[data-testid="hub-actions"] button')).toHaveLength(1);
   });
 
@@ -304,21 +350,24 @@ describe("rows (phone)", () => {
   });
 });
 
-describe("Ended group (phone)", () => {
-  it("a rotating chevron icon, and Clear ended is a labelled trash button only in the Ended row", () => {
+describe("Completed group (phone)", () => {
+  it("a rotating chevron icon in the project's summary; Clear completed is one labelled trash button under the groups", () => {
     mount();
-    const ended = screen.getByTestId("hub-ended");
+    const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
+    expect(ended.closest('[data-testid="hub-group"]')!.getAttribute("data-project")).toBe("gamma");
     expect(ended.querySelector("summary .kb-hub__chev")).not.toBeNull();
-    const clear = screen.getByTestId("hub-clear-ended");
-    expect(clear.getAttribute("aria-label")).toBe("Clear ended");
-    expect(clear.textContent).toBe("");
+    expect(ended.querySelector("summary")!.textContent).toBe("Completed (1)");
+    // gamma has nothing running: its completed terminal shows at once.
+    expect(ended.open).toBe(true);
+    const clear = screen.getByRole("button", { name: "Clear completed" });
+    expect(clear.getAttribute("data-testid")).toBe("hub-clear-ended");
     expect(clear.querySelector("svg")).not.toBeNull();
-    // Outside the <summary> (a button inside a summary is invalid nesting).
-    expect(ended.querySelector("summary")!.contains(clear)).toBe(false);
+    // Outside every group and its <summary> (a button inside a summary is invalid nesting).
+    expect(clear.closest('[data-testid="hub-group"]')).toBeNull();
     expect(screen.getAllByTestId("hub-clear-ended")).toHaveLength(1);
   });
 
-  it("Clear ended still confirms and removes the ended terminals", async () => {
+  it("Clear completed still confirms and removes the ended terminals", async () => {
     confirmMock.mockResolvedValue(true);
     mount();
     fireEvent.click(screen.getByTestId("hub-clear-ended"));
@@ -443,14 +492,15 @@ describe("desktop keeps its own layout", () => {
     phone(false);
     mount();
     expect(document.querySelector(".kb-hub__tier")).toBeNull();
-    expect(document.querySelector(".kb-hub__lead .kb-statemark")).not.toBeNull();
+    expect(document.querySelector('[data-testid="hub-row"] .kb-runbadge .kb-statemark')).not.toBeNull();
+    expect(document.querySelectorAll('[data-testid="hub-facts"]')).toHaveLength(3);
     expect(screen.queryByTestId("hub-needs-count")).toBeNull();
     expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 1");
     expect(screen.getByTestId("hub-end-all").textContent).toBe("End all live");
     expect(screen.getByTestId("hub-prefs-note")).toBeTruthy();
     expect(document.querySelector(".kb-hub__head")!.querySelector('[data-testid="hub-new"]')).not.toBeNull();
     expect(screen.getByTestId("hub-new").className).toBe("kb-hub__new");
-    expect(screen.getByTestId("hub-clear-ended").getAttribute("aria-label")).toBe("Clear ended");
+    expect(screen.getByTestId("hub-clear-ended").textContent).toBe("Clear completed");
     expect(document.querySelector(".kb-hub__item--phone")).toBeNull();
     expect(screen.getAllByTestId("hub-pin").length).toBe(3);
   });

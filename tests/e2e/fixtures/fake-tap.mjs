@@ -147,11 +147,23 @@ export function fixtureCard() {
  * controls. `drive: true` also fakes `POST /api/terms/*\/{paste,enter,keys,
  * take-size,release-size,upload}` and `GET /api/sessions/live-status`, recording every
  * Drive request in `stats.drive` (`{op, headers, json, bytes, contentType}`).
- * Options: `harness` (term row, card, hello), `bracketPaste` (the row's
- * `bracket_paste_flag`), `gridOwner` (the row's `grid_owner`), `viewer` (the
+ * Options: `harness` (term row, card, hello), `project` (the card's
+ * `summary.project_slug`; absent = a session without a project), `bracketPaste` (the row's
+ * `bracket_paste_flag`), `gridOwner` (the row's `grid_owner`; the default is `"local:1"`, a local
+ * attach: the fake's stream is a fixed 120x40 one, and the desktop panel fits a grid the web owns
+ * or nobody does to its window when the terminal is opened, with a `take-size` this fake could only
+ * leak to the daemon; it never takes from a local attach. A spec about that fit passes `null`, a
+ * free grid, with `drive` and `followTakes`), `followTakes` (with `drive`: an accepted `take-size`
+ * really moves the grid, as the runner's does: the row lists the new size and owner, every open
+ * socket gets a `resize`, a later socket's profile carries it; `release-size` frees the owner.
+ * Without it the fake answers the take and keeps its 120x40 grid), `viewer` (the
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
  * answer for the next request of that op; `setBlocked(on, tool?)` flips the
  * live-status row's `blocked` (the SPA picks it up on its next poll).
+ *
+ * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
+ * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
+ * another `grid_owner` or `stale: true`; the grid and the stream do not change), `listRow(null)` ends it.
  */
 export async function installFakeTerminal(page, opts = {}) {
   const total = opts.total ?? 2000;
@@ -194,7 +206,15 @@ export async function installFakeTerminal(page, opts = {}) {
   const harness = opts.harness ?? "omp";
   const driveReplies = {};
   const live = { blocked: false, tool: null };
+  // The grid as the runner would report it; it moves only with `followTakes`.
+  const grid = { cols: 120, rows: 40, owner: opts.gridOwner === undefined ? "local:1" : opts.gridOwner };
+  let resizeSeq = 1;
+  let listPatch = null;
   const stats = {
+    listReads: 0,
+    listRow: (patch) => {
+      listPatch = patch;
+    },
     drive: [],
     replyDrive: (op, status, body) => {
       (driveReplies[op] ??= []).push({ status, body: body ?? {} });
@@ -230,6 +250,10 @@ export async function installFakeTerminal(page, opts = {}) {
   const card = fixtureCard();
   card.summary.harness = harness;
   card.terminal.harness = harness;
+  // TERMUI: the rail reads a captured session's project off its card (`summary.project_slug`, the
+  // session row's own slug) and loads the detail only when the card cannot name one. A spec whose
+  // mocked detail names a project passes the same slug here, as one real session row would.
+  if (opts.project) card.summary.project_slug = opts.project;
   // BSHELL: the terminal page (/term/:id) gates on the identity's terminal
   // admission, which the card lane alone no longer stands in for.
   await page.route("**/api/identity", async (route) => {
@@ -246,6 +270,7 @@ export async function installFakeTerminal(page, opts = {}) {
   );
   await page.route("**/api/terms", (route) => {
     if (route.request().method() === "GET") {
+      stats.listReads += 1;
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -258,18 +283,19 @@ export async function installFakeTerminal(page, opts = {}) {
               started_unix: 1760000000,
               resume_sid: null,
               pane_pid: 1,
-              cols: 120,
-              rows: 40,
+              cols: grid.cols,
+              rows: grid.rows,
               bracket_paste_flag: opts.bracketPaste ?? false,
               pane_dead: false,
               exit_code: null,
-              grid_owner: opts.gridOwner ?? null,
+              grid_owner: grid.owner,
               conf_version: 1,
               anchor_pid: null,
               stale: false,
               session_id: SID,
               state: "working",
               blocked: false,
+              ...listPatch,
             },
           ],
         }),
@@ -325,6 +351,14 @@ export async function installFakeTerminal(page, opts = {}) {
           : op === "take-size"
             ? { cols: json?.cols ?? 0, rows: json?.rows ?? 0, owner: "kb-term" }
             : {};
+      if (opts.followTakes && op === "take-size" && json?.cols > 0 && json?.rows > 0) {
+        grid.cols = json.cols;
+        grid.rows = json.rows;
+        grid.owner = "kb-term";
+        resizeSeq += 1;
+        for (const entry of [...liveSockets]) entry.resize(resizeSeq, grid.cols, grid.rows);
+      }
+      if (opts.followTakes && op === "release-size") grid.owner = null;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ok) });
     });
     await page.route("**/api/sessions/live-status", (route) =>
@@ -360,11 +394,15 @@ export async function installFakeTerminal(page, opts = {}) {
     const from = fromParam === null ? 0 : Number(fromParam);
     stats.froms.push(fromParam === null ? null : from);
     let closed = false;
+    let cursor = 0;
     const entry = {
       drop: (code) => {
         if (closed) return;
         closed = true;
         ws.close({ code });
+      },
+      resize: (seq, cols, rows) => {
+        if (!closed) ws.send(JSON.stringify({ t: "resize", seq, offset: cursor, cols, rows }));
       },
     };
     liveSockets.add(entry);
@@ -386,9 +424,13 @@ export async function installFakeTerminal(page, opts = {}) {
     sendText(helloFrame(opts.epoch, opts.viewer, harness));
     // After the grid change every later socket announces the CURRENT
     // grid (a real tap would), else each rejoin would flip it back.
-    sendText(profileFrame(secondProfileSent ? { ...(profilePatch ?? {}), ...secondProfile } : profilePatch));
+    sendText(
+      profileFrame({
+        ...(opts.followTakes ? { cols: grid.cols, rows: grid.rows } : {}),
+        ...(secondProfileSent ? { ...(profilePatch ?? {}), ...secondProfile } : (profilePatch ?? {})),
+      }),
+    );
     const full = from === 0;
-    let cursor;
     if (full) {
       const seed = stream.subarray(0, seedByteLen);
       // Like the tap: the seed is captured at X = the stream position

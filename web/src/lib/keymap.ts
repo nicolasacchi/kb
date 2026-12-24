@@ -24,6 +24,12 @@
 // buffer). `when` names that home + any mount precondition; it's a doc-only
 // string, never read by `resolve()`.
 //
+// SINGLE KEYS: a binding that is, or starts with, one plain character stops
+// working while Settings > Preferences "Single-key shortcuts" is off. No entry
+// or handler checks that itself: `lib/singleKeys.ts` stops the key before any
+// `document` or `window` listener sees it, so a new shortcut must listen there
+// (bubble phase) to be covered.
+//
 // For non-global (doc-only) entries `keys` may be a human-readable combined
 // label (`"[ / ]"`, `"j / k / ↑ / ↓"`) rather than a single parseable
 // sequence — safe, because `resolve()` only ever gets called with
@@ -240,6 +246,9 @@ export const REGISTRY: readonly Binding[] = [
   // taken (Notes / Terminals), hence the bare keys.
   { keys: "[ / ]", scope: "terminals", group: "Terminals", label: "Previous / next live terminal", actionId: "terminals.stepLive", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
   { keys: "n / N", scope: "terminals", group: "Terminals", label: "Next / previous terminal that needs you", actionId: "terminals.stepNeeds", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
+  // The one key a terminal does not send to its program (`terminal/barFocus.ts`): the way out of the pane by
+  // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
+  { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a
@@ -474,6 +483,15 @@ export function resolve(state: KeymapState, key: KeyInput, scope: Scope): Resolv
   }
 
   return { kind: "none", state: initialKeymapState() };
+}
+
+// ── single keys ─────────────────────────────────────────────────────────────
+
+/// One printable character with no Ctrl, Alt or Cmd: `n`, `N`, `?`, `[`, Space.
+/// Shift is part of the character, not a modifier. A named key (`Escape`,
+/// `Enter`, `ArrowDown`, `F6`) is not one.
+export function isSingleKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+  return !e.ctrlKey && !e.altKey && !e.metaKey && /^.$/u.test(e.key);
 }
 
 // ── shared input guard ──────────────────────────────────────────────────────

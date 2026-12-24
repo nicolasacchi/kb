@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import { FAILURE_COOLDOWN_MS } from "./media";
-import { attachGfx, TAP_MAX_MS, type GfxHandle, type OpenPicture } from "./attach";
+import { attachGfx, openPictureAt, TAP_MAX_MS, type GfxHandle, type OpenPicture } from "./attach";
 import { FakeTerm } from "./fakeTerm";
 import type { ImageDefFrame } from "../wire";
 
@@ -38,7 +38,7 @@ function setup() {
       decode: () => Promise.resolve(),
       sleep: () => Promise.resolve(),
     },
-    measure: () => ({ cw: 10, ch: 20, dpr: 1, viewportY: fake.viewportY }),
+    measure: () => ({ cw: 10, ch: 20, dpr: 1 }),
     now: () => clock,
     requestFrame: (cb) => frames.push(cb),
     cancelFrame: () => {},
@@ -151,6 +151,24 @@ describe("attachGfx tap to open", () => {
   });
 });
 
+describe("openPictureAt, for a view that owns the gestures", () => {
+  it("opens the picture under the point and says whether there was one", async () => {
+    stubRects({ left: 20, top: 20, right: 60, bottom: 80 });
+    const s = setup();
+    await loadedPicture(s);
+    expect(openPictureAt(s.fake.element, 150, 150)).toBe(false);
+    expect(openPictureAt(undefined, 30, 30)).toBe(false);
+    s.fake.selection = true;
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(false);
+    s.fake.selection = false;
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(true);
+    await tick();
+    expect(s.opened.map((p) => p.id)).toEqual([ID]);
+    s.handle.dispose();
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(false);
+  });
+});
+
 describe("attachGfx store lifecycle", () => {
   it("ResumeFrom path does not clear the store", async () => {
     const s = setup();
@@ -199,11 +217,76 @@ describe("attachGfx store lifecycle", () => {
     // Scrolling id 2's rows into the window loads it.
     s.fake.picture(2, 40, 0, 2, 2);
     s.fake.baseY = 40;
-    s.fake.viewportY = 38;
-    s.fake.fire("scroll");
+    s.fake.scrollTo(38);
     s.flushFrames();
     await tick();
     expect(s.fetched).toEqual([sha(1), sha(3), sha(2)]);
+  });
+
+  it("a seed-batch picture loads when its rows come within a screen of the viewport, not before", async () => {
+    const s = setup();
+    s.handle.onImageDef(frame(7));
+    s.fake.picture(7, 100, 0, 2, 2);
+    s.fake.baseY = 200;
+    s.handle.markLive();
+    for (const y of [200, 150, 121]) {
+      s.fake.scrollTo(y);
+      s.flushFrames();
+    }
+    await tick();
+    expect(s.fetched).toEqual([]);
+    // Row 100 is now one screen (10 rows) below the viewport's last row.
+    s.fake.scrollTo(81);
+    s.flushFrames();
+    await tick();
+    expect(s.fetched).toEqual([sha(7)]);
+  });
+
+  it("the terminal's contrast is returned when its reset is applied, not when the join is announced", async () => {
+    const s = setup();
+    s.fake.options.minimumContrastRatio = 4.5;
+    await loadedPicture(s);
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // A resume goes live again with the picture still there.
+    s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // A full join is announced and the stream goes live while the buffer still
+    // holds the screen from before the join: nothing is decided yet.
+    s.handle.onFullJoin();
+    s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // The seed's reset is applied: the buffer is empty and the option goes back.
+    s.fake.clearAll();
+    s.handle.onReset();
+    expect(s.fake.options.minimumContrastRatio).toBe(4.5);
+    expect(s.fake.screen.querySelector(".kbgfx-clip")).toBeNull();
+    expect(s.fake.liveDecorations).toBe(0);
+    // A replay without pictures leaves it returned.
+    s.fake.text(0, 0, "replayed");
+    s.fake.fire("render");
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(4.5);
+    // A replayed picture takes it again at its first decorated run.
+    s.fake.picture(ID, 1, 2, 4, 3);
+    s.fake.fire("render");
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    expect(s.fake.liveDecorations).toBe(3);
+  });
+
+  it("a live report repeated while already live asks for no scan", () => {
+    const s = setup();
+    s.fake.text(0, 0, "plain output");
+    s.handle.markLive();
+    s.flushFrames();
+    const reads = s.fake.cellReads;
+    expect(reads).toBeGreaterThan(0);
+    // The panel reports its state on every applied chunk.
+    for (let i = 0; i < 5; i += 1) s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.cellReads).toBe(reads);
   });
 
   it("a full join re-announces and refetches", async () => {
@@ -256,7 +339,7 @@ describe("attachGfx giving-up loads (T15 r1 M2)", () => {
         sleep: () => Promise.resolve(),
         now: () => clock,
       },
-      measure: () => ({ cw: 10, ch: 20, dpr: 1, viewportY: fake.viewportY }),
+      measure: () => ({ cw: 10, ch: 20, dpr: 1 }),
       requestFrame: () => 0,
       cancelFrame: () => {},
     });

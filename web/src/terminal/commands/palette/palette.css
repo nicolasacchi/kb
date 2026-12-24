@@ -2,13 +2,12 @@
  * Existing tokens only (`lint:css-vars`); both themes come from the tokens.
  * Never a CSS `transform` on the terminal or an ancestor. */
 
-.kb-cmdp__open,
 .kb-cmdp__btn {
   min-height: var(--pad-4);
   padding: 0 var(--pad-2);
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   cursor: pointer;
@@ -32,7 +31,7 @@
   padding: var(--pad-3);
   background: var(--bg-panel);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
 }
@@ -70,9 +69,16 @@
   padding: var(--pad-2);
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   font: inherit;
+}
+
+/* The phone's sheet and the phone panels' Commands tab: iOS zooms the page when a smaller field takes the
+ * focus. */
+:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__search,
+:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__field textarea {
+  font-size: var(--fs-input);
 }
 
 .kb-cmdp__caption,
@@ -127,8 +133,7 @@
 
 @media (pointer: coarse) {
   .kb-cmdp__row,
-  .kb-cmdp__btn,
-  .kb-cmdp__open {
+  .kb-cmdp__btn {
     min-height: var(--touch-min);
   }
 }
@@ -144,7 +149,7 @@
 
 .kb-cmdp__badge {
   padding: 0 var(--pad-1);
-  border: var(--pad-1) solid var(--rule);
+  border: 1px solid var(--rule);
   border-radius: var(--radius-pill);
   color: var(--ink-mute);
   font-size: var(--fs-xs);
@@ -231,7 +236,7 @@
 .kb-cmdp__searchtoggle[aria-expanded="true"] {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--ink);
 }
 
 .kb-cmdp__searchtoggle:focus-visible {

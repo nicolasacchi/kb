@@ -76,6 +76,8 @@ async function stubCatalogue(page: Page, seen: Record<string, string>[] = []): P
 }
 
 async function openTerminal(page: Page, harness: string, seen?: Record<string, string>[]): Promise<Stats> {
+  // `stats.drive` is pinned request by request below. The fake's grid is held by a local attach (its
+  // default), so the fit that follows the window when a terminal is opened sends nothing here.
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, harness })) as Stats;
   await admit(page);
   await stubCatalogue(page, seen);

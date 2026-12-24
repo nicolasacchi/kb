@@ -85,11 +85,21 @@ ci-selfcheck:
     python3 scripts/ci/selfcheck_selftest.py
     python3 scripts/ci/nextest-legs.py --self-test
     python3 scripts/ci/nextest-legs.py check
+    python3 scripts/ci/e2e-shards.py --self-test
+    python3 scripts/ci/e2e-shards.py check
+    python3 scripts/ci/e2e-snapshots-merge.py --self-test
+    python3 scripts/ci/impact.py --self-test
+    python3 scripts/ci/impact.py check
+    python3 scripts/ci/fast-bins-key.py --self-test
+    python3 scripts/ci/fast-bins-key.py check
+    python3 scripts/ci/cache-gc.py --self-test
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py
     scripts/ci/code-changed-selftest.sh
     scripts/ci/docs-only-selftest.sh
+    scripts/ci/advisory-mode-selftest.sh
+    scripts/deploy-candidates.sh --self-test
     scripts/ci/no-rust-selftest.sh
     scripts/ci/public-gate-selftest.sh
     scripts/ci/wire-gates-selftest.sh
@@ -488,7 +498,7 @@ test-spa:
     scripts/check-ts-shadows.sh
     # OL F10 — the css-vars lint and the literal ratchet (web/ratchet.json) for
     # kb; node-only, so they run before the install (docs/web-internals.md).
-    node --test ui/scripts/css-undefined-vars.test.mjs
+    node --test ui/scripts/css-undefined-vars.test.mjs ui/scripts/precompress.test.mjs
     node ui/scripts/css-undefined-vars.mjs web
     node ui/scripts/ratchet.mjs web
     cd web && npm ci && npm run typecheck && npm test

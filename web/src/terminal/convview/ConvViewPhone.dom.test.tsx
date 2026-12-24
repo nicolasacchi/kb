@@ -11,7 +11,7 @@ import { forwardRef, useImperativeHandle, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Turn } from "../../api/generated/Turn";
 import { CONV_COMPACT_BELOW_PX } from "./convState";
-import { FOLD_WORK_KEY, KINDS_KEY, resetPrefsSnapshotForTests } from "./convViewPrefs";
+import { FOLD_WORK_KEY, FONT_KEY, KINDS_KEY, resetPrefsSnapshotForTests } from "./convViewPrefs";
 import { makeServer, mkTurn, stubView } from "./convTurnsFixture.testutil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,7 +40,6 @@ vi.mock("./ConvViewList", () => ({
       scrollToEnd: ctl.scrollToEnd,
       scrollByPx: () => undefined,
       isAtEnd: () => true,
-      scroller: () => null,
     }));
     return <div data-testid="convview-scroll" className="kb-convview__scroll" />;
   }),
@@ -76,7 +75,7 @@ function session(): Turn[] {
   return out;
 }
 
-function mount(over: { phone?: boolean; height?: number } = {}) {
+function mount(over: { phone?: boolean; height?: number; collapsed?: string } = {}) {
   const gen = `${Math.floor(Date.now() / 1000) - 300}-16`;
   const srv = makeServer(session(), gen);
   stubView(srv);
@@ -88,15 +87,15 @@ function mount(over: { phone?: boolean; height?: number } = {}) {
         presumed={false}
         harness="claude"
         termId="t1"
-        rows={30}
+        termFontPx={14}
         stripRows={8}
         onStripRows={() => undefined}
         onClose={() => undefined}
         height={over.height ?? 400}
         cellPx={17}
         maxStripRows={20}
-        onRawScrollback={() => undefined}
         onFocusTerm={() => undefined}
+        collapsed={over.collapsed ?? null}
         {...(over.phone === false ? {} : { phone: true })}
       />
     </QueryClientProvider>,
@@ -118,18 +117,19 @@ afterEach(() => {
 });
 
 describe("the phone toolbar", () => {
-  it("is one row in the order back, five kind chips, find, raw scrollback", async () => {
+  it("is one row in the order close, five kind chips, find, text size and copy", async () => {
     const r = mount();
     await loaded(r);
     const bar = r.getByTestId("convview-bar");
-    const order = Array.from(bar.children).map((c) =>
+    const cells = Array.from(bar.children).flatMap((c) => (c.classList.contains("kb-convview__tools") ? Array.from(c.children) : [c]));
+    const order = cells.map((c) =>
       c.classList.contains("kb-convview__chips")
         ? "chips"
         : c.classList.contains("kb-convview__findslot")
           ? "find"
           : (c as HTMLElement).dataset.testid,
     );
-    expect(order).toEqual(["convview-back", "chips", "find", "convview-raw-scrollback"]);
+    expect(order).toEqual(["convview-close", "chips", "find", "convview-options"]);
     const chips = Array.from(bar.querySelectorAll(".kb-convview__chip--kind")).map((c) => (c as HTMLElement).dataset.kbChip);
     expect(chips).toEqual(["mine", "claude", "thinking", "shell", "tools"]);
     // CVRICH1: the work fold is the desktop's; the phone has its own run fold and no toggle.
@@ -159,29 +159,53 @@ describe("the phone toolbar", () => {
     expect(r.getByTestId("convview-kind-tools").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("Back, Find and Raw scrollback are labelled icon buttons", async () => {
+  it("Close, Find and Text size and copy are labelled icon buttons", async () => {
     const r = mount();
     await loaded(r);
-    const back = r.getByTestId("convview-back");
-    const raw = r.getByTestId("convview-raw-scrollback");
+    const close = r.getByTestId("convview-close");
+    const options = r.getByTestId("convview-options");
     const find = r.getByTestId("convview-find-open");
-    expect(back.getAttribute("aria-label")).toBe("Back to live");
-    expect(raw.getAttribute("aria-label")).toBe("Raw scrollback");
+    expect(close.getAttribute("aria-label")).toBe("Close conversation");
+    expect(options.getAttribute("aria-label")).toBe("Text size and copy");
     expect(find.getAttribute("aria-label")).toBe("Find in conversation");
-    for (const b of [back, raw, find]) {
+    for (const b of [close, options, find]) {
       expect(b.textContent).toBe("");
       expect(b.querySelector("svg")).not.toBeNull();
     }
   });
 
-  it("Back to live shows an accent dot only when the list is not at its end", async () => {
+  it("Text size and copy opens a row of its own; its presses keep the keyboard where it is", async () => {
     const r = mount();
     await loaded(r);
-    expect(r.queryByTestId("convview-back-dot")).toBeNull();
-    act(() => ctl.atEnd(false));
-    expect(r.queryByTestId("convview-back-dot")).not.toBeNull();
-    act(() => ctl.atEnd(true));
-    expect(r.queryByTestId("convview-back-dot")).toBeNull();
+    expect(r.queryByTestId("convview-font-up")).toBeNull();
+    fireEvent.click(r.getByTestId("convview-options"));
+    const row = r.getByTestId("convview-options-row");
+    expect(Array.from(row.querySelectorAll("button")).map((b) => b.dataset.testid)).toEqual([
+      "convview-font-down",
+      "convview-font-size",
+      "convview-font-up",
+      "convview-copy-all",
+      "convview-options-close",
+    ]);
+    for (const b of row.querySelectorAll("button")) expect(fireEvent.mouseDown(b), b.dataset.testid).toBe(false);
+    fireEvent.click(r.getByTestId("convview-font-up"));
+    expect(window.localStorage.getItem(FONT_KEY)).toBe("15");
+    expect(r.getByTestId("convview").style.getPropertyValue("--kbcv-font-size")).toBe("15px");
+    fireEvent.click(r.getByTestId("convview-font-size"));
+    expect(window.localStorage.getItem(FONT_KEY)).toBeNull();
+    fireEvent.click(r.getByTestId("convview-options-close"));
+    expect(r.queryByTestId("convview-options-row")).toBeNull();
+  });
+
+  it("collapsed, only Close and the sentence show; the list stays mounted", async () => {
+    const r = mount({ collapsed: "No room now." });
+    await waitFor(() => expect(r.getByTestId("convview-collapsed").textContent).toBe("No room now."));
+    const view = r.getByTestId("convview");
+    expect(view.hasAttribute("data-collapsed")).toBe(true);
+    expect(view.style.height).toBe("");
+    expect(r.getByTestId("convview-options").closest(".kb-convview__tools")!.hasAttribute("hidden")).toBe(true);
+    expect(r.getByTestId("convview-close").closest("[hidden]")).toBeNull();
+    expect(r.getByTestId("convview-scroll")).not.toBeNull();
   });
 
   it("Find is an icon button that opens the same field (same ids), with a close button", async () => {
@@ -210,33 +234,20 @@ describe("the phone toolbar", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const ev = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
     Object.defineProperty(ev, "pointerType", { value: "touch" });
-    act(() => void r.getByTestId("convview-back").dispatchEvent(ev));
+    act(() => void r.getByTestId("convview-close").dispatchEvent(ev));
     act(() => void vi.advanceTimersByTime(500));
-    expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe("Back to live");
+    expect(r.container.querySelector(".kb-longlabel")?.textContent).toBe("Close conversation");
   });
 });
 
-describe("the working banner, the tail row and Latest", () => {
-  it("the banner is one line with no button, and Raw scrollback appears exactly once", async () => {
+describe("the working banner and Latest", () => {
+  it("the banner is one line with no button", async () => {
     h.rows = [workingRow];
     const r = mount();
     await loaded(r);
     const banner = r.getByTestId("convview-banner");
     expect(banner.textContent).toContain("Answer in progress");
     expect(banner.querySelector("button")).toBeNull();
-    expect(r.queryByTestId("convview-banner-raw")).toBeNull();
-    expect(r.container.querySelectorAll('[data-testid="convview-raw-scrollback"]')).toHaveLength(1);
-    expect(r.container.textContent).not.toContain("Show raw scrollback");
-  });
-
-  it("there is no tail row and no return hint, at the end or away from it", async () => {
-    const r = mount();
-    await loaded(r);
-    expect(r.queryByTestId("convview-tail")).toBeNull();
-    expect(r.queryByTestId("convview-hint")).toBeNull();
-    act(() => ctl.atEnd(false));
-    expect(r.queryByTestId("convview-tail")).toBeNull();
-    expect(r.queryByTestId("convview-hint")).toBeNull();
   });
 
   it("Latest is hidden at the end, floats when scrolled away with a count, and returns to the end", async () => {
@@ -246,8 +257,8 @@ describe("the working banner, the tail row and Latest", () => {
     act(() => ctl.atEnd(false));
     act(() => ctl.place({ turnId: "t-000000000008", offset: 0 }));
     const latest = r.getByTestId("convview-latest");
-    // A direct child of the view (over the list), not in a row of its own.
-    expect(latest.parentElement).toBe(r.getByTestId("convview"));
+    // Beside the list (over it), not in a row of its own.
+    expect(latest.parentElement).toBe(r.getByTestId("convview-scroll").parentElement);
     expect(latest.classList.contains("kb-convview__latest--float")).toBe(true);
     expect(latest.textContent).toBe("");
     expect(latest.querySelector("svg")).not.toBeNull();
@@ -352,15 +363,15 @@ describe("the phone footer", () => {
   });
 });
 
-describe("the desktop view is as it was", () => {
-  it("DK-TERM-B: draws icon chips with count badges, the private raw icon, the tail row with its hint and the whole footer sentence", async () => {
+describe("the desktop view", () => {
+  it("draws icon chips with count badges, the footer's row with Latest and the whole footer sentence", async () => {
     h.rows = [workingRow];
     const r = mount({ phone: false });
     await waitFor(() => expect(r.getByTestId("convview-kind-tools").querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("99+"));
     const view = r.getByTestId("convview");
     expect(view.hasAttribute("data-phone")).toBe(false);
     // Icon chips: the kind word stays in the DOM (visually hidden), the badge is aria-hidden and adds no
-    // text, the name carries the count and state; Back to live stays text and last.
+    // text, the name carries the count and state.
     const mine = r.getByTestId("convview-kind-mine");
     expect(mine.textContent).toBe("Mine");
     expect(mine.querySelector("svg")).not.toBeNull();
@@ -369,32 +380,18 @@ describe("the desktop view is as it was", () => {
     expect(mine.querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("6");
     expect(mine.getAttribute("aria-label")).toMatch(/^Mine, 6, (shown|folded)$/);
     expect(mine.getAttribute("title")).toMatch(/^Mine: (open|folded)\. Click to (fold|open) them all\.$/);
-    expect(r.getByTestId("convview-back").textContent).toBe("Back to live");
-    expect(r.getByTestId("convview-bar").lastElementChild).toBe(r.getByTestId("convview-back"));
-    // The private raw glyph, icon only: its words stay in the DOM, visually hidden.
-    const raw = r.getByTestId("convview-raw-scrollback");
-    expect(raw.querySelector("svg.kb-convview__ico")).not.toBeNull();
-    expect(raw.querySelector(".kb-convview__lbl")?.textContent).toBe("Raw scrollback");
-    expect(raw.querySelector(".kb-convview__lbl")?.classList.contains("kb-convview__sr")).toBe(true);
-    expect(raw.getAttribute("aria-label")).toBe("Raw scrollback");
-    // Find stays the bare field (the narrow-width CSS draws its magnifier mask), never a button.
+    // Find stays the bare field (a narrow pane's CSS folds it to its glyph), never a button.
     expect(r.getByTestId("convview-find-input")).not.toBeNull();
     expect(r.queryByTestId("convview-find-open")).toBeNull();
-    // The banner keeps its sentence and its raw-scrollback link.
-    expect(r.getByTestId("convview-banner").textContent).toContain("The current answer is only in the terminal.");
-    expect(r.getByTestId("convview-banner-raw")).not.toBeNull();
-    // The tail row with the hint, and the plain footer.
-    expect(r.getByTestId("convview-tail")).not.toBeNull();
+    expect(r.getByTestId("convview-banner").textContent).toBe("The current answer is only in the terminal.");
     expect(r.getByTestId("convview-footer").classList.contains("kb-convview__footer--phone")).toBe(false);
     act(() => ctl.atEnd(false));
     expect(r.getByTestId("convview-latest").textContent).toBe("Latest");
-    expect(r.getByTestId("convview-latest").parentElement).toBe(r.getByTestId("convview-tail"));
     cleanup();
     h.rows = [];
     const idle = mount({ phone: false });
     await waitFor(() => expect(idle.getByTestId("convview-kind-tools").querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("99+"));
     expect(idle.getByTestId("convview-footer").querySelector(".kb-convview__hintcap")?.textContent).toContain("Live capture may be off");
-    expect(idle.getByTestId("convview-hint").textContent).toBe("keep scrolling to return to live");
     expect(idle.queryByTestId("convview-footer-info")).toBeNull();
   });
 });

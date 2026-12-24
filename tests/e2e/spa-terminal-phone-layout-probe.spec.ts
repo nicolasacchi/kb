@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { test, expect, type Page, type TestInfo } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { touchDrag } from "./fixtures/touch-drag";
 import { BOX, mockView } from "./fixtures/conv-view-mock";
+import { openPhoneReader } from "./fixtures/reader";
 
 // PHUI0 - the phone layout PROBE. Every region is measured with getBoundingClientRect at three
 // phone sizes, keyboard closed and with the layout and visual viewport shrunk to 480 and 440 px
@@ -72,6 +72,9 @@ const HUB_REGIONS: Record<string, Region> = {
   "hub filter row": { sel: '[data-testid="hub-chip"]', parent: true },
   "hub row": { sel: '[data-testid="hub-row"]', must: true },
   launcher: { sel: '[data-testid="hub-new"]', must: true },
+  // TERMUI: the two blocks the grouped page added above the first row (measured, like every hub row).
+  "hub tally": { sel: '[data-testid="hub-tally"]', must: true },
+  "hub group head": { sel: ".kb-hub__group-head", must: true },
 };
 
 const all: Row[] = [];
@@ -205,13 +208,33 @@ function termRow(id: string, o: Record<string, unknown> = {}) {
   };
 }
 
-/** PHUIHUB: the hub budget. The first row starts at or above y 156 (Spine 44, header 44, filters 44, gaps), the page
- *  pads at least 88 px at the bottom (the 56 px New session button plus two 16 px gaps), and the last row's More
- *  cell is never under that button. Taken keyboard closed, before `record` shrinks the viewport. */
+/** PHUIHUB: the hub budget. The chrome above the list (Spine 44, header 44, filters 44, gaps) ends at or above y 156,
+ *  the page pads at least 88 px at the bottom (the 56 px New session button plus two 16 px gaps), and the last row's
+ *  More cell is never under that button. Taken keyboard closed, before `record` shrinks the viewport.
+ *  TERMUI: the grouped page puts two more blocks above the first row, the tally of terminals by state (over the
+ *  filters) and the first project's header line. The 156 budget still holds for everything else: the first row may
+ *  start lower by exactly those two blocks and the gap each brings, and no further. Their own heights are printed
+ *  (`PHUIHUB-ABOVE`) and recorded as probe rows (`hub tally`, `hub group head`). */
 async function hubBudget(page: Page, size: { width: number; height: number }): Promise<void> {
   const sz = `${size.width}x${size.height}`;
   const first = (await page.locator('[data-testid="hub-row"]').first().boundingBox())!;
-  expect(first.y, `hub ${sz}: first row y`).toBeLessThanOrEqual(156);
+  const added = await page.evaluate(() => {
+    const px = (el: Element, prop: "rowGap" | "paddingTop"): number => parseFloat(getComputedStyle(el)[prop]) || 0;
+    const hub = document.querySelector(".kb-hub")!;
+    const tally = document.querySelector('[data-testid="hub-tally"]')!;
+    const group = document.querySelector('[data-testid="hub-group"]')!;
+    const head = group.querySelector(".kb-hub__group-head")!;
+    return {
+      // The tally is one more flex child of the page: its box plus one page gap.
+      tally: tally.getBoundingClientRect().height + px(hub, "rowGap"),
+      // The header line is the first child of its group: the group's own top padding, its box, one group gap.
+      head: px(group, "paddingTop") + head.getBoundingClientRect().height + px(group, "rowGap"),
+    };
+  });
+  console.log(`PHUIHUB-ABOVE hub ${sz} firstRowY=${first.y} tally+gap=${added.tally} groupHead+gap=${added.head}`);
+  expect(added.tally, `hub ${sz}: the tally is drawn`).toBeGreaterThan(0);
+  expect(added.head, `hub ${sz}: the project header is drawn`).toBeGreaterThan(0);
+  expect(first.y, `hub ${sz}: first row y (156 + tally ${added.tally} + project header ${added.head})`).toBeLessThanOrEqual(156 + added.tally + added.head + 0.5);
   const pad = await page.locator(".kb-hub").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
   expect(pad, `hub ${sz}: bottom padding`).toBeGreaterThanOrEqual(88);
   // Scrolled to the end, whatever scrolls: the last row's More must be clear of the button.
@@ -219,7 +242,9 @@ async function hubBudget(page: Page, size: { width: number; height: number }): P
     const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
     for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
   });
-  const more = (await page.locator('[data-testid="hub-live"] [data-testid="hub-actions-menu"]').last().boundingBox())!;
+  // The last DRAWN row (a folded Completed group draws none; here the ended terminal is alone in its project,
+  // so its group is open and its row is the last).
+  const more = (await page.locator('[data-testid="hub-actions-menu"]:visible').last().boundingBox())!;
   const fab = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
   const hit = more.x < fab.x + fab.width && fab.x < more.x + more.width && more.y < fab.y + fab.height && fab.y < more.y + more.height;
   expect(hit, `hub ${sz}: last row More ${JSON.stringify(more)} under New session ${JSON.stringify(fab)}`).toBe(false);
@@ -251,11 +276,12 @@ async function assertConversationChrome(page: Page, sz: string): Promise<void> {
       return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height };
     };
     const bar = q('[data-testid="convview-bar"]');
+    // The one 44 px row: Close, the five kind chips, Find, "Text size and copy".
     const controls = [
-      q('[data-testid="convview-back"]'),
+      q('[data-testid="convview-close"]'),
       ...Array.from(document.querySelectorAll(".kb-convview__chip--kind")),
       q('[data-testid="convview-find-open"]'),
-      q('[data-testid="convview-raw-scrollback"]'),
+      q('[data-testid="convview-options"]'),
     ].map((e) => ({ id: (e as HTMLElement).dataset.testid ?? "", ...r(e), clipped: e.scrollWidth > e.clientWidth + 1 }));
     const counts = Array.from(document.querySelectorAll(".kb-convview__chip--kind")).map((c) => {
       const cell = r(c);
@@ -372,8 +398,7 @@ test.describe("PHUI0 phone layout probe", () => {
 
     test(`conversation view ${sz}`, async ({ page }, info) => {
       await openTerm(page, size);
-      const w = (await page.locator(WATCH).boundingBox())!;
-      await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + 20), Math.round(w.y + 320));
+      await openPhoneReader(page);
       await expect(page.locator("[data-kb-convview]")).toBeVisible();
       await page.waitForTimeout(400);
       await assertConversationChrome(page, sz);

@@ -6,13 +6,12 @@
  * Normal chrome: toolbar 44 + footer 24 = 68 px, plus a 28 px banner while Claude is working. */
 
 .kb-convview[data-phone] {
-  --kbcv-hit: var(--touch-min);
   --kbcv-side: var(--pad-2h);
   --kbcv-footer-h: 24px;
   --kbcv-banner-h: 28px;
 }
 
-/* ---- toolbar: [back] [5 kind chips] [find] [raw scrollback], one 44 px row ---- */
+/* ---- toolbar: [close] [5 kind chips] [find] [text size and copy], one 44 px row ---- */
 .kb-convview[data-phone]:not([data-compact]) .kb-convview__bar {
   box-sizing: border-box;
   height: var(--touch-min);
@@ -28,8 +27,7 @@
 }
 
 .kb-convview[data-phone] .kb-convview__btn--icon,
-.kb-convview[data-phone] .kb-convview__btn--primary,
-.kb-convview[data-phone] .kb-convview__btn--raw {
+.kb-convview[data-phone] .kb-convview__size {
   position: relative;
   flex: 0 0 auto;
   display: inline-flex;
@@ -42,27 +40,54 @@
   color: var(--kbcv-dim);
 }
 
-.kb-convview[data-phone] .kb-convview__btn--primary {
-  color: var(--kbcv-accent);
-}
-
 .kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--icon,
-.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--primary,
-.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--raw {
-  width: var(--touch-min);
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__size {
   height: var(--touch-min);
   min-width: var(--touch-min);
   min-height: var(--touch-min);
 }
 
-.kb-convview[data-phone][data-compact] .kb-convview__btn--icon,
-.kb-convview[data-phone][data-compact] .kb-convview__btn--primary,
-.kb-convview[data-phone][data-compact] .kb-convview__btn--raw {
+.kb-convview[data-phone]:not([data-compact]) .kb-convview__btn--icon {
+  width: var(--touch-min);
+}
+
+.kb-convview[data-phone][data-compact] .kb-convview__btn--icon {
   width: 40px;
   min-width: 40px;
 }
 
+/* The size readout stands between its two steps, wide enough for its widest value. */
+.kb-convview[data-phone] .kb-convview__size {
+  padding: 0 var(--pad-2);
+  min-width: 7ch;
+  font-size: var(--fs-sm);
+  color: var(--kbcv-fg);
+}
+
+/* "Text size and copy": its row lies over the whole bar, as an open Find does. */
+.kb-convview[data-phone] .kb-convview__options {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--pad-1);
+  background: var(--kbcv-bg);
+}
+
+/* Copy stands apart from the size, and X at the end, where the button that opened the row was. */
+.kb-convview[data-phone] .kb-convview__options [data-testid="convview-copy-all"] {
+  margin-left: auto;
+}
+
+/* Collapsed: Close and one sentence. */
+.kb-convview[data-phone] .kb-convview__why {
+  padding-right: var(--pad-2);
+}
+
 .kb-convview[data-phone] .kb-convview__btn--icon:focus-visible,
+.kb-convview[data-phone] .kb-convview__size:focus-visible,
 .kb-convview[data-phone] .kb-convview__chip--kind:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -72,21 +97,10 @@
   flex: 0 0 auto;
 }
 
-/* The accent dot on Back to live: the list is not at its end. */
-.kb-convview[data-phone] .kb-convview__behind {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--kbcv-accent);
-}
-
 /* CVRICH1: five chips at 48 px (240) beside three 44 px buttons (132) need 372 px. The normal bar has
  * no inline padding and no gap, so the row is the whole view width: at 390 px every cell is 48 px, at
  * 360 px the five cells share 228 px (45.6 each). Only the strip gives way, and never under the touch
- * minimum: 44 + 5 x 44 + 44 + 44 = 352 px is the narrowest row. Find and Raw scrollback never narrow. */
+ * minimum: 44 + 5 x 44 + 44 + 44 = 352 px is the narrowest row. The three buttons never narrow. */
 .kb-convview[data-phone] .kb-convview__chips {
   flex: 0 1 auto;
   gap: 0;
@@ -208,8 +222,9 @@
   background: var(--kbcv-bg);
 }
 
-.kb-convview[data-phone] .kb-convfind-slot .kb-convfind::before {
-  content: none;
+/* The keyboard is somewhere else: the results are out of the way until the field is used again. */
+.kb-convview[data-phone] .kb-convfind-slot:not(:focus-within) :is(.kb-convfind__count, .kb-convfind__status, .kb-convfind__panel) {
+  display: none;
 }
 
 .kb-convview[data-phone] .kb-convfind-slot[data-open] .kb-convfind {
@@ -226,7 +241,7 @@
   background: var(--bg-card);
   color: var(--ink);
   cursor: text;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-input); /* iOS zooms the page when a smaller field takes the focus */
 }
 
 /* ---- banner (one 28 px line, no button) and footer (one 24 px line) ---- */

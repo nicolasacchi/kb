@@ -490,7 +490,15 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. Off by default.
+sanitise) before they leave. No page can frame the reader unless `[reader]
+frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
+the listed origins can, in a browser that reads `frame-ancestors`.
+`ReaderRuntime::finish` is the one place that applies it, to every answer of the
+surface, refusals and `/healthz` included, so the uniform 404 stays uniform:
+the policy names the origins and `X-Frame-Options` is dropped. The gate is
+unchanged: the token is still the credential, and a framing page holds it (it is
+in the frame's address), so the operator lists only a page they control. Off by
+default.
 
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
@@ -1982,8 +1990,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   `ABANDON_AFTER_SECS` (8h, same horizon as `COLD_AFTER_SECS` — "past a
   working day, an unclosed turn is a corpse, not a build"), an
   agent-held session reports `presumed_ended` rather than `stalled`. This
-  is DISTINCT from `finished`: `finished` requires an observed `end` event
-  (`Holder::Ended`, an explicit SessionEnd/equivalent signal); `presumed_ended`
+  is DISTINCT from `finished`: `finished` requires an observed end
+  (`Holder::Ended`: an explicit SessionEnd/equivalent signal, or the end of the
+  kb-term terminal the row is verified-bound to); `presumed_ended`
   is an INFERENCE from a missing close, and the two states must never
   render as the same claim to an operator — one is a fact, the other a
   guess about an abandoned process.
@@ -2057,7 +2066,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a
-  busy fleet would flood every browser. It fires only from `beat`, and the
+  busy fleet would flood every browser. It fires only from `beat` and from a
+  verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
+  `finished`), and the
   new `state` is derived from the beat just recorded (its own `at`, so
   about 0 s of silence): the payload's `state` is only ever `working`,
   `waiting` or `finished`. A silence escalation (`stalled`, `cold`,
@@ -2111,7 +2122,10 @@ scrubbed-output class and from the loopback-only class. `/presence` and
 `/{id}/live` stay loopback-only HARD, unchanged. The cockpit's
 read-only posture (docs/live-sessions.md) is scoped, not repealed:
 behind `[terminal] enabled`, the SPA only may launch/attach/type/kill;
-state still comes only from beats; nothing is persisted (registry
+state still comes only from beats, except that a terminal's end ends the
+row verified-bound to it (`LiveRegistry::end_for_term`; the pane's process
+is the harness, so it can send no `end` beat; a folder guess, a `stale` list
+entry and an empty list never end one); nothing is persisted (registry
 in-memory, LF-7); there is no second screen interpreter and no
 kb-cli/agent surface. A beat may carry an optional top-level `term`
 (from `$KB_TERM_ID`) and the in-memory registry may hold a
@@ -2146,7 +2160,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
@@ -2193,7 +2207,7 @@ non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
-(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
@@ -2741,7 +2755,8 @@ invalidates the world. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
-read them.
+read them. An event that arrives during a query's FIRST fetch reads it once
+more when that fetch ends: its answer can be from before the event.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -2843,6 +2858,43 @@ server answers idle polls from a cache and reads the runner at most once a secon
 per terminal, so the poll cadence is the client's to choose. Terminal bytes still
 never enter the cache; the key holds interpreted, scrubbed turns only.
 
+*TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
+later additions conform to the rules above and register no query key. The
+automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
+are browser-local like the hub's labels and pins: bounded, pruned with them,
+never sent to the daemon and never in the cache; they are written only when
+this tab's own terminal list or live rows change, never in answer to another
+tab's write. The same entries carry each listed terminal's last known
+directory, harness, start time and bound session, which the `["terms"]` read
+uses to keep a stale row (the daemon lists it with every runner fact null) in
+its project and joined to its session's live row;
+that read also shows a terminal that was alive in the previous read and is
+stale in this one unchanged for that one read and asks for one settling
+read 3 s later. That read may hold a different terminal that has just missed its
+first probe, never the same one again, and at most three reads in a row hold
+anything; a settling read that fails is tried once more, after which the held
+rows read stale. So the `["terms"]` query still never polls. The hover preview (peek card)
+is one more client-side join of the terminals list and `live-status`; its
+screen text is terminal bytes, so it is held in module memory and never enters
+TanStack. That text is read imperatively through the existing
+`GET /api/terms/{id}/read` (`gate_read`) only while the one card is visible
+(a live pane every 2 s, an ended pane once, one terminal at a time, each read
+bounded at 8 s); it is not a polling query (no key, no
+`refetchInterval`), it is not persisted, and nothing is derived from it. The Now
+tab's pulse history (run-state spans, context and cost readings, tool starts) is
+module memory too, folded from the answers of the existing `["sessions","live"]`
+poll by a query-cache listener that is not an observer of the query: no new
+query, no new polling and no persistence, so a reload starts it
+empty. The run state every terminal surface shows is still the daemon's rows
+named by one vocabulary; no cache entry or store holds a state read off screen
+text. The terminal's
+text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
+size and window mode (`kb-term-convview-font`, `kb-term-convview-full`) are
+browser-local like the other reader preferences and never enter the cache;
+which terminals have their reader open is module memory for one page load. The
+reader still reads only the capture-scoped keys named above, mounted only
+while it is open.
+
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates
 the `["guest"]` prefix and nothing else; the overview also polls every 30 s,
@@ -2910,7 +2962,27 @@ own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
-key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: Esc is a capture-phase keydown on the mounted terminal host, a bare Enter is read from the terminal's own input callback, and the scroll-intent trigger's document-level listeners are capture-phase (the wheel one passive).
+key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run or Run here), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
+
+*TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
+terminals column and its mini rail, the right rail's mini strip, the hover
+preview and the Now tab's pulse charts add no stream, no SSE kind and no
+WebSocket. The preview's screen read is a plain same-origin GET per refresh
+while the card is visible, never a stream and never through the SharedWorker;
+the pulse history is fed by the one existing `live-status` poll. The column's
+keys (Up, Down, Home, End) are plain keydown handlers on its own focused links
+and Escape for the preview is a capture-phase listener that leaves the event
+alone, so a key typed into the terminal still reaches the terminal. The
+Conversation reader opens and closes only by the reader's own act (the title
+bar's icon, its Close button, Escape while the keyboard focus is inside it):
+an Escape or an Enter typed in the terminal is always the agent's (except the
+one Escape that disarms an armed Run or Run here), and no
+scroll listener opens or closes it. While it covers the terminal the four
+scroll chords (Shift+PageUp, PageDown, Home, End) and the strip's wheel move
+the reader; every other key still reaches the terminal. The grid following the
+window (a window resize, a side panel, a terminal opened or switched to) is
+this window's own `resize` event and action handlers posting the existing
+`take-size`: no stream, no SSE kind and no polling.
 
 *GUEST (2026-12):* `guest.updated` is registered in the event schema and fires once
 per acts-ledger append (a pause, a resume, a drop decision, an observed key
@@ -3523,6 +3595,45 @@ declared list, never grow a second mechanism.
   routes with **`resetKey={loc.pathname}` cleared in `componentDidUpdate` — NOT
   `key={pathname}`** (a `key` remounts Detail on every nav, resetting panel
   state + breaking 2 e2e).
+- **BPH-A1 amendment (2026-12): the page is never blank — five layers.** React 19
+  unmounts the whole root on an error no boundary catches (2026-12-22: a terminal
+  row with null facts threw in `NotifyHost`, mounted outside any boundary). So:
+  (a) a CLASSIC inline boot guard in `web/index.html` (no module, no imports; it
+  also runs when the bundle fails to load or throws while evaluating) shows the
+  static `#kb-crash` card (a sibling of `#root`, filled via `textContent` only) on
+  a pre-mount window error, unhandled rejection, failed script load, or after 10 s
+  with an empty `#root` ("still loading" wording); `main.tsx` stands it down with
+  `window.__kbBooted()` after the first commit. (b) A shell `ErrorBoundary`
+  around EVERYTHING, providers included, whose fallback `ShellCrashCard` is
+  self-contained (no router, no query client, inline styles with literal colours,
+  plain buttons: Reload, Reload in safe mode, Reset local settings, Copy details,
+  plus the build sha). (c) `createRoot`'s `onUncaughtError` / `onCaughtError` /
+  `onRecoverableError` (`lib/rootErrors.ts`; setting them replaces React's default
+  logging, so the sink logs) — an uncaught error shows the static card from (a).
+  (d) Every app-wide region in `app.tsx` sits in a labeled `HostBoundary`
+  (Header, banners, tab bar, hotkeys, Cmdk, CaptureSheet, nav sheet, nav panel,
+  Toasts, NotifyHost): visible chrome gets a plain-link fallback
+  (`components/degraded.tsx`), invisible hosts `null`; each caught failure joins
+  `lib/degradedHosts.ts`, whose lines are appended to the `warnings` list that
+  `app.tsx` already passes to the Header status popover, the phone tab bar's More
+  mark and the NavSheet status row (the phone has no floating pill), plus one toast
+  per label. `HostBoundary` resets on navigation via `resetKey`, never a `key`.
+  `app.boundaries.test.ts` parses `app.tsx` and fails when a host is mounted
+  outside a boundary. (e) `lib/errorSink.ts` is the one seam every layer reports
+  through (bounded in-memory ring + console; a network beacon attaches behind
+  `addErrorSink`, never a second reporting path).
+  **Safe mode** (`lib/safeMode.ts`, `?safe=1|0` or localStorage `kb:safe`, seeded
+  in `main.tsx` before the router like PHIN3's direct seed): skips NotifyHost, the
+  terminal attention poll, NewBuildNotice and the cross-daemon sibling chip, forces
+  the direct SSE host (still ONE stream per daemon, #24), and shows a persistent
+  strip with an Exit button. Two root crashes within 60 s (a `sessionStorage` log)
+  turn it on automatically, because an installed phone app has no address bar: every
+  recovery is an in-page button. "Reset local settings" removes every `kb:`/`kb.`/
+  `kb-` localStorage key except the `kb:lid:` event cursors. `loadPrefs` validates
+  field by field (`sanitizePrefs`): a corrupt persisted value degrades to the default
+  and can never outlive a server fix. The guard script and `safeMode.ts` duplicate
+  the flag/reset logic on purpose (the guard cannot import); `bootGuard.test.ts`
+  evaluates the real script from `index.html`.
 
 ### 33. kb-select: scope-aware pill + per-tab live URL + cold-seed lastKb (K1)
 
