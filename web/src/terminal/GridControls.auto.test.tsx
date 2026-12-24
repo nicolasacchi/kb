@@ -18,7 +18,7 @@ import {
   type GridActions,
   type GridControlsProps,
 } from "./GridControls";
-import { trustedOwner } from "./gridOwner";
+import { ELSEWHERE_OWNER, trustedOwner } from "./gridOwner";
 import { announceLayout } from "./layoutSignal";
 import { resetKeyboardBaselineForTests } from "./phone/keyboardOpen";
 import { TERM_FONT_KEY, __resetTermFont, readTermFont } from "./termFont";
@@ -62,6 +62,8 @@ interface Over {
   owner?: string | null;
   /** The list cannot vouch for the grid's owner (the panel passes `undefined`). */
   ownerUnknown?: boolean;
+  /** Another browser chose the size; false: it is gone since. */
+  elsewhere?: boolean;
   termId?: string;
   live?: boolean;
   streamGrid?: { cols: number; rows: number } | null;
@@ -90,6 +92,7 @@ function listRows(): unknown[] {
       cols: (grid?.cols ?? 0) + (over.ownerUnknown ? 1 : 0),
       rows: grid?.rows ?? 0,
       grid_owner: over.owner ?? null,
+      ...(over.elsewhere === undefined ? {} : { grid_browser: { id: "phone000phone000", here: over.elsewhere } }),
       stale: false,
     },
   ];
@@ -104,7 +107,7 @@ function render(): void {
         termId={over.termId ?? "abcd1234"}
         harness="omp"
         viewer="ws-abc1234567"
-        owner={over.ownerUnknown ? undefined : (over.owner ?? null)}
+        owner={over.ownerUnknown ? undefined : over.elsewhere ? ELSEWHERE_OWNER : (over.owner ?? null)}
         measureWindow={(font) => {
           order.push("measure");
           const px = font ?? readTermFont();
@@ -1029,6 +1032,51 @@ describe("the grid follows the window: a window resize and the reader's side pan
     }
     expect(said).toEqual([]);
     expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("a size another browser chose stays while that one is there; a press on Fit takes it without asking", async () => {
+    over = { fullscreen: false, owner: "kb-term", elsewhere: true, streamGrid: { cols: 45, rows: 30 }, streamLive: true };
+    render();
+    await frame(4);
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    act(() => announceLayout("right-panel"));
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    await act(() => acts.fit());
+    expect(takes()).toEqual([take(WIDE)]);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("once that browser is gone this window follows its own size, once", async () => {
+    over = { fullscreen: false, owner: "kb-term", elsewhere: true, streamGrid: { cols: 45, rows: 30 }, streamLive: true };
+    render();
+    await frame(4);
+    // A list that cannot vouch for the size in between changes nothing.
+    set({ ownerUnknown: true });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    set({ ownerUnknown: false, elsewhere: false });
+    await frame(4);
+    expect(takes()).toEqual([take(NORMAL)]);
+    set({ streamGrid: dimsOf(NORMAL) });
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("a hidden page does not take it back, and an own size that stays the web's is no cause", async () => {
+    over = { fullscreen: false, owner: "kb-term", elsewhere: true, streamGrid: { cols: 45, rows: 30 }, streamLive: true };
+    render();
+    await frame(4);
+    show("hidden");
+    set({ elsewhere: false });
+    await frame(4);
+    show("visible");
+    set({});
+    await frame(4);
+    expect(takes()).toEqual([]);
   });
 
   it("a grid nobody owns is taken", async () => {

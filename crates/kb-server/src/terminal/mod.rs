@@ -25,6 +25,7 @@ pub mod exec;
 pub mod files_diff;
 pub mod files_read;
 pub mod gate;
+pub(crate) mod grid_browser;
 pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
@@ -88,6 +89,9 @@ pub struct TerminalState {
     /// SEARCH — held while one search over all terminals runs; a second one
     /// is refused, never queued.
     pub(crate) search_lock: tokio::sync::Mutex<()>,
+    /// Which browser took each terminal's size last, and whether it is still
+    /// there. In memory only; see [`grid_browser`].
+    pub(crate) grid_browsers: std::sync::Arc<grid_browser::GridBrowsers>,
     /// Whose turn it is to type into a terminal over REST: one fair lock per
     /// terminal in use. In memory only; see [`input_turn`].
     pub(crate) input_turns: input_turn::InputTurns,

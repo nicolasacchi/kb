@@ -25,7 +25,9 @@
 // narrower still: it takes the grid only from the web or from nobody, and it
 // says nothing at all, whether it took the grid, left it with a local attach
 // or another owner, or failed (the Fit icon's mark is what tells the reader
-// that the grid does not match the window).
+// that the grid does not match the window). From the web means from this
+// browser, or from one that is gone: a size that another browser chose stays
+// while that one has the terminal open.
 //
 // An UNKNOWN owner (the list cannot vouch for the grid the stream shows) is
 // never a free grid: it may be a local attach, whose keys stop while the web
@@ -73,7 +75,7 @@ export const TAKE_CONFIRM_BODY = "Resizing rebuilds the screen for every viewer.
  */
 export interface AutoTake {
   current: { cols: number; rows: number } | null;
-  /** The grid follows the window (a resize, a side panel, a first live): only a grid the web owns or nobody does, in silence. */
+  /** The grid follows the window (a resize, a side panel, a first live): only one this browser chose or nobody holds, in silence. */
   follow?: boolean;
 }
 
@@ -113,7 +115,7 @@ export async function takeGrid(
     if (auto.current && auto.current.cols === dims.cols && auto.current.rows === dims.rows) return false;
     // Nobody can say whose grid this is: nothing is taken by itself.
     if (unknown) return false;
-    if (auto.follow && (cls === "local" || cls === "other")) return false;
+    if (auto.follow && (cls === "local" || cls === "elsewhere" || cls === "other")) return false;
     if (cls === "other") {
       say(ownedSentence(ctx.owner ?? null));
       return false;
