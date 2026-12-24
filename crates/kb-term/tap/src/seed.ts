@@ -119,7 +119,7 @@ export function isQuiescent(twin: Twin, ground: GroundTracker, pending: number):
  * the twin has not parsed through the candidate offset yet (twin-behind).
  * REQUIRED, like isQuiescent -- no opt-out default.
  */
-export function quiescentReason(twin: Twin, ground: GroundTracker, pending: number): JoinPoint['reason'] {
+export function quiescentReason(twin: Twin, ground: GroundTracker, pending: number): NonNullable<JoinPoint['reason']> | null {
   // Fail closed on a non-numeric/negative `pending` (a JS caller that omits
   // it): only an explicit integer 0 asserts "twin parsed through".
   if (!Number.isSafeInteger(pending) || pending !== 0) return 'twin-behind';
