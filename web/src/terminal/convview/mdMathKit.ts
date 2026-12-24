@@ -10,6 +10,9 @@
 // from that tree: transcript text never reaches the page as markup.
 // `maxExpand` and `maxSize` bound what one formula can cost or cover.
 //
+// ONE KATEX: rehype-katex asks for katex 0.16, whose class names the 0.18 stylesheet no longer
+// styles. The `overrides` entry in package.json gives both the same copy.
+//
 // ERRORS: rehype-katex never throws. A formula KaTeX cannot parse is rendered a second time
 // with `throwOnError: false`: its source in a `katex-error` span whose title is the parse error.
 

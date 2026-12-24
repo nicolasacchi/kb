@@ -154,13 +154,13 @@ skip = [
     { crate = "base64", version = "0.13.1", reason = "spm_precompiled (tokenizer chain)" },
     { crate = "base64", version = "0.23.1", reason = "kb direct edge + reqwest 0.13 (lance chain stays on 0.22)" },
     { crate = "bitflags", version = "1.3.2", reason = "kanaria (unicode chain)" },
-    # RustCrypto 0.10 chain: sha1-checked (gix-hash), blake2. kb's direct
-    # sha1/sha2 edge is on 0.11.
-    { crate = "block-buffer", version = "0.10.4", reason = "digest 0.10 chain (sha1-checked / blake2)" },
-    { crate = "cpufeatures", version = "0.2.17", reason = "sha1 0.10 (sha1-checked)" },
-    { crate = "crypto-common", version = "0.1.7", reason = "digest 0.10 chain (sha1-checked / blake2)" },
-    { crate = "digest", version = "0.10.7", reason = "sha1-checked (gix) / blake2" },
-    { crate = "sha1", version = "0.10.7", reason = "sha1-checked 0.10 (gix-hash)" },
+    # RustCrypto 0.10 chain: sha1 0.10 (axum, tungstenite), blake2
+    # (datafusion). kb's direct sha1/sha2 edge is on 0.11.
+    { crate = "block-buffer", version = "0.10.4", reason = "digest 0.10 chain (sha1 0.10 / blake2)" },
+    { crate = "cpufeatures", version = "0.2.17", reason = "sha1 0.10 (axum / tungstenite)" },
+    { crate = "crypto-common", version = "0.1.7", reason = "digest 0.10 chain (sha1 0.10 / blake2)" },
+    { crate = "digest", version = "0.10.7", reason = "sha1 0.10 / blake2" },
+    { crate = "sha1", version = "0.10.7", reason = "axum 0.8 websockets / tungstenite" },
     { crate = "core-foundation", version = "0.9.4", reason = "system-configuration (macOS)" },
     # lol_html 3.0 pins the older servo stack than scraper 0.29 / ammonia 4.2
     # (which share ONE html5ever 0.40 / markup5ever 0.40 / web_atoms 0.3 line,

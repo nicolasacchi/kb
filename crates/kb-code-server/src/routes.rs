@@ -5510,18 +5510,13 @@ pub async fn branches_route(
             .chain(remotes)
             .map(|r| {
                 let last = git.commit_info(&r.target_sha).ok().map(|c| BranchLast {
-                    // `CommitInfo::title` is gix's raw, lossless
-                    // `MessageRef::title` — for a single-line message (no
-                    // blank-line body separator) that's the WHOLE message
-                    // verbatim, trailing newline included (see
-                    // `git::commit`'s own module doc/tests). Every other
-                    // `subject` field in this crate's wire responses
-                    // (`CommitMeta::subject`, `CommitSummary::subject`)
-                    // comes from git's `%s` format placeholder instead,
-                    // which never carries one — trimmed here so
-                    // `branches/1`'s `last.subject` matches that same
-                    // convention rather than leaking gix's own internal
-                    // representation.
+                    // `CommitInfo::title` is gix's `MessageRef::title`,
+                    // which drops the final newline but keeps any other
+                    // trailing whitespace. Every other `subject` field in
+                    // this crate's wire responses (`CommitMeta::subject`,
+                    // `CommitSummary::subject`) comes from git's `%s`
+                    // format placeholder, which never carries any, so
+                    // `branches/1`'s `last.subject` is trimmed to match.
                     subject: c.title.trim_end().to_string(),
                     author_time: c.author_time_unix,
                 });

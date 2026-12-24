@@ -9,6 +9,12 @@ import remarkGfm from "remark-gfm";
 import { __setMathKit, ensureMath, mathEpoch, mathKit, normalizeMathDelims } from "./mdMath";
 import { kit } from "./mdMathKit";
 
+// Node's fs without Node typings (same trick as components/chrome/Header.dom.test.tsx).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
+  readFileSync(path: string, enc: "utf8"): string;
+};
+
 function md(text: string): HTMLElement {
   return render(
     <Markdown remarkPlugins={[remarkGfm, ...kit.remarkPlugins]} rehypePlugins={kit.rehypePlugins}>
@@ -27,6 +33,13 @@ describe("the math kit", () => {
     const box = md("so $x^2$ holds");
     expect(box.querySelector("p .katex")).not.toBeNull();
     expect(box.querySelector(".katex-display")).toBeNull();
+  });
+
+  // A second katex copy under rehype-katex would print class names this stylesheet does not know.
+  it("prints class names that the imported stylesheet styles", () => {
+    const base = md("so $x^2$ holds").querySelector(".katex-html > span")?.classList[0];
+    expect(base).toBeTruthy();
+    expect(fs.readFileSync("node_modules/katex/dist/katex.min.css", "utf8")).toContain(`.katex .${base}{`);
   });
 
   it("leaves shell names and prices as the text that was typed", () => {

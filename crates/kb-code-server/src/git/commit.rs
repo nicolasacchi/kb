@@ -208,9 +208,8 @@ mod tests {
         let info = repo.commit_info("HEAD").unwrap();
         assert_eq!(info.parent_count, 2);
         // A single-line message has no blank-line body separator at all, so
-        // `title` is the WHOLE message verbatim, trailing newline included
-        // (same lossless-round-trip behaviour as the body case above).
-        assert_eq!(info.title, "merge it\n");
+        // `title` is the whole message without its final newline.
+        assert_eq!(info.title, "merge it");
         assert_eq!(info.body, None);
     }
 
