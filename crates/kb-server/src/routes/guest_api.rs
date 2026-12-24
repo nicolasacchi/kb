@@ -194,6 +194,15 @@ struct DropsView {
 }
 
 #[derive(Serialize)]
+struct SessionsOverview {
+    /// `[guest] session_roots` is set: a grant with the flag may follow the
+    /// sessions in progress under these projects.
+    enabled: bool,
+    /// The project names (last component of each root), never a path.
+    projects: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct StoreView {
     ok: bool,
     why: Option<&'static str>,
@@ -259,6 +268,8 @@ struct GrantView {
     /// ledger.
     effective_paused: bool,
     drop: bool,
+    /// The grant may follow the sessions in progress.
+    sessions: bool,
     kbs: KbsView,
     last_call_at: Option<i64>,
     stats24h: Stats24h,
@@ -275,6 +286,7 @@ struct Overview<'a> {
     ceiling: Vec<&'a str>,
     blocked: Vec<Blocked<'a>>,
     drops: DropsView,
+    sessions: SessionsOverview,
     store: StoreView,
     /// The global pause mark, if any.
     paused_all: Option<PauseMark>,
@@ -408,6 +420,7 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
                 paused: derived.pause.grants.get(&rec.id).cloned(),
                 effective_paused: derived.is_paused(&rec.id),
                 drop: rec.drop,
+                sessions: rec.sessions,
                 kbs: KbsView {
                     granted: rec.kbs.clone(),
                     effective,
@@ -473,6 +486,10 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
         drops: DropsView {
             enabled: drops_on,
             why_not: if drops_on { None } else { why_not },
+        },
+        sessions: SessionsOverview {
+            enabled: !rt.cfg.session_roots_clean().is_empty(),
+            projects: rt.cfg.session_projects(),
         },
         store: StoreView {
             ok: store_ok,
@@ -722,6 +739,8 @@ struct ActOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     drop_flag: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    sessions_flag: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     expires: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<Vec<String>>,
@@ -747,6 +766,7 @@ impl From<Act> for ActOut {
             label: a.label,
             kbs: a.kbs,
             drop_flag: a.drop_flag,
+            sessions_flag: a.sessions_flag,
             expires: a.expires,
             refused: a.refused,
         }
@@ -2660,6 +2680,7 @@ mod tests {
             revoked_at: None,
             comments: false,
             drop: false,
+            sessions: false,
         };
         assert_eq!(grant_state(&rec, now), "live");
         rec.created = now + 3_600;
@@ -2691,6 +2712,7 @@ mod tests {
             label: None,
             kbs: None,
             drop_flag: None,
+            sessions_flag: None,
             expires: None,
             refused: None,
             extra: BTreeMap::new(),
@@ -2722,6 +2744,7 @@ mod tests {
             label: None,
             kbs: None,
             drop_flag: None,
+            sessions_flag: None,
             expires: None,
             refused: None,
             extra: BTreeMap::new(),

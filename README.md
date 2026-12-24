@@ -237,9 +237,11 @@ why. These are rulings, not backlog.
   comment. The `[guest]` surface is a *third* boundary, for an agent that
   is not yours: one dedicated Host answers `/g/v1` to a `kbg_` bearer token,
   with text views of an allowlist of corpora and, if the key is granted it, a
-  drop box whose content stays inert until the operator promotes it. It is no
-  identity and never reaches `/api`, memory, sessions, the slate, dispatch or
-  the terminal. The one-tier rule for everything else stands
+  drop box whose content stays inert until the operator promotes it. A key may
+  also be granted a read-only view of the operator's sessions in progress, in
+  directories the operator lists (none by default). It is no identity and never
+  reaches `/api`, memory, past sessions, the slate or dispatch, and never writes
+  to a terminal. The one-tier rule for everything else stands
   ([reader](docs/configuration.md#reader), [guest](docs/configuration.md#guest),
   [guest-agents.md](docs/guest-agents.md)).
 - **No in-daemon visibility, ACLs or public mode — the corpus mount is the

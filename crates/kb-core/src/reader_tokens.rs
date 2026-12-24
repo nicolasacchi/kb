@@ -136,6 +136,11 @@ pub struct TokenRecord {
     /// a reader record carrying it is a parse error.
     #[serde(default, skip_serializing_if = "is_false")]
     pub drop: bool,
+    /// May this (guest) token follow the sessions in progress of the
+    /// projects `[guest] session_roots` lists (read only)? Absent = false.
+    /// Guest family only; a reader record carrying it is a parse error.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sessions: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -254,10 +259,29 @@ pub fn issue(
     expires: i64,
     drop: bool,
 ) -> Result<(String, TokenRecord), TokenError> {
+    issue_with_sessions(family, label, kbs, now, expires, drop, false)
+}
+
+/// [`issue`] with the `sessions` grant too (guest family only).
+pub fn issue_with_sessions(
+    family: &Family,
+    label: &str,
+    kbs: Vec<String>,
+    now: i64,
+    expires: i64,
+    drop: bool,
+    sessions: bool,
+) -> Result<(String, TokenRecord), TokenError> {
     if drop && *family == READER {
         return Err(TokenError::Record {
             file: label.to_string(),
             why: "the drop grant is guest-only".into(),
+        });
+    }
+    if sessions && *family == READER {
+        return Err(TokenError::Record {
+            file: label.to_string(),
+            why: "the sessions grant is guest-only".into(),
         });
     }
     let mut raw = [0u8; 32];
@@ -281,6 +305,7 @@ pub fn issue(
         revoked_at: None,
         comments: false,
         drop,
+        sessions,
     };
     debug_assert!(token_shape_ok(family, &token));
     Ok((token, rec))
@@ -484,6 +509,9 @@ fn parse_record(family: &Family, file_name: &str, bytes: &[u8]) -> Result<TokenR
     }
     if *family == READER && rec.drop {
         return Err(bad("a reader record cannot carry the drop grant"));
+    }
+    if *family == READER && rec.sessions {
+        return Err(bad("a reader record cannot carry the sessions grant"));
     }
     if *family == GUEST && rec.comments {
         return Err(bad("a guest record cannot carry the comments grant"));
@@ -1287,6 +1315,32 @@ mod tests {
         assert!(rec.drop);
         let (rtok, _) = issue(&READER, "x", vec![], 0, 1, false).unwrap();
         assert!(!token_shape_ok(&GUEST, &rtok));
+    }
+
+    #[test]
+    fn the_sessions_grant_is_guest_only_and_absent_means_false() {
+        assert!(issue_with_sessions(&READER, "x", vec![], 0, 10, false, true).is_err());
+        let (_, rec) = issue_with_sessions(&GUEST, "x", vec![], 0, 10, false, true).unwrap();
+        assert!(rec.sessions && !rec.drop);
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(json.contains("\"sessions\":true"), "{json}");
+        // A record written before the flag existed reads as false and
+        // serialises without the key.
+        let (_, old) = issue(&GUEST, "x", vec![], 0, 10, false).unwrap();
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("sessions"), "{json}");
+        let back: TokenRecord = serde_json::from_str(&json).unwrap();
+        assert!(!back.sessions);
+        // A reader record that carries the flag is a parse error.
+        let d = tmp();
+        let (_, mut r) = issue(&READER, "x", vec![], 0, 10, false).unwrap();
+        r.sessions = true;
+        write_record(d.path(), &r).unwrap();
+        assert!(read_all(&READER, d.path()).is_err(), "reader + sessions");
+        // The guest family carries it through the store.
+        let d2 = tmp();
+        write_record(d2.path(), &rec).unwrap();
+        assert!(read_all(&GUEST, d2.path()).unwrap()[0].sessions);
     }
 
     #[test]

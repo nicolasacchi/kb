@@ -273,6 +273,41 @@ fn kb_cli_warning() -> &'static str {
 }
 
 #[test]
+fn issue_refuses_sessions_when_no_root_is_listed_and_records_it_when_one_is() {
+    let fx = fixture();
+    refused(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--sessions"],
+        "[guest] session_roots",
+    );
+    let fx = fixture_with(
+        "session_roots = [\"/home/op/alpha\", \"/home/op/beta\"]\n",
+        "",
+    );
+    assert_eq!(issue_json(&fx, &["--sessions"])["sessions"], true);
+    assert_eq!(issue_json(&fx, &[])["sessions"], false);
+    let o = kb(
+        &fx,
+        &["issue", "--label", "y", "--kb", "docs", "--sessions"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("Sessions: alpha, beta (read the conversation)"),
+        "{}",
+        out(&o)
+    );
+    let l = kb(&fx, &["list", "--json"]);
+    let rows: Value = serde_json::from_slice(&l.stdout).unwrap();
+    let n = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["sessions"] == true)
+        .count();
+    assert_eq!(n, 2);
+}
+
+#[test]
 fn issue_json_is_one_object_with_exactly_the_documented_keys() {
     let fx = fixture();
     let o = kb(&fx, &["issue", "--label", "muse", "--kb", "docs", "--json"]);
@@ -282,7 +317,7 @@ fn issue_json_is_one_object_with_exactly_the_documented_keys() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["base_url", "drop", "expires", "id", "kbs", "label", "token"]
+        ["base_url", "drop", "expires", "id", "kbs", "label", "sessions", "token"]
     );
     assert_eq!(v["base_url"], "https://guest.example.com/g/v1/");
     assert_eq!(v["kbs"], serde_json::json!(["docs"]));

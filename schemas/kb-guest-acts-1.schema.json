@@ -92,6 +92,9 @@
     "drop_flag": {
       "type": "boolean"
     },
+    "sessions_flag": {
+      "type": "boolean"
+    },
     "expires": {
       "type": "integer"
     },

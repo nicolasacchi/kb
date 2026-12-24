@@ -45,6 +45,7 @@ gate under `scripts/ci` that has its own self-test.
 | `12-guest-cannot-reach-memory.sh` | #4 (guest boundary) | the guest surface serves a memory-scope corpus a token names and `[guest] corpora` lists (both the mount-time and the per-request layer are broken: the guest has no waiver that leaves one standing) | `a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest` |
 | `13-boundary-search-only-from-readable-text.sh` | #4 (reader boundary) | `boundary_search::judge` answers `Justified` for every candidate, so the index's raw match (which sees inside redacted spans) is handed to the caller | `reader_search_does_not_confirm_a_redacted_value_in_any_spelling` |
 | `14-guest-search-only-from-readable-text.sh` | #4 (guest boundary) | `boundary_search::judge` answers `Justified` for every candidate, so the guest's search confirms a value inside a redacted span in any spelling | `a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling` |
+| `15-guest-session-outside-the-roots.sh` | #4 (guest boundary) | every absolute directory counts as being under a `[guest] session_roots` entry, so a key with the sessions grant lists and reads any project's session | `a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in

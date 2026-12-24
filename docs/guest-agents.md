@@ -15,8 +15,12 @@ and the commands in [cli.md](cli.md).
   run a keyword search inside one corpus.
 - With the drop grant, it can file Markdown notes ("drops"). A drop sits in a
   holding area that nothing reads until you promote it.
-- It cannot reach `/api`, memory, sessions, the slate, dispatch or the
-  terminal, and no setting changes that. A corpus with a memory scope, a name
+- With the sessions grant, it can follow your sessions IN PROGRESS in the
+  projects you list, and read their conversation. Read only: see
+  [Following your sessions](#following-your-sessions).
+- It cannot reach `/api`, memory, the slate or dispatch, it cannot write to a
+  terminal, approve, start or stop anything, and it cannot read a session that
+  has ended. No setting changes that. A corpus with a memory scope, a name
   starting `memory` or `sessions`, and the terminal files corpus are refused
   outright.
 - It sees documents as plain text with secrets redacted by the corpus's
@@ -144,6 +148,57 @@ or (if the agent took it back) `withdrawn`.
   drop is ordinary corpus text from then on: local agents read its source as if
   you wrote it, and only the `guest-drop` tag and the decision log mark where
   it came from.
+
+## Following your sessions
+
+Off unless you do two things: list the projects, and give a key the right.
+
+```toml
+[guest]
+session_roots = ["/home/you/project/alpha", "/home/you/project/beta"]
+```
+
+```bash
+kb guest issue --label muse --kb handbook --sessions
+```
+
+An existing key does not gain the right: issue a new one. The key can then
+make two more calls. `GET /g/v1/sessions` lists the sessions in progress in
+those directories: project, program, state, how long, its name, the last line,
+what it is waiting for you to answer, and whether it runs in a kb terminal.
+`GET /g/v1/sessions/{id}` gives the conversation as text, newest part first,
+and pages back from there.
+
+What it covers:
+
+- A session counts while it is working, stalled, waiting or cold, and only
+  while its working directory is inside one of the listed directories. A
+  worktree somewhere else is not covered unless you list that place too. When
+  a session ends, or moves out, the key can no longer read it. A session that
+  was mostly written in another directory stays hidden even when it steps into
+  a listed one.
+- After the daemon restarts, a session is back in the list at its next sign of
+  life (a prompt, a tool, an answer).
+- Sessions elsewhere are not mentioned at all, not even as a count.
+- The text is what you typed, what the agents wrote, the commands they ran and
+  their output (long output is cut). For a session bound to a kb terminal it
+  includes the turn under way; otherwise it reaches the last capture, and the
+  answer says which.
+
+What it does not show: the agents' private reasoning, the notes kb put into a
+session from memory, calls to kb's own tools, and the output of any command
+that asked kb (or was too long to tell). The last of these is a best effort: an
+agent that copies a memory into its answer has made it part of the
+conversation.
+
+**Decide with care.** This is the widest thing a key can do. Known secret
+shapes, home directory names and long random strings are removed, but nothing
+else is: source code, customer names, file paths and whatever a command
+printed leave the machine, and none of it can be recalled. An agent working in
+a listed project may open files of another one, and that output is part of the
+conversation. List only projects whose every line you would paste to the
+agent's vendor yourself. The Guests page shows which keys have the right and
+each session they read.
 
 ## When something looks wrong
 

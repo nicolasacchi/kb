@@ -79,9 +79,11 @@ is not supported — use WSL2.
 - **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
   Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
   yours and holds a `kbg_` key: text views of an allowlist of corpora and, if the
-  key is granted it, a drop box whose content stays inert until you promote it.
-  It reaches nothing else: no `/api`, no memory, sessions, slate, dispatch or
-  terminal. What a guest reads has left the machine: pausing or revoking stops
+  key is granted it, a drop box whose content stays inert until you promote it,
+  and the conversation of your sessions in progress in the directories you list
+  (`session_roots`, empty by default). It reaches nothing else: no `/api`, no
+  memory, slate or dispatch, and it cannot write to a terminal. What a guest
+  reads has left the machine: pausing or revoking stops
   new calls and recalls nothing. The edge rules differ from the reader's in one
   way that matters: the guest sends its own `Authorization` header and the
   edge must pass it through. See [Publishing the guest Host](#publishing-the-guest-host)

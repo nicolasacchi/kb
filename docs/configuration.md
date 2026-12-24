@@ -908,7 +908,9 @@ the guest surface. One outermost layer diverts that Host before routing, so no
 operator route can be reached on it, and it serves only the `/g/v1` calls to
 an agent holding a `kbg_` token: identity (`GET /g/v1/`), `search`, `docs`
 (list) and `docs/{kb}/{id}` (read), plus, for a grant that may drop,
-`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`. The calls are in
+`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`, and, for a grant that
+may follow sessions, `GET /g/v1/sessions` and `GET /g/v1/sessions/{id}`. The
+calls are in
 [http-api.md → Guest surface](http-api.md#guest-surface-gv1). Before a token
 validates there are exactly two answers. Every path outside `/g/v1` (and every
 path at all while the surface is unmounted: section absent, off, or refused at
@@ -960,6 +962,7 @@ There is no `unsafe_allow_personal_corpora` for guests; writing that key under
 | `max_pending_drops` | int | `20` | Pending drops one grant may have at once (1..=200). |
 | `drops_per_day` | int | `50` | Drops one grant may submit per rolling day (1..=1000). |
 | `poll_min_seconds` | int | `300` | Shortest poll interval the self-description advises, in seconds (30..=86400). |
+| `session_roots` | list of absolute directories | `[]` | A key issued with `--sessions` may read the conversation of sessions IN PROGRESS whose working directory is one of these or below it. Empty = no key can, whatever it was issued with. Absolute paths, no `.` or `..`, not `/`; the last component is the project name the guest sees, so two entries may not share it. Read [Following your sessions](guest-agents.md#following-your-sessions) before you set it. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination AND that you knowingly expose to guests. Each must be a configured kb. |
 
 ```toml
