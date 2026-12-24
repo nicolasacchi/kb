@@ -25,7 +25,7 @@ import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
-import { focusBack, focusFirstControl, isLeaveKey } from "../barFocus";
+import { focusBack, focusFirstControl, isLeaveKey, phonePanelFocus } from "../barFocus";
 import { composeHere } from "../composeHere";
 import { closeOpenTerminal } from "../enginePool";
 import { byTouch, useFocusIntent } from "../focusIntent";
@@ -371,6 +371,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
         slim
         onClose={hide}
         ignoreEscape={terminalOwnsEscape}
+        initialFocus={phonePanelFocus()}
       >
         <MoreActionsContext.Provider value={moreActions}>
           <div className="kb-term-phone" data-kb-term-root="" data-kb-alone="phone" data-testid="kb-terminal" ref={setPanelEl}>

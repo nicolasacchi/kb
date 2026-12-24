@@ -105,6 +105,29 @@ describe("phone sheet", () => {
     expect(sheet.getAttribute("aria-labelledby")).toBe(title.id);
   });
 
+  it("takes the focus when it opens, unless the reader is in the panels above it already", () => {
+    for (const first of [false, true]) {
+      const panels = document.createElement("div");
+      panels.className = "kb-termshell__sheet";
+      const field = panels.appendChild(document.createElement("input"));
+      document.body.appendChild(panels);
+      if (first) field.focus();
+      host = document.body.appendChild(document.createElement("div"));
+      root = createRoot(host);
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness="omp" />
+          </QueryClientProvider>,
+        ),
+      );
+      expect(document.activeElement).toBe(first ? field : document.querySelector('[role="dialog"]'));
+      act(() => root!.unmount());
+      host.remove();
+      panels.remove();
+    }
+  });
+
   // PHUI-TERM: the phone Sheet is the slim one (a 12 px handle strip), and the host's slots reach the phone view.
   it("uses the slim sheet and hands the host's switcher, binding, End request and More rows to the phone view", () => {
     seam.phoneProps.length = 0;
