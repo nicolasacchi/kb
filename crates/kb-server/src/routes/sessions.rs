@@ -12282,6 +12282,7 @@ mod lsc2_tests {
             worktree: None,
             phase: None,
             background: None,
+            background_known: None,
             request: None,
         }
     }

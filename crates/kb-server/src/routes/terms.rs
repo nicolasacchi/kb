@@ -2298,6 +2298,7 @@ mod tests {
             tool_update: ToolUpdate::Keep,
             last_tool: None,
             background: None,
+            background_known: false,
             term: Some("abcd1234".to_string()),
             term_bound_unix: None,
             status: None,
