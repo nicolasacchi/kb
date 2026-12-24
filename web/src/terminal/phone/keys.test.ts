@@ -88,7 +88,7 @@ describe("keyBytes", () => {
 
 describe("PHINPREF direct-only keys", () => {
   it("SHIFT_ENTER is the sequence the desktop terminal panel writes for Shift+Enter", () => {
-    const src = nodeFs.readFileSync(here("../TerminalPanel.tsx"), "utf8");
+    const src = nodeFs.readFileSync(here("../engine.ts"), "utf8");
     expect(src).toContain('sendInput("\\u001b[13;2u")');
     expect(SHIFT_ENTER).toBe("\u001b[13;2u");
   });

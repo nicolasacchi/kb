@@ -601,8 +601,9 @@ test.describe("READER run, desktop 1600x800", () => {
   });
 });
 
-test.describe("READER covers the page, desktop shell 1280x720", () => {
-  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+// 1440 wide: the terminals list and the right panel both have their room beside the terminal.
+test.describe("READER covers the page, desktop shell 1440x720", () => {
+  test.use({ viewport: { width: 1440, height: 720 }, reducedMotion: "reduce" });
 
   test("cover: full screen, Tab and Shift+Tab stay in the panel and the page takes no focus; Show in the pane and Close give the page back", async ({ page }) => {
     // The terminals list open on the left. Screen reader mode: there xterm lets Shift+Tab leave the terminal,

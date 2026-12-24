@@ -1,8 +1,8 @@
 /* TERMUI: the terminal peek card. Tokens only. The root is .kb-termpeek, not
  * .kb-peek: that block is the artifact preview card (styles/chrome.css), an
  * interactive popover. This card is a hoverable tooltip: the pointer may rest
- * on it and a click on it opens the terminal, but it holds no control and
- * never takes the focus. It sits on the transient-overlay level, above the
+ * on it and a click on it opens the terminal, but it holds no control (but the
+ * answers of a terminal that asks, answer/answer.css) and never takes the focus. It sits on the transient-overlay level, above the
  * floating controls of the open terminal.
  * `left`/`top` and the two caps (`max-width`, `max-height`) come from placePeek
  * (inline style). A capped card gives up screen lines, oldest first, and
@@ -91,6 +91,18 @@
 .kb-termpeek > .kb-peek__screen {
   flex: 0 1 auto;
   min-height: 0;
+}
+/* A prompt is never cut in silence: it scrolls, and its keys stay in sight. */
+.kb-termpeek > .kb-answer,
+.kb-termpeek .kb-answer__screen {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.kb-termpeek .kb-answer__screen {
+  overflow-y: auto;
+}
+.kb-termpeek .kb-answer > :not(.kb-answer__screen) {
+  flex: none;
 }
 
 .kb-peek__screen {

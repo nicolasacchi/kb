@@ -4,6 +4,7 @@
 // the joined rows and the screen read are mocked.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render as rtlRender, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
@@ -14,8 +15,9 @@ type Reply = { text: string; truncated: boolean };
 
 const m = vi.hoisted(() => ({
   rows: [] as unknown[],
-  read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean }>>(),
+  read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean; prompt?: { lines: string[]; token: string } }>>(),
   prefetch: vi.fn(),
+  prepare: vi.fn(),
   phone: false,
 }));
 vi.mock("../hub/useSwitchRows", () => ({ useSwitchRows: () => m.rows }));
@@ -23,13 +25,16 @@ vi.mock("../../api/terms", async (orig) => ({
   ...(await orig<typeof import("../../api/terms")>()),
   readTermScreen: m.read,
 }));
+vi.mock("../enginePool", () => ({ prepareTerminal: m.prepare }));
 vi.mock("../prefetchPanel", () => ({ prefetchTerminalPanel: m.prefetch }));
 vi.mock("../../hooks/useIsMobile", async (orig) => ({
   ...(await orig<typeof import("../../hooks/useIsMobile")>()),
   usePhonePanel: () => m.phone,
 }));
 
-import { mkTerm } from "../hub/switchTestKit";
+import { LiveTerminal } from "../focusTestKit";
+import { mkLive, mkTerm } from "../hub/switchTestKit";
+import { SETTLE_MS } from "../pressGuards";
 import { PeekHost, usePeekTrigger } from "./index";
 import {
   __resetPeekControl,
@@ -121,6 +126,7 @@ beforeEach(() => {
   __resetPeekControl();
   m.phone = false;
   m.rows = [mkRow("a"), mkRow("b")];
+  m.prepare.mockClear();
   m.read.mockReset();
   m.read.mockImplementation(async (id) => ({ text: `$ run ${id}\nline 2 of ${id}\n\n`, truncated: false }));
 });
@@ -535,13 +541,19 @@ describe("PeekHost", () => {
     await show("a");
     expect(screen.getByTestId("where").textContent).toBe("/terminals");
     const inside = screen.getByTestId("term-peek-screen");
+    // Looking at a terminal prepares nothing; opening it does.
+    expect(m.prepare).not.toHaveBeenCalled();
     fireEvent.pointerDown(inside);
     fireEvent.click(inside);
+    expect(m.prepare.mock.calls).toEqual([["a"]]);
     expect(screen.getByTestId("where").textContent).toBe("/terminals/a");
     expect(card()).toBeNull();
     // Not a dismissal: resting on a trigger again shows a card as usual.
     await show("b");
     expect(card()?.getAttribute("data-term")).toBe("b");
+    // It was a press: the terminal gets the keyboard.
+    render(<LiveTerminal id="a" />);
+    expect(document.activeElement).toBe(screen.getByTestId("input-a"));
   });
 
   it("the card never takes the focus: it holds nothing focusable and a press on it moves no focus", async () => {
@@ -552,6 +564,69 @@ describe("PeekHost", () => {
     expect(el.querySelector("a, button, input, select, textarea, [tabindex]")).toBeNull();
     // fireEvent answers false when the default (focus, selection) was prevented.
     expect(fireEvent.mouseDown(within(el).getByTestId("term-peek-screen"))).toBe(false);
+  });
+});
+
+describe("the card of a terminal that asks", () => {
+  const posts: string[] = [];
+  beforeEach(() => {
+    posts.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(url);
+        const off = url.startsWith("/api/dispatch");
+        return { ok: !off, status: off ? 404 : 200, statusText: "", json: async () => ({}) } as unknown as Response;
+      }),
+    );
+    m.read.mockImplementation(async () => ({
+      text: "done\n Proceed?\n \u276f 1. Yes\n",
+      truncated: false,
+      prompt: { lines: [" Proceed?", " \u276f 1. Yes"], token: "ab12" },
+    }));
+    m.rows = [
+      {
+        ...mkRow("a", { run: "needs" }),
+        live: mkLive("s-a", { term: "a", blocked: true, blocked_since_unix: 100, request: { kind: "permission", tool: "Bash", summary: "cargo test" } }),
+      },
+      mkRow("b"),
+    ];
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("has its answers for the pointer, under the prompt they answer: a press answers that terminal and neither opens it nor takes the focus", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PeekHost />
+      </QueryClientProvider>,
+    );
+    await show("a");
+    // Whether Dispatch holds it, then the screen.
+    await wait(20);
+    await wait(20);
+    const el = screen.getByTestId("term-peek");
+    // A tooltip holds no control: it is a group while it has some.
+    expect(el.getAttribute("role")).toBe("group");
+    expect(el.getAttribute("aria-label")).toBe("Preview of Terminal a");
+    await wait(SETTLE_MS);
+    const one = within(el).getByRole("button", { name: "1. Yes, Terminal a" });
+    expect(one.getAttribute("aria-disabled")).toBe("false");
+    // The screen is there once: the prompt, whole.
+    expect(within(el).getByTestId("answer-screen").textContent).toBe(" Proceed?\n \u276f 1. Yes");
+    expect(within(el).queryByTestId("term-peek-screen")).toBeNull();
+    for (const b of within(el).getAllByRole("button")) expect(b.tabIndex).toBe(-1);
+    expect(fireEvent.mouseDown(one)).toBe(false);
+    fireEvent.pointerDown(one);
+    fireEvent.click(one);
+    await wait(20);
+    expect(posts).toEqual(["/api/terms/a/keys"]);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+    expect(card()).not.toBeNull();
+
+    act(() => requestPeek("b", RECT));
+    await wait(PEEK_SWAP_MS);
+    expect(screen.getByTestId("term-peek").getAttribute("role")).toBe("tooltip");
+    expect(within(screen.getByTestId("term-peek")).queryAllByRole("button")).toEqual([]);
   });
 });
 

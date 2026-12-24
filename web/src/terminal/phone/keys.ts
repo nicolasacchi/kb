@@ -139,7 +139,7 @@ export function ctrlArrowBytes(name: KeyName): string | null {
 /**
  * PHINPREF - Shift+Enter (a new line without sending) as the direct-typing path sends it: the CSI-u
  * sequence the desktop terminal panel already writes for Shift+Enter (`attachCustomKeyEventHandler`
- * in `TerminalPanel.tsx`; `keys.test.ts` reads that source and fails on drift). It is NOT a key name:
+ * in `engine.ts`; `keys.test.ts` reads that source and fails on drift). It is NOT a key name:
  * the REST list above is closed, so this exists on the raw WS path only.
  */
 export const SHIFT_ENTER = "\x1b[13;2u";

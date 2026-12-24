@@ -21,6 +21,7 @@ import type { CopyAnswer } from "./convAnswer";
 import { ConversationList, type ConvListHandle, type VirtualOverrides } from "./ConversationList";
 import { WINDOW_THRESHOLD } from "./convPages";
 import { mkRow, mkRows } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const resend = {} as ResendApi;
 const NONE = new Set<string>();
@@ -41,9 +42,9 @@ const virtual: VirtualOverrides = {
   },
 };
 
-function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null) {
+function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null) {
   return (
-    <ConversationList
+    <ConversationList termId="t1"
       ref={ref}
       rows={rows}
       hrefFor={() => null}
@@ -51,6 +52,7 @@ function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null
       mine={false}
       matches={NONE}
       current={current}
+      line={line}
       virtualOptions={virtual}
     />
   );
@@ -61,6 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -145,7 +148,7 @@ describe("ConversationList windowing", () => {
   it("marks the current and matching rows", () => {
     const rows = mkRows(4);
     const { getAllByTestId } = render(
-      <ConversationList
+      <ConversationList termId="t1"
         rows={rows}
         hrefFor={() => null}
         resend={resend}
@@ -159,7 +162,7 @@ describe("ConversationList windowing", () => {
 });
 
 describe("ConversationList stable scroll", () => {
-  /** Lays rows out 100 px tall; `scroller` counts the scroller's own box reads (one per anchor measurement). */
+  /** Lays rows out 100 px tall, 40 more for the one the line stands before; `scroller` counts the scroller's own box reads (one per anchor measurement). */
   function geometry() {
     const reads = { scroller: 0 };
     const rect = (top: number, h: number): DOMRect =>
@@ -172,8 +175,10 @@ describe("ConversationList stable scroll", () => {
       }
       const sc = this.closest<HTMLElement>('[data-testid="conv-scroll"]');
       if (tid === "conv-row" && sc) {
-        const idx = Array.from(sc.querySelectorAll('[data-testid="conv-row"]')).indexOf(this);
-        return rect(idx * 100 - sc.scrollTop, 100);
+        const all = Array.from(sc.querySelectorAll('[data-testid="conv-row"]'));
+        const idx = all.indexOf(this);
+        const withLine = all.findIndex((r) => r.querySelector('[data-testid="conv-since"]') !== null);
+        return rect(idx * 100 + (withLine >= 0 && idx > withLine ? 40 : 0) - sc.scrollTop, idx === withLine ? 140 : 100);
       }
       return rect(0, 0);
     });
@@ -191,6 +196,19 @@ describe("ConversationList stable scroll", () => {
     rerender(list(all));
     // That row is now index 55: its top must again be at the scroller top.
     expect(sc.scrollTop).toBe(5500);
+  });
+
+  it("a line that comes or goes above what is read keeps the first visible row where it was", () => {
+    geometry();
+    const rows = mkRows(60);
+    const { getByTestId, rerender } = render(list(rows));
+    const sc = getByTestId("conv-scroll");
+    sc.scrollTop = 2500;
+    fireEvent.scroll(sc);
+    rerender(list(rows, undefined, null, { id: rows[10].id, text: "New since you looked: 50 prompts" }));
+    expect(sc.scrollTop).toBe(2540);
+    rerender(list(rows));
+    expect(sc.scrollTop).toBe(2500);
   });
 
   it("rows appended at the end do not move the scroll position", () => {
@@ -273,7 +291,7 @@ describe("ConversationList memoised rows", () => {
   it("a match mark that moved re-renders only the rows whose mark changed", () => {
     const rows = mkRows(10);
     const marked = (matches: ReadonlySet<string>, current: string | null) => (
-      <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={matches} current={current} virtualOptions={virtual} />
+      <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={matches} current={current} virtualOptions={virtual} />
     );
     const { rerender, getAllByTestId } = render(marked(NONE, null));
     rowRenders.ids = [];
@@ -309,7 +327,7 @@ describe("ConversationList memoised rows", () => {
 describe("ConversationList bookmark star", () => {
   const bm = { has: () => false, cursor: null, toggle: vi.fn() };
   const withBm = (rows: ConvRow[]) => (
-    <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} bookmarks={bm} virtualOptions={virtual} />
+    <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} bookmarks={bm} virtualOptions={virtual} />
   );
 
   it("shows a star for any id the server can emit (short, uppercase) and none for a row whose id cannot be toggled", () => {
@@ -324,7 +342,7 @@ describe("ConversationList bookmark star", () => {
 
 describe("ConversationList Copy answer (CONVCOPY)", () => {
   const withCopy = (rows: ConvRow[], copyAnswer?: CopyAnswer) => (
-    <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} copyAnswer={copyAnswer} virtualOptions={virtual} />
+    <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} copyAnswer={copyAnswer} virtualOptions={virtual} />
   );
   const write = vi.fn(async (_t: string) => undefined);
   const setup = () => {

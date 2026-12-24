@@ -804,6 +804,8 @@ export function startSseInvalidationBridge(): () => void {
   on("term.state", () => invalidate(["terms"]));
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
+  // The operator's saved launches changed (payload is the rev only).
+  on("term.launches", () => invalidate(["term", "launches"]));
   // PQUI — a project's prompt queue changed (payload {project, rev}). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares
   // revisions. A payload without a string project invalidates every queue.

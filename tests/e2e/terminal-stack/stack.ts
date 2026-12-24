@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 
 export const PORT_MAIN = 4737;
 export const PORT_TTL = 4738;
@@ -85,6 +86,8 @@ export interface TermRow {
   blocked?: boolean | null;
   cols?: number;
   rows?: number;
+  label?: string | null;
+  pinned?: boolean;
 }
 
 export async function listTerms(api: Api): Promise<TermRow[]> {
@@ -485,6 +488,25 @@ export async function waitDone(page: Page, marker = "DONE", timeout = 120_000): 
   return last;
 }
 
+/**
+ * waitDone, after the reader scrolled to the top: a panel opens with the last 2,000 lines and
+ * fetches the older ones there.
+ */
+export async function waitDoneWithOlder(page: Page): Promise<string> {
+  await waitDone(page);
+  await page.evaluate(() => {
+    const host = document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { scrollToTop(): void } };
+    host.__kbTerm.scrollToTop();
+  });
+  await expect
+    .poll(async () => ((await readNormalBuffer(page)) ?? "").split("\n").some((l) => l.startsWith("L000001")), {
+      timeout: 60_000,
+      intervals: [500, 1000],
+    })
+    .toBe(true);
+  return waitDone(page);
+}
+
 export interface Expected {
   total: number;
   seed: number;
@@ -542,6 +564,8 @@ export interface DecodedStream {
   all: Buffer;
   /** data payloads only. */
   live: Buffer;
+  /** How many frames came compressed (they are expanded in all of the above). */
+  deflated: number;
 }
 
 /** Split one socket's received frames into texts, the seed payload and data frames. */
@@ -550,7 +574,8 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
   const seed: Buffer[] = [];
   const data: Array<{ offset: number; payload: Buffer }> = [];
   let seedLeft = 0;
-  for (const f of frames) {
+  let deflated = 0;
+  for (let f of frames) {
     if (typeof f === "string") {
       let o: Record<string, unknown>;
       try {
@@ -561,6 +586,13 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
       texts.push(o);
       if (o.t === "seed") seedLeft = Number(o.len ?? 0);
       continue;
+    }
+    if (f.length >= 12 && (f[0] & 0x80) !== 0) {
+      // A large frame the daemon compressed: marked offset, payload length, raw deflate.
+      const offset = Buffer.from(f.subarray(0, 8));
+      offset[0] &= 0x7f;
+      f = Buffer.concat([offset, inflateRawSync(f.subarray(12))]);
+      deflated += 1;
     }
     if (f.length < 8) continue;
     const offset = Number(f.readBigUInt64BE(0));
@@ -576,7 +608,7 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
   }
   const seedBuf = Buffer.concat(seed);
   const live = Buffer.concat(data.map((d) => d.payload));
-  return { texts, seed: seedBuf, data, all: Buffer.concat([seedBuf, live]), live };
+  return { texts, seed: seedBuf, data, all: Buffer.concat([seedBuf, live]), live, deflated };
 }
 
 export const sha256 = (b: Buffer | Uint8Array): string => createHash("sha256").update(b).digest("hex");

@@ -18,7 +18,7 @@ describe("CVDATA fetchers", () => {
     expect(await fetchSessionTurns("s", "all")).toEqual({ turns: [], turnsTotal: 4, turnsReturned: 0 });
   });
 
-  it("TURNSLIM: windowed reads send the lean token, turns=all never does", async () => {
+  it("TURNSLIM: every read of a session's turns sends the lean token, turns=all included", async () => {
     const f = reply(200, { turns: [], turns_total: 0 });
     vi.stubGlobal("fetch", f);
     await fetchSessionTurns("s", "40");
@@ -26,7 +26,7 @@ describe("CVDATA fetchers", () => {
     await fetchTurnsWithGen("s", "all");
     await fetchTurnsWithGen("s", "5..4294967295");
     const urls = f.mock.calls.map((c) => new URL(String(c[0]), "http://x").searchParams);
-    expect(urls.map((u) => u.get("fields"))).toEqual(["turns,lean", "turns", "turns,conversation", "turns,conversation,lean"]);
+    expect(urls.map((u) => u.get("fields"))).toEqual(["turns,lean", "turns,lean", "turns,conversation,lean", "turns,conversation,lean"]);
   });
 
   it("TURNSLIM: an old daemon that ignores the token answers the full shape and it is used as is", async () => {

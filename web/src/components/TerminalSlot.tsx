@@ -11,6 +11,7 @@
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 import type { TerminalLane } from "../api/sessions";
+import { focusOnOpen } from "../terminal/focusIntent";
 import { buildHubUrl } from "../terminal/hub/termHub";
 
 export type TerminalSlotProps = {
@@ -54,6 +55,7 @@ export function TerminalSlot(props: TerminalSlotProps): ReactElement | null {
           className="kb-term__btn kb-term-slot__open"
           data-testid="kb-term-open"
           to={buildHubUrl({ id: termId })}
+          onClick={(e) => focusOnOpen(e, termId)}
         >
           Open terminal
         </Link>

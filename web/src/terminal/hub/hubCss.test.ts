@@ -14,10 +14,13 @@ const phone = read("../../styles/terminalsHubPhone.css");
 const switcherPopover = read("../switcher/switcher.css");
 const menu = read("../../../../ui/src/menu.css");
 
-/** The body of the first rule whose selector is exactly `sel` in `scope`. */
+/**
+ * The body of the first rule whose selector is exactly `sel` in `scope`. What comes before it is the end of
+ * another rule, selector or comment: a longer selector that only ends in `sel` is another rule.
+ */
 function rule(scope: string, sel: string): string {
   const esc = sel.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&");
-  return new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
+  return new RegExp(`(?:^|[{},;/])\\s*${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
 }
 
 describe("desk/hub.css (DK-HUB)", () => {
@@ -72,6 +75,35 @@ describe("desk/hub.css (DK-HUB)", () => {
   it("does not hide the actions behind hover and never mentions them", () => {
     expect(desk).not.toMatch(/opacity:\s*0\b/);
     expect(desk).not.toContain("kb-hubact");
+  });
+});
+
+describe("hubSearch.css (SEARCH)", () => {
+  const find = read("./hubSearch.css");
+
+  it("tokens only", () => {
+    const bare = find.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(bare).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|z-index/);
+    for (const m of bare.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--fs-/);
+    expect(bare).not.toContain("--ink-dim");
+  });
+
+  it("the field, its button and every hit are 44 px on touch, and the field does not make iOS zoom", () => {
+    const touch = find.slice(find.indexOf("@media (pointer: coarse), (max-width: 860px)"));
+    expect(touch).toMatch(/\.kb-hubfind__input,\s*\.kb-hubfind__go,\s*\.kb-hubfind__hit\s*\{\s*min-height:\s*var\(--touch-min\)/);
+    expect(touch).toMatch(/\.kb-hubfind__input\s*\{\s*font-size:\s*var\(--fs-input\)/);
+  });
+
+  it("the match is marked with the accent pair that is measured in every theme", () => {
+    const mark = rule(find, ".kb-hubfind__mark");
+    expect(mark).toMatch(/background:\s*var\(--accent-fill\)/);
+    expect(mark).toMatch(/[^-]color:\s*var\(--accent-fill-fg\)/);
+  });
+
+  it("a hit shows its whole line: the match can stand anywhere in it", () => {
+    const line = rule(find, ".kb-hubfind__line");
+    expect(line).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(line).not.toContain("ellipsis");
   });
 });
 
@@ -165,6 +197,15 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(rule(switcher, '.kb-hubframe[data-rail="1"]')).toMatch(/grid-template-columns:\s*44px\s/);
     expect(rule(switcher, '.kb-hubframe[data-rail="1"] > .kb-hubframe__side')).toMatch(/width:\s*44px/);
     expect(rule(switcher, ".kb-hubrail")).toMatch(/width:\s*44px/);
+  });
+
+  it("an open row's Disconnect control is always drawn, and a whole touch target on a coarse pointer", () => {
+    const base = rule(switcher, ".kb-hubsw__close");
+    expect(base).toMatch(/width:\s*24px/);
+    expect(base).not.toMatch(/opacity|visibility|display:\s*none/);
+    const at = switcher.indexOf("@media (pointer: coarse)");
+    expect(at).toBeGreaterThan(-1);
+    expect(rule(switcher.slice(at), ".kb-hubsw__close")).toMatch(/width:\s*var\(--touch-min\)/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {

@@ -9,11 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const fake = vi.hoisted(() => ({ calls: [] as Array<{ after: string | null; from: number | undefined }>, reason: null as string | null }));
+const fake = vi.hoisted(() => ({
+  calls: [] as Array<{ after: string | null; from: number | undefined; cursor: string | undefined }>,
+  reason: null as string | null,
+  /** The daemon's answer to one poll; null = the plain answer below. */
+  answer: null as ((after: string | null, cursor: string | undefined, signal: AbortSignal | undefined) => unknown) | null,
+}));
 
 vi.mock("../api/convTail", () => ({
-  fetchConvTail: vi.fn(async (_term: string, after: string | null, from: number | undefined) => {
-    fake.calls.push({ after, from });
+  fetchConvTail: vi.fn(async (_term: string, after: string | null, from: number | undefined, signal?: AbortSignal, cursor?: string) => {
+    fake.calls.push({ after, from, cursor });
+    if (fake.answer) return fake.answer(after, cursor, signal);
     if (fake.reason) {
       return { available: false, reason: fake.reason, sessionId: null, turns: [], captureNewestTurnId: null, nextFrom: 0, size: 0, gap: false, asOfUnix: 0, requestedAfter: after };
     }
@@ -22,6 +28,72 @@ vi.mock("../api/convTail", () => ({
 }));
 
 import { resetConvTailBackoff, useConvTail, type ConvTailOpts } from "./useConvTail";
+import type { TailAnswer, TailTurnWire } from "../api/convTail";
+
+/**
+ * A small daemon with the route's own cursor rule: the turns closed since the cursor's count and the
+ * open one, or everything when the cursor is not of this window or not for this `after`.
+ */
+class FakeDaemon {
+  window = "w1";
+  gen = 0;
+  closed: TailTurnWire[] = [];
+  open: TailTurnWire | null = null;
+
+  private turn(id: string, text: string, provisional: boolean): TailTurnWire {
+    return {
+      id,
+      ordinal: 0,
+      role: "assistant",
+      ts: null,
+      sidechain: false,
+      agent_id: null,
+      raw_lines: [],
+      items: [{ item: "Prose", text }],
+      provisional,
+      stable: true,
+    };
+  }
+  write(id: string, text: string): void {
+    this.gen += 1;
+    this.open = this.turn(id, text, true);
+  }
+  close(): void {
+    if (!this.open) return;
+    this.gen += 1;
+    this.closed.push({ ...this.open, provisional: false });
+    this.open = null;
+  }
+  /** A rewritten transcript, or another daemon process: the old turns are gone and so is the window. */
+  restart(window: string): void {
+    this.window = window;
+    this.gen = 1;
+    this.closed = [];
+    this.open = null;
+  }
+  whole(): TailTurnWire[] {
+    return this.open ? [...this.closed, this.open] : [...this.closed];
+  }
+  answer(after: string | null, cursor?: string): TailAnswer {
+    const base = {
+      available: true,
+      sessionId: "sid-1",
+      captureNewestTurnId: null,
+      nextFrom: this.gen,
+      size: this.gen,
+      gap: false,
+      asOfUnix: 1000 + this.gen,
+      requestedAfter: after,
+      cursor: `${this.window}.${this.gen}.${this.closed.length}.${after}`,
+    };
+    const [window, gen, closed, forAfter] = (cursor ?? "").split(".");
+    // The wire is JSON: what arrives never shares an object with an earlier answer.
+    const send = (turns: TailTurnWire[]): TailTurnWire[] => JSON.parse(JSON.stringify(turns)) as TailTurnWire[];
+    if (window !== this.window || forAfter !== String(after)) return { ...base, turns: send(this.whole()) };
+    if (Number(gen) === this.gen) return { ...base, turns: [], part: "unchanged" };
+    return { ...base, turns: send(this.whole().slice(Number(closed))), part: "delta" };
+  }
+}
 
 function setup(initial: ConvTailOpts) {
   const qc = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
@@ -31,6 +103,9 @@ function setup(initial: ConvTailOpts) {
 }
 
 const ON: ConvTailOpts = { open: true, working: true, ready: true, after: "t-aaaaaaaaaaaa" };
+
+/** One poll and a little more: the query client tells its readers on a timer of its own. */
+const POLL = 3_010;
 
 async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -49,6 +124,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   fake.calls.length = 0;
   fake.reason = null;
+  fake.answer = null;
   resetConvTailBackoff();
   setVisibility("visible");
 });
@@ -139,6 +215,127 @@ describe("useConvTail", () => {
     await advance(0);
     expect(h.result.current.state).toBe("ok");
     expect(h.result.current.result?.asOfUnix).toBe(1000);
+  });
+
+  it("puts partial answers together into what the whole answer says, for the same bytes", async () => {
+    const d = new FakeDaemon();
+    fake.answer = (after, cursor) => d.answer(after, cursor);
+    d.write("t-1", "a");
+    const h = setup(ON);
+    await advance(0);
+    const shown = () => h.result.current.result?.turns;
+    expect(fake.calls[0].cursor).toBeUndefined();
+    expect(shown()).toEqual(d.whole());
+    const steps: Array<() => void> = [
+      () => d.write("t-1", "a and more"),
+      () => {
+        d.close();
+        d.write("t-2", "b");
+      },
+      () => undefined,
+      () => {
+        d.close();
+        d.write("t-3", "c");
+        d.close();
+      },
+      () => d.write("t-4", "d"),
+      // a rewritten transcript, then a daemon that starts again with the same turns
+      () => {
+        d.restart("w2");
+        d.write("t-9", "after the rewrite");
+      },
+      () => {
+        d.restart("w3");
+        d.write("t-9", "after the rewrite");
+        d.close();
+        d.write("t-10", "and on");
+      },
+    ];
+    for (const [i, step] of steps.entries()) {
+      step();
+      await advance(POLL);
+      expect(shown(), `step ${i}`).toEqual(d.whole());
+      expect(h.result.current.result?.asOfUnix, `step ${i}`).toBe(1000 + d.gen);
+    }
+    expect(fake.calls).toHaveLength(steps.length + 1);
+    expect(fake.calls.slice(1).every((c) => c.cursor !== undefined)).toBe(true);
+  });
+
+  it("an unchanged answer keeps the turns it had, object for object", async () => {
+    const d = new FakeDaemon();
+    fake.answer = (after, cursor) => d.answer(after, cursor);
+    d.write("t-1", "a");
+    d.close();
+    const h = setup(ON);
+    await advance(0);
+    const turns = h.result.current.result?.turns;
+    await advance(POLL);
+    expect(fake.calls).toHaveLength(2);
+    expect(h.result.current.result?.turns).toBe(turns);
+    d.write("t-2", "b");
+    await advance(POLL);
+    expect(h.result.current.result?.turns).toHaveLength(2);
+    expect(h.result.current.result?.turns[0]).toBe(turns?.[0]);
+  });
+
+  it("a new `after` starts without a cursor", async () => {
+    const d = new FakeDaemon();
+    fake.answer = (after, cursor) => d.answer(after, cursor);
+    d.write("t-1", "a");
+    const h = setup(ON);
+    await advance(POLL);
+    const n = fake.calls.length;
+    h.rerender({ ...ON, after: "t-bbbbbbbbbbbb" });
+    await advance(0);
+    expect(fake.calls[n]).toMatchObject({ after: "t-bbbbbbbbbbbb", cursor: undefined });
+    await advance(POLL);
+    expect(fake.calls[n + 1].cursor).toContain("t-bbbbbbbbbbbb");
+  });
+
+  it("never sends a cursor to a daemon that gave none, and stops when one no longer does", async () => {
+    setup(ON);
+    await advance(9_000);
+    expect(fake.calls.length).toBeGreaterThanOrEqual(3);
+    expect(fake.calls.every((c) => c.cursor === undefined)).toBe(true);
+    cleanup();
+
+    const d = new FakeDaemon();
+    let offers = true;
+    fake.answer = (after, cursor) => {
+      const { cursor: next, ...rest } = d.answer(after, cursor);
+      return offers ? { ...rest, cursor: next } : rest;
+    };
+    fake.calls.length = 0;
+    setup(ON);
+    await advance(0);
+    offers = false;
+    await advance(2 * POLL);
+    expect(fake.calls.map((c) => c.cursor !== undefined)).toEqual([false, true, false]);
+  });
+
+  it("a poll the final read overtakes neither silences the tail nor drops what is held", async () => {
+    const d = new FakeDaemon();
+    fake.answer = (after, cursor) => d.answer(after, cursor);
+    d.write("t-1", "a");
+    const h = setup(ON);
+    await advance(0);
+    // The next poll hangs until it is given up, which the fetcher reports as "unavailable".
+    fake.answer = (after, _cursor, signal) =>
+      new Promise((done) => {
+        signal?.addEventListener("abort", () => done({ ...d.answer(after), available: false, reason: "tail-unavailable", turns: [], cursor: undefined }));
+      });
+    await advance(POLL);
+    expect(fake.calls).toHaveLength(2);
+    fake.answer = (after, cursor) => d.answer(after, cursor);
+    d.close();
+    h.rerender({ ...ON, working: false });
+    await advance(10);
+    expect(fake.calls).toHaveLength(3);
+    expect(fake.calls[2].cursor).toBeDefined();
+    expect(h.result.current.result?.turns).toEqual(d.whole());
+    h.rerender(ON);
+    await advance(POLL);
+    expect(fake.calls.length).toBeGreaterThan(3);
   });
 
   it("with no query client provider the hook is inert", async () => {

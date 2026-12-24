@@ -23,9 +23,15 @@
 // once more after the same delay; if that fails too the held rows are
 // presented stale and nothing further is scheduled.
 //
+// LABELS, PINS AND TITLES. A row's `title` is presented tidied and only while
+// the session it was seen under is bound, and what this tab is saving is shown
+// on the rows until a later read has it. A browser-local label or pin moves to
+// the runner on the first read that can take it. All three: termEdits.ts.
+//
 // LAST-KNOWN FACTS. The daemon lists a stale terminal with every runner fact
 // null. Nulls become ""/0, and while a row is stale the cwd, harness, start
-// time, size and bound session it last reported are carried onto it, so it
+// time, size, bound session, label, pin and program title it last reported are
+// carried onto it, so it
 // stays in its project, under its harness, in its place in the order, and
 // still joined to its session's live row (one name on every surface). That
 // memory is by terminal id, for the life of the query cache, and (all but the
@@ -35,6 +41,15 @@ import { listTerms, type TermRow } from "../api/terms";
 import type { RememberedFacts } from "./hub/autoName";
 import { coerceTermFacts } from "./hub/termHub";
 import { loadTermFacts, rememberFacts, type StorageLike } from "./hub/termPrefs";
+import {
+  TERMS_KEY,
+  editsOf,
+  learnTitle,
+  moveLocalPrefs,
+  overlayWrites,
+  withTitle,
+  type TitleStamp,
+} from "./termEdits";
 
 /** A list read as presented: the rows, and the ids shown as their previous row instead of stale. */
 export interface TermsRead {
@@ -83,6 +98,9 @@ interface KnownFacts {
   rows: number;
   /** The session bound when the terminal last answered ("" for none): exact, not "last non-empty". */
   sid: string;
+  /** As last reported; absent while the runner never said. */
+  label?: string | null;
+  pinned?: boolean;
 }
 
 /** What one query cache remembers between list reads. */
@@ -91,15 +109,31 @@ export interface TermsMemory {
   known: Map<string, KnownFacts>;
   /** Stale ids whose stored facts were already asked for: storage is read once per such id, not once per read. */
   asked: Set<string>;
+  /** The program title of each terminal and the session it belongs to. */
+  titles: Map<string, TitleStamp>;
 }
 
-export function newTermsMemory(): TermsMemory {
-  return { last: null, known: new Map(), asked: new Set() };
+export function newTermsMemory(titles: Map<string, TitleStamp> = new Map()): TermsMemory {
+  return { last: null, known: new Map(), asked: new Set(), titles };
 }
 
 /** A fact is missing when it is "" (strings) or 0 (numbers). */
-function lacksFacts(f: Omit<KnownFacts, "sid">): boolean {
+function lacksFacts(f: Omit<KnownFacts, "sid" | "label" | "pinned">): boolean {
   return f.cwd === "" || f.harness === "" || f.started === 0 || f.cols === 0 || f.rows === 0;
+}
+
+/** A stale row that does not say its label or pin, with the last ones known. */
+function withKnownPrefs(row: TermRow, k: KnownFacts | undefined): TermRow {
+  const label = row.label === undefined ? k?.label : row.label;
+  const pinned = row.pinned === undefined ? k?.pinned : row.pinned;
+  return label === row.label && pinned === row.pinned ? row : { ...row, label, pinned };
+}
+
+/** Put a title's stored session back, so a title from before a reload is not taken for the bound session's own. */
+function restoreTitle(titles: Map<string, TitleStamp>, id: string, s: RememberedFacts | undefined): void {
+  if (s?.title !== undefined && !titles.has(id)) {
+    titles.set(id, { title: s.title, sid: s.titleSid ?? "", read: 0, noted: 0, saved: true });
+  }
 }
 
 /**
@@ -107,15 +141,17 @@ function lacksFacts(f: Omit<KnownFacts, "sid">): boolean {
  * word and updates the memory, so the carry-over ends the moment it reports
  * real facts again; a `held` row is the previous row and teaches nothing; an
  * id that left the list is forgotten. Storage is written only when a
- * remembered cwd, harness, start time or session changed or an id left.
+ * remembered fact other than the size changed or an id left. `read` is the
+ * number of this list read (`TermEdits.reads`).
  */
 export function carryTermFacts(
   mem: TermsMemory,
   list: readonly TermRow[],
   store?: StorageLike | null,
   held: ReadonlySet<string> = NONE_HELD,
+  read = Infinity,
 ): TermRow[] {
-  const { known, asked } = mem;
+  const { known, asked, titles } = mem;
   const listed = new Set<string>();
   let changed = false;
   let stored: ReadonlyMap<string, RememberedFacts> | null = null;
@@ -124,7 +160,7 @@ export function carryTermFacts(
     const row = coerceTermFacts(given);
     listed.add(row.id);
     if (held.has(row.id)) {
-      rows.push(row);
+      rows.push(withTitle(titles, row));
       continue;
     }
     let k = known.get(row.id);
@@ -132,6 +168,21 @@ export function carryTermFacts(
       if (k === undefined) {
         k = { cwd: "", harness: "", started: 0, cols: 0, rows: 0, sid: "" };
         known.set(row.id, k);
+        if (typeof row.title === "string") {
+          stored ??= loadTermFacts(store);
+          restoreTitle(titles, row.id, stored.get(row.id));
+        }
+      }
+      learnTitle(titles, row, read, k.sid);
+      const stamp = titles.get(row.id);
+      if (stamp !== undefined && !stamp.saved) {
+        stamp.saved = true;
+        changed = true;
+      }
+      if (row.label !== k.label || row.pinned !== k.pinned) {
+        k.label = row.label;
+        k.pinned = row.pinned;
+        changed = true;
       }
       const sid = typeof row.session_id === "string" ? row.session_id : "";
       if (sid !== k.sid) {
@@ -153,7 +204,7 @@ export function carryTermFacts(
       // The size is carried for the cache's life only: a resize is not worth a storage write.
       if (row.cols !== 0) k.cols = row.cols;
       if (row.rows !== 0) k.rows = row.rows;
-      rows.push(row);
+      rows.push(withTitle(titles, row));
       continue;
     }
     // A stale row that names a session itself is the newest word on it: a later stale read
@@ -170,7 +221,7 @@ export function carryTermFacts(
     }
     const own = { cwd: row.cwd, harness: row.harness, started: row.started_unix, cols: row.cols, rows: row.rows };
     if (!lacksFacts(own)) {
-      rows.push(row);
+      rows.push(withTitle(titles, withKnownPrefs(row, k)));
       continue;
     }
     if ((k === undefined || lacksFacts(k)) && !asked.has(row.id)) {
@@ -185,7 +236,10 @@ export function carryTermFacts(
           cols: k?.cols ?? 0,
           rows: k?.rows ?? 0,
           sid: k === undefined ? (s.sid ?? "") : k.sid,
+          label: k?.label === undefined ? s.label : k.label,
+          pinned: k?.pinned ?? s.pinned,
         };
+        restoreTitle(titles, row.id, s);
         known.set(row.id, k);
       }
     }
@@ -194,7 +248,7 @@ export function carryTermFacts(
       continue;
     }
     const carried: TermRow = {
-      ...row,
+      ...withKnownPrefs(row, k),
       cwd: row.cwd || k.cwd,
       harness: row.harness || k.harness,
       started_unix: row.started_unix || k.started,
@@ -204,8 +258,9 @@ export function carryTermFacts(
     // The stale row names no session: without the last known one its session's live row (and so
     // its name) would be matched on no surface.
     if (!row.session_id && k.sid !== "") carried.session_id = k.sid;
-    rows.push(carried);
+    rows.push(withTitle(titles, carried));
   }
+  for (const id of titles.keys()) if (!listed.has(id)) titles.delete(id);
   for (const id of known.keys()) {
     if (!listed.has(id)) {
       known.delete(id);
@@ -217,7 +272,18 @@ export function carryTermFacts(
     rememberFacts(
       rows.map((r) => {
         const k = known.get(r.id);
-        return { id: r.id, cwd: k?.cwd ?? "", harness: k?.harness ?? "", started: k?.started ?? 0, sid: k?.sid };
+        const t = titles.get(r.id);
+        return {
+          id: r.id,
+          cwd: k?.cwd ?? "",
+          harness: k?.harness ?? "",
+          started: k?.started ?? 0,
+          sid: k?.sid,
+          label: k?.label,
+          pinned: k?.pinned,
+          title: t?.title ?? undefined,
+          titleSid: t?.sid,
+        };
       }),
       store,
     );
@@ -226,10 +292,15 @@ export function carryTermFacts(
 }
 
 /** One successful list read, presented: the hold first, then the facts. Called once per read, never per render. */
-export function presentTerms(mem: TermsMemory, raw: readonly TermRow[], store?: StorageLike | null): TermRow[] {
-  const read = holdStale(mem.last, raw);
-  const rows = carryTermFacts(mem, read.rows, store, read.held);
-  mem.last = { rows, held: read.held, chain: read.chain };
+export function presentTerms(
+  mem: TermsMemory,
+  raw: readonly TermRow[],
+  store?: StorageLike | null,
+  read = Infinity,
+): TermRow[] {
+  const { rows: answered, held, chain } = holdStale(mem.last, raw);
+  const rows = carryTermFacts(mem, answered, store, held, read);
+  mem.last = { rows, held, chain };
   return rows;
 }
 
@@ -247,8 +318,6 @@ export function releaseHeld(mem: TermsMemory): TermRow[] | null {
 
 /** How long after a held read the list is read once more. Just over the runner's 2 s probe. */
 export const STALE_CONFIRM_MS = 3_000;
-
-const TERMS_KEY = ["terms"] as const;
 
 interface CacheState {
   mem: TermsMemory;
@@ -287,9 +356,11 @@ async function settle(client: QueryClient, state: CacheState, lastChance: boolea
 }
 
 async function readTerms(client: QueryClient, signal: AbortSignal): Promise<TermRow[]> {
+  const edits = editsOf(client);
+  const read = ++edits.reads;
   let state = states.get(client);
   if (state === undefined) {
-    state = { mem: newTermsMemory(), confirm: undefined, lastChance: false };
+    state = { mem: newTermsMemory(edits.titles), confirm: undefined, lastChance: false };
     states.set(client, state);
   }
   const s = state;
@@ -302,18 +373,19 @@ async function readTerms(client: QueryClient, signal: AbortSignal): Promise<Term
       const released = releaseHeld(s.mem);
       // These are the rows of the last read that succeeded, so they keep its time.
       if (released !== null) {
-        client.setQueryData(TERMS_KEY, released, { updatedAt: client.getQueryState(TERMS_KEY)?.dataUpdatedAt });
+        const shown = overlayWrites(edits, released, NONE_HELD, read);
+        client.setQueryData(TERMS_KEY, shown, { updatedAt: client.getQueryState(TERMS_KEY)?.dataUpdatedAt });
       }
     }
     throw e;
   }
-  const rows = presentTerms(s.mem, raw);
+  const rows = presentTerms(s.mem, raw, undefined, read);
+  const held = s.mem.last?.held ?? NONE_HELD;
+  moveLocalPrefs(client, rows, held);
   clearTimeout(s.confirm);
   s.confirm =
-    s.mem.last !== null && s.mem.last.held.size > 0
-      ? setTimeout(() => void settle(client, s, false), STALE_CONFIRM_MS)
-      : undefined;
-  return rows;
+    held.size > 0 ? setTimeout(() => void settle(client, s, false), STALE_CONFIRM_MS) : undefined;
+  return overlayWrites(edits, rows, held, read);
 }
 
 /// The ONE definition of the `["terms"]` query, shared by `useTerms`, the

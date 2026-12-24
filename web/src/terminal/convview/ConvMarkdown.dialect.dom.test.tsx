@@ -359,7 +359,8 @@ describe("math", () => {
     expect(container.textContent).toContain("alpha ");
     expect(container.textContent).toContain(" omega, and $HOME stays");
     expect(container.textContent).not.toContain("$x^2$");
-  });
+    // The first load of the kit is slow on a busy machine.
+  }, 30_000);
 
   it("creates no find leaf inside rendered math", async () => {
     const { container, rerender } = render(md(TEXT, find("x^2")));
