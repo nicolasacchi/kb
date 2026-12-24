@@ -106,7 +106,7 @@ test.describe("HUBEND End all live", () => {
     { width: 360, height: 640 },
     { width: 390, height: 844 },
   ]) {
-    // PHUIHUB: on a phone End all live is not an in-flow bar; it is the first row of the header's More sheet.
+    // PHUIHUB: on a phone End all live is not an in-flow bar; it is a row of the header's More sheet.
     test(`phone ${vp.width}x${vp.height}: End all live is a 48 px sheet row inside the viewport, no overflow`, async ({ page }) => {
       await page.setViewportSize(vp);
       await setup(page);

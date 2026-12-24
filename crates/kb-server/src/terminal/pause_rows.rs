@@ -186,6 +186,8 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         pausing: None,
         memory: None,
         unresponsive: None,
+        // A terminal the runner lost has no grid any browser could hold.
+        grid_browser: None,
         extra: serde_json::Map::new(),
     }
 }

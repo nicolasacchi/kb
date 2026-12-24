@@ -445,16 +445,6 @@
   white-space: normal;
 }
 
-/* Visually hidden, still announced and still in the tree (the guard line's hint, the More live region). */
-.kb-drive__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 /* PHUI-TERM - the More sheet: a bottom panel over the terminal (never in flow, never a transform on the grid),
  * at most 75% of the visual viewport, rows 48 px. */
 .kb-term-more__scrim {

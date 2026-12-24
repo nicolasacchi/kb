@@ -43,6 +43,7 @@ use crate::terminal::gate::{
     ERR_TERMINAL_REFUSED, ERR_TERMINAL_RUNNER_UNAVAILABLE, ERR_TERMINAL_TICKET_FULL,
     ERR_TERMINAL_TICKET_UNAVAILABLE,
 };
+use crate::terminal::grid_browser::{browser_of, GridBrowser};
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
@@ -71,6 +72,9 @@ const HINT_SCAN_LIMIT: u32 = 500;
 
 /// The maximum request body the relay parses before a 413.
 const MAX_BODY_BYTES: usize = 256 * 1024;
+
+/// The grid owner the runner knows every web client by.
+const WEB_GRID_OWNER: &str = "kb-term";
 
 /// The maximum decoded `paste.text` (a terminal injection beyond this is
 /// refused, never truncated).
@@ -206,6 +210,11 @@ pub(crate) struct TermItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) unresponsive: Option<bool>,
+    // Which browser took the size last (`terminal::grid_browser`); absent when
+    // no browser is known to have, never carried over from the runner's reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) grid_browser: Option<GridBrowser>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -671,13 +680,17 @@ fn refresh_directory(state: &KbHandles, data: &serde_json::Value, now_unix: i64)
 /// `state` and `blocked` from the live registry, on the typed fields (never
 /// an opaque `obj.insert`). `bound: None` means "state unknown".
 fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
+    let now = Instant::now();
     for item in items.iter_mut() {
         let gate = state.live_registry.term_gate(&item.id, now_unix);
         item.session_id = gate.bound;
         item.state = gate.state;
         item.blocked = gate.blocked;
-        // The hint is never carried over from the runner's reply.
+        // Neither is ever carried over from the runner's reply.
         item.session_hint = None;
+        item.grid_browser = (item.grid_owner.as_deref() == Some(WEB_GRID_OWNER))
+            .then(|| state.terminals.grid_browsers.holder(&item.id, now))
+            .flatten();
     }
 }
 
@@ -1181,14 +1194,18 @@ pub async fn ticket(
                 Duration::from_secs(ttl_secs),
                 Instant::now(),
             ) {
-                Ok(token) => no_store(
-                    axum::Json(TicketResponse {
-                        ticket: token,
-                        expires_in: ttl_secs,
-                        term: id.clone(),
-                    })
-                    .into_response(),
-                ),
+                Ok(token) => {
+                    let browser = browser_of(&headers);
+                    state.terminals.tickets.name_browser(&token, browser);
+                    no_store(
+                        axum::Json(TicketResponse {
+                            ticket: token,
+                            expires_in: ttl_secs,
+                            term: id.clone(),
+                        })
+                        .into_response(),
+                    )
+                }
                 Err(crate::terminal::ticket::TicketError::Full) => no_store(Problem::response(
                     ERR_TERMINAL_TICKET_FULL,
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1223,9 +1240,47 @@ struct PasteBody {
     /// Enter does not undo the paste (see [`PasteEnterReply`]).
     #[serde(default)]
     enter: bool,
+    /// Nobody looks at the terminal: write only while it is free ([`not_free`]),
+    /// else a 409 and nothing is written. The caller vouches that a `/` command
+    /// opens no menu, so its Enter goes too.
+    #[serde(default)]
+    if_free: bool,
     /// T18: the panel's viewer id (the OSC 52 typing clock).
     #[serde(default)]
     viewer: Option<String>,
+}
+
+/// A text the operator typed less than this ago may still stand in the input
+/// line. The same span keeps dispatch away under `draft_guard = "hold"`.
+const LINE_HELD: Duration =
+    Duration::from_secs(crate::dispatch_delivery::OPERATOR_QUIET_SECS as u64);
+
+/// Why a text must not go into terminal `id` unseen, as the refusal: whether
+/// its session asks something is not known, it does ask, or a text may stand in
+/// its input line, to which this one would be added.
+fn not_free(state: &KbHandles, id: &str) -> Option<Response<Body>> {
+    let term_gate = state
+        .live_registry
+        .term_gate(id, chrono::Utc::now().timestamp());
+    if term_gate.bound.is_none() {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_UNBOUND,
+            "no session is bound to this terminal: nothing was written",
+        ));
+    }
+    if term_gate.blocked {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_BLOCKED,
+            "the bound session is blocked: nothing was written",
+        ));
+    }
+    if state.terminals.operator_input.may_hold_text(id, LINE_HELD) {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_JUST_TYPED,
+            "somebody just typed in the terminal: nothing was written",
+        ));
+    }
+    None
 }
 
 /// The answer to a paste that asked for Enter: the runner's paste data
@@ -1280,6 +1335,14 @@ pub async fn paste(
         return runner_down();
     };
     ensure_spa_viewer(&state, &id).await;
+    // Right before the paste and within the turn: opening the viewer can take a
+    // moment, and another request may have typed while this one waited.
+    if parsed.if_free {
+        if let Some(refusal) = not_free(&state, &id) {
+            return refusal;
+        }
+    }
+    let command = parsed.text.starts_with('/');
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
@@ -1293,7 +1356,11 @@ pub async fn paste(
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             match reply {
                 RunnerReply::Ok { data } if parsed.enter => {
-                    let reply = paste_then_enter(&state, &id, data).await;
+                    let how = EnterHow {
+                        if_free: parsed.if_free,
+                        command,
+                    };
+                    let reply = paste_then_enter(&state, &id, data, how).await;
                     no_store(axum::Json(reply).into_response())
                 }
                 reply => relay(reply),
@@ -1302,14 +1369,27 @@ pub async fn paste(
     }
 }
 
+/// What the Enter after a paste must know of it.
+#[derive(Clone, Copy)]
+struct EnterHow {
+    if_free: bool,
+    /// The text is a `/` command.
+    command: bool,
+}
+
 /// The Enter half of a paste-with-enter: the same gates as `POST …/enter`
 /// (a blocked bound session, then the runner's paste-only / quiet / cap
 /// guards), but a refusal is reported inside the answer instead of failing
 /// the request, since the paste already landed.
+///
+/// With `if_free` nobody is there to press an Enter that was held back. The
+/// screen of an agent that works never stands still, so after the runner's
+/// wait the Enter goes as the named key, unless the session asks by then.
 async fn paste_then_enter(
     state: &Arc<KbHandles>,
     id: &str,
     paste: serde_json::Value,
+    how: EnterHow,
 ) -> PasteEnterReply {
     let refused = |status: StatusCode, r#type: &'static str, detail: String| PasteEnterReply {
         paste: paste.clone(),
@@ -1320,28 +1400,52 @@ async fn paste_then_enter(
             detail,
         }),
     };
-    let term_gate = state
-        .live_registry
-        .term_gate(id, chrono::Utc::now().timestamp());
-    if term_gate.blocked {
-        return refused(
+    let asks = || {
+        state
+            .live_registry
+            .term_gate(id, chrono::Utc::now().timestamp())
+            .blocked
+    };
+    let blocked = || {
+        refused(
             StatusCode::CONFLICT,
             crate::terminal::gate::ERR_TERM_BLOCKED,
             "the bound session is blocked".to_string(),
-        );
+        )
+    };
+    if asks() {
+        return blocked();
     }
+    let began = Instant::now();
     let req = RunnerRequest::Enter {
         id: id.to_string(),
         viewer: SPA_VIEWER.to_string(),
         blocked: false,
-        from_composer: true,
+        from_composer: !(how.if_free && how.command),
     };
-    match call(state, &req).await {
-        Ok(RunnerReply::Ok { .. }) => PasteEnterReply {
-            paste: paste.clone(),
-            entered: true,
-            enter_error: None,
-        },
+    let mut reply = call(state, &req).await;
+    if how.if_free && matches!(&reply, Ok(RunnerReply::Err { code, .. }) if code == "busy") {
+        if asks() {
+            return blocked();
+        }
+        let req = RunnerRequest::Keys {
+            id: id.to_string(),
+            viewer: SPA_VIEWER.to_string(),
+            input: crate::terminal::wire::KeyInput::Named {
+                named: vec!["Enter".to_string()],
+            },
+        };
+        reply = call(state, &req).await;
+    }
+    match reply {
+        Ok(RunnerReply::Ok { .. }) => {
+            state.terminals.operator_input.entered(id, began);
+            PasteEnterReply {
+                paste: paste.clone(),
+                entered: true,
+                enter_error: None,
+            }
+        }
         Ok(RunnerReply::Err { code, message }) => {
             let (status, urn, detail) = runner_err_parts(&code, &message);
             refused(status, urn, detail)
@@ -1831,7 +1935,7 @@ pub async fn take_size(
         id: id.clone(),
         cols: parsed.cols,
         rows: parsed.rows,
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
         // Not forced: the runner's precedence (`grid::decide_take`) lets the
         // web owner take over a local attach WITHOUT force, while a foreign
         // non-local owner still surfaces grid-owned (409).
@@ -1841,6 +1945,15 @@ pub async fn take_size(
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
+            if matches!(reply, RunnerReply::Ok { .. })
+                && state
+                    .terminals
+                    .grid_browsers
+                    .took(&id, browser_of(&headers))
+            {
+                // The new size reaches the pages with the stream; whose it is does not.
+                crate::terminal::events::emit_row_changed(&state, &id);
+            }
             relay(reply)
         }
     }
@@ -1941,14 +2054,19 @@ pub async fn release_size(
         return bad_request("malformed release-size body");
     }
     // The relay's single grid owner: the SPA can always release the
-    // grid it took through `take-size` (same `"kb-term"` owner).
+    // grid it took through `take-size`.
     let req = RunnerRequest::ReleaseSize {
         id: id.clone(),
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
     };
     match call(&state, &req).await {
         Err(e) => e,
-        Ok(reply) => relay(reply),
+        Ok(reply) => {
+            if matches!(reply, RunnerReply::Ok { .. }) {
+                state.terminals.grid_browsers.forget_holder(&id);
+            }
+            relay(reply)
+        }
     }
 }
 
@@ -2122,6 +2240,8 @@ mod tests {
     /// A daemon with a runner whose terminal shows `screen` (`None`: it cannot
     /// be read) and answers every other call with ok, and what it was asked.
     struct Rig {
+        /// Set: the screen never stands still, so an Enter is refused as busy.
+        moving: Arc<std::sync::atomic::AtomicBool>,
         /// Set: the runner refuses every key.
         refusing: Arc<std::sync::atomic::AtomicBool>,
         _tmp: tempfile::TempDir,
@@ -2175,6 +2295,44 @@ mod tests {
         async fn token(&self) -> String {
             let prompt = self.prompt().await;
             prompt["token"].as_str().expect("a prompt").to_string()
+        }
+
+        /// One message for a terminal nobody looks at.
+        async fn say(&self, text: &str) -> (StatusCode, serde_json::Value) {
+            let (identity, headers) = operator(&self.state);
+            let body = serde_json::json!({"text": text, "enter": true, "if_free": true});
+            let resp = paste(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+                axum::body::Bytes::from(body.to_string()),
+            )
+            .await;
+            let status = resp.status();
+            (status, serde_json::from_str(&text_of(resp).await).unwrap())
+        }
+
+        /// The calls that write to the terminal, in order.
+        fn writes(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v["op"].as_str())
+                .filter(|op| matches!(*op, "paste" | "enter" | "keys"))
+                .map(str::to_string)
+                .collect()
+        }
+
+        /// Nothing goes to the terminal, for the reason `urn`.
+        async fn keeps_out(&self, urn: &str) {
+            let before = self.writes();
+            let (status, body) = self.say("start it in parallel").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["type"], format!("urn:kb:errors:{urn}"), "{body}");
+            assert!(!body.to_string().contains("parallel"), "{body}");
+            assert_eq!(self.writes(), before);
         }
 
         async fn press(&self, key: &str, token: Option<&str>) -> (StatusCode, String) {
@@ -2242,21 +2400,27 @@ mod tests {
         let screen = Arc::new(std::sync::Mutex::new(None::<String>));
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (shown, log, busy) = (screen.clone(), seen.clone(), refusing.clone());
+        let moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, log) = (screen.clone(), seen.clone());
+        let (busy, moves) = (refusing.clone(), moving.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let (shown, log, busy) = (shown.clone(), log.clone(), busy.clone());
+                let (shown, log) = (shown.clone(), log.clone());
+                let (busy, moves) = (busy.clone(), moves.clone());
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     let is_read = req["op"] == "read";
-                    let refused =
-                        req["op"] == "keys" && busy.load(std::sync::atomic::Ordering::SeqCst);
+                    let refused = match req["op"].as_str() {
+                        Some("keys") => busy.load(std::sync::atomic::Ordering::SeqCst),
+                        Some("enter") => moves.load(std::sync::atomic::Ordering::SeqCst),
+                        _ => false,
+                    };
                     log.lock().unwrap().push(req);
                     let text = shown.lock().unwrap().clone();
                     let reply = match (is_read, text) {
@@ -2277,6 +2441,7 @@ mod tests {
             }
         });
         Rig {
+            moving,
             refusing,
             _tmp: tmp,
             state,
@@ -2321,6 +2486,69 @@ mod tests {
         state
             .live_registry
             .record_beat_term(row, at, BlockEffect::Set, true);
+    }
+
+    /// The same session reports that it asks nothing (any more).
+    fn works(state: &KbHandles, at: i64) {
+        use crate::live_registry::BlockEffect;
+        reports(state, "claude", at);
+        let (row, _, _) = state
+            .live_registry
+            .session_for_term("abcd1234", at)
+            .expect("a bound session");
+        state
+            .live_registry
+            .record_beat_term(row, at, BlockEffect::Clear, false);
+    }
+
+    #[tokio::test]
+    async fn a_text_for_an_unseen_terminal_is_written_only_while_it_is_free() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        // Nobody knows whether it asks.
+        rig.keeps_out("term-unbound").await;
+        reports(&rig.state, "claude", now);
+        rig.keeps_out("term-blocked").await;
+        works(&rig.state, now);
+        // The key bar; a browser's keyboard stamps the same book.
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.keeps_out("term-just-typed").await;
+        rig.is_quiet();
+        let before = rig.writes().len();
+        let (status, body) = rig.say("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], true, "{body}");
+        assert_eq!(rig.writes()[before..], ["paste", "enter"]);
+        // That Enter left the line empty: the next message need not wait.
+        assert_eq!(rig.say("and use the CI").await.0, StatusCode::OK);
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.keeps_out("term-just-typed").await;
+    }
+
+    /// The runner gives no Enter to a screen that keeps moving, and the text
+    /// would be left in the line of every agent that works.
+    #[tokio::test]
+    async fn the_enter_reaches_an_agent_whose_screen_never_stands_still() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.say("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], true, "{body}");
+        assert_eq!(rig.writes(), ["paste", "enter", "keys"]);
+        assert_eq!(rig.written(), vec![serde_json::json!(["Enter"])]);
+    }
+
+    #[tokio::test]
+    async fn a_command_for_an_unseen_terminal_is_entered_and_a_file_list_is_not() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        for (text, from_composer) in [("/compact", false), ("@notes", true), ("go on", true)] {
+            assert_eq!(rig.say(text).await.0, StatusCode::OK);
+            let seen = rig.seen.lock().unwrap();
+            let enter = seen.iter().rfind(|v| v["op"] == "enter").unwrap();
+            assert_eq!(enter["from_composer"], from_composer, "{text}");
+        }
     }
 
     /// Claude asks about `command`.

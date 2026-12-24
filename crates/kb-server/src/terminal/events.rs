@@ -199,6 +199,7 @@ pub(crate) fn emit_created(state: &KbHandles, id: &str, harness: &str, cols: u16
 /// late beat may have made one live again since.
 pub(crate) fn emit_ended(state: &KbHandles, id: &str, exit_code: Option<i32>) -> bool {
     let first = ended_claim(state, id);
+    state.terminals.grid_browsers.forget_holder(id);
     if first {
         state
             .bus

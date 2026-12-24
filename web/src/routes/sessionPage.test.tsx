@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import SessionPage, { ChildrenSection } from "./sessionPage";
 import type { SessionDetail } from "../api/sessions";
 
@@ -262,15 +262,21 @@ function mockFetch(opts: {
   });
 }
 
-function renderPage() {
+function Reader() {
+  const at = useLocation();
+  return <output data-testid="reader">{at.pathname + at.search}</output>;
+}
+
+function renderPage(hash = "") {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[`/sessions/${SID}`]}>
+      <MemoryRouter initialEntries={[`/sessions/${SID}${hash}`]}>
         <Routes>
           <Route path="/sessions/:sid" element={<SessionPage />} />
+          <Route path="/a/:kb/*" element={<Reader />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -280,6 +286,11 @@ function renderPage() {
 afterEach(cleanup);
 
 describe("SessionPage", () => {
+  it("an address that names a turn opens the transcript at that turn", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage("#t-0a1b2c3d4e5f");
+    expect((await screen.findByTestId("reader")).textContent).toBe("/a/demo/transcript.html?turn=t-0a1b2c3d4e5f");
+  });
   it("renders every section in the spec-3 order", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();

@@ -18,6 +18,7 @@ import { Meter, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen } from "../focusIntent";
 import { useLookedAt } from "../looked";
+import { ManyCheck, ManyNote } from "../many/ManyRow";
 import { usePeekTrigger } from "../peek";
 import { pauseCopy } from "../pause/pauseCopy";
 import { canResume, endedKind, endedLine } from "../pause/pauseModel";
@@ -81,6 +82,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
       data-run={run}
       {...(phone ? { "data-tier": row.tier } : {})}
     >
+      <ManyCheck row={row} />
       <Link
         className="kb-hub__row"
         to={buildHubUrl({ id: term.id })}
@@ -205,6 +207,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
+      <ManyNote row={row} />
       <TermAnswer row={row} place="row" onShown={setAnswering} />
     </li>
   );

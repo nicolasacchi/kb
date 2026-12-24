@@ -25,7 +25,7 @@
 //! closed; the loopback bypass does NOT apply — agents run on
 //! loopback) -> caller class (403) -> a missing/invalid query or a
 //! non-upgrade request (the extractors' own 4xx) ->
-//! `from`/`epoch`/`mseq`/`history` parse (400) -> socket
+//! `from`/`epoch`/`mseq`/`history`/`profile` parse (400) -> socket
 //! cap (reserve/release, 503) -> ticket consume (single-use, bound to
 //! `{id}` + the caller's [`Identity`], 403) -> open the upstream
 //! stream (404 no such terminal, 502 runner error) -> upgrade.
@@ -64,8 +64,10 @@ use super::gate::{
     caller_class_verdict, check_origin, disabled, Problem, ERR_TERMINAL_CONFLICT,
     ERR_TERMINAL_ORIGIN_REFUSED,
 };
+use super::grid_browser::watch_leaving;
 use super::runner_client::{StreamError, StreamItem, StreamResume, TermStream, UnixRunner};
 use super::ticket::consume_ticket;
+use super::wire::StreamProfile;
 use crate::middleware::Identity;
 use crate::state::KbHandles;
 
@@ -125,13 +127,14 @@ pub(crate) const BUSY_RETRY_BACKOFF: Duration = Duration::from_millis(150);
 /// resize sent before the first frame); beyond this they are dropped.
 const BUSY_QUEUE_CAP: usize = 64;
 
-/// Query parameters on the upgrade. `from`, `epoch`, `mseq` and `history`
+/// Query parameters on the upgrade. All but `ticket` and `deflate`
 /// stay `String`s so a parse failure is this handler's 400, never an
 /// extractor rejection. `epoch` (the tap stream epoch the client's
 /// `from` belongs to, from its last `hello`) and `mseq` (the newest
 /// marker sequence it applied) only mean something next to `from`.
 /// `history`, the most history lines the browser wants of a full join,
-/// always counts: a resume may still end in one.
+/// and `profile`, the most it can keep, always count: a resume may still
+/// end in one.
 /// `deflate=1` says the browser reads compressed frames; any other value
 /// means it does not.
 #[derive(Debug, serde::Deserialize)]
@@ -141,6 +144,7 @@ pub(crate) struct WsQuery {
     epoch: Option<String>,
     mseq: Option<String>,
     history: Option<String>,
+    profile: Option<String>,
     deflate: Option<String>,
 }
 
@@ -151,14 +155,15 @@ const MAX_EPOCH_LEN: usize = 64;
 /// value would be a tap `bad-frame`, so it is refused here instead.
 const MAX_MSEQ: u64 = 9_007_199_254_740_991;
 
-/// Parse the resume coordinates and the wanted history off the upgrade
-/// query. `Err` carries the 400 detail. `epoch` is 1..=64 ASCII
+/// Parse the resume coordinates, the wanted history and the profile off the
+/// upgrade query. `Err` carries the 400 detail. `epoch` is 1..=64 ASCII
 /// alphanumerics / `-` / `_`; `mseq` is a decimal `u64` at most
 /// [`MAX_MSEQ`]. Both are validated even when `from` is absent (a malformed
 /// value is a client bug worth surfacing), but only forwarded with a
 /// `from`: without an offset the join is full and an epoch has nothing to
 /// resume. `history` is a decimal line count (`u32`; the tap caps it at
-/// what it keeps).
+/// what it keeps). `profile` is `phone` or `desktop`; the second is the
+/// default and is not forwarded, so a desktop's request stays as it was.
 fn parse_resume(q: &WsQuery) -> Result<StreamResume, &'static str> {
     let from = match q.from.as_deref() {
         None => None,
@@ -187,15 +192,22 @@ fn parse_resume(q: &WsQuery) -> Result<StreamResume, &'static str> {
         None => None,
         Some(raw) => Some(raw.parse::<u32>().map_err(|_| "invalid `history`")?),
     };
+    let profile = match q.profile.as_deref() {
+        None | Some("desktop") => None,
+        Some("phone") => Some(StreamProfile::Phone),
+        Some(_) => return Err("invalid `profile`"),
+    };
     Ok(match from {
         Some(_) => StreamResume {
             from,
             epoch,
             mseq,
             history,
+            profile,
         },
         None => StreamResume {
             history,
+            profile,
             ..StreamResume::default()
         },
     })
@@ -347,9 +359,9 @@ pub(crate) async fn upgrade(
         Ok(ws) => ws,
         Err(rejection) => return axum::response::IntoResponse::into_response(rejection),
     };
-    // 5. `from` / `epoch` / `mseq` / `history` parse (before the ticket +
-    // cap steps so a malformed value never burns a single-use ticket nor
-    // holds a socket slot).
+    // 5. `from` / `epoch` / `mseq` / `history` / `profile` parse (before the
+    // ticket + cap steps so a malformed value never burns a single-use
+    // ticket nor holds a socket slot).
     let resume = match parse_resume(&q) {
         Ok(r) => r,
         Err(detail) => {
@@ -369,6 +381,7 @@ pub(crate) async fn upgrade(
         Some(g) => g,
         None => return socket_cap(),
     };
+    let browser = state.terminals.tickets.browser(&q.ticket);
     if !consume_ticket(&state, &q.ticket, &id, &identity.user) {
         return ticket_forbidden();
     }
@@ -442,6 +455,9 @@ pub(crate) async fn upgrade(
     let upgraded = ws
         .max_message_size(256 * 1024)
         .on_upgrade(move |socket| async move {
+            let here = browser
+                .as_deref()
+                .map(|b| state.terminals.grid_browsers.join(&id2, b));
             run_relay(
                 socket,
                 upstream,
@@ -454,6 +470,10 @@ pub(crate) async fn upgrade(
             .await;
             tracing::info!(term = %id2, "terminal ws closed");
             drop(guard);
+            drop(here);
+            if let Some(browser) = browser {
+                watch_leaving(&state, id2, browser);
+            }
         });
     tracing::info!(term = %id, "terminal ws upgraded");
     upgraded
@@ -3022,7 +3042,8 @@ mod relay_tests {
 
 #[cfg(test)]
 mod resume_query_tests {
-    //! The `from` / `epoch` / `mseq` / `history` upgrade-query grammar.
+    //! The `from` / `epoch` / `mseq` / `history` / `profile` upgrade-query
+    //! grammar.
 
     use super::*;
 
@@ -3033,6 +3054,7 @@ mod resume_query_tests {
             epoch: epoch.map(str::to_string),
             mseq: mseq.map(str::to_string),
             history: None,
+            profile: None,
             deflate: None,
         }
     }
@@ -3054,6 +3076,26 @@ mod resume_query_tests {
             assert_eq!(parse_resume(&q(from, None, None)).unwrap().history, None);
             for bad in ["", "-1", "all", "1.5", "4294967296"] {
                 assert_eq!(with(from, bad), Err("invalid `history`"), "{bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_resume_keeps_the_profile_with_and_without_an_offset() {
+        let with = |from: Option<&str>, profile: &str| {
+            parse_resume(&WsQuery {
+                profile: Some(profile.to_string()),
+                ..q(from, None, None)
+            })
+        };
+        for from in [None, Some("5")] {
+            let r = with(from, "phone").unwrap();
+            assert_eq!(r.profile, Some(StreamProfile::Phone), "from {from:?}");
+            assert_eq!(r.from.is_some(), from.is_some());
+            // The default is not forwarded.
+            assert_eq!(with(from, "desktop").unwrap().profile, None);
+            for bad in ["", "Phone", "tablet"] {
+                assert_eq!(with(from, bad), Err("invalid `profile`"), "{bad:?}");
             }
         }
     }

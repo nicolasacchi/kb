@@ -20,6 +20,7 @@
 // `terminal/session.ts` and is deliberately NOT routed through
 // `api/sse.ts` or the SharedWorker (invariant #24 carve-out).
 
+import { BROWSER_HEADER, browserId } from "../terminal/browserId";
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
@@ -156,6 +157,7 @@ export async function mintTicket(termId: string, signal?: AbortSignal): Promise<
       Accept: "application/json",
       "Content-Type": "application/json",
       [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+      [BROWSER_HEADER]: browserId(),
     },
     body: "{}",
     signal,
@@ -298,6 +300,10 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   if (raw.label === null || typeof raw.label === "string") row.label = raw.label;
   if (typeof raw.pinned === "boolean") row.pinned = raw.pinned;
   if (raw.title === null || typeof raw.title === "string") row.title = raw.title;
+  // Which browser took the size last: absent when nobody named one (or an older daemon).
+  const by = raw.grid_browser;
+  const browser = isRecord(by) ? str(by.id) : null;
+  if (isRecord(by) && browser !== null && typeof by.here === "boolean") row.grid_browser = { id: browser, here: by.here };
   return row;
 }
 

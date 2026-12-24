@@ -169,6 +169,15 @@ describe("terms API", () => {
     expect(decodeTermRow({ ...g, renderer: "fullscreen" })!.renderer).toBe("fullscreen");
   });
 
+  it("the browser that took the size is kept whole or not at all", () => {
+    const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
+    const by = { id: "phone000phone000", here: true };
+    expect(decodeTermRow({ ...live, grid_browser: by })!.grid_browser).toEqual(by);
+    for (const odd of [undefined, null, "phone", { id: 7, here: true }, { id: "phone000phone000" }]) {
+      expect(decodeTermRow({ ...live, grid_browser: odd })).not.toHaveProperty("grid_browser");
+    }
+  });
+
   it("label, pin and title pass through as sent, and stay absent when the runner did not send them", () => {
     const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
     const known = decodeTermRow({ ...live, label: "build box", pinned: true, title: "tests" })!;

@@ -257,8 +257,17 @@ fn spawn_stream_fake_busy(
                     .to_string();
                 ops3.lock().unwrap().push(op.clone());
                 if op == "stream" {
+                    // `stream-profile` scripts the refusal of a runner that
+                    // does not know the `profile` field.
+                    let refusal = req
+                        .get("profile")
+                        .and_then(|_| replies3.lock().unwrap().get("stream-profile").cloned());
                     reqs3.lock().unwrap().push(req);
                     let mut stream = reader.into_inner();
+                    if let Some(refusal) = refusal {
+                        let _ = stream.write_all(format!("{refusal}\n").as_bytes()).await;
+                        return;
+                    }
                     if let Some(code) = stream_err {
                         let err = format!(
                             "{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"scripted stream error\"}}\n"
@@ -1512,6 +1521,102 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         }
         other => panic!("the refused-query ticket must survive, got {other:?}"),
     }
+}
+
+/// `?profile=phone` reaches the runner's `stream` request; a desktop's
+/// request does not carry the field; a value outside the closed set is a 400
+/// before the ticket is spent or the upstream is opened. (The test helpers
+/// append `from` raw, so the profile rides in it.)
+#[tokio::test]
+async fn ws_profile_forwarded_and_validated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    let fake = spawn_stream_fake(
+        tmp.path(),
+        replies,
+        vec![s2c_envelope(ENV_TEXT, br#"{"t":"hello"}"#)],
+        false,
+    );
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let conns_before = fake.conns.load(Ordering::SeqCst);
+    for bad in ["5&profile=tablet", "5&profile="] {
+        let (status, _text) = ws_http_get(
+            addr,
+            TERM_ID,
+            &ticket,
+            Some(bad),
+            Some(&origin_header(addr)),
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "`{bad}` must be refused");
+    }
+    assert_eq!(
+        fake.conns.load(Ordering::SeqCst),
+        conns_before,
+        "a bad profile must not open the upstream"
+    );
+
+    // The refused requests left the ticket usable.
+    let mut ws = open_ws(addr, &ticket, Some("5&profile=phone")).await;
+    let _ = ws_read_data(&mut ws, 1).await;
+    for from in ["5&profile=desktop", "5"] {
+        let ticket = mint_ticket(addr, TERM_ID, None).await;
+        let mut ws = open_ws(addr, &ticket, Some(from)).await;
+        let _ = ws_read_data(&mut ws, 1).await;
+    }
+    let reqs = fake.stream_reqs.lock().unwrap().clone();
+    let desktop = serde_json::json!({"op": "stream", "id": TERM_ID, "from": 5});
+    let mut phone = desktop.clone();
+    phone["profile"] = serde_json::json!("phone");
+    assert_eq!(reqs, [phone, desktop.clone(), desktop]);
+}
+
+/// Open the relay for [`TERM_ID`] or fail the test.
+async fn open_ws(addr: std::net::SocketAddr, ticket: &str, from: Option<&str>) -> Box<WsStream> {
+    match ws_connect(addr, TERM_ID, ticket, from, &origin_header(addr), None).await {
+        WsConnect::Ok(ws) => ws,
+        other => panic!("connect with {from:?} must succeed, got {other:?}"),
+    }
+}
+
+/// A runner that predates the field refuses it. The relay dials once more
+/// without it and the phone still gets a live terminal.
+#[tokio::test]
+async fn ws_profile_is_dropped_for_a_runner_that_refuses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    // The reply of such a runner to a `stream` with the field.
+    replies.insert(
+        "stream-profile".to_string(),
+        serde_json::json!({
+            "status": "err",
+            "code": "bad-request",
+            "message": "bad request: unknown field `profile`, expected one of `id`, `from`, `epoch`, `mseq`",
+        })
+        .to_string(),
+    );
+    let fake = spawn_stream_fake(
+        tmp.path(),
+        replies,
+        vec![s2c_envelope(ENV_TEXT, br#"{"t":"hello"}"#)],
+        false,
+    );
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let mut ws = open_ws(addr, &ticket, Some("5&epoch=0123abcd&mseq=7&profile=phone")).await;
+    let data = ws_read_data(&mut ws, 1).await;
+    assert_eq!(data, [Message::Text(r#"{"t":"hello"}"#.into())]);
+    let reqs = fake.stream_reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "one retry: {reqs:?}");
+    assert_eq!(reqs[0]["profile"], "phone");
+    let mut plain = reqs[0].clone();
+    plain.as_object_mut().unwrap().remove("profile");
+    assert_eq!(reqs[1], plain, "the retry differs only in the profile");
 }
 
 // --------------------------------------------------------------------------

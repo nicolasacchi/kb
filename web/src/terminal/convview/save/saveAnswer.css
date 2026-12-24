@@ -1,0 +1,158 @@
+/* "Save to kb": the sheet that makes a note out of an answer. It wears the app's colours, not the terminal's. */
+
+/* Carries the soft keyboard's measures (useKeyboardInset) and is no box of its own. */
+.kb-saveans__layer {
+  display: contents;
+}
+
+.kb-saveans__dialog {
+  box-sizing: border-box;
+  width: min(480px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.kb-saveans__dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.kb-saveans__title {
+  margin: 0;
+  padding: var(--pad-3) var(--pad-3) 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.kb-saveans {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  padding: var(--pad-3);
+}
+
+.kb-saveans__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-saveans__field input,
+.kb-saveans__field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+}
+
+.kb-saveans__text {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.kb-saveans__text--again {
+  color: var(--ink);
+}
+
+.kb-saveans__text--err {
+  color: var(--err);
+}
+
+.kb-saveans__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--pad-2);
+}
+
+.kb-saveans__btn {
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
+.kb-saveans__btn--go {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+
+.kb-saveans__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kb-saveans__field input:focus-visible,
+.kb-saveans__field select:focus-visible,
+.kb-saveans__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Touch: 44 px targets, and 16 px fields so the OS does not zoom on focus. */
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-saveans__field input,
+  .kb-saveans__field select {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+
+  .kb-saveans__btn {
+    min-height: var(--touch-min);
+  }
+}
+
+/* It is asked from on top of the terminal's own sheet, so it stands above every other one, its scrim just under it. */
+.kb-sheet-scrim:has(+ #kb-save-answer-sheet) {
+  z-index: calc(var(--z-modal) - 1);
+}
+
+/* It ends where the visual viewport does: iOS lays the keyboard over the page. Without a keyboard the variables are
+ * not set, and this is 0 and the sheet's own cap. */
+#kb-save-answer-sheet {
+  z-index: var(--z-modal);
+  bottom: max(0px, calc(100% - var(--kb-term-vvh, 100%) - var(--kb-term-vvt, 0px)));
+  max-height: min(var(--sheet-max-h), var(--kb-term-vvh, 100vh));
+}
+
+#kb-save-answer-sheet .kb-saveans {
+  padding-bottom: calc(var(--pad-3) + env(safe-area-inset-bottom, 0px));
+}
+
+#kb-save-answer-sheet .kb-saveans__btn {
+  flex: 1;
+}
+
+@media (forced-colors: active) {
+  .kb-saveans__btn--go {
+    border-color: Highlight;
+  }
+
+  .kb-saveans__btn:disabled {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+}
