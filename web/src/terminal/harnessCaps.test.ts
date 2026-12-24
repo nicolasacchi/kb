@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, readScreenNote } from "./harnessCaps";
+import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, readScreenNote, takesWhileWorking } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -71,6 +71,13 @@ describe("isPlainCommand", () => {
     for (const t of ["/model", "/resume", "/tree", "/compacted", "/clear", "compact", "", "/compact\nrm x"]) expect(isPlainCommand("omp", t), t).toBe(false);
     expect(isPlainCommand("claude", "/clear")).toBe(true);
     for (const h of ["codex", "", "constructor"]) expect(isPlainCommand(h, "/compact"), h).toBe(false);
+  });
+});
+
+describe("takesWhileWorking", () => {
+  it("says it of omp alone: of the others nothing here knows it", () => {
+    expect(takesWhileWorking("omp")).toMatch(/running turn/);
+    for (const h of ["claude", "codex", "", "constructor"]) expect(takesWhileWorking(h), h).toBeNull();
   });
 });
 
