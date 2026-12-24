@@ -9694,7 +9694,8 @@ async fn reading_capture_round_trip_and_seed_on_open() {
         "fresh visit seed empty"
     );
 
-    // Scroll near the bottom so completion_pct is meaningful.
+    // The scroll depth is not the percentage: half of the words lie before the
+    // furthest section.
     client
         .post(url(addr, "/api/kb/smoke/history/scroll"))
         .json(&serde_json::json!({ "visit_id": visit_id, "scroll_y": 800, "scroll_max": 1000 }))
@@ -9729,7 +9730,7 @@ async fn reading_capture_round_trip_and_seed_on_open() {
         .unwrap();
     assert!(resp.status().is_success());
     let s: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(s["completion_pct"].as_i64(), Some(80));
+    assert_eq!(s["completion_pct"].as_i64(), Some(50));
     assert_eq!(
         s["read_pct"].as_i64(),
         Some(50),
@@ -9753,7 +9754,7 @@ async fn reading_capture_round_trip_and_seed_on_open() {
         .await
         .unwrap();
     let s: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(s["completion_pct"].as_i64(), Some(80));
+    assert_eq!(s["completion_pct"].as_i64(), Some(50));
     assert!(
         s["sections"]
             .as_array()
@@ -9794,6 +9795,146 @@ async fn reading_capture_round_trip_and_seed_on_open() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
+}
+
+// invariant:19 one place per person and document
+#[tokio::test]
+async fn a_beacon_moves_the_place_and_a_mark_sets_the_state_in_every_list() {
+    use futures::StreamExt;
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let row = || async {
+        let v: serde_json::Value = client
+            .get(url(addr, "/api/kb/smoke/docs?envelope=1&limit=50"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        v["docs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["source_relative"] == "kitchen-sink.html")
+            .unwrap()
+            .clone()
+    };
+    let id = row().await["id"].as_str().unwrap().to_string();
+    let open = || async {
+        client
+            .post(url(addr, "/api/kb/smoke/history/open"))
+            .json(&serde_json::json!({ "artifact_id": id }))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let mark = |id: String, body: serde_json::Value| {
+        client
+            .put(url(addr, &format!("/api/kb/smoke/artifacts/{id}/mark")))
+            .json(&body)
+            .send()
+    };
+
+    let first = open().await;
+    assert!(first.get("place").is_none(), "nothing read yet: {first}");
+    let r = client
+        .post(url(addr, "/api/kb/smoke/history/reading"))
+        .json(&serde_json::json!({
+            "visit_id": first["visit_id"], "artifact_id": id, "active_ms": 9000,
+            "last_section": "b",
+            "sections": [
+                {"id":"a","idx":0,"text":"A","level":2,"words":300,"content_px":1,"dwell_ms":1000,"enters":1},
+                {"id":"b","idx":1,"text":"B","level":2,"words":700,"content_px":1,"dwell_ms":1000,"enters":1}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let place = open().await["place"].clone();
+    assert_eq!(
+        place,
+        serde_json::json!({
+            "section_id": "b", "pct": 30, "max_pct": 30, "state": "in_progress"
+        })
+    );
+
+    let r = mark(id.clone(), serde_json::json!({ "mark": "unread" }))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({ "pct": 0, "max_pct": 0, "mark": "unread", "state": "unread" })
+    );
+    let d = row().await;
+    assert_eq!(
+        (&d["read_state"], &d["read_pct"]),
+        (&"unread".into(), &0.into())
+    );
+    let s: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/artifacts/{id}/reading")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&s["state"], &s["mark"]),
+        (&"unread".into(), &"unread".into())
+    );
+
+    // Undo.
+    let r = mark(id.clone(), serde_json::json!({ "mark": null }))
+        .await
+        .unwrap();
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v, place);
+    let h: serde_json::Value = client
+        .get(url(addr, "/api/kb/smoke/history?kind=open&limit=5"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(h["entries"][0]["read_pct"], 30, "{h}");
+    assert_eq!(h["entries"][0]["read_state"], "in_progress");
+
+    // A body without `mark` must not clear one, and an unknown document has
+    // none.
+    let r = mark(id.clone(), serde_json::json!({})).await.unwrap();
+    assert!(r.status().is_client_error());
+    let r = mark("deadbeef0001".into(), serde_json::json!({ "mark": "read" }))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+
+    // Other open lists hear of the two marks that were set, from events
+    // without the id of a history row.
+    let resp = client.get(url(addr, "/api/events")).send().await.unwrap();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(Ok(bytes)) = stream.next().await {
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    })
+    .await;
+    let marks = buf
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .filter_map(|d| serde_json::from_str::<serde_json::Value>(d.trim()).ok())
+        .map(|v| v["payload"].clone())
+        .filter(|p| p["kind"] == "open" && p["artifact_id"] == id.as_str() && p["id"].is_null())
+        .count();
+    assert_eq!(marks, 2, "{buf}");
 }
 
 #[tokio::test]
@@ -22509,7 +22650,6 @@ async fn list_read_state_derives_from_reading_progress_and_override_wins() {
         .await
         .unwrap();
     let visit_id = open["visit_id"].as_i64().unwrap();
-    // Scroll to 96% → whole-artifact completion ≥ FULLY_READ_PCT.
     let r = client
         .post(url(addr, "/api/kb/smoke/history/scroll"))
         .json(&serde_json::json!({
@@ -22528,6 +22668,7 @@ async fn list_read_state_derives_from_reading_progress_and_override_wins() {
             "artifact_id": aid,
             "active_ms": 41_000,
             "last_section": "sec-a",
+            "reached_end": true,
             "sections": [
                 { "id": "sec-a", "idx": 0, "text": "A", "level": 2,
                   "words": 200, "content_px": 1000, "dwell_ms": 40_000, "enters": 2 },
@@ -22550,7 +22691,7 @@ async fn list_read_state_derives_from_reading_progress_and_override_wins() {
             .unwrap()
             .clone()
     };
-    assert_eq!(by_id(&whole["id"])["read_state"], "read", "96% scroll");
+    assert_eq!(by_id(&whole["id"])["read_state"], "read", "end in view");
     assert_eq!(
         by_id(&sec_read["id"])["read_state"],
         "read",
@@ -23660,6 +23801,134 @@ async fn relocate_move_happy_path_preserves_comment_and_list() {
             .any(|e| e["artifact_id"].as_str() == Some(new_id.as_str())),
         "list entry remapped: {detail}"
     );
+}
+
+/// A page or an agent that loaded the document before a rename still writes to
+/// the old id. The comment belongs to the renamed document.
+#[tokio::test]
+async fn comment_written_to_the_old_id_lands_on_the_renamed_document() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d["source_relative"].as_str() == Some("kitchen-sink.html")
+    })
+    .await;
+    let old_id = doc["id"].as_str().unwrap().to_string();
+    let r = client
+        .post(url(addr, &format!("/api/kb/smoke/docs/{old_id}/move")))
+        .json(&serde_json::json!({ "to": "renamed.html" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let new_id = body["new_id"].as_str().unwrap().to_string();
+
+    // Creates the review file: the document had no comments yet.
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/comments"),
+        ))
+        .json(&serde_json::json!({
+            "body": "sent to the old id",
+            "anchor": { "kind": "file" },
+            "author": "you",
+            "file": old_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    // A mutation of an existing review file.
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/resolve-all"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    let review: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/review/{new_id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let comments = review["comments"].as_array().expect("comments array");
+    assert_eq!(comments.len(), 1, "{review}");
+    assert_eq!(comments[0]["body"], "sent to the old id");
+    assert_eq!(comments[0]["file"], new_id.as_str());
+    assert_eq!(comments[0]["status"], "resolved");
+}
+
+/// A second document took the old name, got comments and was excluded. That
+/// leaves a comment file without a row, and the old id is its own: a write to it
+/// must not reach the first document.
+#[tokio::test]
+async fn excluded_document_at_an_old_name_keeps_its_own_comments() {
+    let (_tmp, addr, paths) = boot_with_paths().await;
+    let client = reqwest::Client::new();
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d["source_relative"].as_str() == Some("kitchen-sink.html")
+    })
+    .await;
+    let old_id = doc["id"].as_str().unwrap().to_string();
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/comments"),
+        ))
+        .json(&serde_json::json!({
+            "body": "still open",
+            "anchor": { "kind": "file" },
+            "author": "you",
+            "file": old_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let r = client
+        .post(url(addr, &format!("/api/kb/smoke/docs/{old_id}/move")))
+        .json(&serde_json::json!({ "to": "renamed.html" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let new_id = body["new_id"].as_str().unwrap().to_string();
+    let kb = KbName::new("smoke").unwrap();
+    let (first, second) = (
+        paths.kb_review_file(&kb, &new_id),
+        paths.kb_review_file(&kb, &old_id),
+    );
+    std::fs::copy(first, second).unwrap();
+
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/resolve-all"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let review: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/review/{new_id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let comments = review["comments"].as_array().expect("comments array");
+    assert_eq!(comments.len(), 1, "{review}");
+    assert_eq!(comments[0]["status"], "open", "{review}");
 }
 
 /// F3b — folder rename remaps two docs including a nested one.

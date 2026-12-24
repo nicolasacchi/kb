@@ -23,6 +23,7 @@ export const FORWARDED_KEYS: readonly string[] = [
   "n",
   "p",
   "u",
+  "x",
 ];
 
 /// The whitelisted key of a `kb:key` message, or null for anything else

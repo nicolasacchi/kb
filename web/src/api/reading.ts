@@ -9,8 +9,41 @@ import type { SectionState } from "./generated/SectionState";
 import type { ReadingSection } from "./generated/ReadingSection";
 import type { ReadingStopPoint } from "./generated/ReadingStopPoint";
 import type { ReadingSummary } from "./generated/ReadingSummary";
+import type { ReadingMarkBody } from "./generated/ReadingMarkBody";
+import type { ReadingPlaceOut } from "./generated/ReadingPlaceOut";
+import type { ReadMark } from "./generated/ReadMark";
 
-export type { SectionState, ReadingSection, ReadingStopPoint, ReadingSummary };
+export type {
+  SectionState,
+  ReadingSection,
+  ReadingStopPoint,
+  ReadingSummary,
+  ReadingPlaceOut,
+  ReadMark,
+};
+
+/// PUT /api/kb/{kb}/artifacts/{id}/mark: mark a document read or unread by
+/// hand; `null` takes the mark away and brings back what the reading says.
+/// Throws on a refusal: a press that did nothing must say so.
+export async function putReadMark(
+  kb: string,
+  id: string,
+  mark: ReadMark | null,
+): Promise<ReadingPlaceOut> {
+  const body: ReadingMarkBody = { mark };
+  const r = await fetch(
+    `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/artifacts/${encodeURIComponent(
+      id,
+    )}/mark`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  return (await r.json()) as ReadingPlaceOut;
+}
 
 export async function fetchReading(
   kb: string,

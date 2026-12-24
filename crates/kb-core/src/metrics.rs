@@ -207,6 +207,11 @@ impl StorageKind {
             | StorageMsg::HistoryOpensInWindow { .. }
             | StorageMsg::ReadingUpsertSections { .. }
             | StorageMsg::ReadingSetActive { .. }
+            | StorageMsg::ReadingTurn { .. }
+            | StorageMsg::ReadingPlaceFromVisit { .. }
+            | StorageMsg::ReadingMark { .. }
+            | StorageMsg::ReadingOpen { .. }
+            | StorageMsg::ReadingAnswersSeen { .. }
             | StorageMsg::ReadingStateForVisit { .. }
             | StorageMsg::ReadingInputsForArtifact { .. }
             | StorageMsg::ReadingLatestForArtifact { .. } => StorageKind::History,
@@ -264,6 +269,7 @@ impl StorageKind {
             | StorageMsg::ListEntryRemove { .. }
             | StorageMsg::ListImportEntries { .. }
             | StorageMsg::IdentityBackfill { .. }
+            | StorageMsg::SetRecordsReading { .. }
             | StorageMsg::ListEntrySetUserOverride { .. } => StorageKind::Admin,
 
             // An index update is no message; the actor records it itself.

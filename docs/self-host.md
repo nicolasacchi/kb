@@ -67,14 +67,15 @@ is not supported — use WSL2.
 
 - **Reader links (opt-in, a second trust boundary).** `[reader]` lets ONE
   extra Host (for example `reader.example.com`) serve a sanitised view (read-only,
-  unless a token is granted comments) of an explicit allowlist of corpora to whoever holds a link token, with
+  unless a token is granted comments or one user's reading state) of an explicit
+  allowlist of corpora to whoever holds a link token, with
   no login and no `/api` access, for a browser that cannot run the SPA (an
   e-ink reader). The operator tier above is unchanged and the section is off
   by default; see [configuration.md](configuration.md#reader) for the keys and
   the deployment notes (what the edge must and must not do for that Host: no
   bearer injection, no SSO, no access log or a redacted one, https only, a
-  tight rate limit; when comments are enabled it must also forward `POST` bodies
-  up to 64 KiB).
+  tight rate limit; when a link may comment or read as a user it must also
+  forward `POST`, with bodies up to 64 KiB).
 
 - **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
   Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
@@ -932,6 +933,12 @@ chooses the image, nothing here deploys anything.
   lockfile; on push runs and other PRs a finding is a warning plus a job
   summary line (`scripts/ci/advisory-mode.sh`). Licenses, bans and sources stay
   blocking everywhere. The required check names are unchanged.
+  Nobody reads a warning in a job log, so `.github/workflows/advisories.yml`
+  runs the same two checks against `main` once a day (and on demand) and keeps
+  ONE issue, "Security advisories on main" (label `advisory`): opened or
+  refreshed while findings exist, closed with a comment once the checks are
+  clean. The run succeeds whenever it reported; it fails only when a tool could
+  not run, and then leaves the issue untouched.
 - **What can I deploy now?** `scripts/deploy-candidates.sh --deployed <sha>
   [--needs <fix-sha>]` is read-only: for every first-parent commit of
   `origin/main` newer than the deployed one it shows whether `main-<sha12>`
@@ -1284,6 +1291,37 @@ binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 3. Start the older binary.
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0052 (reading places)
+
+V0052 adds one table, `reading_places`: per person and document, where
+they are, how far they got and the read/unread mark they set by hand. The web
+app and reader links share it. It runs once per kb, on the first start of the
+new daemon, and fills the table from the web visits recorded so far, so
+percentages do not start again at zero. Opens by agents are left out. No other
+table changes. Expect a short extra delay before the daemon answers on a kb with
+a long reading history.
+
+The percentage in the lists changes its meaning with it: it is the furthest
+point over all visits, counted in words, and no longer the scroll depth of the
+newest visit. After the upgrade a document can therefore show a higher number
+than before.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db` (the
+`refuse_if_volume_ahead` guard names both epochs). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration. What was
+read and marked since the upgrade is lost with the restored file; comments and
+replies are not in `index.db`, but the same archive holds them as they were at
+the backup. Token records need no change: an older daemon ignores `reads_as` in
+a record and `reading_users` in the config, and such a link is then an ordinary
+one.
 
 ## Backup & restore (B1)
 
@@ -1802,6 +1840,16 @@ closes every open terminal WebSocket with code 1012; the terminal itself keeps
 running and a viewing panel reconnects with a fresh ticket, so a panel in a
 browser does drop and re-attach. Restarting a `kb-term@*` holder unit does end
 its session.
+
+A holder that is killed or fails leaves an exit record under the runtime
+directory (`/run/kb-term/s/<id>/exit.json`, written by the per-instance
+`kb-term-ended@<id>.service` failure handler through `kb-term record-exit`),
+and every terminal leaves a `launch.json` at start. They live on tmpfs and are
+removed with the terminal's directory. The runner's `ended` and `memory` ops
+read them and the holder cgroups; `kb-term ls --memory` and four `kb-term
+doctor` rows show what a host can report. No unit reaps on exit and none sets
+`ManagedOOMPreference=avoid`: whether and how a memory policy acts is a
+separate, default-off setting of the daemon, not of these units.
 
 ## Hardening checklist
 

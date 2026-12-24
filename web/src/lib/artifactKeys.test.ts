@@ -11,7 +11,7 @@ import { setSingleKeys } from "./singleKeys";
 
 describe("forwardedKey", () => {
   it("accepts exactly the closed list", () => {
-    expect([...FORWARDED_KEYS]).toEqual(["r", "o", "b", "[", "]", "n", "p", "u"]);
+    expect([...FORWARDED_KEYS]).toEqual(["r", "o", "b", "[", "]", "n", "p", "u", "x"]);
     for (const key of FORWARDED_KEYS) {
       expect(forwardedKey({ kind: "kb:key", key })).toBe(key);
     }

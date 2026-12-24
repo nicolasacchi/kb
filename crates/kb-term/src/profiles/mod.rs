@@ -170,6 +170,20 @@ pub fn resume_tail(harness: &str, sid: &str, cwd: Option<&str>) -> Result<Vec<St
     table::resume_tail(harness, sid, cwd)
 }
 
+/// Whether the memory policy may pause `harness` on its own (BPH-S1): the
+/// harness table's `pause_auto`. Unknown harnesses are never automatic.
+pub fn pause_auto(harness: &str) -> bool {
+    table::row(harness).is_some_and(|r| r.pause_auto)
+}
+
+/// Whether a session can be resumed through `harness` with `sid` (BPH-S1):
+/// the harness has a resume tail and `sid` is a plain token (the only shape
+/// the resume argv accepts). A pause records the sid, and the daemon offers
+/// Resume only when this holds, so a pause never strands a session.
+pub fn resume_supported(harness: &str, sid: &str) -> bool {
+    table::resume_tail(harness, sid, None).is_ok()
+}
+
 /// Build the launch plan. Only the omp overlay touches the filesystem
 /// (written under `run_dir`, mode 0600); everything else is pure.
 pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
@@ -465,5 +479,30 @@ mod handoff_tests {
         // Exactly 128 bytes is still fine.
         let max = "s".repeat(128);
         assert!(plan(&request("omp", dir.path(), &env, Some(max.as_str()))).is_ok());
+    }
+
+    /// BPH-S1: only claude and omp, the harnesses that report their
+    /// in-flight background work, may be paused automatically; every
+    /// harness in the closed set still has a row (manual pause works
+    /// everywhere).
+    #[test]
+    fn only_claude_and_omp_are_automatic_pause_capable() {
+        for h in HARNESSES {
+            assert_eq!(pause_auto(h), h == "claude" || h == "omp", "{h}");
+        }
+        assert!(!pause_auto("kimi"), "an unknown harness is never automatic");
+    }
+
+    #[test]
+    fn resume_is_supported_for_plain_tokens_only() {
+        for h in HARNESSES {
+            assert!(
+                resume_supported(h, "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab"),
+                "{h}"
+            );
+            assert!(!resume_supported(h, "a;rm -rf"), "{h}");
+            assert!(!resume_supported(h, ""), "{h}");
+        }
+        assert!(!resume_supported("kimi", "sid-1"));
     }
 }

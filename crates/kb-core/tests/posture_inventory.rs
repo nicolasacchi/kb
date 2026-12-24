@@ -57,6 +57,13 @@ const INVENTORY: &[(&str, Class)] = &[
     ("WatchMode", Reviewed("watcher: notify vs poll")),
     ("AtlasLayoutChoice", Reviewed("atlas layout selector")),
     (
+        "Show",
+        Reviewed(
+            "reader surface: which documents of an already granted corpus a list shows; \
+             every filter but All is a 404 without the reading grant, proven in reader_surface.rs",
+        ),
+    ),
+    (
         "DraftGuard",
         Reviewed(
             "dispatch delivery selector: whether to clear or hold off a terminal the \
@@ -70,6 +77,21 @@ const INVENTORY: &[(&str, Class)] = &[
              never an input to the derived state, proven by \
              test:tool_evidence_never_changes_the_derived_state",
         ),
+    ),
+    (
+        "EndReason",
+        Reviewed(
+            "kb-term wire: why a terminal ended; unknown reads as Unknown and gates nothing, \
+             a record is a fact never a permission",
+        ),
+    ),
+    (
+        "EndedBy",
+        Reviewed("kb-term wire: who ended a terminal; display fact, gates nothing"),
+    ),
+    (
+        "ExitState",
+        Reviewed("kb-term wire: exit record pausing/done marker; unknown reads as final"),
     ),
 ];
 

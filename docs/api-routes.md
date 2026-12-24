@@ -68,6 +68,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/kb/{kb}/artifacts/{id}` | `routes::artifacts::delete` |
 | PUT | `/api/kb/{kb}/artifacts/{id}/content` | `routes::artifacts::put_content` |
 | GET | `/api/kb/{kb}/artifacts/{id}/diff` | `routes::versions::diff` |
+| PUT | `/api/kb/{kb}/artifacts/{id}/mark` | `routes::history::put_mark` |
 | PATCH | `/api/kb/{kb}/artifacts/{id}/meta` | `routes::artifacts::patch_meta` |
 | GET | `/api/kb/{kb}/artifacts/{id}/prompt` | `routes::prompt::get` |
 | GET | `/api/kb/{kb}/artifacts/{id}/reading` | `routes::history::get_reading` |
@@ -328,4 +329,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_318 routes._
+_319 routes._

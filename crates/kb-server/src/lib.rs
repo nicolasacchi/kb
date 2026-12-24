@@ -2360,6 +2360,9 @@ async fn bring_up_kb(
         lance_options,
     )
     .await?;
+    storage
+        .set_records_reading(kb_section.reading_progress_enabled())
+        .await?;
 
     // v0.33 X2 — bring-up seed for `doc_first_seen`. When the table is empty
     // and the corpus already has lance rows (upgrade path), seed every id
@@ -2614,6 +2617,7 @@ async fn bring_up_kb(
     // unreadable table degrades to "nothing excluded / unpaused" (the
     // pre-X2 behaviour) rather than failing bring-up.
     let gate = kb_core::exclusions::IngestGate::default();
+    gate.set_skip_patterns(kb_section.skip_patterns.clone());
     match storage.list_exclusions().await {
         Ok(rows) => {
             if !rows.is_empty() {

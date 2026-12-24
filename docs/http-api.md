@@ -149,9 +149,16 @@ GET  /api/kb/{kb}/docs[?offset=N&limit=N&projection=slim|default|atlas
                                             (never-opened = absent from the
                                             rollup; the antilibrary facet).
                                             READ3: the rollup counts the
-                                            caller's BROWSER visits only; an
+                                            caller's own visits only, in the
+                                            web app or through a reader link
+                                            that reads as them; an
                                             agent `kb cat`/`get`/`read` leaves
-                                            the artifact never-opened.
+                                            the artifact never-opened. The state
+                                            is the mark on the document, else a
+                                            reading-list override, else the
+                                            furthest point by words (read from
+                                            95%); read_pct is that point, so
+                                            opening again never lowers it.
                                             CT-F4: default rows also carry
                                             session_residue — how many OTHER
                                             memories were born in this doc's own
@@ -312,7 +319,9 @@ GET  /api/kb/{kb}/artifacts/{id}/diff[?from=&to=&mode=text|raw]
 GET  /api/kb/{kb}/artifacts/{id}/since-visit
                                             OL IDEA2: what changed in this
                                             artifact since the CALLER'S last
-                                            web VISIT (a visit, never a
+                                            VISIT, in the web app or through a
+                                            reader link that reads as them (a
+                                            visit, never a
                                             "read": agent `kb cat/get/read`
                                             opens don't count). Returns
                                             {state, mode, reason?, baseline?,
@@ -322,7 +331,7 @@ GET  /api/kb/{kb}/artifacts/{id}/since-visit
                                             state: no_visit | unchanged |
                                             changed | changed_no_delta |
                                             unavailable. Baseline = a visit's
-                                            START: the caller's newest web
+                                            START: the caller's newest
                                             visit if finished (no open for
                                             30 min), else the visit in
                                             progress when the doc changed
@@ -479,34 +488,89 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # Host answers 403 on /api, /capture and /metrics; every other path on it,
 # /healthz included, is the one empty 404. No header
 # is read for identity (`Cookie` is read for display preferences only,
-# `Origin`/`Sec-Fetch-Site` only to refuse a foreign comment post). The
+# `Origin`/`Sec-Fetch-Site` only to refuse a foreign form post). The
 # credential is the token in the path.
-#   GET /r/{token}/                           home: the corpora this token may read
-#   GET /r/{token}/k/{kb}/                    corpus list, `?page=N`
-#   GET /r/{token}/k/{kb}/search?q=...        keyword search in ONE corpus
-#   GET /r/{token}/k/{kb}/d/{doc-id}          reading view (sanitised, redacted); for a
-#                                             token with the comments grant, also the
-#                                             public comments and a form; `?sent=<cid>`
-#   POST /r/{token}/k/{kb}/d/{doc-id}/comment add ONE comment (urlencoded form: `text` up
-#                                             to 4000 chars, `quote` up to 500); the only
-#                                             write, opt-in per token AND per corpus
-#                                             (`[reader] comment_corpora`); 303 to
-#                                             `...?sent=<cid>#kbr-c-<cid>` on success
+#
+# Two opt-in grants add routes. COMMENTS: the token's own grant and the corpus
+# in `[reader] comment_corpora`. READING: the token's `reads_as` user listed in
+# `[reader] reading_users`, and the corpus's `reading_progress`. A request whose
+# grant is missing gets the same empty 404 as an unknown path.
+#
+# Pages (GET, HEAD), under /r/{token}:
+#   /                             home: the corpora this token may read; with the
+#                                 reading grant also what to go on with, new
+#                                 answers and new documents, else the 20 most
+#                                 recent documents
+#   /search?q=...                 keyword search in every corpus of the token, 10
+#                                 hits each, grouped by corpus
+#   /comments                     my comments: the public threads this link takes
+#                                 part in, new answers first (COMMENTS)
+#   /k/{kb}/                      corpus list, `?page=N`, `?tag=T`, and (READING)
+#                                 `?show=all|unread|started|read|changed`
+#   /k/{kb}/search?q=...          keyword search in ONE corpus, 20 hits
+#   /k/{kb}/d/{doc-id}            one page of the document (sanitised, redacted).
+#                                 `?p=N` names a page, from 1. Without it the
+#                                 document opens at the place of the user the link
+#                                 reads as (303), else at page 1. `?h=ID` answers
+#                                 303 to the page and heading a link from another
+#                                 document names (page 1 when it is unknown).
+#                                 `?n=changed` shows the notice after a page turn
+#                                 that found a newer file
+#   /k/{kb}/d/{doc-id}/contents   the headings, each with its page
+#   /k/{kb}/d/{doc-id}/comments   the public comments and their forms (COMMENTS);
+#                                 `?s=N` only those on section N (from 1);
+#                                 `?sent=<cid>`, `?replied=<cid>` show the notice
+#                                 after a comment or a reply was saved
+#
+# Forms (POST, application/x-www-form-urlencoded), under /r/{token}:
+#   /k/{kb}/d/{doc-id}/turn       (READING) `from` = the page that was read, `v` =
+#                                 the file version its page carried. Marks that
+#                                 page as read and answers 303 to the next one;
+#                                 on the last page the document is finished.
+#                                 Sending it twice changes nothing more. `v` of
+#                                 another version: nothing is marked, 303 to the
+#                                 place with `&n=changed`
+#   /k/{kb}/d/{doc-id}/mark       (READING) `to` = read|unread, `from` = the page
+#                                 to return to; 303
+#   /k/{kb}/d/{doc-id}/comment    (COMMENTS) `text` up to 4000 characters, `quote`
+#                                 up to 500; `s` = section number with `v`, absent
+#                                 = the whole document. 303 to
+#                                 `.../comments?sent=<cid>#kbr-c-<cid>`
+#   /k/{kb}/d/{doc-id}/comment/{cid}/reply
+#                                 (COMMENTS) `text`, to any public comment; 303 to
+#                                 `.../comments?replied=<cid>#kbr-c-<cid>`
+#   /k/{kb}/d/{doc-id}/comment/{cid}/status
+#                                 (COMMENTS) `to` = resolved|open; only a comment
+#                                 written through this link, or by the user it
+#                                 reads as where it has the READING grant; 303
+#   /comments/seen                (both, in at least one corpus) every answer up
+#                                 to now counts as seen; 303
+#
+# With the reading grant, a GET of a document page records the visit (source
+# `reader`), and a GET of its comments marks its answers as seen; only the forms
+# move the place, the percentage or the mark. A HEAD records nothing.
+#
 # Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
 # document page), `at=end`; a valid one answers 303 to the clean URL with a
 # `Set-Cookie: kbr_view=f<size>a<0|1>; Path=/r/; Max-Age=31536000; HttpOnly;
 # SameSite=Lax` (display preference only, never part of the gate); with
 # `[reader] frame_ancestors` set it ends in `HttpOnly; Secure; SameSite=None`.
-# GET and HEAD, plus that one POST; every page also answers without its trailing slash (and
+# Every page also answers without its trailing slash (and
 # those slash-less home/corpus URLs print the token into their relative links,
 # by design, so the page can be bookmarked). Every denial (bad/expired/revoked
 # token, a token granting nothing, unlisted or memory-scope corpus, unknown
-# path, any other path on that Host including /healthz) is the same empty 404.
-# The other statuses are 303 (a preference change, a saved comment), 429 (a
-# budget; Retry-After) and a bare 500 when a corpus listing fails, and, only to
-# a token that holds the comments grant, a bare empty 408 (the body did not
-# arrive in time; no page) and 409/413/422 pages of the comment form (the typed
-# text is kept); /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
+# path, a missing grant, somebody else's comment, a foreign `Origin`, any other
+# path on that Host including /healthz) is the same empty 404.
+# The other statuses are 303 (as above, and a preference change), 429 (a
+# budget; Retry-After) and a bare 500 when a corpus listing or a store fails,
+# and, only to a token that holds the grant of the form, a bare empty 408 (the
+# body did not arrive in time; no page) and the 409/413/422/429/500 pages of the
+# comment and reply forms, which keep the typed text (413 cannot). 409 means
+# one of three things: the document already has 100 open comments from reader
+# links; the comment already has 30 replies from reader links; or the document
+# changed while the comment on a section was written, and the form now offers the
+# whole document. Comments and replies share the hourly budget
+# `[reader] comments_per_hour`. /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
 # `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. No page can frame them
 # (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) unless `[reader] frame_ancestors`
 # is set: every response of the reader itself (not the 403s above) then names the
@@ -521,10 +585,19 @@ GET  /api/kb/{kb}/history[?limit=N&before=UNIX&kind=open|search|comment|all]
                                             search queries (5s dedup), and
                                             comments authored. open + comment
                                             rows enriched with the artifact
-                                            title via lance.
+                                            title via lance. An open row's
+                                            `source` is web, reader (a visit
+                                            through a reader link; its scroll
+                                            fields count words, not pixels) or
+                                            cli. The CALLER'S own open rows
+                                            carry `read_pct` and `read_state`:
+                                            how far they got in the document
+                                            over all visits, as every list
+                                            shows it.
 POST /api/kb/{kb}/history/open              register an artifact-view visit.
                                             body: {artifact_id}; returns
-                                            {visit_id, scroll_y}. 30-min gap
+                                            {visit_id, scroll_y, reading?,
+                                            place?}. 30-min gap
                                             rule: re-opening within the window
                                             bumps the same row + returns its
                                             scroll for the runtime to resume.
@@ -534,7 +607,24 @@ POST /api/kb/{kb}/history/open              register an artifact-view visit.
                                             visit (`kb cat/get/read`), so the
                                             browser visit stays its own row.
                                             A "cli" open still resumes the
-                                            newest row of any source.
+                                            newest row of any source, but does
+                                            not extend a person's visit. A mark
+                                            as unread, or a move of the place on
+                                            the reader surface, ends the web
+                                            visit begun before it: the next open
+                                            is a new visit at offset 0 and says
+                                            place_moved=true (omitted when
+                                            false).
+                                            place = {section_id?, pct, max_pct,
+                                            mark?, state}: where the caller is
+                                            in this document, from any earlier
+                                            visit in the web app or on the
+                                            reader. section_id is the live
+                                            heading id; pct is the place and
+                                            max_pct the furthest point, both by
+                                            words. Absent when nothing is known
+                                            yet or the kb has
+                                            reading_progress=false.
 POST /api/kb/{kb}/history/scroll            UPDATE scroll on an open visit.
                                             body: {visit_id, scroll_y,
                                             scroll_max}; 204 No Content, or
@@ -546,16 +636,38 @@ POST /api/kb/{kb}/history/search            record a search query (dedup'd
 # RP — reading-progress (per-section dwell, read vs skim, stop-point)
 POST /api/kb/{kb}/history/reading           per-section reading beacon. body:
                                             {visit_id, artifact_id, sections[],
-                                            active_ms, last_section} (cumulative
+                                            active_ms, last_section,
+                                            reached_end?} (cumulative
                                             per visit; server max-merges). 204;
                                             404 stale visit; no-op 204 when the
                                             kb has reading_progress=false. No SSE.
+                                            reached_end=true: the end of the
+                                            document has been in view, so the
+                                            furthest point is 100%. The beacon
+                                            also moves the caller's place, which
+                                            a reader link that reads as them
+                                            shares.
                                             (history/open also echoes the prior
                                             reading state for seed-on-open.)
+PUT  /api/kb/{kb}/artifacts/{id}/mark       mark a document read or unread by hand,
+                                            for the caller. body: {mark: "read" |
+                                            "unread" | null}; the key is
+                                            required, null clears the mark.
+                                            Returns the place (as history/open).
+                                            read shows 100%; unread shows 0% and
+                                            takes the place to the start, and
+                                            clearing it brings the earlier place
+                                            back. The mark comes before
+                                            everything else the lists derive the
+                                            state from. 404 unknown artifact;
+                                            400 when the kb has
+                                            reading_progress=false. Emits
+                                            history.recorded without an id.
 GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             reading summary merged across visits:
-                                            completion % (furthest scroll),
-                                            words-weighted read %, active time,
+                                            completion % (furthest point by
+                                            words), state, mark (when set by
+                                            hand), words-weighted read %, active time,
                                             stop-point, and per-section
                                             read/skim/unseen + interest ranking.
                                             ?lite omits the per-section breakdown.
@@ -3999,7 +4111,12 @@ GET  /api/events/schema/{kind}/{version}    per-type payload schema
                                             # 30-min bumps + scroll updates
                                             # are silent); payload carries
                                             # {kb, kind, id, artifact_id?,
-                                            # query?, comment_id?}.
+                                            # query?, comment_id?}. A page turn
+                                            # or a mark on the reader fires it
+                                            # too, as {kb, kind: "open",
+                                            # artifact_id, user} without an id:
+                                            # no new visit, but what the user
+                                            # has read moved.
 
 # v0.44 F6 — the per-prompt turn block
 GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
@@ -5230,9 +5347,11 @@ POST   /api/kb/{kb}/quarantine/restore      body {path}, the path of an open err
 POST   /api/kb/{kb}/quarantine/restore-all  the same for every quarantined path of
                                             the kb. Returns {kb, restored[]}.
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
-POST   /api/kb/{kb}/history/purge           wipe the history table
+POST   /api/kb/{kb}/history/purge           wipe the history table and every
+                                            reading place and mark
 DELETE /api/kb/{kb}                         drop a kb's transient data (lance +
-                                            sqlite history/errors/edges; keeps
+                                            sqlite history/reading places/
+                                            errors/edges; keeps
                                             shares + .review user state)
 POST   /api/shutdown                        graceful daemon shutdown (loopback)
 

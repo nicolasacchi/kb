@@ -22,8 +22,9 @@
 //! - [`CascadeMode::Full`] — a real delete. Removes every store above.
 //! - [`CascadeMode::KeepUserData`] — the exclusion shape (consumed by X2):
 //!   removes the same EXCEPT it keeps the `.review` sidecar + attachments and
-//!   the reading `history` + `reading_sections` rows, so an excluded-then-
-//!   re-included artifact keeps its comments and reading progress.
+//!   the reading rows (`history`, `reading_sections`, `reading_places`), so
+//!   an excluded-then-re-included artifact keeps its comments and reading
+//!   progress.
 //!
 //! ## Events
 //!
@@ -45,7 +46,8 @@ pub enum CascadeMode {
     /// A real delete — remove every store tied to the artifact.
     Full,
     /// Exclusion shape (X2): remove everything EXCEPT the `.review` sidecar +
-    /// attachments and the reading `history` + `reading_sections` rows.
+    /// attachments and the reading rows (`history`, `reading_sections`,
+    /// `reading_places`).
     KeepUserData,
 }
 
@@ -192,7 +194,7 @@ pub struct SweepReport {
 /// R2 — the reconcile orphan backstop. Prunes sqlite dependents that reference
 /// artifact ids no longer present in lance — catching leaks from pre-v0.24
 /// deletes that never cascaded (`edges`/`corkboard`/`pinned_memories`/
-/// `history`+`reading_sections`). `list_entries` is excluded — an entry
+/// `history`+`reading_sections`+`reading_places`). `list_entries` is excluded — an entry
 /// pointing at a deleted artifact is an intentional read-time tombstone.
 ///
 /// `live_ids` is the lance doc-id set the caller listed before its walk; the
@@ -343,6 +345,19 @@ mod tests {
         let listed = ArtifactId::from_path("listed.html");
         let late = ArtifactId::from_path("late.html");
         let gone = ArtifactId::from_path("gone.html");
+        // The old id of a move that failed half way: no row, but the startup
+        // replay still needs its state.
+        let moving = ArtifactId::from_path("moving.html");
+        storage
+            .moves_insert_intent(
+                moving.as_str().to_string(),
+                ArtifactId::from_path("moved.html").as_str().to_string(),
+                "moving.html".into(),
+                "moved.html".into(),
+                1,
+            )
+            .await
+            .unwrap();
         for (id, path) in [
             (&listed, "/corpus/listed.html"),
             (&late, "/corpus/late.html"),
@@ -350,7 +365,7 @@ mod tests {
             let doc = crate::storage::schema::Doc::placeholder(id.as_str(), path);
             storage.upsert_doc(doc).await.unwrap();
         }
-        for id in [&listed, &late, &gone] {
+        for id in [&listed, &late, &gone, &moving] {
             storage
                 .corkboard_add(id.as_str().to_string(), 1)
                 .await
@@ -363,9 +378,7 @@ mod tests {
 
         let ids = storage.corkboard_list().await.unwrap();
         let present: HashSet<String> = ids.into_iter().map(|r| r.artifact_id).collect();
-        assert_eq!(
-            present,
-            HashSet::from([listed.as_str().to_string(), late.as_str().to_string()])
-        );
+        let kept = [&listed, &late, &moving].map(|id| id.as_str().to_string());
+        assert_eq!(present, HashSet::from(kept));
     }
 }
