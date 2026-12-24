@@ -204,7 +204,9 @@ registering anywhere `kb-memory` is already installed. Design:
     other intents to the next landed capture or session start. Doctor shows that
     record (`capture-failed-*`) while the transcript is less than a day old. An
     intent whose transcript is gone, or that cannot be read, is dropped without a
-    record.
+    record. One whose transcript path now leads to another file (the project
+    directory was moved and linked) is renamed to the key of that file, and
+    dropped if that key has an intent already.
   - **Failed capture.** The raw transcript goes to the spool as before and the
     intent is removed. A transcript too big for the spool (past one segment)
     keeps its intent instead, for three attempts in all, failed or killed.

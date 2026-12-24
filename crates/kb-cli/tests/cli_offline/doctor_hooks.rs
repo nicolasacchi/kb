@@ -187,3 +187,80 @@ fn doctor_hooks_reports_the_kb_session_id_rung() {
         .expect("git-trailer-sid-source check present");
     assert_eq!(src["status"], "skip", "{src}");
 }
+
+/// Answers `/api/kbs` with one kb called `notes` and everything else with 404.
+fn stub_daemon() -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let (code, body) = if buf[..n].starts_with(b"GET /api/kbs?") {
+                (200, r#"[{"name":"notes"}]"#)
+            } else {
+                (404, "{}")
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// The checks that read the state dir read the one of the daemon that
+/// `--config` names. They used to read the default config whatever was passed,
+/// so a daemon with a name of its own was never checked: `backup-age` found no
+/// kb at all and `recall-outcomes` no capture.
+#[test]
+fn doctor_hooks_reads_the_state_dir_of_the_daemon_in_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = root.join("kbhome");
+    // Not a database: a check that gets this far says that it cannot read it.
+    let kb_state = home.join("state/named/notes");
+    std::fs::create_dir_all(&kb_state).unwrap();
+    std::fs::write(kb_state.join("index.db"), "x").unwrap();
+    let config = root.join("named.toml");
+    std::fs::write(&config, "[daemon]\nname = \"named\"\n").unwrap();
+    std::fs::create_dir_all(root.join("repo")).unwrap();
+    let daemon = stub_daemon();
+
+    let status = |with_config: bool, id: &str| {
+        let mut cmd = Command::cargo_bin("kb").unwrap();
+        cmd.env("HOME", root.join("home"))
+            .env("KB_HOME", &home)
+            .env_remove("KB_STATE_DIR")
+            .env_remove("KB_CONFIG_DIR")
+            .env_remove("XDG_CACHE_HOME");
+        if with_config {
+            cmd.arg("--config").arg(&config);
+        }
+        let out = cmd
+            .args(["doctor", "--hooks", "--json", "--daemon", &daemon, "--repo"])
+            .arg(root.join("repo"))
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .map(|c| c["status"].as_str().unwrap().to_string())
+    };
+    // The kb has never been backed up.
+    assert_eq!(status(true, "backup-age:notes").as_deref(), Some("fail"));
+    assert_eq!(status(true, "recall-outcomes").as_deref(), Some("warn"));
+
+    // Without --config the default config decides, as before.
+    assert_eq!(status(false, "backup-age:notes"), None);
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::copy(&config, home.join("config/kb.toml")).unwrap();
+    assert_eq!(status(false, "backup-age:notes").as_deref(), Some("fail"));
+}
