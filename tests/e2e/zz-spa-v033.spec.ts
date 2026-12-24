@@ -8,11 +8,8 @@ import { BASE, PORT } from "./helpers";
 // fixed doc-counts on the shared temp corpus.
 //
 // Seeding strategy (copied from zz-spa-move.spec.ts): ALL fixture folders
-// land in ONE file-level beforeAll with a retouch loop. Files written into
-// brand-new dirs can miss the inotify add-watch window; the 60s reconciler
-// is the heal; a rewrite after ~10s always lands. Tests never create NEW
-// dirs later. Engine-backed moves/renames are actor-safe; list-prune's
-// in-test file DELETE is fine (creates race the watcher, not deletes).
+// land in ONE file-level beforeAll. Engine-backed moves/renames are
+// actor-safe.
 
 type Doc = {
   id: string;
@@ -144,11 +141,7 @@ test.beforeAll(async () => {
   for (const s of SEEDS) writeSeed(s);
 
   // Wait until every seed is indexed (fetch — the `request` fixture is
-  // test-scoped and unavailable in beforeAll). A file written into a
-  // brand-new directory can land in the watcher's dir-create→add-watch
-  // blind window (the 60s reconciler is the daemon's designed heal); when
-  // a seed hasn't appeared, REWRITE it — by then the directory watch is
-  // established, so the fresh write event always lands.
+  // test-scoped and unavailable in beforeAll).
   const missingSeeds = async (): Promise<Seed[]> => {
     const r = await fetch(`${BASE}/api/kb/canon/docs?limit=200`);
     if (!r.ok) return SEEDS;
@@ -157,21 +150,12 @@ test.beforeAll(async () => {
       (s) => !docs.some((d) => d.source_relative === seedRel(s)),
     );
   };
-  for (let round = 0; round < 3; round++) {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if ((await missingSeeds()).length === 0) return;
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    for (const s of await missingSeeds()) {
-      writeSeed(s);
-    }
-  }
-  const still = await missingSeeds();
-  expect(
-    still.map((s) => seedRel(s)),
-    "seeds never indexed after retouch rounds",
-  ).toEqual([]);
+  await expect
+    .poll(async () => (await missingSeeds()).map((s) => seedRel(s)), {
+      message: "seeds never indexed",
+      timeout: 30_000,
+    })
+    .toEqual([]);
 });
 
 test.afterAll(() => {
@@ -437,7 +421,6 @@ test.describe("spa v0.33 Z — exact-folder · folder note · list prune · move
     await addEntry(request, listId, x.id);
     await addEntry(request, listId, y.id);
 
-    // In-test DELETE only (creates into new dirs are the race; deletes are fine).
     rmSync(join(CORPUS as string, "z33-list", "x.html"), { force: true });
 
     // Poll until the list surface marks the missing artifact as tombstoned

@@ -46,6 +46,10 @@
 # the W5.3 plan): `~/.cache/kb-code/why-hook-seen-<session_id>` records
 # "<repo>\t<rel_path>" lines already injected this session (never repeated);
 # its LINE COUNT doubles as the injection counter (global cap: 3/session).
+# `why-hook-miss-<session_id>` holds the same kind of line for a file whose
+# answer was not good enough to inject: it is not asked about again this
+# session (a commit made later in the session stays unseen for that file). A
+# request that failed is not recorded.
 # Repo list is cached 5 minutes in `~/.cache/kb-code/repos-cache-<hash of
 # the daemon url>.json` (marker-style: write to .tmp, then atomic mv — same
 # pattern kb-recall.sh's session marker uses).
@@ -59,26 +63,27 @@
 # scoped with `?kb=` when `.attribution.kb` is present, else falls back to
 # `?focus=` alone — best-effort, not always corpus-pre-scoped.
 
-kill_switch="$(printf '%s' "${KB_CODE_WHY_HOOK:-}" | tr '[:upper:]' '[:lower:]')"
-case "$kill_switch" in
-off | 1 | true | yes) exit 0 ;;
-esac
+if [ -n "${KB_CODE_WHY_HOOK:-}" ]; then
+  kill_switch="$(printf '%s' "$KB_CODE_WHY_HOOK" | tr '[:upper:]' '[:lower:]')"
+  case "$kill_switch" in
+  off | 1 | true | yes) exit 0 ;;
+  esac
+fi
 
 command -v jq >/dev/null 2>&1 || exit 0
 command -v curl >/dev/null 2>&1 || exit 0
 
+# The short fields in ONE jq, joined by the ASCII unit separator (a tab would let
+# `read` swallow an empty field). The last one only ends the one before it.
 input="$(cat)" || exit 0
-
-tool_name="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)"
+fields="$(printf '%s' "$input" | jq -r \
+  '[.tool_name, .session_id, .tool_input.file_path, ""] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)"
+IFS=$'\x1f' read -r -d '' tool_name session_id file_path _ <<<"$fields"
 case "$tool_name" in
 Edit | Write) ;;
 *) exit 0 ;;
 esac
-
-session_id="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
 [ -n "$session_id" ] || exit 0
-
-file_path="$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/dev/null)"
 [ -n "$file_path" ] || exit 0
 # No pre-existing file -> nothing to attribute (a brand-new Write, or an
 # Edit that will fail anyway). Also rejects anything non-absolute up front
@@ -125,6 +130,7 @@ MAX_INJECTIONS=3
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb-code"
 mkdir -p "$cache_dir" 2>/dev/null || exit 0
 seen_file="$cache_dir/why-hook-seen-$session_id"
+miss_file="$cache_dir/why-hook-miss-$session_id"
 
 # --- global cap -------------------------------------------------------------
 if [ -f "$seen_file" ]; then
@@ -180,6 +186,10 @@ dedupe_key="$repo_name	$rel_path"
 if [ -f "$seen_file" ] && grep -qxF "$dedupe_key" "$seen_file" 2>/dev/null; then
   exit 0
 fi
+# --- ... and never ask twice about a file that had nothing to inject --------
+if [ -f "$miss_file" ] && grep -qxF "$dedupe_key" "$miss_file" 2>/dev/null; then
+  exit 0
+fi
 
 # --- best-effort line number (Edit only) — locate old_string's first
 # non-blank line in the CURRENT on-disk file (pre-edit, since PreToolUse
@@ -205,31 +215,30 @@ fi
 why_body="$(kb_code_get "$why_url")" || exit 0
 [ -n "$why_body" ] || exit 0
 
-jget() { printf '%s' "$why_body" | jq -r "$1" 2>/dev/null; }
-
-is_line_grade="$(jget 'has("attribution")')"
-if [ "$is_line_grade" = "true" ]; then
-  confidence="$(jget '.attribution.confidence // "none"')"
-  hit_session_id="$(jget '.attribution.session_id // empty')"
-  display_name="$(jget '.attribution.display_name // empty')"
-  hit_kb="$(jget '.attribution.kb // empty')"
-  author_time="$(jget '.region.author_time // empty')"
-  decision="$(jget '(.kb_context.decisions[0].prompt // .kb_context.decisions[0].answer) // empty')"
-else
-  confidence="$(jget '.sessions[0].confidence // "none"')"
-  hit_session_id="$(jget '.sessions[0].session_id // empty')"
-  display_name="$(jget '.sessions[0].display_name // empty')"
-  hit_kb=""
-  author_time=""
-  decision=""
-fi
+# Line grade (`attribution`) or file grade (`sessions[0]`), in ONE jq. A body
+# that is not the expected JSON gives no fields: silent, and not recorded.
+answer="$(printf '%s' "$why_body" | jq -r '
+  (if has("attribution") then
+     [ .attribution.confidence // "none", .attribution.session_id, .attribution.display_name,
+       .attribution.kb, .region.author_time,
+       (.kb_context.decisions[0].prompt // .kb_context.decisions[0].answer) ]
+   else
+     [ .sessions[0].confidence // "none", .sessions[0].session_id, .sessions[0].display_name,
+       null, null, null ]
+   end) + [""]
+  | map(. // "" | tostring | gsub("\u001f"; "")) | join("\u001f")' 2>/dev/null)" || exit 0
+[ -n "$answer" ] || exit 0
+IFS=$'\x1f' read -r -d '' confidence hit_session_id display_name hit_kb author_time decision _ <<<"$answer"
 
 # --- confidence gate: trailer/exact ONLY, never fuzzy/none -------------------
 case "$confidence" in
 trailer | exact) ;;
-*) exit 0 ;;
+*) hit_session_id="" ;;
 esac
-[ -n "$hit_session_id" ] || exit 0
+if [ -z "$hit_session_id" ]; then
+  printf '%s\n' "$dedupe_key" >>"$miss_file" 2>/dev/null || true
+  exit 0
+fi
 
 # --- build the 3-5 line context block ---------------------------------------
 sanitize() {

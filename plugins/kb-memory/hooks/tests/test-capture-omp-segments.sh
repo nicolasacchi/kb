@@ -1213,6 +1213,28 @@ if [ "$(translates)" = 0 ]; then
 else
   bad "untranslatable sidecar retried: $(translates)"
 fi
+# a cache that cannot keep a result (a full disk) costs time, never a sidecar:
+# the part lands once, so what is missing from it then stays missing
+REAL_MV="$(command -v mv)"
+mkdir -p "$TMPROOT/mvbin"
+cat >"$TMPROOT/mvbin/mv" <<MV
+#!/usr/bin/env bash
+# refuses to put a translated sidecar into the cache
+case "\${!#}" in *.sc/*.jsonl) exit 1 ;; esac
+exec "$REAL_MV" "\$@"
+MV
+chmod +x "$TMPROOT/mvbin/mv"
+fresh
+python3 "$GEN" create "$S" "$SID" 60 --blob 300
+python3 "$SGEN" "${S%.jsonl}" 8 --start 5 --step 1
+PATH="$TMPROOT/mvbin:$PATH" hook_fg
+landed="$(holders | awk '{ s += $2 } END { print s + 0 }')"
+kept="$(find "$KB_CAPTURE_LOCKS" -path '*.sc/*.jsonl' 2>/dev/null | wc -l | tr -d ' ')"
+if [ "$landed" = 8 ] && [ "$kept" = 0 ]; then
+  ok "a cache that cannot be written: all 8 sidecars still land with their part"
+else
+  bad "unwritable cache: $landed of 8 sidecars landed, $kept cached"
+fi
 
 # 13d. A slow tail (many sidecars, a squeezed deadline): frozen parts still land
 #      in the same pass, the translation work survives the deadline, and the
@@ -1233,6 +1255,9 @@ python3 "$SGEN" "${S%.jsonl}" 24 --start 590 --step 0
 KB_CAPTURE_SEGMENTS=0 hook_fg
 whole="$(html_of "$SID")"; whole_size="$(stat -c %s "$whole")"
 rm -f "${KB_CAPTURE_LOCKS:?}"/*.done
+# the whole-session capture filled the same translation cache: this scenario
+# needs a cold one
+rm -rf "${KB_CAPTURE_LOCKS:?}"/*.sc
 : >"$KB_CAPTURE_TRACE"
 SECONDS=0
 PATH="$TMPROOT/jqbin:$PATH" JQ_SLOW=0.8 KB_CAPTURE_HARD_SECS=40 hook_fg
