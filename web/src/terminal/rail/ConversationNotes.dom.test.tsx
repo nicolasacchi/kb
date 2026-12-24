@@ -18,6 +18,7 @@ import { TermRailContext, type TermRailContextValue } from "./context";
 import { resetBookmarksForTests } from "./convBookmarks";
 import { MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS, NOTE_KEY_PREFIX, resetNotesForTests } from "./convNotes";
 import { mirrorFind, mkRows, serverWindow } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -74,6 +75,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -241,5 +243,30 @@ describe("CONV3 turn notes", () => {
     expect(screen.getAllByTestId("conv-row")[1].textContent).not.toContain("synthetic answer 2");
     // The note is still shown while the answer excerpt is hidden.
     expect(screen.getByTestId("conv-note-text").textContent).toBe("ask about the zebra later");
+  });
+});
+
+describe("an unsaved note and the find query (drafts.ts)", () => {
+  it("come back where they were without taking the focus; Escape ends the note", async () => {
+    serverFetch(mkRows(3));
+    const one = mount();
+    await screen.findAllByTestId("conv-row");
+    fireEvent.click(toggle(1));
+    fireEvent.change(screen.getByTestId("conv-note-input"), { target: { value: "half a note" } });
+    fireEvent.click(screen.getByTestId("conv-search-toggle"));
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "synthetic" } });
+    one.unmount();
+    const two = mount();
+    const field = (await screen.findByTestId("conv-note-input")) as HTMLTextAreaElement;
+    expect(field.value).toBe("half a note");
+    expect(screen.getAllByTestId("conv-row")[1].contains(field)).toBe(true);
+    expect((screen.getByTestId("conv-search") as HTMLInputElement).value).toBe("synthetic");
+    expect(document.activeElement).toBe(document.body);
+    expect(stored()).toBeNull();
+    fireEvent.keyDown(field, { key: "Escape" });
+    two.unmount();
+    mount();
+    await screen.findAllByTestId("conv-row");
+    expect(screen.queryByTestId("conv-note-editor")).toBeNull();
   });
 });

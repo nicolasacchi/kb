@@ -1252,6 +1252,39 @@ binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
 
+## Rolling back across V0051 (unfinished index work)
+
+V0051 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
+changes no existing row. The first table names the files the daemon has stored
+but not finished: their links, code references, session data or snapshots are
+still to be written. It is empty when nothing is being indexed. If the daemon
+stops in the middle of its work, the next start finishes those files and does
+not embed them again.
+
+The first start after the upgrade also looks once for files that an older version
+left half finished. The next reconcile pass finishes the ones it finds. It cannot
+recognise every case: a file whose work was cut off in the middle, and a session
+capture that was indexed before and then changed, can look complete. If links or
+session data are missing for such a file, run `kb reindex <kb>`. It writes all of
+it again and embeds nothing that did not change. The same command helps after a
+power cut, which can lose the newest entries of the table.
+
+A file that fails three times in a row is no longer tried. It shows up as an open
+error that starts with `follow-up:` and in the quarantine list. Fix the cause,
+then restore the file from quarantine or run `kb reindex <kb>`.
+
+Like every schema migration, V0051 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0051 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V51 on disk at <path> is NEWER than this
+binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
@@ -1260,7 +1293,7 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
@@ -1748,12 +1781,16 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Three cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
+runner". Five cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
 answers 200 `{"state":"runner-too-old"}`, running a command
 (`POST /api/terms/{id}/exec`, off unless `[terminal] exec = true`) answers 200
-`{"state":"runner-too-old"}` with empty output, and a Files request for an extra
-`browse_roots` location answers 501
-`urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
+`{"state":"runner-too-old"}` with empty output, a Files request for an extra
+`browse_roots` location and the recent-files listing
+(`GET /api/terms/{id}/ls?recent=1`) answer 501
+`urn:kb:errors:terminal-runner-too-old`, and writing a terminal's label or pin
+(`PATCH /api/terms/{id}`) answers 409 with that same type (the web app does not get
+that far: the old runner lists no label, so it keeps labels and pins in the browser);
+no other new operation has a typed old-runner answer.
 Only the old runner's own refusal messages map to these (a runner `bad-request`
 that is anything else stays a 400 with the runner's message).
 

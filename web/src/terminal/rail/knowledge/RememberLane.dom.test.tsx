@@ -11,6 +11,7 @@ import { RememberLane } from "./RememberLane";
 import { TermRailContext, type TermRailContextValue } from "../context";
 import { useKnowledgeSearch } from "./useKnowledge";
 import { resetFlagStore } from "./flagStore";
+import { clearDrafts } from "../../drafts";
 
 const kb = (name: string, memory_scope: string | null = null) => ({ name, path: "/x", doc_count: 0, last_index_at: null, memory_scope });
 const json = (body: unknown, status = 200) =>
@@ -49,6 +50,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
@@ -128,6 +130,36 @@ describe("RememberLane", () => {
     });
     await waitFor(() => expect((screen.getByTestId("kn-remember-text") as HTMLTextAreaElement).value).toBe(""));
     expect((screen.getByTestId("kn-remember-summary") as HTMLInputElement).value).toBe("");
+  });
+
+  it("a form that comes back before the answer cannot save the same memory again; after a refusal it can", async () => {
+    let refuse!: () => void;
+    const held = new Promise<void>((r) => {
+      refuse = r;
+    });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const answer = await real(url, init);
+      if (url.includes("/artifacts")) await held;
+      return answer;
+    });
+    ingest = () => json({ title: "Server error", detail: "index busy" }, 500);
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    fill("once only", "one liner");
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    cleanup();
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    expect(save().textContent).toBe("Saving");
+    expect(save().disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId("kn-remember-form"));
+    expect(posts()).toHaveLength(1);
+    refuse();
+    await waitFor(() => expect(save().disabled).toBe(false));
+    expect((screen.getByTestId("kn-remember-text") as HTMLTextAreaElement).value).toBe("once only");
+    expect(toastErr).toHaveBeenCalledWith("index busy");
   });
 
   it("keeps the draft and toasts the detail when the daemon refuses", async () => {
@@ -328,5 +360,25 @@ describe("RememberLane", () => {
       expect(body.linked_kbs).toEqual(linked);
       cleanup();
     }
+  });
+});
+
+describe("an unsaved memory (drafts.ts)", () => {
+  it("waits for its own terminal, and is gone once it is saved", async () => {
+    const fields = () => ["kn-remember-text", "kn-remember-summary"].map((id) => (screen.getByTestId(id) as HTMLInputElement).value);
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    fill("a fact", "a line");
+    cleanup();
+    mount("s1", { cwd: "/w/proj", termId: "t2" });
+    await target();
+    expect(fields()).toEqual(["", ""]);
+    cleanup();
+    mount("s1", { cwd: "/w/proj" });
+    await target();
+    expect(fields()).toEqual(["a fact", "a line"]);
+    fireEvent.click(save());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    await waitFor(() => expect(fields()).toEqual(["", ""]));
   });
 });

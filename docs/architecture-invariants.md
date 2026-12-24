@@ -356,10 +356,12 @@ kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
-`GET /api/term-prompts/{project}`); mutations use `gate` (`/files`,
-`/files/keep`, `PUT`/`DELETE /api/terms/commands`, the prompt-queue POST, PATCH
-and DELETE). The static path `/terms/commands` cannot be read as a terminal id
-because no bare `GET /terms/{id}` route exists. Files: an upload is a raw body
+`GET /api/term-prompts/{project}`, `GET /api/term-launches`); mutations use
+`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
+PATCH and DELETE of the prompt queue and of the saved launches). The static path
+`/terms/commands` cannot be read as a terminal id: the router prefers a static
+path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
+Files: an upload is a raw body
 (`Content-Length` required, 32 MiB, relayed to the runner in chunks of at most
 8 MiB), Keep takes a 4 KiB JSON body; downloads of session-directory files stay
 behind `gate_read`, are never persisted by the daemon, and are always
@@ -467,6 +469,41 @@ confirms: key repeat is ignored and a confirm sooner than 500 ms after the arm
 does nothing. The command text and its output are operator content of the
 same tier as PTY bytes: never logged, never on an event, never persisted,
 never indexed. A runner that predates the op is a 200 `runner-too-old`.
+
+*ROAM addendum (2026-12-23): a terminal's label and pin.* `PATCH
+/api/terms/{id}` (runner op `set_meta`) writes the label and the pin of one
+terminal. It is a terminal mutation like the others: `gate` is the handler's
+first statement, no loopback bypass, token callers and guests refused, and a
+refused or malformed request never dials the runner. The daemon still persists
+nothing about terminals: both values are user options of the terminal's own
+tmux holder (`@kb_label`, `@kb_pinned`), beside the harness and the directory
+the runner already records there, and they end with it. The label is free text
+and is treated as such: cleaned and cut at 40 characters by the runner, passed
+to tmux as one argument, read back as the value of a variable that tmux does
+not expand, never logged and never on an event. The write is announced with the
+existing `term.state` event, and so is another session being bound to a
+terminal (a verified binding only, never per beat), because a row names its
+session and a program title belongs to one. The terminals list carries `label`, `pinned` and
+`title` (the program's own terminal title, cleaned the same way, at most 120
+characters); the three keys are ABSENT when they are not known (an older
+runner, a stale row), and `null` or `false` when they are known and unset. A
+runner that predates the op is a 409 `terminal-runner-too-old`. The host verb is
+`kb-term label <id> <text>`; the `kb` CLI has none (the tier's recorded parity
+exemption).
+
+*SEARCH addendum (2026-12-23): one text in every terminal.* `POST
+/api/terms/search` (runner op `search`) is a read of terminal text sent as a POST,
+because the text is content: it is in the body only. `gate` is the handler's first
+statement (the Origin must be present, which the GETs do not ask), there is no
+loopback bypass, token callers and guests are refused, and a refused or malformed
+request never dials the runner. The text and the lines found are operator content of
+the same tier as PTY bytes: never logged, never on an event, never persisted, and a
+refusal never repeats them. One search runs per daemon at a time (a second is a 409
+`terminal-conflict`); the runner bounds the work (four tmux processes at a time, 2 s
+in all, 5000 lines and five hits per terminal), changes nothing in a pane and says how
+many terminals it did not search. A runner that predates the op is a 409
+`terminal-runner-too-old`. The path is static, so `search` is no terminal id, and the
+`kb` CLI has no verb for it (the tier's recorded parity exemption).
 
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
@@ -697,6 +734,13 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+  *Addendum (2026-12-23): the saved launches.* `<state>/term-launches.json`
+  (`kb-term-launches/1`, one daemon-wide list of name, harness, folder, renderer
+  and first prompt) follows the prompt queue's rules and shares its file and HTTP
+  helpers: `launches_lock`, `If-Match` required on a PATCH, `term.launches`
+  `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
+  `rev` never goes back. Storing one launches nothing: the page starts it through
+  `POST /api/terms` with that route's checks.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
@@ -1343,8 +1387,9 @@ enrichment table** holds the parse-expensive metadata (`session_id`,
 `started_at`, `ended_at`, `message_count`, `first_user_prompt`,
 `source_relative`), populated by the indexer after each memory-session upsert.
 **Cross-kb fan-out at the HTTP layer** iterates `state.kbs` in BTreeMap order
-(like `/api/anchors`, `/api/memory/recall`); `memory_count` is a cheap lance
-`count_rows` scan excluding the transcript. **Touches scan**
+(like `/api/anchors`, `/api/memory/recall`); `memory_count` sums one lance count
+per corpus that holds documents, transcripts excluded, kept in memory per index
+generation. **Touches scan**
 (`extract_touched_ids` — substring scan matching 12-hex ids + source-relative
 paths) is cached in the daemon-wide `TouchesCache` LRU keyed `(kb, artifact_id,
 mtime_unix)` so the SPA atlas overlay can poll every render without rescanning.
@@ -2194,7 +2239,7 @@ is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
 `/{id}/live` are untouched and stay loopback-only HARD. Beside them,
-`GET /api/terms/{id}/conversation/tail?after=&from=` (runner op `fs_tail`) answers
+`GET /api/terms/{id}/conversation/tail?after=&from=&cursor=` (runner op `fs_tail`) answers
 what the bound session's transcript holds beyond the last capture, including the
 turn still being written as `provisional`. Its rules: (1) the gate is the terminal
 tier's own (#4: operator intent, no token, no loopback bypass), not the live
@@ -2209,7 +2254,10 @@ was ever unscrubbed, and per-delta scrubbing equals whole-document scrubbing
 because every delta ends at a newline and every JSONL record starts with `{`;
 (5) derived per request, persisted nowhere, no event, no log or marker file
 carrying transcript text, its own small per-terminal cache (not the `/live` one,
-so scrubbed and unscrubbed state never share a store); (6) capture wins by turn
+so scrubbed and unscrubbed state never share a store); a poll that sends back the
+`cursor` of its last answer gets only what follows it, the cursor names one window of
+that one cache entry and holds no transcript text, and one that does not match gets
+the whole answer; (6) capture wins by turn
 id: the tail contributes only turns after the capture's newest turn (plus that
 turn when it is still being written), an id minted from a restarting ordinal is
 marked `stable:false` and never matched against a capture, and a capture the
@@ -2347,7 +2395,8 @@ in-process restart so every field applies. Four load-bearing shapes:
   `EventBus` sender clone (a reference cycle) — an in-process reload would leak
   them + spawn duplicate kb-embedder subprocesses. So every spawned task watches
   the `shutdown` watch (`tokio::select!`); `bring_up_kb` returns its
-  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact) before
+  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact, and
+  any task still running after the 5 s deadline, such as a backup) before
   dropping `KbHandles`. `shutdown_signal` completes on the watch too so a
   `PUT`/`/api/shutdown` drains promptly.
 - **Bind the listener BEFORE spawning per-kb tasks.** A failed rebind must return
@@ -2464,9 +2513,11 @@ lock-step, the same way #29's wikilink grammar is kept.
 
 `GET /docs` shares ONE `list_docs(u32::MAX)` scan + `edge_counts()` GROUP BY per
 `(kb, generation)` via a single-slot `KbContext.gallery_cache`
-(`Arc<Mutex<Option<GalleryCache>>>`). The generation is an `Arc<AtomicU64>`
-shared between `StorageActor` and every `StorageHandle`; the actor bumps it
-(`bump_generation`) inside `handle()` on **exactly** the mutations that change
+(`Arc<Mutex<Option<GalleryMemo>>>`: the newest `GalleryCache` plus the build
+lock). The generation is an `Arc<AtomicU64>` shared between `StorageActor` and
+every `StorageHandle`; the actor bumps it
+(`bump_generation`) inside `handle()`, or `store_docs()` for a document upsert,
+on **exactly** the mutations that change
 the non-atlas `list_docs` projection or the sqlite `edges` table — `UpsertDoc`,
 `DeleteDoc`, `DeleteByPath`, `RecordEdges`, `DropKbData` (the last bumps the
 instant lance is emptied, *before* the sqlite purge, so a torn drop can't strand
@@ -2477,9 +2528,17 @@ the set). `index_generation()` is a free atomic load; bump is `Release`, read
 `Acquire` (read-your-writes). The cache holds `Arc<Vec<DocRow>>` +
 `Arc<edge_counts>`; the handler filters/sorts over **borrowed refs** and clones
 only the ≤limit page. The `std::sync::Mutex` guard is **never held across
-`.await`**. A hit requires `stored.generation == index_generation()` (strict
-`==`) so a mid-scan bump only forces a future miss, never a stale serve.
-Atlas-projection requests bypass the cache.
+`.await`**. Requests that miss together wait on the memo's own tokio lock, held
+by the one that scans, then read the generation again and take its snapshot. A
+hit requires `stored.generation == index_generation()` (strict `==`) so a
+mid-scan bump only forces a future miss, never a stale serve.
+Atlas-projection requests bypass the cache. Two smaller facts are kept against
+the same generation inside `StorageHandle` itself, so a warm read sends the
+actor no message: `row_kinds()` (which row kinds a corpus holds) and
+`memory_counts_by_session()` (documents per origin session, transcripts not
+counted). The actor reads both on its own loop, together with the generation
+they hold for. `count_rows()` is kept the same way, under the generation read
+before the count was asked for.
 
 ### 16. Notes are Markdown artifacts, not a new entity
 
@@ -2562,12 +2621,24 @@ no added latency) further same-kind (Created/Modified) items into a batch
 capped at `INGEST_BATCH_MAX_DOCS = 32` total, prepares each (`prepare_doc`:
 read → parse → embed),
 and commits the group through ONE `upsert_docs` `merge_insert` per flush
-(`flush_prepared_batch`) — a flush fires early when the accumulated
-body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A failed
-batch commit falls back to per-doc `upsert_doc` retries, so one bad doc (e.g.
+(`flush_prepared_batch` → `commit_prepared_batch`) — a flush fires early when the
+accumulated body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A
+failed batch commit falls back to per-doc retries, so one bad doc (e.g.
 a wrong-dim embedding) can't sink the rest of the batch. A `Deleted` item ends
 the drain and runs AFTER the batch it was drained alongside — recv FIFO order
 is preserved, so a create-then-delete-same-path pair still deletes last.
+
+**A stop in the middle of a batch.** The daemon may stop, crash or restart its
+config at any point, and the commit above already stores the content hash that
+makes the next pass skip the file. So the batch first writes one row per document
+to `index_follow_ups` (sqlite, V0051), and a document's row is removed only when
+its links, code refs, session rows, recall rows, snapshots and anchors are
+written too. The next start runs the documents that still have a row, before it
+drains the channel, and copies their stored vectors instead of embedding again.
+A step that failed is queued again by the reconcile pass. After three failures on
+the same bytes the document ends as an open, quarantined error like any other
+failing file. The rules a change has to keep are in
+[crates/kb-core/CLAUDE.md](../crates/kb-core/CLAUDE.md) (#6).
 
 **A lost source root deletes nothing.** A Full cascade takes comments,
 attachments, reading history, pins and memory links along, and an unmounted disk
@@ -2909,12 +2980,15 @@ invalidation, like `["sessions","live"]`.
 configuration or derived reads, not terminal bytes. `["term","commands"]` is
 SSE-invalidated by `term.commands` and written from the PUT response, an open
 editor draft lives in component state outside TanStack; `["term","prompts",
-project]` is invalidated by `term.prompts` (any `rev` change is a reload);
+project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
+`["term","launches"]` (the saved launches) by `term.launches`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
 lanes whose only freshness is the existing sessions SSE bridge, and the Board
-rides `slate.updated`. The hub's labels and pins, the rail's open/tab state, the
+rides `slate.updated`. The hub's labels and pins are fields of the `["terms"]`
+rows, invalidated by the `term.state` a write emits (a browser-local copy serves
+only a runner that cannot keep them). The rail's open/tab state, the
 screen-reader and notification preferences are browser-local and never enter the
 cache, and the hub, switcher, badge and notifications are client-side joins of
 queries that already exist (no new fetch). Another terminal asking or finishing
@@ -2956,7 +3030,7 @@ key holds interpreted, scrubbed turns only.
 *TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
 later additions conform to the rules above and register no query key. The
 automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
-are browser-local like the hub's labels and pins: bounded, pruned with them,
+are browser-local: bounded, pruned to the listed terminals,
 never sent to the daemon and never in the cache; they are written only when
 this tab's own terminal list or live rows change, never in answer to another
 tab's write. The same entries carry each listed terminal's last known
@@ -2984,7 +3058,8 @@ empty. The run state every terminal surface shows is still the daemon's rows
 named by one vocabulary; no cache entry or store holds a state read off screen
 text. The terminal's
 text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
-size and window mode (`kb-term-convview-font`, `kb-term-convview-full`) are
+size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
+looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load. The
 reader still reads only the capture-scoped keys named above, mounted only
@@ -3045,15 +3120,35 @@ counter + Drop-guard in `routes/events.rs` — NOT `receiver_count()`,
 which counts internal bus subscribers); e2e:
 `tests/e2e/sse-shared.spec.ts`.
 
-*KT amendment (2026-11): per-panel terminal WebSocket carve-out.* The
+*KT amendment (2026-11): terminal WebSocket carve-out.* The
 one-SSE-connection-per-browser rule governs `/api/events`. A terminal
-WebSocket is per-view by nature (one per open panel, one ticket each),
-never goes through the SharedWorker, and never carries SSE frames. It
-does not change the connection budget for events.
+WebSocket belongs to one browser tab and one terminal (one ticket per
+connection), never goes through the SharedWorker, and never carries SSE
+frames. It does not change the connection budget for events.
+
+*KEPT OPEN (2026-12): one connection per terminal the tab holds, bounded.*
+The xterm Terminal and its connection (`terminal/engine.ts`) outlive the panel
+that shows them; `terminal/enginePool.ts` keeps them. A tab holds at most 6
+terminals (3 on a phone) and 256 MiB (64 MiB) of estimated buffer. Besides the
+one on screen at most 3 (1) keep their socket, for a minute (20 s) unless the
+tap stops sending to a parked viewer; the others keep the screen only and resume
+when shown. Four rules hold this together. **(a)** Only the shown terminal
+reconnects by itself, on the network, a returning tab or a server restart: a
+parked one that loses its connection sleeps, so none of these costs a ticket per
+kept terminal. **(b)** A terminal nobody sees has no effect on the page or the
+program: it refuses input, takes no grid, writes no clipboard, says nothing and
+reads no list. **(c)** The page's signals (network, tab, theme) are bound once, in
+the pool; nothing of a panel stays mounted for a kept terminal. **(d)** Only the
+pool disposes an engine it holds, and a panel's cleanup acts with the token it
+was given, so a late one cannot take the terminal from a newer panel. The pool
+imports no xterm (the hub calls it from the entry chunk) and writes nothing to
+browser storage; terminal bytes stay out of the query cache (#23). Close
+disconnects, leaving the page does not, and nothing is held after a reload.
 
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
-own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
+own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
+`term.commands`, `term.launches`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
@@ -3157,8 +3252,8 @@ from a CDN at build — for offline builds set `ORT_LIB_PATH=<dir>`
 ### 27. Stored `Doc.path` is canonical; artifact IDs are source-relative
 
 The indexer's `prepare_doc` (formerly `index_file` — GC-B7 split it into
-`prepare_doc`/`finish_indexed_doc`, batch-committed via
-`flush_prepared_batch`→`upsert_docs`; behaviour unchanged) stores
+`prepare_doc`/`finish_indexed_doc`, batch-committed in between via
+`commit_prepared_batch`; behaviour unchanged) stores
 `paths::canonical_abs(path)` (canonicalise-or-fallback) and
 `reconcile` walks the **canonical** source root, so a symlinked source root —
 WSL/bind mounts — doesn't desync the canonical
@@ -3377,7 +3472,9 @@ same way HTML `<a href>` links always have. Load-bearing shapes:
   affordance, never an error.
 - **The edge hook parses from `raw_source`, gated on a literal `[[`.** The
   `EdgeRecordHook` (invariant kb-core #5) resolves a Markdown note's `[[…]]`
-  against `list_docs(u32::MAX)` and records `kind="link"` edges deduped with the
+  against `list_link_names()` (id, path, title of every document, in
+  `list_docs` order, listed once per flushed batch: all its rows are stored
+  before the first hook runs) and records `kind="link"` edges deduped with the
   HTML-link pass; `EnrichCtx.source_root` maps candidate abs paths to rel. Plain
   notes (no `[[`) pay nothing. Reverse lookups go through `backlinks_of(id)`.
 - **Resolution is index-time; danglers heal on the SOURCE's next index, not the
@@ -3771,7 +3868,8 @@ kb-prompt `<template>` #5 is never in the shell); source-rel is used verbatim
 splice/escape is pure-function unit-pinned in `spa.rs` tests. **Slow is a miss
 too (v0.45 N12):** the permalink's storage reads (the single
 `get_by_source_path`, then the moves chain on a miss) are ONE future bounded by
-`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor is serial, so without it a
+`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor handles a lookup only between
+two writes, so without it a
 busy kb (bulk reindex, ingest) left the navigation with no response at all. On
 timeout the plain shell is served and a `warn` is logged. Trade-off: a MOVED
 artifact whose lookup times out gets the plain shell at the OLD url instead of
@@ -3870,8 +3968,8 @@ together, with goldens.
 | Middleware (auth, rate, scrub, origin) | `crates/kb-server/src/middleware.rs` |
 | Router stack order | `crates/kb-server/src/router.rs` |
 | Daemon state (KbHandles, KbContext) | `crates/kb-server/src/state.rs` |
-| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` |
-| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
+| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` (lance reads run on tasks, `start_read`; writes wait for them, `drain_reads`; sqlite reads are answered while documents are stored, `store_docs`) |
+| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryMemo`/`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
 | `/facets` aggregate memo (SC3) | `crates/kb-server/src/state.rs` (`FacetsCache` + `KbContext.facets_cache`) + `crates/kb-server/src/routes/facets.rs` (`facets_snapshot`, rebuilds via `routes::docs::gallery_snapshot` so both memos share one `list_docs` scan) — same generation-keyed discipline as the gallery memo (invariant #15) |
 | Lance schema + queries | `crates/kb-core/src/storage/lance.rs` |
 | sqlite migrations + edges | `crates/kb-core/src/storage/sqlite.rs` + `crates/kb-core/migrations/` |

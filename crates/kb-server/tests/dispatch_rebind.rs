@@ -839,6 +839,37 @@ async fn a_failed_card_read_cools_down_and_does_not_ask_the_runner_again() {
     assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
 }
 
+/// A card only shows where its session runs, so cards of different sessions
+/// share one runner answer long after a dispatch would ask again.
+#[tokio::test]
+async fn cards_share_a_runner_answer_that_is_too_old_for_a_dispatch() {
+    let s = boot_restarted().await;
+    let (st, _) = get_json(&s, "/api/sessions/ghost-1/card").await;
+    assert_eq!(st, 404);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (st, _) = get_json(&s, "/api/sessions/ghost-2/card").await;
+    assert_eq!(st, 404);
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+    let _ = op_send(s.addr, "d-1", "anyone there").await;
+    assert_eq!(s.fake.count("term_sessions"), 2, "{:?}", s.fake.ops());
+}
+
+/// An old answer may say a session is nowhere, but it never binds one: the
+/// terminal it names can be gone by then.
+#[tokio::test]
+async fn a_card_asks_again_before_it_binds_on_an_old_answer() {
+    let s = boot_restarted().await;
+    s.fake.attests(TERM, "claude", CHILD);
+    let (st, _) = get_json(&s, "/api/sessions/ghost-1/card").await;
+    assert_eq!(st, 404);
+    // The terminal closes while its answer grows old.
+    *s.fake.attest.lock().unwrap() = Some(json!([]));
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (st, v) = get_json(&s, &format!("/api/sessions/{CHILD}/card")).await;
+    assert_eq!(st, 404, "bound to a closed terminal: {v}");
+    assert_eq!(s.fake.count("term_sessions"), 2, "{:?}", s.fake.ops());
+}
+
 fn last_of(paths: &KbPaths, kind: Kind) -> Row {
     ledger_rows(paths)
         .into_iter()

@@ -32,6 +32,7 @@ vi.mock("@xterm/xterm", () => ({
     onBell(): void {}
     onData(): void {}
     onBinary(): void {}
+    blur(): void {}
     dispose(): void {}
   },
 }));
@@ -42,17 +43,17 @@ vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 vi.mock("./replyGuards", () => ({ installReplyGuards: () => {} }));
 vi.mock("./pins", () => ({ profileMatchesBundle: () => true }));
 vi.mock("./theme", () => ({ readTheme: () => ({}) }));
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: { callbacks: { onProfile(p: unknown): void } }) {
-      seam.onProfile = o.callbacks.onProfile;
-    }
-    start(): void {}
-    dispose(): void {}
-    kick(): void {}
-    setHidden(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: { callbacks: { onProfile(p: unknown): void } }) {
+        super();
+        seam.onProfile = o.callbacks.onProfile;
+      }
+    },
+  };
+});
 vi.mock("../hooks/useLiveSessions", async (orig) => ({
   ...(await orig<typeof import("../hooks/useLiveSessions")>()),
   useLiveSessions: () => ({ rows: [], loading: false }),
@@ -81,6 +82,7 @@ vi.mock("./gfx", () => ({
 }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 
 const PROFILE = { t: "profile", cols: 80, rows: 24, scrollback: 5000, theme: null };
 const PIC: OpenPicture = { id: 5, sha: "c".repeat(64), mime: "image/png", w: 40, h: 20 };
@@ -111,6 +113,7 @@ const press = (el: Element, key: string): KeyboardEvent => {
 };
 
 beforeEach(async () => {
+  clearPool();
   onClose.mockReset();
   watchers = [];
   vi.stubGlobal("CloseWatcher", FakeCloseWatcher);
@@ -129,6 +132,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   act(() => root.unmount());
+  clearPool();
   host.remove();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, "fullscreenElement");

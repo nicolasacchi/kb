@@ -429,9 +429,21 @@ async fn metrics_endpoint_detailed_when_enabled() {
         "per-kb recorded the docs read"
     );
 
-    // Pipeline snapshot present + enabled, stable 8-variant storage shape.
+    // The route list names the route as registered, not the kb asked for.
+    let slowest = detailed["slowest_routes"]
+        .as_array()
+        .expect("slowest_routes");
+    assert!(
+        slowest
+            .iter()
+            .any(|r| r["route"] == "GET /api/kb/{kb}/docs"),
+        "{slowest:?}"
+    );
+    assert!(!detailed["slowest_routes"].to_string().contains("smoke"));
+
+    // Pipeline snapshot present + enabled, stable 9-variant storage shape.
     assert_eq!(detailed["pipeline"]["enabled"], serde_json::json!(true));
-    assert_eq!(detailed["pipeline"]["storage"].as_array().unwrap().len(), 8);
+    assert_eq!(detailed["pipeline"]["storage"].as_array().unwrap().len(), 9);
 }
 
 #[tokio::test]
@@ -27559,6 +27571,81 @@ async fn beat_triggers_an_async_directory_refresh_and_late_binds() {
     );
     let row = live_status_row(&client, addr, "main-1", false).await;
     assert_eq!(row["term"], "abc123", "{row}");
+}
+
+/// The `term.state` payloads on `stream` up to the first event that names
+/// `last`, the subject of the last thing the test did.
+async fn term_states_until(mut stream: reqwest::Response, last: &str) -> Vec<serde_json::Value> {
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !(raw.contains(last) && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(bytes))) => raw.push_str(&String::from_utf8_lossy(&bytes)),
+            other => panic!("no event for {last} ({other:?}): {raw}"),
+        }
+    }
+    let mut kind = "";
+    let mut seen = Vec::new();
+    for line in raw.lines() {
+        if let Some(name) = line.strip_prefix("event:") {
+            kind = name.trim();
+        } else if let Some(data) = line.strip_prefix("data:").filter(|_| kind == "term.state") {
+            let event: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
+            seen.push(event["payload"].clone());
+        }
+    }
+    seen
+}
+
+async fn term_event_stream(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+) -> reqwest::Response {
+    let resp = client
+        .get(url(addr, "/api/events?types=term.state,session.state"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    resp
+}
+
+/// The pages read the terminals list again when the session of a terminal
+/// changes, and only then: one `term.state` for the first bind and one for
+/// the session that takes the terminal over, none for further beats of the
+/// bound session (a second start included), for a session that only names the
+/// terminal, or for one whose pid is not the pane's.
+#[tokio::test]
+async fn a_beat_announces_the_terminal_only_when_its_session_changes() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list".to_string(), runner_list_reply(&["abc123"]));
+    let fake_dir = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_runner(fake_dir.path(), replies);
+    let (_tmp, addr) = boot_with_terminal(&fake).await;
+    let client = reqwest::Client::new();
+    // The list primes the directory, so every claim is judged at its beat.
+    assert_eq!(get_terms_list(&client, addr).await.status().as_u16(), 200);
+    let stream = term_event_stream(&client, addr).await;
+    for (sid, event, term, pid) in [
+        ("main-1", "start", Some("abc123"), 4242),
+        ("main-1", "prompt", Some("abc123"), 4242),
+        ("main-1", "turn_end", Some("abc123"), 4242),
+        ("main-1", "start", Some("abc123"), 4242),
+        ("sub-1", "prompt", Some("abc123"), 4242),
+        ("ghost-1", "start", Some("abc123"), 9999),
+        ("main-1", "end", Some("abc123"), 4242),
+        ("main-2", "start", Some("abc123"), 4242),
+        ("main-2", "prompt", Some("abc123"), 4242),
+        ("last-1", "start", None, 1),
+    ] {
+        let detail = serde_json::json!({});
+        post_term_beat(&client, addr, sid, event, term, Some(pid), detail).await;
+    }
+    let bound = serde_json::json!({"id": "abc123", "state": "live"});
+    assert_eq!(
+        term_states_until(stream, "last-1").await,
+        [bound.clone(), bound]
+    );
 }
 
 #[tokio::test]

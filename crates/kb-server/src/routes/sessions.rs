@@ -12,12 +12,12 @@
 //! table; the per-row title is projected from lance at request time so
 //! the response stays in sync with the live indexer.
 //!
-//! `memory_count` is computed per session via a cheap
-//! `count_docs_with_kb_session` filter scan across every kb. Memory
-//! corpora typically hold a few hundred rows, so the scan is fast
-//! enough not to need a cache for v0.14.
+//! `memory_count` sums the per-session counts of every kb that holds
+//! documents. Each kb's counts are kept in memory until it changes.
 
+use super::sessions_chain_view::{read_transcript, CaptureError};
 use crate::middleware::error_to_problem_json;
+use crate::replay_cache::CacheKey;
 use crate::state::KbHandles;
 use axum::{
     extract::{ConnectInfo, Path, Query, RawQuery, State},
@@ -1171,8 +1171,8 @@ pub struct TouchesResponse {
 
 /// `GET /api/sessions` — every memory-session row across every kb,
 /// newest started_at first. One enrichment row per kb is joined with
-/// its lance projection (for `title`) and the cross-kb
-/// `count_docs_with_kb_session` (for `memory_count`).
+/// its lance projection (for `title`) and the cross-kb memory counts
+/// (for `memory_count`).
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<ListParams>,
@@ -1319,8 +1319,8 @@ fn finish_list(out: Vec<SessionOut>, next: Option<(i64, String)>) -> Response {
     .into_response()
 }
 
-/// Session ids whose `memory_count` the page must fetch. The count is a
-/// cross-kb lance scan (the page's dominant cost on an IO-bound host), so
+/// Session ids whose `memory_count` the page must fetch. After a write the
+/// count costs a lance scan per corpus with documents, so
 /// under `?undistilled=1` a row with no commits is skipped: the walk's keep
 /// rule is `commit_count > 0 && memory_count == 0`, so such a row can never
 /// survive and its count could not change the response. Every other listing
@@ -1439,39 +1439,18 @@ async fn list_page(
     annotate_segments(state, &mut out).await;
     annotate_child_counts(state, &mut out).await;
     // Second pass — the page is now fixed, so fill `memory_count` for the
-    // surviving rows ONLY, via ONE batched grouped count per corpus
-    // (`count_docs_by_kb_session`: one projection scan each) fanned out
-    // concurrently (submission-ordered, #28) — NOT one `count_rows` filter
-    // scan per row × corpus, which made the count pass the page's dominant
-    // cost. A corpus that errors folds to an empty map (its docs contribute
-    // 0, same as the old per-row fold); an id absent from every map renders
-    // as 0. Counts stay capture-independent (#11 — `kb_session` is a doc
-    // column, not a capture row). `title` no longer needs a per-row lance
-    // read: it's the persisted V0017 column, projected by
-    // `SessionOut::from_row` above (S4).
+    // surviving rows ONLY. Counts stay capture-independent (#11 — `kb_session`
+    // is a doc column, not a capture row). `title` needs no per-row lance read:
+    // it's the persisted V0017 column, projected by `SessionOut::from_row`
+    // above (S4).
     let page_ids = ids_needing_memory_count(&out, undistilled);
     note_memory_count_probe(&page_ids);
-    let page_ids = &page_ids;
-    let mut count_futs: Vec<super::CorpusFut<'_, HashMap<String, u64>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
-        count_futs.push(Box::pin(async move {
-            match ctx.storage.count_docs_by_kb_session(page_ids.clone()).await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::warn!(kb = %kb_name, error = %e, "count_docs_by_kb_session failed");
-                    HashMap::new()
-                }
-            }
-        }));
-    }
-    let mut counts: HashMap<String, u64> = HashMap::new();
-    for per_kb in super::buffered_join(count_futs, state.fanout_cap).await {
-        for (sid, n) in per_kb {
-            *counts.entry(sid).or_insert(0) += n;
+    if !page_ids.is_empty() {
+        let counts = memory_counts(state).await;
+        let page_ids: std::collections::HashSet<String> = page_ids.into_iter().collect();
+        for s in out.iter_mut().filter(|s| page_ids.contains(&s.session_id)) {
+            s.memory_count = memories_of(&counts, &s.session_id);
         }
-    }
-    for s in out.iter_mut() {
-        s.memory_count = counts.get(&s.session_id).copied().unwrap_or(0);
     }
     (out, had_more)
 }
@@ -7557,8 +7536,8 @@ fn replay_response(session_id: &str, resolved: &ResolvedReplay, q: &ReplayQuery)
 /// * every per-corpus future is folded, never `?`-propagated (invariant #28).
 ///
 /// The resolved timeline is memoised in `state.replay_cache` (process-local,
-/// NOT a storage message, never bumps the index generation) keyed on
-/// `(kb, artifact_id, mtime_unix, scrub-posture)`.
+/// NOT a storage message, never bumps the index generation): one entry per
+/// session and scrub posture, built by one request at a time.
 pub async fn replay(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -7616,81 +7595,52 @@ pub async fn replay(
     }
     let tag = scrub_tag(&scrub);
 
-    // 3) Cache: same capture + same posture ⇒ same bytes.
-    if let Some(hit) = state.replay_cache.get(&kb, &artifact_id, mtime_unix, &tag) {
-        return replay_response(&session_id, &hit, &q);
-    }
-
-    // 4) Read the capture off the tokio worker, recover the transcript.
-    let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&abs)).await;
-    let html = match read {
-        Ok(Ok(s)) => s,
-        _ => {
-            return error_to_problem_json(&kb_core::Error::NotFound(format!(
-                "capture unreadable for session {session_id}"
-            )))
-            .into_response()
-        }
-    };
-    let Some(jsonl) = kb_core::sessions::recover_jsonl_from_capture(&html) else {
-        return error_to_problem_json(&kb_core::Error::NotFound(format!(
-            "no transcript in capture for session {session_id}"
-        )))
-        .into_response();
-    };
-
-    // 5) Scrub FIRST (so every derived field is covered), then extract. Both
-    //    steps are pure + CPU-bound over a multi-MB string: keep them off the
-    //    tokio worker.
-    let jsonl_len = jsonl.len();
-    let built = tokio::task::spawn_blocking(move || {
-        let (text, report) = if scrub.any() {
-            kb_core::session_scrub::scrub_transcript(&jsonl, &scrub)
-        } else {
-            (jsonl, kb_core::session_scrub::ScrubReport::default())
+    // 3) Same capture + same posture ⇒ same bytes, decoded once. Everything
+    //    that reads the multi-MB transcript runs off the tokio workers, and the
+    //    scrub comes FIRST so every derived field is covered.
+    let key = CacheKey::capture(&kb, &artifact_id, mtime_unix, &tag);
+    let build = async {
+        let decoded = tokio::task::spawn_blocking(move || {
+            let (_, jsonl) = read_transcript(&abs)?;
+            let bytes = jsonl.len();
+            let (text, report) = if scrub.any() {
+                kb_core::session_scrub::scrub_transcript(&jsonl, &scrub)
+            } else {
+                (jsonl, kb_core::session_scrub::ScrubReport::default())
+            };
+            let timeline = kb_core::sessions::replay::replay_timeline(
+                &text,
+                &kb_core::sessions::replay::ReplayOptions::default(),
+            );
+            Ok::<_, CaptureError>((bytes, timeline, report.total))
+        })
+        .await
+        .map_err(|e| CaptureError::Failed(e.to_string()))?;
+        let (bytes, timeline, redactions) = decoded?;
+        // Resolve each beat's raw path against the corpus.
+        let beats = resolve_replay_beats(&state, cwd.as_deref(), timeline.beats).await;
+        let resolved = ResolvedReplay {
+            kb: kb.clone(),
+            artifact_id: artifact_id.clone(),
+            beats,
+            started_at: timeline.started_at,
+            ended_at: timeline.ended_at,
+            duration_secs: timeline.duration_secs,
+            records: timeline.records,
+            metadata_skipped: timeline.metadata_skipped,
+            out_of_order: timeline.out_of_order,
+            collapsed: timeline.collapsed,
+            truncated: timeline.truncated,
+            dropped: timeline.dropped,
+            scrubbed: redactions > 0,
+            redactions,
         };
-        let tl = kb_core::sessions::replay::replay_timeline(
-            &text,
-            &kb_core::sessions::replay::ReplayOptions::default(),
-        );
-        (tl, report)
-    })
-    .await;
-    let (timeline, report) = match built {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(session_id = %session_id, bytes = jsonl_len, error = %e, "replay extraction joined with error");
-            return error_to_problem_json(&kb_core::Error::Internal(anyhow::anyhow!(
-                "replay extraction failed: {e}"
-            )))
-            .into_response();
-        }
+        Ok::<_, CaptureError>((bytes, Arc::new(resolved)))
     };
-    let scrubbed = report.total > 0;
-    let redactions = report.total;
-
-    // 6) Resolve each beat's raw path against the corpus.
-    let beats = resolve_replay_beats(&state, cwd.as_deref(), timeline.beats).await;
-    let resolved = Arc::new(ResolvedReplay {
-        kb: kb.clone(),
-        artifact_id: artifact_id.clone(),
-        beats,
-        started_at: timeline.started_at,
-        ended_at: timeline.ended_at,
-        duration_secs: timeline.duration_secs,
-        records: timeline.records,
-        metadata_skipped: timeline.metadata_skipped,
-        out_of_order: timeline.out_of_order,
-        collapsed: timeline.collapsed,
-        truncated: timeline.truncated,
-        dropped: timeline.dropped,
-        scrubbed,
-        redactions,
-    });
-    state
-        .replay_cache
-        .put(&kb, &artifact_id, mtime_unix, &tag, resolved.clone());
-    replay_response(&session_id, &resolved, &q)
+    match state.replay_cache.build_once(key, build).await {
+        Ok(resolved) => replay_response(&session_id, &resolved, &q),
+        Err(e) => e.into_response(&session_id, "replay extraction"),
+    }
 }
 
 // --- W2/R1 — session-view/1 (`/view`) + the decoded-JSONL twin (`/raw`) ----
@@ -8669,16 +8619,6 @@ mod subagent_view_tests {
     }
 }
 
-/// What [`captured_view`] answers: the one interpreted transcript of a
-/// session's capture (or of its whole chain), as `view` serves it.
-pub(crate) struct CapturedView {
-    pub view: Arc<kb_core::sessions::view::SessionView>,
-    /// The capture generation proxy (the chain's newest member when chained).
-    pub mtime_unix: i64,
-    pub scrubbed: bool,
-    pub redactions: u32,
-}
-
 /// The interpreted transcript of the session `place` describes, under the
 /// scrub posture `scrub` (`tag` is [`scrub_tag`] of it): the chain's one view
 /// when the session is segmented and every member reads, else the newest
@@ -8692,95 +8632,22 @@ pub(crate) async fn captured_view(
     place: &super::sessions_chain_view::SessionPlace,
     scrub: kb_core::session_scrub::ScrubOptions,
     tag: &str,
-) -> Result<CapturedView, Response> {
-    let (kb, artifact_id, abs, mtime_unix) = place.capture.clone();
-    let chain = match &place.chain {
-        Some(m) => super::sessions_chain_view::chain_view(state, m, scrub, tag).await,
-        None => None,
-    };
-    if let Some(c) = chain {
-        return Ok(CapturedView {
-            view: c.view,
-            mtime_unix: c.mtime_unix,
-            scrubbed: c.scrubbed,
-            redactions: c.redactions,
-        });
-    }
-    if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, tag) {
-        // A cache hit's posture is exactly `tag` (the cache never serves a
-        // different posture, invariant #4) — but the ORIGINAL scrub report
-        // (whether anything actually matched) isn't itself cached, only the
-        // built IR. Re-derive honestly: any layer requested ⇒ report as
-        // scrubbed (matches `/replay`'s `report.total > 0` semantics closely
-        // enough for a cached hit — the precise count is a build-time-only
-        // artifact and not re-computed here to keep the cache cheap).
-        return Ok(CapturedView {
-            view: hit,
-            mtime_unix,
-            scrubbed: scrub.any(),
-            redactions: 0,
-        });
-    }
-    let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&abs)).await;
-    let html = match read {
-        Ok(Ok(s)) => s,
-        _ => {
-            return Err(error_to_problem_json(&kb_core::Error::NotFound(format!(
-                "capture unreadable for session {session_id}"
-            )))
-            .into_response())
+) -> Result<super::sessions_chain_view::ServedView, Response> {
+    if let Some(m) = &place.chain {
+        if let Some(joined) = super::sessions_chain_view::chain_view(state, m, scrub, tag).await {
+            return Ok(joined);
         }
-    };
-    let Some(jsonl) = kb_core::sessions::recover_jsonl_from_capture(&html) else {
-        return Err(error_to_problem_json(&kb_core::Error::NotFound(format!(
-            "no transcript in capture for session {session_id}"
-        )))
-        .into_response());
-    };
-    let built = tokio::task::spawn_blocking(move || {
-        let (text, report) = if scrub.any() {
-            kb_core::session_scrub::scrub_transcript(&jsonl, &scrub)
-        } else {
-            (jsonl, kb_core::session_scrub::ScrubReport::default())
-        };
-        let tail = kb_core::sessions::view::TailBlocks::from_html(&html);
-        let built_view = kb_core::sessions::view::session_view(
-            &text,
-            &tail,
-            &kb_core::sessions::view::ViewOptions::default(),
-        );
-        (built_view, report)
-    })
-    .await;
-    let (built_view, report) = match built {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(session_id = %session_id, error = %e, "view build joined with error");
-            return Err(
-                error_to_problem_json(&kb_core::Error::Internal(anyhow::anyhow!(
-                    "view build failed: {e}"
-                )))
-                .into_response(),
-            );
-        }
-    };
-    let view = Arc::new(built_view);
-    state
-        .view_cache
-        .put(&kb, &artifact_id, mtime_unix, tag, view.clone());
-    Ok(CapturedView {
-        view,
-        mtime_unix,
-        scrubbed: report.total > 0,
-        redactions: report.total,
-    })
+    }
+    super::sessions_chain_view::single_view(state, &place.capture, scrub, tag)
+        .await
+        .map_err(|e| e.into_response(session_id, "view build"))
 }
 
 /// `GET /api/sessions/{session_id}/view?fields=&turns=&scrub=` — the
 /// `session-view/1` interpreted IR (R1: ONE engine, three presenters — this
 /// is the wire presenter). Newest-capture-scoped (`locate_capture`, #11),
 /// scrub-FIRST then interpret (identical ordering to `/replay`, invariant
-/// #4), LRU-cached on `(kb, artifact_id, mtime_unix, scrub-posture)` — the
+/// #4), LRU-cached, one entry per session and scrub posture — the
 /// FULL view is what's cached; `?fields=`/`?turns=` are response-time
 /// projections over the cache hit, exactly like `/replay`'s `?artifact=`/
 /// `?limit=`, so two different projections of one capture share one build.
@@ -8801,7 +8668,7 @@ pub async fn view(
         return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")))
             .into_response();
     };
-    let (kb, artifact_id, _abs, mtime_unix) = place.capture.clone();
+    let (kb, artifact_id, _, mtime_unix) = place.capture.clone();
 
     let mut scrub = parse_scrub_layers(&q.scrub);
     if crate::scrub::looks_non_loopback(
@@ -8823,28 +8690,30 @@ pub async fn view(
         None => None,
     };
 
-    let mut mtime_unix = mtime_unix;
-    let view: Arc<kb_core::sessions::view::SessionView>;
-    let scrubbed;
-    let redactions;
     let mut subagent = None;
-    if let Some(s) = sub {
-        view = Arc::new(s.view);
-        scrubbed = s.redactions > 0;
-        redactions = s.redactions;
-        subagent = Some(s.info);
-    } else {
+    let served = match sub {
+        Some(s) => {
+            subagent = Some(s.info);
+            super::sessions_chain_view::ServedView {
+                view: Arc::new(s.view),
+                mtime_unix,
+                scrubbed: s.redactions > 0,
+                redactions: s.redactions,
+            }
+        }
         // CAPSEG: a segmented session reads as ONE conversation (see the
-        // module); the locate + chain + cache + build is `captured_view`.
-        let c = match captured_view(&state, &session_id, &place, scrub, &tag).await {
-            Ok(c) => c,
+        // module).
+        None => match captured_view(&state, &session_id, &place, scrub, &tag).await {
+            Ok(served) => served,
             Err(resp) => return resp,
-        };
-        view = c.view;
-        scrubbed = c.scrubbed;
-        redactions = c.redactions;
-        mtime_unix = c.mtime_unix;
-    }
+        },
+    };
+    let super::sessions_chain_view::ServedView {
+        view,
+        mtime_unix,
+        scrubbed,
+        redactions,
+    } = served;
 
     let fields = match subagent {
         Some(_) => ViewFields::agent_turns(&q.fields),
@@ -10201,6 +10070,9 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     let had_term_claim = term_str.is_some();
+    let term_before = state
+        .live_registry
+        .term_for_session(&row.session_id, now_unix);
     let outcome = state.live_registry.record_beat_claimed(
         row,
         now_unix,
@@ -10217,6 +10089,16 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
 
     if let Some(payload) = session_state_payload(&outcome) {
         state.bus.emit("session.state", payload);
+    }
+
+    // The session took a terminal it did not hold: the pages read the list
+    // again, because a row names its session and a program title belongs to it.
+    if let Some(term) = state
+        .live_registry
+        .term_for_session(&outcome.row.session_id, now_unix)
+        .filter(|term| term_before.as_ref() != Some(term))
+    {
+        crate::terminal::events::emit_row_changed(&state, &term);
     }
 
     // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch
@@ -13312,7 +13194,7 @@ pub async fn by_artifact(
     };
     let session_id = row.session_id.clone();
     let mut session = SessionOut::from_row(kb_name.as_str(), row);
-    session.memory_count = count_memories_for_session(&state, &session_id).await;
+    session.memory_count = memories_of(&memory_counts(&state).await, &session_id);
     let newest = ctx
         .storage
         .sessions_get(session_id)
@@ -13491,6 +13373,76 @@ pub struct ReadingsResponse {
     pub readings: Vec<ReadingRow>,
 }
 
+/// Artifacts and when each was opened: `(artifact id, opened at)`.
+pub(crate) type Opens = Vec<(String, i64)>;
+
+/// The artifacts of `rows` (newest open first), each once with its newest open.
+pub(crate) fn newest_opens(rows: Vec<kb_core::storage::sqlite::HistoryRow>) -> Opens {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter_map(|row| Some((row.artifact_id?, row.started_at_unix)))
+        .filter(|(artifact_id, _)| seen.insert(artifact_id.clone()))
+        .collect()
+}
+
+/// One corpus's `opens` as reading rows, in the order given: titles and
+/// reading progress in one lookup each. An artifact that is gone, or a lookup
+/// that fails, keeps the row without those fields.
+pub(crate) async fn resolve_readings(
+    ctx: &crate::state::KbContext,
+    kb: &kb_core::types::KbName,
+    opens: Opens,
+    operator: &str,
+) -> Vec<ReadingRow> {
+    if opens.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<String> = opens.iter().map(|(id, _)| id.clone()).collect();
+    let progress = async {
+        if !ctx.reading_progress {
+            return HashMap::new();
+        }
+        ctx.storage
+            .reading_latest_for_ids(ids.clone(), operator.to_string())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(kb = %kb, error = %e, "reading_latest_for_ids failed for readings");
+                HashMap::new()
+            })
+    };
+    let (docs, mut progress) = tokio::join!(ctx.storage.get_by_ids(ids.clone()), progress);
+    let mut docs: HashMap<String, (String, String)> = docs
+        .unwrap_or_else(|e| {
+            tracing::warn!(kb = %kb, error = %e, "get_by_ids failed for readings");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|d| {
+            let source_relative = kb_core::paths::doc_rel_path(&d.path, &ctx.source_path);
+            (d.id, (d.title, source_relative))
+        })
+        .collect();
+    opens
+        .into_iter()
+        .map(|(artifact_id, opened_at)| {
+            let (title, source_relative) = docs.remove(&artifact_id).unzip();
+            let (read_pct, last_section) = match progress.remove(&artifact_id) {
+                Some((pct, last, _)) => (Some(pct), last),
+                None => (None, None),
+            };
+            ReadingRow {
+                kb: kb.as_str().to_string(),
+                artifact_id,
+                title,
+                source_relative,
+                opened_at,
+                read_pct,
+                last_section,
+            }
+        })
+        .collect()
+}
+
 /// `GET /api/sessions/{session_id}/readings` — what the HUMAN read in the SPA
 /// during the session's time window, the read-counterpart to `/touches`
 /// (which is what the AGENT *referenced* in the transcript — a different
@@ -13525,48 +13477,7 @@ pub async fn readings(
                     return Vec::new();
                 }
             };
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut rows: Vec<ReadingRow> = Vec::new();
-            for row in opens {
-                let Some(artifact_id) = row.artifact_id else {
-                    continue;
-                };
-                // Rows are newest-first per kb, so the first occurrence of an
-                // artifact_id is the most recent open in the window.
-                if !seen.insert(artifact_id.clone()) {
-                    continue;
-                }
-                let (title, source_relative) =
-                    match ctx.storage.get_by_id(artifact_id.clone()).await {
-                        Ok(Some(d)) => (
-                            Some(d.title),
-                            Some(kb_core::paths::doc_rel_path(&d.path, &ctx.source_path)),
-                        ),
-                        _ => (None, None),
-                    };
-                let (read_pct, last_section) = if ctx.reading_progress {
-                    match ctx
-                        .storage
-                        .reading_latest_for_artifact(artifact_id.clone(), operator.clone())
-                        .await
-                    {
-                        Ok(Some((pct, last, _))) => (Some(pct), last),
-                        _ => (None, None),
-                    }
-                } else {
-                    (None, None)
-                };
-                rows.push(ReadingRow {
-                    kb: kb_name.as_str().to_string(),
-                    artifact_id,
-                    title,
-                    source_relative,
-                    opened_at: row.started_at_unix,
-                    read_pct,
-                    last_section,
-                });
-            }
-            rows
+            resolve_readings(ctx, kb_name, newest_opens(opens), &operator).await
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
@@ -13582,37 +13493,43 @@ pub async fn readings(
 
 // --- helpers ---------------------------------------------------------------
 
-/// Sum the `count_docs_with_kb_session` filter scan across every kb.
-/// Returns 0 when every kb errored — the SPA renders that as "no
-/// memories yet" rather than surfacing a per-kb failure on the
-/// session row.
-async fn count_memories_for_session(state: &Arc<KbHandles>, session_id: &str) -> u64 {
-    let mut futs: Vec<super::CorpusFut<'_, u64>> = Vec::new();
-    for (_, ctx) in state.kbs.iter() {
+/// One corpus's curated memories per session id.
+type SessionCounts = Arc<HashMap<String, u64>>;
+
+/// How many curated memories each session has, one map per corpus that holds
+/// documents, in `kbs` order (#28). Answered from memory while a corpus is
+/// unchanged. Transcripts are never counted, so a corpus of nothing else is not
+/// asked. A corpus that errors is left out: its documents count 0.
+async fn memory_counts(state: &Arc<KbHandles>) -> Vec<SessionCounts> {
+    let corpora = state
+        .corpora_holding(
+            state.kbs.iter().collect(),
+            kb_core::storage::lance::RowFilter::Documents,
+            None,
+        )
+        .await;
+    let mut futs: Vec<super::CorpusFut<'_, Option<SessionCounts>>> = Vec::new();
+    for (kb_name, ctx, _) in corpora {
         futs.push(Box::pin(async move {
-            match ctx
-                .storage
-                .count_docs_with_kb_session(session_id.to_string())
-                .await
-            {
-                Ok(n) => n,
+            match ctx.storage.memory_counts_by_session().await {
+                Ok(counts) => Some(counts),
                 Err(e) => {
-                    tracing::warn!(
-                        session_id = %session_id,
-                        error = %e,
-                        "count_docs_with_kb_session failed",
-                    );
-                    0
+                    tracing::warn!(kb = %kb_name, error = %e, "memory_counts_by_session failed");
+                    None
                 }
             }
         }));
     }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     super::buffered_join(futs, state.fanout_cap)
         .await
         .into_iter()
-        .sum()
+        .flatten()
+        .collect()
+}
+
+/// `session_id`'s total over the corpora of [`memory_counts`].
+fn memories_of(counts: &[SessionCounts], session_id: &str) -> u64 {
+    counts.iter().filter_map(|m| m.get(session_id)).sum()
 }
 
 /// R7 — the query text for `recollect --similar-to`: the source session's
@@ -13697,7 +13614,7 @@ pub(crate) async fn lookup_session(state: &Arc<KbHandles>, session_id: &str) -> 
 pub(crate) async fn find_session(state: &Arc<KbHandles>, session_id: &str) -> Option<SessionOut> {
     let mut found = lookup_session(state, session_id).await;
     if let Some(so) = found.as_mut() {
-        so.memory_count = count_memories_for_session(state, &so.session_id).await;
+        so.memory_count = memories_of(&memory_counts(state).await, &so.session_id);
     }
     found
 }

@@ -156,7 +156,7 @@ pub struct EntryPatchBody {
 
 /// Serde helper: a field that distinguishes absent (outer `None`) from
 /// JSON `null` (inner `None`). Pair with `#[serde(default)]`.
-fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: serde::Deserialize<'de>,
     D: serde::Deserializer<'de>,

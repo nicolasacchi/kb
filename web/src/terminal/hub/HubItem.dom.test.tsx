@@ -3,9 +3,9 @@
 // TERMUI — one Terminals page row through the real component, on rows joined the
 // way the page joins them: an unknown fact renders nothing.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { replaceEqualDeep } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, replaceEqualDeep } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 
@@ -20,6 +20,7 @@ vi.mock("../peek", () => ({
 vi.mock("./HubRowActions", () => ({ HubRowActions: () => null }));
 
 import { shareLiveRows } from "../../hooks/useLiveSessions";
+import { __resetLooked, writeMark } from "../looked";
 import { HubItem } from "./HubItem";
 import { mkLive, mkTerm } from "./switchTestKit";
 import { joinHub, type HubPrefs } from "./termHub";
@@ -80,6 +81,96 @@ describe("HubItem", () => {
     const row = mount(mkTerm("a", { harness: "codex", cwd: "/w/alpha", stale: true }));
     expect(within(row).getByTestId("hub-harness").textContent).toBe("codex");
     expect(spoken(row)).toMatch(/^alpha, codex, \d\d:\d\d\s*codex\s*ended\s*Not answering/);
+  });
+
+  describe("a turn that ended since the operator looked", () => {
+    const NOW_S = 1_000_000_000;
+    const idle = (phone: boolean): HTMLElement => {
+      const live = mkLive("s-a", { state: "waiting", since_unix: NOW_S - 720 });
+      const [row] = joinHub([mkTerm("a", { state: "waiting" })], [live], { labels: {}, pins: new Set() });
+      render(
+        <MemoryRouter>
+          <ul>
+            <HubItem row={row} now={NOW_S * 1000} phone={phone} onBusy={() => {}} />
+          </ul>
+        </MemoryRouter>,
+      );
+      return screen.getByTestId("hub-row");
+    };
+    const news = (): string | null => screen.queryByTestId("hub-since")?.textContent ?? null;
+
+    it.each([false, true])("says when, in its name too, and nothing it does not know (phone: %s)", (phone) => {
+      window.localStorage.clear();
+      __resetLooked();
+      const row = idle(phone);
+      expect(news()).toBeNull();
+      act(() => writeMark("s-a", { at: (NOW_S - 800) * 1000, turn: null }));
+      expect(news()).toBe("finished 12m ago, not looked at here since");
+      expect(spoken(row)).toContain("finished 12m ago, not looked at here since");
+      act(() => writeMark("s-a", { at: (NOW_S - 700) * 1000, turn: null }));
+      expect(news()).toBeNull();
+    });
+  });
+
+  describe("a terminal that asks", () => {
+    const asking = (over: Partial<LiveStatusRow> = {}) =>
+      joinHub(
+        [mkTerm("a")],
+        [mkLive("s-a", { term: "a", blocked: true, blocked_since_unix: 100, request: { kind: "permission", tool: "Bash", summary: "cargo test" }, ...over })],
+        { labels: { a: "Build" }, pins: new Set() },
+      )[0];
+    function Where() {
+      return <output data-testid="where">{useLocation().pathname}</output>;
+    }
+    const page = (row: ReturnType<typeof asking>, phone: boolean) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <ul>
+            <HubItem row={row} now={1_000_000_000_000} phone={phone} onBusy={() => {}} />
+          </ul>
+          <Where />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([false, true])("is answered under its row, which still opens it and an answer does not (phone: %s)", async (phone) => {
+      const posts: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST") posts.push(url);
+          if (url.startsWith("/api/dispatch")) return new Response(null, { status: 404 });
+          const prompt = { lines: [" \u276f 1. Yes", "   2. No"], token: "ab12" };
+          return new Response(JSON.stringify({ text: prompt.lines.join("\n"), truncated: false, prompt }), { status: 200 });
+        }),
+      );
+      render(page(asking(), phone));
+      const one = await screen.findByRole("button", { name: "1. Yes, Build" });
+      const link = screen.getByTestId("hub-row");
+      expect(link.contains(one)).toBe(false);
+      expect(screen.getByTestId("hub-item").contains(one)).toBe(true);
+      expect(screen.getByTestId("hub-item").className).toContain("kb-hub__item--asks");
+      await waitFor(() => expect(one.getAttribute("aria-disabled")).toBe("false"));
+      // Pressed again and again: it counts once the answers have stood still, and only once.
+      await waitFor(
+        () => {
+          fireEvent.click(one);
+          expect(posts).toEqual(["/api/terms/a/keys"]);
+        },
+        { timeout: 5_000 },
+      );
+      expect(screen.getByTestId("where").textContent).toBe("/terminals");
+      fireEvent.click(link);
+      expect(screen.getByTestId("where").textContent).toBe("/terminals/a");
+    });
+
+    it("one that asks nothing has the same row as before: the link and its actions", () => {
+      render(page(asking({ blocked: false }), false));
+      const item = screen.getByTestId("hub-item");
+      expect(item.className).toBe("kb-hub__item");
+      expect([...item.children]).toEqual([screen.getByTestId("hub-row")]);
+    });
   });
 
   describe("three rows over a changing list", () => {

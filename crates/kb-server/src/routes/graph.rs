@@ -166,18 +166,20 @@ pub async fn get(
         Err(e) => return error_to_problem_json(&e),
     };
 
-    let bytes = match std::fs::read(&row.path) {
-        Ok(b) => b,
-        Err(e) => return error_to_problem_json(&kb_core::Error::Io(e)),
+    // Reading and parsing a whole artifact is blocking work, so it runs off
+    // the async worker.
+    let path = row.path;
+    let outline = tokio::task::spawn_blocking(move || heading_graph_of(&path))
+        .await
+        .unwrap_or_else(|e| {
+            Err(kb_core::Error::Internal(anyhow::anyhow!(
+                "heading graph join failed: {e}"
+            )))
+        });
+    let (mut nodes, mut edges) = match outline {
+        Ok(v) => v,
+        Err(e) => return error_to_problem_json(&e),
     };
-    let html = match std::str::from_utf8(&bytes) {
-        Ok(s) => s,
-        Err(_) => {
-            return error_to_problem_json(&kb_core::Error::BadRequest("artifact not utf-8".into()))
-        }
-    };
-
-    let (mut nodes, mut edges) = build_heading_graph(html);
 
     let depth = params.depth.unwrap_or(1).clamp(1, MAX_DEPTH);
     match ctx.storage.edges_from(id.clone(), depth).await {
@@ -213,6 +215,14 @@ pub async fn get(
         edges,
     })
     .into_response()
+}
+
+/// [`build_heading_graph`] of the file at `path`. Blocking.
+fn heading_graph_of(path: &str) -> kb_core::Result<(Vec<Node>, Vec<Edge>)> {
+    let bytes = std::fs::read(path).map_err(kb_core::Error::Io)?;
+    let html = std::str::from_utf8(&bytes)
+        .map_err(|_| kb_core::Error::BadRequest("artifact not utf-8".into()))?;
+    Ok(build_heading_graph(html))
 }
 
 /// Stack-walk the flat (level, title) list returned by kb-core into a

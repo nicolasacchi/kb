@@ -129,7 +129,9 @@ best-effort **enrichers**, eight hooks in order: session capture, recall
 ledger, memory-commit ledger, memory-link seeding, edges, code refs, index
 snapshots and list anchors, registered in `default_hooks` in
 `crates/kb-core/src/enrich.rs`. These are first-party, in-tree, and run
-in the indexer task; an error is logged and skipped, never failing the index.
+in the indexer task. An error never fails the index. The document keeps a note
+that work is owed, and all its enrichers run again later, so each one must be
+safe to run twice on the same file.
 
 This is the seam where the *next* internal feature shaped like "sessions"
 should land — as one new hook impl rather than edits scattered across the

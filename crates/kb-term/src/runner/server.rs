@@ -187,6 +187,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             from,
             epoch,
             mseq,
+            history,
         }) = rpc::parse_request(line.as_bytes())
         {
             if !crate::runner::ids::valid_id(&id) {
@@ -201,12 +202,14 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // comes from the line reader (any spliced frame starts
             // here), the write half is the one the RPC loop holds.
             let client_read = reader.into_inner();
+            let history = history.filter(|_| !runner.tap_wants_no_history_field(&id));
             let (tap, viewer, _slot) = match crate::runner::stream::connect_tap(
                 &runner,
                 &id,
                 from,
                 epoch.as_deref(),
                 mseq,
+                history,
             )
             .await
             {
@@ -230,6 +233,35 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             if respond(&mut write_half, req_id, ok).await.is_err() {
                 return;
             }
+            let tap = if history.is_some() {
+                let plain = crate::runner::stream::join_envelope(
+                    &viewer,
+                    from,
+                    epoch.as_deref(),
+                    mseq,
+                    None,
+                );
+                let answered = match plain {
+                    Ok(plain) => {
+                        crate::runner::stream::answered_tap(&runner, &id, tap, &plain).await
+                    }
+                    Err(e) => Err(std::io::Error::other(e.to_string())),
+                };
+                match answered {
+                    Ok((tap, first)) => {
+                        if write_half.write_all(&first).await.is_err() {
+                            return;
+                        }
+                        tap
+                    }
+                    Err(e) => {
+                        tracing::debug!(%id, %viewer, error = %e, "the tap is gone");
+                        return;
+                    }
+                }
+            } else {
+                tap
+            };
             let (tap_read, tap_write) = tap.into_split();
             let mut input = crate::runner::stream::HiddenInput::new(&runner, &id, &viewer);
             let ended = crate::runner::stream::splice(
@@ -319,8 +351,9 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // An `exec` command must not outlive the connection that asked
             // for it: when the peer hangs up first the dispatch future is
             // dropped, and its guard ends the command
-            // (see `crate::runner::exec`).
-            Ok(req @ crate::wire::Request::Exec { .. }) => {
+            // (see `crate::runner::exec`). A `search` ends its captures the
+            // same way, so the next one does not run beside it.
+            Ok(req @ (crate::wire::Request::Exec { .. } | crate::wire::Request::Search { .. })) => {
                 tokio::select! {
                     resp = rpc::dispatch(&runner, &req) => resp,
                     () = peer_gone(&mut reader) => return,

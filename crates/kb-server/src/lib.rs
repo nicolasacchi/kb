@@ -619,8 +619,8 @@ pub async fn serve_with_paths(
     }
     // Daemon-wide opt-in export schedule. Spawns NOTHING unless
     // `[backup] schedule_hours` is a positive integer. When set, one task
-    // (also running once at boot) writes an export tarball per kb via the
-    // in-process writer — never the `kb` binary. A schedule with no
+    // (running at boot only when a backup is owed) writes an export tarball
+    // per kb via the in-process writer — never the `kb` binary. A schedule with no
     // `remote_cmd` already WARNs at config load; do not warn again here.
     // Joined in `teardown_tasks` like the retention prune above.
     if let Some(h) = spawn_backup_schedule(handles.clone(), &config.backup) {
@@ -799,6 +799,11 @@ async fn bind_with_retry(addr: &str) -> Result<TcpListener> {
 /// background tasks after the shutdown watch has fired. Total wait is
 /// bounded by `GRACEFUL_DRAIN_SECS` across all handles (each task already
 /// observed the shutdown signal, so this is a backstop, not the norm).
+/// A task still running then (a backup in the middle of a copy) is aborted:
+/// left alone it would keep the old `KbHandles`, and with them the storage
+/// actors and embedders, next to the ones a restart brings up. A copy or a
+/// `tar` already running on the blocking pool goes on to its end; it holds only
+/// paths and removes its own staging tree.
 async fn teardown_tasks(
     tasks: Vec<tokio::task::JoinHandle<()>>,
     compact_tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -807,11 +812,23 @@ async fn teardown_tasks(
         t.abort();
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(GRACEFUL_DRAIN_SECS);
-    for t in tasks.into_iter().chain(compact_tasks) {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let _ = tokio::time::timeout(remaining, t).await;
+    let mut late = Vec::new();
+    for mut t in tasks.into_iter().chain(compact_tasks) {
+        if tokio::time::timeout_at(deadline, &mut t).await.is_err() {
+            t.abort();
+            late.push(t);
+        }
+    }
+    // An abort lands at the task's next await, so this is short; the bound is
+    // for one that never reaches it.
+    let deadline = tokio::time::Instant::now() + ABORT_GRACE;
+    for t in late {
+        let _ = tokio::time::timeout_at(deadline, t).await;
     }
 }
+
+/// How long [`teardown_tasks`] waits, in total, for the tasks it aborted.
+const ABORT_GRACE: Duration = Duration::from_millis(500);
 
 /// Maximum time the graceful drain may run after the shutdown signal fires
 /// before `serve` returns anyway (dropping the server future, which aborts
@@ -1437,10 +1454,50 @@ fn retention_windows(
 
 /// Period for `[backup] schedule_hours`. `None` and `Some(0)` are unset,
 /// so the caller spawns nothing. A positive count is the tick interval;
-/// the task also runs once at boot (`interval`'s first tick).
+/// the first tick is [`first_backup_delay`] after boot.
 fn backup_schedule_period(backup: &kb_core::config::BackupSection) -> Option<Duration> {
     let hours = backup.schedule_hours.filter(|h| *h > 0)?;
     Some(Duration::from_secs(hours.saturating_mul(3_600)))
+}
+
+/// How long after boot the first scheduled backup runs. A config save restarts
+/// the daemon, and it must not cost a full export of every kb each time.
+///
+/// Zero when something is owed: a kb that changed and whose newest scheduled
+/// tarball is missing or a period old, or (`remote`) a tarball that never
+/// reached the off-host target. Otherwise the time until the next tarball is a
+/// period old, and at most a period. A kb nothing has written to since its
+/// tarball owes nothing however old that is, or one quiet kb would bring the
+/// busy ones' exports back to every restart. Stats the packed files, so it runs
+/// on the blocking pool.
+fn first_backup_delay(
+    paths: &KbPaths,
+    kbs: &[KbName],
+    period: Duration,
+    remote: bool,
+    now: std::time::SystemTime,
+) -> Duration {
+    use kb_core::storage::backup as bk;
+    let daemon_scope = bk::daemon_scope_kb(kbs.iter().map(KbName::as_str));
+    let mut delay = period;
+    for kb in kbs {
+        if let Some((path, written)) = bk::newest_scheduled_tarball(&paths.exports, kb.as_str()) {
+            if remote && !bk::is_uploaded(&path) {
+                return Duration::ZERO;
+            }
+            // A tarball dated in the future (a clock that was set back) is new.
+            let age = now.duration_since(written).unwrap_or_default();
+            if age < period {
+                delay = delay.min(period - age);
+                continue;
+            }
+        }
+        let include_daemon = daemon_scope == Some(kb.as_str());
+        if !bk::should_skip_scheduled_backup(paths, kb, include_daemon) {
+            return Duration::ZERO;
+        }
+    }
+    delay
 }
 
 /// Result of one kb on one schedule tick.
@@ -1595,16 +1652,16 @@ async fn off_host_copy(
     }
 }
 
-/// Boot-then-period export task. `None` when `[backup] schedule_hours` is
-/// unset, so an unconfigured daemon pays nothing. Watches the shutdown
-/// watch and is joined in `teardown_tasks`, so an in-process config reload
+/// Periodic export task, first run after [`first_backup_delay`]. `None` when
+/// `[backup] schedule_hours` is unset, so an unconfigured daemon pays nothing.
+/// Watches the shutdown watch and is joined in `teardown_tasks`, so an in-process config reload
 /// can't leak it. Does not warn about a missing `remote_cmd` — config load
 /// already does.
 fn spawn_backup_schedule(
     handles: Arc<crate::state::KbHandles>,
     backup: &kb_core::config::BackupSection,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    use tokio::time::{interval, MissedTickBehavior};
+    use tokio::time::{interval_at, MissedTickBehavior};
     let period = backup_schedule_period(backup)?;
     // The spawned future is 'static, so it must OWN the `[backup]` section
     // it copies off-host with, not borrow the caller's config.
@@ -1615,16 +1672,27 @@ fn spawn_backup_schedule(
         "backup schedule enabled"
     );
     Some(tokio::spawn(async move {
-        // First tick is immediate → one pass at boot, then once per period.
+        let names: Vec<KbName> = handles.kbs.keys().cloned().collect();
+        let delay = {
+            let paths = handles.paths.clone();
+            let names = names.clone();
+            let remote = backup.is_configured();
+            tokio::task::spawn_blocking(move || {
+                let now = std::time::SystemTime::now();
+                first_backup_delay(&paths, &names, period, remote, now)
+            })
+            .await
+            // Unknown: back up now rather than a period late.
+            .unwrap_or_default()
+        };
         // Skip missed ticks so a slow export doesn't burst into another.
-        let mut ticker = interval(period);
+        let mut ticker = interval_at(tokio::time::Instant::now() + delay, period);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = shutdown.wait_for(|&down| down) => break,
                 _ = ticker.tick() => {}
             }
-            let names: Vec<KbName> = handles.kbs.keys().cloned().collect();
             let daemon_scope =
                 kb_core::storage::backup::daemon_scope_kb(names.iter().map(KbName::as_str));
             for kb_name in names.iter() {
@@ -2074,8 +2142,8 @@ fn build_xdg_paths(config: &KbConfig) -> Result<KbPaths> {
 /// insert the `*` global sentinel + mark seeded. Pre-V0010 artifacts
 /// then keep their "visible everywhere" behaviour after the migration
 /// — matching today's "all memory corpora recall everywhere" mental
-/// model. Idempotent: a fully-seeded kb returns after one `list_docs`
-/// scan with zero writes.
+/// model. Idempotent: a fully-seeded kb returns after one listing of its
+/// documents with zero writes.
 async fn backfill_memory_links_seed(
     kb_name: &KbName,
     storage: &kb_core::storage::StorageHandle,
@@ -2083,9 +2151,13 @@ async fn backfill_memory_links_seed(
     use chrono::Utc;
 
     // u32::MAX is the "fetch everything" convention used elsewhere
-    // (e.g. sessions list). Memory corpora are small (~hundreds of
-    // rows in the worst case), so the full scan is cheap.
-    let docs = storage.list_docs(u32::MAX).await.context("list_docs")?;
+    // (e.g. sessions list). Session transcripts are never seeded (below) and
+    // are the one kind of row a memory-scoped corpus holds many of, so they
+    // are not listed: this runs at every boot and every config save.
+    let docs = storage
+        .list_docs_in(u32::MAX, kb_core::storage::lance::RowFilter::Documents)
+        .await
+        .context("list_docs")?;
     let now = Utc::now().timestamp();
     let mut seeded = 0u64;
     for d in docs {
@@ -3598,6 +3670,77 @@ mod tests {
             .await
             .expect("shutdown must stop the backup schedule task")
             .expect("task did not panic");
+    }
+
+    /// A restart runs the backup only when one is owed; otherwise the first
+    /// run waits until a tarball is a period old.
+    #[test]
+    fn the_first_scheduled_backup_waits_until_one_is_owed() {
+        use std::time::SystemTime;
+        const HOUR: Duration = Duration::from_secs(3_600);
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "sched");
+        paths.ensure_dirs().unwrap();
+        let kbs = [quiet_kb(&paths, "docs"), quiet_kb(&paths, "notes")];
+        // Later than any directory this test creates.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_100_000_000);
+        let period = 24 * HOUR;
+        let tarball = |kb: &str, written: SystemTime| {
+            let path = paths.exports.join(format!("{kb}-20260101-000000.tar.gz"));
+            std::fs::write(&path, b"x").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(written).unwrap();
+            path
+        };
+        let delay = |remote: bool| first_backup_delay(&paths, &kbs, period, remote, now);
+
+        assert_eq!(delay(false), Duration::ZERO, "no kb has a tarball");
+        let docs = tarball("docs", now - 5 * HOUR);
+        assert_eq!(delay(false), Duration::ZERO, "notes has no tarball");
+        let notes = tarball("notes", now - 20 * HOUR);
+        assert_eq!(delay(false), 4 * HOUR, "the oldest one decides");
+
+        assert_eq!(delay(true), Duration::ZERO, "neither copy left the host");
+        kb_core::storage::backup::mark_uploaded(&docs).unwrap();
+        assert_eq!(delay(true), Duration::ZERO, "one copy is still missing");
+        kb_core::storage::backup::mark_uploaded(&notes).unwrap();
+        assert_eq!(delay(true), 4 * HOUR);
+
+        tarball("notes", now - 30 * HOUR);
+        assert_eq!(delay(false), 19 * HOUR, "notes is unchanged: docs decides");
+        let index = std::fs::File::options()
+            .write(true)
+            .open(paths.kb_sqlite(&kbs[1]))
+            .unwrap();
+        index.set_modified(now - HOUR).unwrap();
+        assert_eq!(delay(false), Duration::ZERO, "changed and a period old");
+        tarball("notes", now + HOUR);
+        assert_eq!(delay(false), 19 * HOUR, "a future date counts as new");
+    }
+
+    /// A task that ignores the shutdown signal is aborted after the deadline,
+    /// so nothing it holds outlives the restart. One that ends in time is
+    /// waited for.
+    #[tokio::test(start_paused = true)]
+    async fn teardown_aborts_a_task_that_outlasts_the_deadline() {
+        let held = Arc::new(());
+        let (stuck, orderly) = (held.clone(), held.clone());
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = finished.clone();
+        let tasks = vec![
+            tokio::spawn(async move {
+                let _held = stuck;
+                std::future::pending::<()>().await;
+            }),
+            tokio::spawn(async move {
+                let _held = orderly;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            }),
+        ];
+        teardown_tasks(tasks, Vec::new()).await;
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(Arc::strong_count(&held), 1, "the stuck task let go");
     }
 
     /// A3-13 — the scheduler's stat-walk skip probe runs on the blocking

@@ -21,6 +21,8 @@ export type MoreVerbId =
   | "find"
   | "expand"
   | "fullscreen"
+  | "beside"
+  | "swapSides"
   | "screenReader"
   | "readouts"
   | "guide"
@@ -146,6 +148,15 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
   },
 ];
 
+/**
+ * After Full screen, desktop only and menu only: a second terminal on the page, and with two of them their
+ * sides. They are rare enough to have no icon in the bar.
+ */
+export const SPLIT_GROUP: readonly MoreVerb[] = [
+  { id: "beside", label: "Open beside", icon: "SplitView" },
+  { id: "swapSides", label: "Swap sides", icon: "Swap" },
+];
+
 /** Under the "View" heading. Menu only: settings and help, not actions. */
 export const VIEW_GROUP: readonly MoreVerb[] = [
   { id: "screenReader", label: "Screen reader mode", icon: "Eye" },
@@ -167,6 +178,7 @@ export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text
 /** Every verb in menu order. */
 export const MORE_VERBS: readonly MoreVerb[] = [
   ...VERBS_GROUP.flatMap((v) => (v.id === "fontUp" ? [v, FONT_RESET_VERB] : [v])),
+  ...SPLIT_GROUP,
   ...VIEW_GROUP,
   END_VERB,
 ];

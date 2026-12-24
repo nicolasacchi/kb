@@ -41,8 +41,10 @@
 //! **Cost discipline**: the hot path (a row that already holds a terminal)
 //! makes no runner call. Otherwise one single-flight `term_sessions` call,
 //! its answer reused for one second (concurrent senders share it) and
-//! bounded by a short deadline and the shutdown watch (#13). Nothing is
-//! persisted.
+//! bounded by a short deadline and the shutdown watch (#13). A card, which
+//! only shows where a session runs, takes the word of an answer up to its
+//! cool-down old that the session is in NO terminal; nothing is ever bound on
+//! an answer older than a second. Nothing is persisted.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,7 +55,8 @@ use crate::live_registry::RebindRefusal;
 use crate::state::KbHandles;
 use crate::terminal::wire::{RunnerReply, RunnerRequest, TermSessionEntry};
 
-/// How long one runner answer is reused by other callers.
+/// How long one runner answer is reused by every caller, and the oldest one a
+/// session is bound on: a terminal can close or change its session meanwhile.
 const REUSE: Duration = Duration::from_secs(1);
 /// The most a caller waits for the runner's answer.
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -143,8 +146,9 @@ fn holds_term(state: &KbHandles, sid: &str, now: i64) -> bool {
 /// Try to bind `sid` to the terminal the runner attests for it. `hint_term`
 /// is the terminal the ledger last used for it (a start act's delivered
 /// outcome), used ONLY to name a mismatch. `cooldown` is the least time
-/// between two failed attempts for the same session (zero for a dispatch
-/// verb, which must retry at once; the card passes a longer one).
+/// between two failed attempts for the same session, and the oldest runner
+/// answer that may say it is in no terminal (zero for a dispatch verb, which
+/// must retry at once; the card passes a longer one).
 pub(crate) async fn rebind_for(
     state: &Arc<KbHandles>,
     sid: &str,
@@ -168,7 +172,7 @@ pub(crate) async fn rebind_for(
     if holds_term(state, sid, now) {
         return Rebind::Skipped;
     }
-    let out = attempt(state, sid, hint_term, now).await;
+    let out = attempt(state, sid, hint_term, cooldown.max(REUSE), now).await;
     if !cooldown.is_zero() && !matches!(out, Rebind::Bound(_)) {
         mark_tried(state, sid);
     }
@@ -187,27 +191,36 @@ fn cooling(state: &KbHandles, sid: &str, cooldown: Duration) -> bool {
         .is_some_and(|at| at.elapsed() < cooldown)
 }
 
+/// Stamp `sid` with the time of the answer that did not bind it, so an attempt
+/// served by an old answer is not held off for a full cool-down on top.
 fn mark_tried(state: &KbHandles, sid: &str) {
-    let mut g = state
-        .terminals
-        .rebind
-        .tried
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let rb = &state.terminals.rebind;
+    let answered = rb.last.lock().unwrap_or_else(|e| e.into_inner());
+    let at = answered.as_ref().map_or_else(Instant::now, |(at, _)| *at);
+    drop(answered);
+    let mut g = rb.tried.lock().unwrap_or_else(|e| e.into_inner());
     if g.len() >= COOLDOWN_CAP {
         g.clear();
     }
-    g.insert(sid.to_string(), Instant::now());
+    g.insert(sid.to_string(), at);
 }
 
-async fn attempt(state: &Arc<KbHandles>, sid: &str, hint_term: Option<&str>, now: i64) -> Rebind {
-    let Some(entries) = attestations(state).await else {
+async fn attempt(
+    state: &Arc<KbHandles>,
+    sid: &str,
+    hint_term: Option<&str>,
+    max_age: Duration,
+    now: i64,
+) -> Rebind {
+    let names_sid = |e: &TermSessionEntry| e.session_id.as_deref() == Some(sid);
+    let mut answer = attestations(state, max_age).await;
+    if max_age > REUSE && answer.iter().flatten().any(names_sid) {
+        answer = attestations(state, REUSE).await;
+    }
+    let Some(entries) = answer else {
         return Rebind::Refused(Reason::Runner);
     };
-    let Some(e) = entries
-        .iter()
-        .find(|e| e.session_id.as_deref() == Some(sid))
-    else {
+    let Some(e) = entries.iter().find(|e| names_sid(e)) else {
         let other = hint_term
             .and_then(|t| entries.iter().find(|e| e.id == t))
             .is_some_and(|e| e.session_id.is_some());
@@ -243,20 +256,23 @@ fn bind_entry(state: &KbHandles, e: &TermSessionEntry, now: i64) -> Rebind {
         .live_registry
         .bind_attested(&e.id, pane_pid, sid, harness, e.cwd.as_deref(), now)
     {
-        Ok(()) => Rebind::Bound(e.id.clone()),
+        Ok(()) => {
+            crate::terminal::events::emit_row_changed(state, &e.id);
+            Rebind::Bound(e.id.clone())
+        }
         Err(r) => Rebind::Refused(Reason::Registry(r)),
     }
 }
 
-/// The runner's attestations: the last answer if it is under a second old,
+/// The runner's attestations: the last answer if it is under `max_age` old,
 /// else one fresh `term_sessions` call. `None` when the runner could not
 /// answer (down, timeout, shutdown); an old runner that rejects the op
 /// answers an empty list (cached, so it is not asked every request).
-async fn attestations(state: &Arc<KbHandles>) -> Option<Vec<TermSessionEntry>> {
+async fn attestations(state: &Arc<KbHandles>, max_age: Duration) -> Option<Vec<TermSessionEntry>> {
     let rb = &state.terminals.rebind;
-    if let Some((at, entries)) = rb.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if at.elapsed() < REUSE {
-            return entries.clone();
+    if let Some((at, answer)) = rb.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if reusable(at.elapsed(), answer.is_some(), max_age) {
+            return answer.clone();
         }
     }
     let runner = crate::routes::terms::runner_for(state).await;
@@ -285,7 +301,14 @@ async fn attestations(state: &Arc<KbHandles>) -> Option<Vec<TermSessionEntry>> {
     remember(rb, Some(entries))
 }
 
-/// Stamp the answer (or the failure) for the reuse window and return it.
+/// Whether a runner answer of `age` still serves a caller that accepts
+/// `max_age`. A failure says nothing about any terminal, so it only ever spares
+/// the callers of the same moment a second wait.
+fn reusable(age: Duration, answered: bool, max_age: Duration) -> bool {
+    age < if answered { max_age } else { REUSE }
+}
+
+/// Stamp the answer (or the failure) for later callers and return it.
 fn remember(
     rb: &RebindState,
     answer: Option<Vec<TermSessionEntry>>,
@@ -347,7 +370,7 @@ pub(crate) async fn rebind_all(state: &Arc<KbHandles>) -> Option<usize> {
         return None;
     }
     let _one = state.terminals.rebind.lock.lock().await;
-    let entries = attestations(state).await?;
+    let entries = attestations(state, REUSE).await?;
     Some(bind_entries(
         state,
         &entries,
@@ -449,6 +472,59 @@ mod tests {
         );
         n.consent = kb_core::dispatch::Consent::Free;
         n
+    }
+
+    /// The re-derived binding is announced, so an open page shows the session
+    /// of the terminal again after a daemon restart; a refusal is not.
+    #[tokio::test]
+    async fn an_attested_bind_announces_the_terminal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "rebind"));
+        let state = Arc::new(KbHandles::new("rebind".into(), paths, chrono::Utc::now()));
+        let entry = TermSessionEntry {
+            id: "term0001".into(),
+            pane_pid: Some(42),
+            harness: Some("claude".into()),
+            cwd: Some("/work/proj".into()),
+            session_id: Some("s1".into()),
+        };
+        state.config.write().await.terminal.runner_socket = Some(tmp.path().join("absent.sock"));
+        // The answer a runner just gave: nothing is dialled.
+        remember(&state.terminals.rebind, Some(vec![entry]));
+        let now = chrono::Utc::now().timestamp();
+        assert_eq!(
+            attempt(&state, "other", None, now).await,
+            Rebind::Refused(Reason::None)
+        );
+        assert_eq!(
+            attempt(&state, "s1", None, now).await,
+            Rebind::Bound("term0001".into())
+        );
+        let told: Vec<_> = state
+            .bus
+            .snapshot_since(0)
+            .into_iter()
+            .filter(|e| e.type_ == "term.state")
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(
+            told,
+            [serde_json::json!({"id": "term0001", "state": "live"})]
+        );
+    }
+
+    #[test]
+    fn an_old_answer_serves_a_card_but_not_a_dispatch_and_an_old_failure_nobody() {
+        let (card, dispatch) = (Duration::from_secs(60), REUSE);
+        let ms = Duration::from_millis;
+        for answered in [true, false] {
+            assert!(reusable(ms(999), answered, card));
+            assert!(reusable(ms(999), answered, dispatch));
+            assert!(!reusable(ms(1_000), answered, dispatch));
+        }
+        assert!(reusable(ms(59_999), true, card));
+        assert!(!reusable(ms(60_000), true, card));
+        assert!(!reusable(ms(1_000), false, card));
     }
 
     #[test]

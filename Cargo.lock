@@ -4667,6 +4667,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "ts-rs",
+ "uuid",
  "walkdir",
 ]
 
@@ -4709,6 +4710,7 @@ dependencies = [
  "anyhow",
  "axum 0.8.9",
  "chrono",
+ "flate2",
  "form_urlencoded",
  "futures",
  "getrandom 0.4.3",

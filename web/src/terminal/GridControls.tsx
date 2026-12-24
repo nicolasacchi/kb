@@ -4,7 +4,8 @@
 // reader entering or leaving full screen in this window (and closing from it);
 // once from launching the terminal from this window; and, while the web owns
 // the grid or nobody does, from the reader resizing the window, opening,
-// closing or shrinking the side panels, and once when a terminal is opened or
+// closing or shrinking the side panels, opening, closing, swapping or resizing
+// the pane beside this one, and once when a terminal is opened or
 // switched to in this window. Focusing a terminal never takes the grid, a
 // reconnect does not, and nothing that merely moves the view (a banner, the
 // find bar, the status chip) does.
@@ -19,7 +20,9 @@
 // the readout moves at once, ONE take goes out FONT_STEP_MS after the last
 // click, planned at the size stepped to, and that size is stored only once the
 // take was accepted (or none was needed); refused or failed, the readout goes
-// back. A size stored by another tab moves the readout and takes nothing.
+// back. A size stored by another tab moves the readout and takes nothing. Two
+// terminals side by side share the size and both say it: the other one follows the
+// step (`layoutSignal.ts`), by the rules of following.
 //
 // Two windows that show one terminal never fight: every cause above is this
 // window's own (a gesture, a first live), and a grid that another window set
@@ -70,7 +73,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { useConfirm } from "../components/ConfirmProvider";
 import { fitWindowDims, type WindowMeasure } from "./fitWindow";
 import { ownerClass, trustedOwner } from "./gridOwner";
-import { onLayout } from "./layoutSignal";
+import { announceLayout, onLayout } from "./layoutSignal";
 import { keyboardOpen, sampleKeyboardBaseline } from "./phone/keyboardOpen";
 import { releaseGrid, takeGrid, type AutoTake, type GridCtx } from "./takeGrid";
 import { TERM_FONT_DEFAULT, TERM_FONT_MAX, TERM_FONT_MIN, readTermFont, stepTermFont, useTermFont, writeTermFont } from "./termFont";
@@ -481,7 +484,11 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
     const has = gridNow();
     const ok = (has !== null && has.cols === dims.cols && has.rows === dims.rows) || (await send(nowWithOwner(), dims, FONT_COPY));
-    if (ok) writeTermFont(want);
+    if (ok) {
+      writeTermFont(want);
+      // This grid has the size already: the other terminal of the page follows.
+      announceLayout("text-size");
+    }
     back();
   }, [cancelAuto, gridNow, nowWithOwner, send]);
   const applyFontRef = useRef(applyFont);
@@ -541,7 +548,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // The soft keyboard is told by the page being shorter than it was: the height to compare with is
     // read now, with the keyboard down, not in the first resize the keyboard itself causes.
     sampleKeyboardBaseline();
+    // Another panel fills the screen: this one is out of sight, and the window it is measured in comes back.
+    const hiddenBehind = (): boolean => (document.fullscreenElement ?? null) !== null && latest.current.props.fullscreen !== true;
     const may = (): boolean =>
+      !hiddenBehind() &&
       alive.current && !closing.current && document.visibilityState === "visible" && latest.current.props.canAutoFit?.() !== false;
     const onResize = (): void => {
       if (!may()) return;
@@ -554,6 +564,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       pending.current = { mode: "follow", owed: true };
       let box = hostBox();
       const check = (): void => {
+        if (hiddenBehind()) return cancelPending();
         const now = hostBox();
         if (now !== box) {
           // The box moved without an event (a layout still settling): the wait starts over.
@@ -569,11 +580,13 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     };
     // The side panels are not on screen in full screen: toggling them there moves nothing. A side panel
     // moves the box some frames after the click, or not at all; the reader window leaving full screen
-    // has given the box back already, and the window may have been resized under it meanwhile.
-    const stopLayout = onLayout((cause) => {
+    // has given the box back already, and the window may have been resized under it meanwhile. A pane
+    // that was opened, closed or resized beside this one has moved the box already too.
+    const stopLayout = onLayout((cause, about) => {
+      if (about !== undefined && about !== latest.current.props.termId) return;
       if (!may() || latest.current.props.fullscreen === true) return;
       followSince.current = Date.now();
-      if (cause === "reader") fitWhenSettledRef.current("follow");
+      if (cause === "reader" || cause === "panes" || cause === "text-size") fitWhenSettledRef.current("follow");
       else fitWhenSettledRef.current("follow", hostBox());
     });
     // A tab that goes to the background drops what was waiting: nothing is taken behind the reader's back,
@@ -614,7 +627,26 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   // the first live period ending, so a reconnect on the same mount fits nothing.
   // After a terminal id change on the same mount, `stale` holds it back until
   // the previous terminal's stream is gone.
+  //
+  // "Opened" is each time the panel is shown: a terminal that was kept open while the reader looked at
+  // another one is live already when it comes back, and follows this window once more. A panel whose
+  // effects run again (React's development check, a hidden tree shown again) starts over as well.
   const open = useRef({ termId, spent: false, wasLive: false, stale: false });
+  // Before the effect that reads them both.
+  useEffect(() => {
+    alive.current = true;
+    open.current = { termId: latest.current.props.termId, spent: false, wasLive: false, stale: false };
+    return () => {
+      alive.current = false;
+      cancelAuto();
+      if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+      fontTimer.current = null;
+      // A step whose take was never sent is not the size the terminal has.
+      wanted.current = null;
+      fontQueued.current = false;
+      setStepped(null);
+    };
+  }, [cancelAuto]);
   useEffect(() => {
     if (open.current.termId !== termId) open.current = { termId, spent: false, wasLive: false, stale: live === true };
     const o = open.current;
@@ -645,15 +677,6 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     if (fonts && fonts.status === "loading") void fonts.ready.then(go, go);
     else go();
   }, [termId, follows, fitOnOpen, live, startedUnix]);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      cancelAuto();
-      if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
-      fontTimer.current = null;
-    };
-  }, [cancelAuto]);
 
   const px = stepped ?? stored;
   const canStep = live === true && props.phone !== true;

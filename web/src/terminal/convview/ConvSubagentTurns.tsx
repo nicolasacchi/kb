@@ -16,8 +16,9 @@
 // The view finds its own list by the scroller's test id (Find's scroll to a hit, the phone's touch
 // rule), so this list's scroller carries another one and can never be taken for it.
 //
-// A sidecar is drawn whole: its turns arrive in one read, so there is no "Load earlier" and no
-// prepend to lose the reading place on. Only a subagent that is a session of its own is windowed.
+// A sidecar is read whole: its turns arrive in one read, so there is no "Load earlier" and no
+// prepend. Only a subagent that is a session of its own loads its turns window by window. Either way
+// the list mounts only the turns near the screen once there are many (WINDOW_TURNS in ConvViewList).
 
 import { useCallback, useMemo, useState, type CSSProperties, type ReactElement } from "react";
 import { useSubagentTurns } from "../../hooks/useSubagentTurns";

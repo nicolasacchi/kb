@@ -16,6 +16,15 @@ describe("layoutSignal", () => {
     expect(b.mock.calls).toEqual([["right-panel"], ["left-column"]]);
   });
 
+  it("an announce about one terminal says which", () => {
+    const a = vi.fn();
+    const stop = onLayout(a);
+    announceLayout("reader", "t1");
+    announceLayout("panes");
+    stop();
+    expect(a.mock.calls).toEqual([["reader", "t1"], ["panes"]]);
+  });
+
   it("nothing is remembered: a listener that arrives after an announce does not hear it", () => {
     announceLayout("right-panel");
     const late = vi.fn();

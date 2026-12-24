@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
+import { tellOnce } from "../inputLine";
 import { CAPTION } from "./planSend";
 import { DriveError, pressEnter, sendKey, type Drive } from "./driveApi";
 import { CommandSheet } from "./CommandSheet";
@@ -60,9 +61,9 @@ export function moreToRight(el: { scrollLeft: number; clientWidth: number; scrol
   return el.clientWidth > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
 }
 
-/** Report a failed Drive call: a toast (invariant #32), never a silent catch. */
+/** Report a failed Drive call: a toast (invariant #32), never a silent catch. Keys that failed together say it once. */
 function failed(e: unknown): void {
-  toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+  if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
 }
 
 /** A button that never moves focus; `act` runs on pointerdown. An icon key is icon-only: it names itself on a long press. */
