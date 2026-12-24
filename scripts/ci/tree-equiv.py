@@ -12,7 +12,13 @@ Facts the rule rests on (verified against the Actions API):
   * a pull_request run's `head_sha` is the PR HEAD commit, NOT the merge commit
     the run tested; the tested merge is `merge(pull_requests[].base.sha, head)`;
   * so the tested tree is recomputed with `git merge-tree --write-tree base head`
-    and compared with `git rev-parse <main sha>^{tree}`.
+    and compared with `git rev-parse <main sha>^{tree}`;
+  * GitHub EMPTIES a run's `pull_requests` once its PR is merged or closed, and
+    this script only ever runs after the merge. `run_pull_requests` then falls
+    back to the PR itself: its `base.sha` is the base its last ci run merged
+    with (seen on #736: run "Merge 82d499d0 into a44500ac", PR base.sha
+    a44500ac, unchanged while main moved on). Same snapshot caveat as before:
+    a newer tested base gives a tree mismatch, a safe "no".
 
 Any doubt -> no promotion (the normal green-push path still images the commit).
 
@@ -72,6 +78,21 @@ def decide(d):
             "label": f"tree-equivalence from PR #{pr['number']} run {run['id']}"}
 
 
+def run_pull_requests(run, pr, repo):
+    """The run's PRs as decide() wants them. When GitHub has emptied the list (PR merged or
+    closed), use the PR itself, but only for a run of this repo's own branch of that PR."""
+    listed = [{"number": p["number"], "base_sha": p["base"]["sha"], "head_sha": p["head"]["sha"]}
+              for p in run.get("pull_requests") or []]
+    if listed:
+        return listed
+    same_repo = ((run.get("head_repository") or {}).get("full_name") == repo
+                 and pr.get("head_repo") == repo)
+    if same_repo and run.get("head_branch") and run.get("head_branch") == pr.get("head_ref") \
+            and run.get("head_sha") == pr.get("head_sha") and pr.get("base_sha"):
+        return [{"number": pr["number"], "base_sha": pr["base_sha"], "head_sha": pr["head_sha"]}]
+    return []
+
+
 def _sh(*a, check=True):
     return subprocess.run(a, check=check, capture_output=True, text=True).stdout.strip()
 
@@ -84,7 +105,10 @@ def gather(repo, sha):
     raw = _api(f"repos/{repo}/commits/{sha}/pulls")
     prs = [{"number": p["number"], "merged_at": p.get("merged_at"),
             "merge_commit_sha": p.get("merge_commit_sha"), "base_ref": p["base"]["ref"],
-            "head_sha": p["head"]["sha"]} for page in raw for p in page]
+            "base_sha": p["base"]["sha"], "head_sha": p["head"]["sha"],
+            "head_ref": p["head"]["ref"],
+            "head_repo": (p["head"].get("repo") or {}).get("full_name")}
+           for page in raw for p in page]
     runs, tested = [], {}
     main_tree = _sh("git", "rev-parse", f"{sha}^{{tree}}")
     for pr in prs:
@@ -97,9 +121,7 @@ def gather(repo, sha):
                 runs.append({"id": r["id"], "event": r["event"], "status": r["status"],
                              "conclusion": r["conclusion"], "head_sha": r["head_sha"],
                              "created_at": r["created_at"],
-                             "pull_requests": [{"number": p["number"], "base_sha": p["base"]["sha"],
-                                                "head_sha": p["head"]["sha"]}
-                                               for p in r.get("pull_requests") or []]})
+                             "pull_requests": run_pull_requests(r, pr, repo)})
     # Recompute only the newest candidate's tested tree (decide() picks it).
     runs.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
     for r in runs[:1]:
@@ -155,6 +177,24 @@ def _self_test():
     case("newest run mismatch", False, runs=[run(1), run(2)], tested_trees={"1": T, "2": "x" * 40})
     got = case("newest run equal", True, runs=[run(1), run(2)], tested_trees={"1": "x" * 40, "2": T})
     assert got["run"] == 2, got
+    # run_pull_requests: GitHub empties a run's pull_requests after the merge (#736).
+    gpr = {"number": 7, "base_sha": "b" * 40, "head_sha": "h" * 40, "head_ref": "feat/x",
+           "head_repo": "o/r"}
+    graw = {"pull_requests": [], "head_branch": "feat/x", "head_sha": "h" * 40,
+            "head_repository": {"full_name": "o/r"}}
+    want = [{"number": 7, "base_sha": "b" * 40, "head_sha": "h" * 40}]
+    assert run_pull_requests(graw, gpr, "o/r") == want
+    listed = dict(graw, pull_requests=[{"number": 7, "base": {"sha": "c" * 40}, "head": {"sha": "h" * 40}}])
+    assert run_pull_requests(listed, gpr, "o/r")[0]["base_sha"] == "c" * 40, "a listed PR wins"
+    assert run_pull_requests(dict(graw, head_repository={"full_name": "fork/r"}), gpr, "o/r") == []
+    assert run_pull_requests(graw, dict(gpr, head_repo="fork/r"), "o/r") == []
+    assert run_pull_requests(dict(graw, head_branch="other"), gpr, "o/r") == []
+    assert run_pull_requests(dict(graw, head_sha="o" * 40), gpr, "o/r") == []
+    assert run_pull_requests(graw, dict(gpr, base_sha=None), "o/r") == []
+    # End to end through decide(): the fallback list makes the merged PR's run a candidate.
+    got = case("emptied list, PR fallback", True,
+               runs=[run(1, pull_requests=run_pull_requests(graw, gpr, "o/r"))])
+    assert got["run"] == 1, got
     print("tree-equiv self-test: ok")
 
 
