@@ -75,7 +75,7 @@ use tree_sitter::Node;
 
 /// `path` is any Ruby file already dispatched here.
 pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let index = locale_index_for(repo_root);
@@ -96,7 +96,7 @@ pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<Fram
 /// `path` is an ERB file already dispatched here (a view or a component's
 /// co-located template).
 pub fn extract_from_erb(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("erb", bytes) else {
+    let Ok(tree) = crate::lang::parse("erb", bytes) else {
         return Vec::new();
     };
     let index = locale_index_for(repo_root);
