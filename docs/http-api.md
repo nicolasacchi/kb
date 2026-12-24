@@ -1884,6 +1884,14 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             bad `reason`/`bytes`/`at` is dropped alone, never a 400).
                                             `ok` is stored: it clears a refusal. In memory only;
                                             surfaced (the Conversation view footer), never a state input.
+                                            `status.save:{state:"saved"|"behind", since?, copy}` says
+                                            whether the agent still writes the session to its own file:
+                                            `since` is the unix second of the first thing missing from
+                                            it, `copy` whether kb keeps the rest. The same rules (a bad
+                                            `state` drops the note, `saved` is stored and clears, memory
+                                            only, never a state input). The session card's `live` lane
+                                            carries it as `save`, and its `text` as a sentence, only
+                                            while it is `behind`.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).

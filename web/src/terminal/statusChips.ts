@@ -8,10 +8,11 @@
 // documented statusLine payload (see plugins/kb-memory/hooks/kb-status-tee.sh).
 
 import type { LiveStatusInfo } from "../api/generated/LiveStatusInfo";
+import { unsavedNote } from "../lib/unsaved";
 
 export interface StatusChip {
   /** Stable key + `data-chip` attribute. */
-  id: "model" | "context" | "cost" | "mode" | "branch" | "renderer";
+  id: "save" | "model" | "context" | "cost" | "mode" | "branch" | "renderer";
   /** Plain text, never HTML (rendered as a React text child). */
   label: string;
   /** What the chip is, where it came from, and how fresh it can be. */
@@ -27,6 +28,9 @@ const describe = (what: string): string => `${what}, ${SOURCE}`;
 export function statusChips(info: LiveStatusInfo | undefined | null): StatusChip[] {
   if (!info) return [];
   const out: StatusChip[] = [];
+  // First: a narrow bar drops chips from the end, and this one is a warning.
+  const unsaved = unsavedNote(info.save);
+  if (unsaved) out.push({ id: "save", label: unsaved.label, title: unsaved.text });
   if (typeof info.model === "string" && info.model !== "") {
     out.push({ id: "model", label: info.model, title: describe("Model") });
   }

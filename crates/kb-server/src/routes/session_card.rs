@@ -23,6 +23,7 @@ use axum::{
     Json,
 };
 use kb_core::sessions::card::*;
+use kb_core::sessions::live::{SaveNote, SaveState};
 use kb_core::slate::SlateSlug;
 use kb_core::storage::sqlite::SegmentPart;
 use serde::{Deserialize, Serialize};
@@ -1167,7 +1168,7 @@ pub(super) fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
     else {
         return LiveLane::unavailable("not live");
     };
-    // ONLY {state, holder, confidence, since_secs, blocked} — `last_tool`,
+    // ONLY {state, holder, confidence, since_secs, blocked, save} — `last_tool`,
     // `background`, `last_line`, `cwd` need the live-status scrub grammar
     // and are deliberately absent from the card.
     LiveLane {
@@ -1179,7 +1180,17 @@ pub(super) fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
         // Seconds since the registry's last activity, never negative.
         since_secs: Some((now_unix - row.last_activity_unix).max(0)),
         blocked: Some(row.blocked),
+        save: behind_note(&row),
     }
+}
+
+/// The save note of a row whose session file is behind. It holds no text, so
+/// the card may carry it as it is; a `saved` note is nothing to report.
+fn behind_note(row: &crate::live_registry::LiveRow) -> Option<SaveNote> {
+    row.status
+        .as_ref()
+        .and_then(|s| s.save)
+        .filter(|n| n.state == SaveState::Behind)
 }
 
 /// DISPREBIND — the least time between two failed rebind attempts for the
@@ -1659,6 +1670,7 @@ pub(super) fn live_only_card(
         confidence: Some(confidence),
         since_secs: Some((now_unix - row.last_activity_unix).max(0)),
         blocked: Some(row.blocked),
+        save: behind_note(&row),
     };
     let terminal = terminal_lane(state, peer, source, session_id, None);
     // The ledger read is async (the `card` handler fills it and re-renders

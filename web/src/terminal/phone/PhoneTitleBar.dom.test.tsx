@@ -40,6 +40,12 @@ describe("PhoneTitleBar name", () => {
     expect(text(container, "kb-term-phone-line")).toBe("opus");
   });
 
+  it("a session that is not saved says so on the second line, in the model's place", () => {
+    const warned = statusChips({ model: "opus", save: { state: "behind", copy: true } });
+    const { container } = render(<PhoneTitleBar {...base} harness="omp" project="demo" chips={warned} />);
+    expect(text(container, "kb-term-phone-line")).toBe("omp \u00b7 Not saved");
+  });
+
   it("an empty name is no name", () => {
     const { container } = render(<PhoneTitleBar {...base} harness="claude" project="demo" name="" chips={[]} />);
     expect(text(container, "kb-term-phone-title")).toBe("demo");

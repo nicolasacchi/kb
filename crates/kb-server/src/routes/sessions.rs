@@ -11523,6 +11523,7 @@ mod lsc2_tests {
             permission_mode: Some(kb_core::sessions::live::PermissionMode::Accept),
             branch: None,
             capture: None,
+            save: None,
         });
         let v = serde_json::to_value(r).unwrap();
         assert_eq!(v["model"], "top");
@@ -14509,6 +14510,8 @@ mod evidence_wire_tests {
                 "evidence_json",
                 "EvidenceSummary",
                 "SessionEvidenceOut",
+                "LiveStatusInfo",
+                "SaveNote",
             ] {
                 assert!(
                     !src.contains(needle),

@@ -807,6 +807,24 @@ hook_capture_lock_dir() {
   fi
 }
 
+# hook_unsaved_dir - where kb keeps what an agent stopped writing to its own
+# session file: `<session key>.jsonl` (a copy omp can open, written by
+# kb-omp.ts) and `<session key>.note` (key=value lines, for `kb doctor
+# --hooks`). Private, like the spool.
+hook_unsaved_dir() {
+  if [ -n "${KB_UNSAVED_DIR:-}" ]; then
+    printf '%s' "$KB_UNSAVED_DIR"
+  elif [ -n "${KB_CACHE_DIR:-}" ]; then
+    printf '%s/unsaved-sessions' "$KB_CACHE_DIR"
+  elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+    printf '%s/kb/unsaved-sessions' "$XDG_CACHE_HOME"
+  elif [ -n "${HOME:-}" ]; then
+    printf '%s/.cache/kb/unsaved-sessions' "$HOME"
+  else
+    return 1
+  fi
+}
+
 # hook_capture_key <path> - 24 hex of sha256(realpath). Fails (rc 1) when the
 # path cannot be canonicalised or hashed: the caller then runs unlocked.
 hook_capture_key() {
