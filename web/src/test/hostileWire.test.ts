@@ -23,6 +23,13 @@ import { endAllTargets } from "../terminal/hub/EndAllLive";
 import { miniModel } from "../terminal/rail/mini/miniModel";
 import { buildNow } from "../terminal/rail/now/nowModel";
 import { holdStale, newTermsMemory, presentTerms, releaseHeld } from "../terminal/useTerms";
+import { parseHubUrl } from "../terminal/hub/termHub";
+import { loadPrefs } from "../terminal/hub/termPrefs";
+import { NONE_VIEWED, deriveAttention, transitions, type AttnEvent, type AttnRow } from "../terminal/notify/derive";
+import { __resetMarks, setMarks, type TermMarks } from "../terminal/notify/attention";
+import { attentionTotal, finishedUnseenCount } from "../terminal/notify/attentionCount";
+import { eventLabel, eventTag, eventText, eventUrl } from "../terminal/notify/notifyText";
+import type { LiveStatusRow } from "../api/sessions";
 import { hostileVariants, loadTermsGoldens } from "./hostileWire";
 
 vi.mock("../hooks/useArtifactHost", () => ({
@@ -33,8 +40,57 @@ import { blockedTermCount } from "../hooks/useNavState";
 const PREFS: HubPrefs = { labels: {}, pins: new Set<string>() };
 const NOW_MS = Date.UTC(2026, 11, 22);
 
+/** The notify chain NotifyHost runs on a terminals + live-status snapshot (derive, marks, wording). */
+function consumeNotify(rows: TermRow[], texts: string[]): void {
+  const live = rows
+    .filter((r) => typeof r.session_id === "string")
+    .map((r) => ({ session_id: r.session_id, state: "working", blocked: false, title: "live" }) as unknown as LiveStatusRow);
+  const attn = (blocked: boolean, state: AttnRow["state"], ended: boolean | null): AttnRow[] =>
+    joinHub(rows, live, loadPrefs()).map((h) => ({
+      termId: h.term.id,
+      sid: h.term.session_id ?? null,
+      state: h.live?.state ?? h.term.state ?? state,
+      blocked: blocked || h.term.blocked === true || h.live?.blocked === true,
+      ended: ended ?? h.term.pane_dead,
+      title: h.title,
+      project: h.project,
+    }));
+  const before = attn(false, "working", false);
+  const afters = [attn(true, "waiting", false), attn(false, "waiting", true), attn(false, "finished", null), before];
+  const marks: Record<string, { asks: boolean; finishedUnseen: boolean }> = {};
+  for (const after of afters) {
+    // Nothing on screen, and the first terminal on screen (a page shows one or two).
+    for (const viewed of [NONE_VIEWED, new Set(rows[0] ? [rows[0].id] : [])]) {
+      const events: AttnEvent[] = [
+        ...deriveAttention(null, after, viewed).events,
+        ...deriveAttention(before, after, viewed).events,
+        ...transitions(before, after, viewed),
+        // A summary event (more than MAX_INDIVIDUAL) and the plain kinds, for the wording.
+        { kind: "summary", count: 5, asks: 2, finished: 3 },
+        { kind: "summary", count: 2, asks: 0, finished: 2 },
+        { kind: "summary", count: 2, asks: 2, finished: 0 },
+      ];
+      for (const e of events) texts.push(eventText(e), eventLabel(e), eventUrl(e), eventTag(e));
+    }
+    for (const r of after) {
+      const asks = r.blocked && r.sid !== null && !r.ended;
+      if (asks || r.state === "finished") marks[r.termId] = { asks, finishedUnseen: r.state === "finished" };
+    }
+  }
+  setMarks(marks as TermMarks);
+  finishedUnseenCount(marks as TermMarks);
+  attentionTotal(rows.length, marks as TermMarks);
+  attentionTotal(Number.NaN, marks as TermMarks);
+  __resetMarks();
+  for (const r of rows) {
+    parseHubUrl(`/term/${r.id}`, "");
+    texts.push(eventUrl({ kind: "asks", termId: r.id, title: "", project: "" }));
+  }
+}
+
 function consume(rows: TermRow[]): string[] {
   const texts: string[] = [];
+  consumeNotify(rows, texts);
   const hub = joinHub(rows, [], PREFS);
   const ordered = orderHub(hub).rows;
   filterHub(hub, { project: null, harness: null, needs: true });
