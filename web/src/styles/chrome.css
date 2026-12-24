@@ -1728,6 +1728,33 @@
   font-size: var(--fs-xs);
   color: var(--ink-dim);
 }
+.kb-pinsp__readby--mark {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+}
+.kb-pinsp__mark {
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-pinsp__mark:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .kb-pinsp__mark {
+    min-height: var(--touch-min);
+  }
+}
 .kb-pinsp__readby--stop {
   /* SH.A1 — was a hardcoded gold literal. */
   color: color-mix(in srgb, var(--warn) 80%, var(--ink-dim));

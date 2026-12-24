@@ -228,13 +228,15 @@ why. These are rulings, not backlog.
   `kb share`, or a daemon of their own. Two narrow, opt-in carve-outs, knowingly
   made. The `[reader]` surface is a *second trust boundary* beside the
   operator tier, not an ACL inside it. When `[reader] enabled`, one dedicated
-  Host serves a sanitised, hand-rendered view (read-only, unless a token is
-  explicitly granted comments) of an explicit
+  Host serves a sanitised, hand-rendered view (documents in pages, keyword
+  search) of an explicit
   allowlist of corpora to anyone holding an unguessable link token (for a
-  browser that cannot run the SPA, such as an e-ink reader). A token names
-  corpora and nothing else: it is no identity, it never reaches `/api`, and
-  the surface is off by default; the one write it can be granted is adding a
-  comment. The `[guest]` surface is a *third* boundary, for an agent that
+  browser that cannot run the SPA, such as an e-ink reader). It is read-only
+  unless a token is granted one or both of two things: comments (add, reply,
+  resolve its own), and one listed user's reading state (the place, what is read
+  and unread, shared with the web app). A token is no identity, it never reaches
+  `/api`, and
+  the surface is off by default. The `[guest]` surface is a *third* boundary, for an agent that
   is not yours: one dedicated Host answers `/g/v1` to a `kbg_` bearer token,
   with text views of an allowlist of corpora and, if the key is granted it, a
   drop box whose content stays inert until the operator promotes it. A key may
@@ -250,8 +252,8 @@ why. These are rulings, not backlog.
   allowlisting edge, a deployment recipe rather than a daemon feature
   ([docs/public-mirror.md](docs/public-mirror.md)). The `[reader]` links and `[guest]` keys above
   are not a public mode: they are bearer links to a read-only view, they do
-  not make a corpus public, and a leaked link is as good as the file it opens
-  until it expires or is revoked.
+  not make a corpus public, and a leaked link is as good as the file it opens,
+  and as the grants it holds, until it expires or is revoked.
 - **The TUI is retired.** Removed after a per-tab parity check showed every
   panel already had a reader or CLI home; the accepted losses, recorded, are
   the watcher heatmap and the `$EDITOR` shortcut.

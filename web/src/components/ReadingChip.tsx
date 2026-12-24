@@ -1,7 +1,8 @@
 // G5 — reading-progress chip shared between gallery Card and the
 // FloatingPill sibling popover. `compact` shrinks the bar from 50px to
-// 36px so popover rows stay tight. When isDone (pct >= 95% server-side
-// threshold; see useReadingProgress), the bar+% is replaced by a green
+// 36px so popover rows stay tight. The percentage is the furthest point
+// reached, not the last visit's. When isDone (the daemon says read; see
+// useReadingProgress), the bar+% is replaced by a green
 // ✓ so finished artifacts are glanceable.
 export default function ReadingChip({
   pct,
@@ -26,8 +27,8 @@ export default function ReadingChip({
   return (
     <span
       className={`reading-chip${compact ? " reading-chip--compact" : ""}`}
-      title={`${pct}% read`}
-      aria-label={`${pct}% read`}
+      title={`read up to ${pct}%`}
+      aria-label={`read up to ${pct}%`}
     >
       <span className="reading-chip__bar">
         <span

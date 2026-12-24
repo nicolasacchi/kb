@@ -130,8 +130,8 @@ pub struct KbConfig {
     pub dispatch: DispatchSection,
 
     /// Reader links: a second trust boundary for an e-ink reader (or any
-    /// other low-capability browser): read-only, plus one opt-in comment
-    /// write. Absent = off. See
+    /// other low-capability browser): read-only, plus opt-in comments and
+    /// reading state. Absent = off. See
     /// [`ReaderSection`] and docs/configuration.md `[reader]`.
     #[serde(default)]
     pub reader: ReaderSection,
@@ -145,13 +145,15 @@ pub struct KbConfig {
 
 /// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
 /// sanitised view of an explicit allowlist of corpora, reached by an
-/// unguessable link token in the URL path. Read-only, except for one opt-in
-/// write: a token granted comments may add comments in `comment_corpora`.
-/// OFF by default.
+/// unguessable link token in the URL path. Read-only, except for two opt-in
+/// grants: a token granted comments may comment and reply in
+/// `comment_corpora`; a token that reads as one of `reading_users` changes
+/// that user's reading state. OFF by default.
 ///
 /// This is a SECOND trust boundary beside the operator tier (invariant #4):
-/// a link token is a bearer capability that names corpora, not an identity,
-/// and it never reaches `/api`. `corpora` is the CEILING (an explicit
+/// a link token is a bearer capability that names corpora, not an identity
+/// (`reads_as` lends it one user's reading state and nothing else), and it
+/// never reaches `/api`. `corpora` is the CEILING (an explicit
 /// allowlist, never a deny list); each issued token narrows it further.
 ///
 /// Manual `Default` + container-level `#[serde(default)]` (not a derived
@@ -202,8 +204,13 @@ pub struct ReaderSection {
     /// `corpora`. Empty (the default) = no reader link can see or write a
     /// comment, whatever its record says.
     pub comment_corpora: Vec<String>,
-    /// Comments one token may add per hour.
+    /// Comments and replies one token may add per hour.
     pub comments_per_hour: u32,
+    /// Usernames a link may read as (`kb reader issue --reads-as`). Such a link
+    /// shows and changes what that user has read, in every corpus the token
+    /// names that records reading. Empty (the default) = no link does. See
+    /// [`crate::reader_tokens::reading_granted`].
+    pub reading_users: Vec<String>,
     /// Origins (`http(s)://host[:port]`, at most
     /// [`READER_MAX_FRAME_ANCESTORS`]) whose pages may show the reader in an
     /// `<iframe>`, such as an e-reader's own page. Empty (the default) = no
@@ -230,6 +237,7 @@ impl Default for ReaderSection {
             acknowledge_capture_corpora: Vec::new(),
             comment_corpora: Vec::new(),
             comments_per_hour: 20,
+            reading_users: Vec::new(),
             frame_ancestors: Vec::new(),
         }
     }
@@ -3480,6 +3488,18 @@ impl KbConfig {
                 "/reader/comments_per_hour",
                 "`comments_per_hour` must be between 1 and 600".to_string(),
             ));
+        }
+        for (i, name) in r.reading_users.iter().enumerate() {
+            if !crate::identity::username_is_assignable(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/reading_users/{i}"),
+                    format!(
+                        "`{name}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
+                         already lowercase; names ending in `@reader` or `@guest` are reserved \
+                         for links)"
+                    ),
+                ));
+            }
         }
         if r.frame_ancestors.len() > READER_MAX_FRAME_ANCESTORS {
             issues.push(ValidationIssue::hard(
@@ -6939,6 +6959,24 @@ path = "/tmp/reader-gamma"
                 "{ENABLED}corpora = [\"beta\"]\ncomments_per_hour = {good}\n"
             ));
             assert!(hard(&c).is_empty());
+        }
+    }
+
+    #[test]
+    fn reader_reading_users_are_off_by_default_and_take_plain_usernames_only() {
+        assert!(cfg("").reader.reading_users.is_empty());
+        let with = |users: &str| {
+            hard(&cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\nreading_users = {users}\n"
+            )))
+        };
+        assert!(with("[\"alice\"]").is_empty());
+        for bad in ["Alice", "", "a b", "phone.0a1b2c3d@reader", "x@guest"] {
+            let h = with(&format!("[\"alice\", \"{bad}\"]"));
+            assert!(
+                h.len() == 1 && h[0].starts_with("/reader/reading_users/1: "),
+                "`{bad}`: {h:?}"
+            );
         }
     }
 

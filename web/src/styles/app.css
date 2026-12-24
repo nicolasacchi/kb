@@ -747,6 +747,26 @@ select:focus-visible,
   background: color-mix(in oklab, var(--ink) 8%, transparent);
 }
 
+/* "Continued at …": a small slip at the bottom of the pane. It floats, so
+   neither its coming nor its going moves the text being read. */
+.kb-resumed.kb-notice {
+  position: absolute;
+  bottom: calc(var(--pad-3) + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-popover);
+  max-width: calc(100% - 128px); /* clear of the full-screen button */
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+@media (pointer: coarse) {
+  .kb-resumed.kb-notice button {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
 /* W3.E/S3 — the session identity strip (SessionContextCard), between
    ContextBar and the iframe when the open artifact IS a session capture. One
    collapsed line by default (~34px); expands in place for the full outcome

@@ -98,7 +98,7 @@ Things to know about the house voice:
   the frame for now.
 - In dark mode fenced code stays a light card (syntax colours are light-theme
   only), so it reads as a bright block on a dark page.
-- Reader keys `r o b [ ] n p u` pressed with focus inside the artifact are
+- Reader keys `r o b [ ] n p u x` pressed with focus inside the artifact are
   forwarded to the reader unless your page already called `preventDefault` on
   that keydown earlier in the bubble order. An artifact that binds those keys
   itself (a deck or visualisation using `n`/`p`) should call `preventDefault`

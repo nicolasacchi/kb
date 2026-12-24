@@ -1,9 +1,19 @@
 import type { ReadingSummary } from "../../api/reading";
+import type { ReadMarkControl } from "../../hooks/useReadMark";
 
 // OL R2 — ONE reading line: estimated read time and the reader's own
 // progress together. `.kb-pinsp__readby` stays on the line (e2e hook). With a
-// persisted reading summary the line carries scrolled/read/active/visits; with
-// only the live in-session `progress` it carries the live percentage.
+// persisted reading summary the line carries the furthest point, the share
+// read at reading pace, active time and visits; with only the live in-session
+// `progress` it carries that percentage. Under it: the read state and the one
+// place to mark the document read or unread by hand. Marked unread, the
+// document counts as not begun, so no percentage is shown.
+
+const STATE_LABEL = {
+  unread: "Unread",
+  in_progress: "In progress",
+  read: "Read",
+} as const;
 
 /// `372000` → `6m 12s`.
 export function fmtReadDur(ms: number): string {
@@ -18,14 +28,24 @@ export function fmtReadDur(ms: number): string {
 
 export default function ReadingLine({
   readMin,
-  progress,
+  progress: reached,
   summary,
+  readMark,
 }: {
   readMin: number | null;
   progress?: { pct: number; isDone: boolean };
   summary?: ReadingSummary | null;
+  readMark?: ReadMarkControl | null;
 }) {
-  const seen = summary && summary.visit_count > 0 ? summary : null;
+  const mark = readMark?.mark ?? null;
+  const seen =
+    summary && summary.visit_count > 0 && mark !== "unread" ? summary : null;
+  const progress =
+    mark === "read"
+      ? { pct: 100, isDone: true }
+      : mark === "unread"
+        ? undefined
+        : reached;
   const parts: React.ReactNode[] = [];
   if (readMin !== null) {
     parts.push(
@@ -36,11 +56,14 @@ export default function ReadingLine({
   }
   if (seen) {
     parts.push(
-      <span key="scrolled">
-        <b className="kb-pinsp__pct">{seen.completion_pct}%</b> scrolled
+      <span key="reached" title="the furthest point you have reached, over all visits">
+        read up to{" "}
+        <b className="kb-pinsp__pct">
+          {mark === "read" ? 100 : seen.completion_pct}%
+        </b>
       </span>,
-      <span key="read">
-        <b>{seen.read_pct}%</b> read
+      <span key="paced" title="the part you spent enough time on to have read it">
+        <b>{seen.read_pct}%</b> at reading pace
       </span>,
       <span key="active">
         active {fmtReadDur(seen.active_ms_total)} · {seen.visit_count} visit
@@ -50,7 +73,7 @@ export default function ReadingLine({
   } else if (progress) {
     parts.push(
       <span key="read">
-        <b className="kb-pinsp__pct">{progress.pct}%</b> read
+        read up to <b className="kb-pinsp__pct">{progress.pct}%</b>
       </span>,
     );
   }
@@ -73,6 +96,24 @@ export default function ReadingLine({
       {seen?.stopped_at && (
         <div className="kb-pinsp__readby kb-pinsp__readby--stop">
           stopped at “{seen.stopped_at.text}” (~{seen.stopped_at.pct}%)
+        </div>
+      )}
+      {readMark && (
+        <div className="kb-pinsp__readby kb-pinsp__readby--mark">
+          <span role="status">
+            {STATE_LABEL[readMark.state]}
+            {mark && " (marked by you)"}
+          </span>
+          <button
+            type="button"
+            className="kb-pinsp__mark"
+            data-kb-act="mark-read"
+            aria-keyshortcuts="x"
+            title={`${readMark.state === "read" ? "Mark as unread" : "Mark as read"} (x)`}
+            onClick={readMark.toggle}
+          >
+            {readMark.state === "read" ? "Mark as unread" : "Mark as read"}
+          </button>
         </div>
       )}
     </>

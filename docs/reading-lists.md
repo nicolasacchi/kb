@@ -22,14 +22,18 @@ the generated [api-routes.md](api-routes.md).
   `position` is a dense 0-based index on the wire; `kb list show` prints it
   1-based.
 - **Read state** (`unread | in_progress | read`) is **derived**:
-  - whole-artifact entry → the artifact's scroll completion / words-read
-    fraction (≥95% ⇒ read);
+  - whole-artifact entry → the artifact's own state, the same as in every other
+    list: the furthest point you reached, counted in words (≥95% ⇒ read);
   - section entry → that section's dwell classification from the
     reading-progress capture (read / skim ⇒ in-progress / unseen ⇒ unread);
   - a manual override (`read` / `unread`) beats the derivation; clear it
     to fall back. The SPA's read-dot shows a ring when an override is set.
-  - kbs with `reading_progress = false` simply stay `unread` until
-    overridden.
+  - for a whole-artifact entry, a mark set on the document itself (Mark as read
+    / unread) comes before the override. Setting an override on such an entry
+    clears a contrary mark, so the last thing you did wins.
+  - kbs with `reading_progress = false` record nothing per section: a
+    whole-artifact entry goes by how far you scrolled, and a section entry only
+    tells opened (`in_progress`) from never opened, until overridden.
 - **Time estimates** — `~Nm` per entry (artifact `word_count`, or a
   per-section estimate for anchored entries) at 220 wpm; lists show
   total + remaining.

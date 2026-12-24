@@ -57,22 +57,41 @@ pub async fn run(
     Ok(())
 }
 
+/// How far the document was read, from the daemon's `state` and `mark` (the
+/// ones every list shows): a document can be marked by hand without a visit,
+/// and it stays read when retention has pruned its visits.
+fn state_line(s: &Value) -> String {
+    let visits = s["visit_count"].as_i64().unwrap_or(0);
+    let completion = s["completion_pct"].as_i64().unwrap_or(0);
+    let mut line = match (s["mark"].as_str(), s["state"].as_str()) {
+        (Some(mark), _) => format!("read      marked {mark} by hand"),
+        (None, None | Some("unread")) if visits == 0 => {
+            return "not read yet (no recorded visits)".to_string();
+        }
+        _ => format!("read      {completion}% reached"),
+    };
+    if visits > 0 {
+        let read_pct = s["read_pct"].as_i64().unwrap_or(0);
+        line.push_str(&format!(" · {read_pct}% of content read"));
+    }
+    if s["mark"].is_null() && s["is_fully_read"].as_bool().unwrap_or(false) {
+        line.push_str(" · ✓ fully read");
+    }
+    if visits == 0 {
+        line.push_str(" (no recorded visits)");
+    }
+    line
+}
+
 fn print_human(s: &Value, kb: &str, id: &str, lite: bool) {
     let visits = s["visit_count"].as_i64().unwrap_or(0);
     println!("reading   {id}  [{kb}]");
+    println!("{}", state_line(s));
     if visits == 0 {
-        println!("not read yet (no recorded visits)");
         return;
     }
-    let completion = s["completion_pct"].as_i64().unwrap_or(0);
-    let read_pct = s["read_pct"].as_i64().unwrap_or(0);
-    let fully = s["is_fully_read"].as_bool().unwrap_or(false);
     let active = s["active_ms_total"].as_i64().unwrap_or(0);
     let last = s["last_read_at"].as_i64().unwrap_or(0);
-    println!(
-        "read      {completion}% scrolled · {read_pct}% of content read{}",
-        if fully { " · ✓ fully read" } else { "" }
-    );
     println!(
         "active    {}  over {visits} visit{}",
         format_dur(active),
@@ -245,6 +264,37 @@ fn format_started(unix: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_state_line_follows_the_mark_and_survives_pruned_visits() {
+        use serde_json::json;
+        let line = |mark: Option<&str>, state: &str, pct: u8, visits: u32| {
+            state_line(&json!({
+                "mark": mark, "state": state, "completion_pct": pct, "visit_count": visits,
+                "read_pct": 40, "is_fully_read": state == "read",
+            }))
+        };
+        assert_eq!(
+            line(None, "unread", 0, 0),
+            "not read yet (no recorded visits)"
+        );
+        assert_eq!(
+            line(None, "in_progress", 62, 2),
+            "read      62% reached · 40% of content read"
+        );
+        assert_eq!(
+            line(None, "read", 100, 0),
+            "read      100% reached · ✓ fully read (no recorded visits)"
+        );
+        assert_eq!(
+            line(Some("read"), "read", 100, 0),
+            "read      marked read by hand (no recorded visits)"
+        );
+        assert_eq!(
+            line(Some("unread"), "unread", 0, 1),
+            "read      marked unread by hand · 40% of content read"
+        );
+    }
 
     #[test]
     fn format_dur_buckets() {

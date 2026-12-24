@@ -13,9 +13,10 @@
 //!   applies to list entries for free. `NULL` anchor = the whole artifact.
 //! - **Read state is DERIVED**, not tracked: [`derive_read_state`] maps the
 //!   artifact's [`crate::reading::ReadingSummary`] (RP-track, V0014) onto
-//!   the entry's target — per-section dwell for section anchors, scroll
-//!   completion for whole-artifact entries. A manual `read_override`
-//!   ('read' | 'unread') wins absolutely when set.
+//!   the entry's target — per-section dwell for section anchors, the
+//!   artifact's own state ([`crate::reading::doc_state`]) for whole-artifact
+//!   entries. A manual `read_override` ('read' | 'unread') wins when set; for
+//!   a whole-artifact entry the mark on the document itself comes first.
 //! - **Reading-time estimates** come from word counts at
 //!   [`EST_WORDS_PER_MINUTE`]: the lance `word_count` column for
 //!   whole-artifact entries, the stored per-section [`section_words`]
@@ -340,23 +341,25 @@ pub struct ListEntry {
 ///
 /// The rule, in precedence order:
 ///
-/// 1. **Override wins absolutely** when set.
-/// 2. **Whole artifact** (no anchor, or `Anchor::File`): no visits →
-///    `Unread`; ≥ [`crate::reading::FULLY_READ_PCT`] by scroll completion
-///    OR by words-weighted read fraction → `Read`; else `InProgress`.
-/// 3. **`Anchor::Section { id }`**: match `summary.sections` by
+/// 1. **The mark on the document**, for a whole-artifact entry (no anchor, or
+///    `Anchor::File`). Setting an override on such an entry clears that mark
+///    (`Db::list_entry_set_user_override`), so the latest hand wins.
+/// 2. **Override wins** when set.
+/// 3. **Whole artifact**: the document's own state,
+///    [`crate::reading::doc_state`], the same as in every other list.
+/// 4. **`Anchor::Section { id }`**: match `summary.sections` by
 ///    `section_id == id` — the capture side stores the LIVE DOM heading id
 ///    (invariant #19), which the kb authoring contract's stable section
 ///    ids make the same id space the anchor targets. Section
 ///    `Read`/`Skim`/`Unseen` map to `Read`/`InProgress`/`Unread`.
-/// 4. **`Anchor::Chapter { path }`**: match the leaf heading text (the
+/// 5. **`Anchor::Chapter { path }`**: match the leaf heading text (the
 ///    `" > "`-joined path the annotator builds — same separator
 ///    `review::resolve_chapter` splits on), exact first then
 ///    ASCII-case-insensitive. No fuzzy matching — derivation must be
 ///    deterministic.
-/// 5. **`Anchor::Selection`** has no section mapping → falls back to the
+/// 6. **`Anchor::Selection`** has no section mapping → falls back to the
 ///    whole-artifact rule.
-/// 6. An **unmatched** section/chapter (id drift, or visits predating the
+/// 7. An **unmatched** section/chapter (id drift, or visits predating the
 ///    RP-track) is conservative: no visits → `Unread`, else `InProgress`
 ///    (we know they opened it; we can't prove they read the target).
 pub fn derive_read_state(
@@ -364,22 +367,15 @@ pub fn derive_read_state(
     summary: &ReadingSummary,
     override_: Option<ReadOverride>,
 ) -> ReadState {
+    if matches!(anchor, None | Some(Anchor::File)) && summary.mark.is_some() {
+        return summary.state;
+    }
     if let Some(ov) = override_ {
         return match ov {
             ReadOverride::Read => ReadState::Read,
             ReadOverride::Unread => ReadState::Unread,
         };
     }
-
-    let whole_artifact = |summary: &ReadingSummary| -> ReadState {
-        if summary.visit_count == 0 {
-            ReadState::Unread
-        } else if summary.is_fully_read || summary.read_pct >= crate::reading::FULLY_READ_PCT {
-            ReadState::Read
-        } else {
-            ReadState::InProgress
-        }
-    };
 
     let section_state = |state: SectionState| -> ReadState {
         match state {
@@ -398,7 +394,7 @@ pub fn derive_read_state(
     };
 
     match anchor {
-        None | Some(Anchor::File) | Some(Anchor::Selection { .. }) => whole_artifact(summary),
+        None | Some(Anchor::File) | Some(Anchor::Selection { .. }) => summary.state,
         Some(Anchor::Section { id, .. }) => summary
             .sections
             .iter()
@@ -1222,10 +1218,14 @@ mod tests {
         read_pct: u8,
         sections: Vec<SectionSummary>,
     ) -> ReadingSummary {
+        let opened = (visit_count > 0).then_some(completion_pct);
+        let doc = crate::reading::doc_state(None, None, opened);
         ReadingSummary {
-            completion_pct,
+            completion_pct: doc.pct,
+            state: doc.state,
+            mark: None,
             read_pct,
-            is_fully_read: completion_pct >= crate::reading::FULLY_READ_PCT,
+            is_fully_read: doc.state == ReadState::Read,
             active_ms_total: 0,
             visit_count,
             first_read_at: None,
@@ -1325,6 +1325,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_on_the_document_comes_before_the_override_of_a_whole_entry_only() {
+        let s = ReadingSummary {
+            state: ReadState::Unread,
+            mark: Some(crate::reading::ReadMark::Unread),
+            ..summary(1, 40, 10, vec![])
+        };
+        assert_eq!(
+            derive_read_state(None, &s, Some(ReadOverride::Read)),
+            ReadState::Unread
+        );
+        let section = Anchor::Section {
+            id: "a".into(),
+            tag: None,
+            snippet: None,
+        };
+        assert_eq!(
+            derive_read_state(Some(&section), &s, Some(ReadOverride::Read)),
+            ReadState::Read
+        );
+    }
+
+    #[test]
     fn read_state_whole_artifact_thresholds() {
         assert_eq!(
             derive_read_state(None, &summary(0, 0, 0, vec![]), None),
@@ -1334,14 +1356,9 @@ mod tests {
             derive_read_state(None, &summary(1, 40, 10, vec![]), None),
             ReadState::InProgress
         );
-        // Scroll completion crosses the bar…
+        // The furthest point crosses the bar.
         assert_eq!(
             derive_read_state(None, &summary(1, 95, 10, vec![]), None),
-            ReadState::Read
-        );
-        // …or the words-weighted read fraction does.
-        assert_eq!(
-            derive_read_state(None, &summary(1, 40, 96, vec![]), None),
             ReadState::Read
         );
         // Anchor::File and Selection use the same rule.

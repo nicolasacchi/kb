@@ -258,6 +258,46 @@ fn comments_grant_is_refused_when_no_corpus_allows_it() {
 }
 
 #[test]
+fn a_link_reads_as_a_listed_user_and_can_stop() {
+    let fx = fixture_with("comment_corpora = [\"docs\"]\nreading_users = [\"alice\"]\n");
+    let v = issue_json(&fx, &["--reads-as", "alice"]);
+    assert_eq!(v["reads_as"], "alice");
+    let id = v["id"].as_str().unwrap().to_string();
+    let list = kb(&fx, &["list"]);
+    let human = String::from_utf8_lossy(&list.stdout).into_owned();
+    assert!(
+        human.contains("READS AS") && human.contains("alice"),
+        "{human}"
+    );
+    // One grant at a time leaves the other alone.
+    let on = kb(&fx, &["set", &id, "--comments", "on"]);
+    assert_eq!(on.status.code(), Some(0));
+    assert_eq!(rows(&fx)[0]["reads_as"], "alice");
+    let off = kb(&fx, &["set", &id, "--reads-as", "off"]);
+    assert_eq!(off.status.code(), Some(0));
+    assert!(rows(&fx)[0]["reads_as"].is_null());
+    assert_eq!(rows(&fx)[0]["comments"], true);
+    // Without a grant to change there is nothing to do.
+    assert_eq!(kb(&fx, &["set", &id]).status.code(), Some(2));
+}
+
+#[test]
+fn reading_as_somebody_the_operator_did_not_list_is_refused() {
+    let fx = fixture_with("reading_users = [\"alice\"]\n");
+    let o = kb(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--reads-as", "bob"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty(), "nothing is printed on refusal");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("reading_users"));
+    let id = issue_json(&fx, &[])["id"].as_str().unwrap().to_string();
+    let o = kb(&fx, &["set", &id, "--reads-as", "bob"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(rows(&fx)[0]["reads_as"].is_null());
+}
+
+#[test]
 fn issue_never_writes_a_reader_link_into_the_guest_directory() {
     use kb_core::reader_tokens::{self, GUEST};
     use std::io::Write as _;

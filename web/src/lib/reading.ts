@@ -31,6 +31,40 @@ export function classify(
   return dwellMs >= threshold ? "read" : "skim";
 }
 
+/// How far this visit has got, in percent of the words: `place_after_visit` in
+/// reading.rs, so the number on screen while reading is the one the daemon will
+/// answer next time. The words before the furthest section entered, plus its
+/// own once it counts as read; the end of the document in view is 100. A
+/// document without headings goes by its scroll depth.
+export function furthestPct(
+  sections: ReadingSectionBeacon[],
+  reachedEnd: boolean,
+  scrolledPct: number,
+): number {
+  if (reachedEnd) return 100;
+  if (sections.length === 0) return scrolledPct;
+  const sum = (f: (s: ReadingSectionBeacon) => number) =>
+    sections.reduce((n, s) => n + Math.max(0, f(s)), 0);
+  const weight =
+    sum((s) => s.words) > 0
+      ? (s: ReadingSectionBeacon) => s.words
+      : sum((s) => s.content_px) > 0
+        ? (s: ReadingSectionBeacon) => s.content_px
+        : () => 1;
+  const total = sum(weight);
+  let before = 0;
+  let furthest = 0;
+  for (const s of sections) {
+    const own = Math.max(0, weight(s));
+    if (s.enters > 0) {
+      const read = classify(s.dwell_ms, s.words, s.enters) === "read";
+      furthest = before + (read ? own : 0);
+    }
+    before += own;
+  }
+  return Math.min(100, Math.round((furthest / total) * 100));
+}
+
 // R1 — build a SINGLE-VISIT ReadingSummary from the latest live `kb:reading`
 // beacon, for optimistic UI only. This is intentionally NOT a port of reading.rs
 // `summarize` (which merges across visits); it's a one-visit reduction over the
@@ -65,6 +99,7 @@ export function liveSummaryFromBeacon(
   return {
     completion_pct: completionPct,
     read_pct: readPct,
+    state: completionPct >= FULLY_READ_PCT ? "read" : "in_progress",
     is_fully_read: completionPct >= FULLY_READ_PCT,
     active_ms_total: activeMs,
     visit_count: 1,

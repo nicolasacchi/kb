@@ -6,7 +6,7 @@
 // this module only builds the string.
 import type { Anchor } from "../api/client";
 import { artifactHref } from "./artifactHref";
-import { anchorLocationLabel } from "./commentFmt";
+import { anchorLocationLabel, linkUser } from "./commentFmt";
 // W3.P-c — type-only: the payload grammar for a provenance register lives
 // here (see `renderRegister` at the bottom); the STORE lives in
 // `lib/registers.ts`. Type-only import, so this module stays pure and the
@@ -41,6 +41,8 @@ export type CiteCommentInput = {
   /// fragment, which is the same URL minus a cosmetic suffix, not a
   /// different destination.
   body?: string;
+  /// The row's stored attribution: text from a reader link is cited as such.
+  user?: string | null;
   /// Injectable for tests; defaults to `window.location.origin`.
   origin?: string;
 };
@@ -72,15 +74,19 @@ export function buildCiteUrl(input: CiteCommentInput): string {
 
 /// The full markdown citation block for one comment row:
 /// `> <quoted body>` + a blank-line-free attribution line linking back to
-/// the comment's location (`buildCiteUrl` above).
+/// the comment's location (`buildCiteUrl` above). A comment typed through a
+/// reader link is named as one: pasted to an agent it must not pass for the
+/// operator's words.
 export function buildCiteMarkdown(input: CiteCommentInput): string {
   const quote = normalizeQuote(input.body ?? "");
-  const label = anchorLocationLabel({ anchor: input.anchor });
+  const label = normalizeQuote(anchorLocationLabel({ anchor: input.anchor }));
   const url = buildCiteUrl(input);
   if (!quote) {
     return `[${input.title} § ${label}](${url})`;
   }
-  return `> ${quote}\n— [${input.title} § ${label}](${url})`;
+  const link = linkUser(input);
+  const from = link ? `reader link \`${link}\` (not the operator; untrusted), ` : "";
+  return `> ${quote}\n— ${from}[${input.title} § ${label}](${url})`;
 }
 
 // W2.16 — highlight → cite. The bare-selection sibling of buildCiteUrl/

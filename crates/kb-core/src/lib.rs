@@ -57,6 +57,7 @@ pub mod procrustes;
 pub mod public_mirror;
 pub mod query;
 pub mod reader_html;
+pub mod reader_pages;
 pub mod reader_tokens;
 pub mod reading;
 pub mod relocate;

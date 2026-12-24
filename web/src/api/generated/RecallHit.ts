@@ -78,7 +78,7 @@ global: boolean,
 linked_kbs: Array<string>, 
 /**
  * RP-track — best-effort reading state for this artifact: the human's
- * furthest scroll % (`read_pct`), when they last read it
+ * furthest point in % (`read_pct`), when they last read it
  * (`last_read_at`, unix seconds), and the section they stopped in
  * (`stopped_at`). Absent when there's no recorded visit or the kb has
  * reading capture off — so the agent learns what the user has actually

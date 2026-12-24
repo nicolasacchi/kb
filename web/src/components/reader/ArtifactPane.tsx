@@ -21,6 +21,7 @@ import {
   recordOpen,
   recordReading,
   recordScroll,
+  type OpenResponse,
   type ReadingResume,
   type ReadingSectionBeacon,
 } from "../../api/history";
@@ -52,7 +53,13 @@ import { sse } from "../../api/sse";
 import { artifactOrigin, isOriginOfArtifact } from "../../lib/artifactHost";
 import { artifactHref } from "../../lib/artifactHref";
 import { artifactSrcAt } from "../../lib/asOf";
-import { isTocHeadings, userJustActed } from "../../lib/frameMessages";
+import {
+  isTocHeadings,
+  userJustActed,
+  type TocHeading,
+} from "../../lib/frameMessages";
+import { FULLY_READ_PCT } from "../../lib/reading";
+import { recordsReadingKey } from "../../hooks/useReadMark";
 import { useCodeDoors } from "../../hooks/useCodeDoors";
 import { useCodeUrlForKb } from "../../hooks/useCodeUrlForKb";
 import { doorsLive, type CodeDoor } from "../../lib/codeDoors";
@@ -134,7 +141,11 @@ type ArtifactMessage =
       sections: ReadingSectionBeacon[];
       active_ms: number;
       last_section: string | null;
-    };
+      reached_end?: boolean;
+    }
+  | { kind: "kb:toc"; toc: TocHeading[] }
+  // The page moved to the stored place (`resume` on kb:scroll-to-id).
+  | { kind: "kb:resumed"; id: string };
 
 /// The in-artifact selection the reader made (cm:selection), frozen with the
 /// section that was active at capture time. Owned by the route (the chooser
@@ -394,8 +405,20 @@ export function useArtifactVisit(
     sections: ReadingSectionBeacon[];
     active_ms: number;
     last_section: string | null;
+    reached_end: boolean;
   } | null>(null);
   const readingSeed = useRef<ReadingResume | null>(null);
+  // Where the person stopped, from the open response, until the first scroll
+  // makes it history. `onOpened` runs when that response lands: the pane
+  // cannot know which comes first, the response or the frame's headings.
+  const placeRef = useRef<OpenResponse["place"] | null>(null);
+  const onOpened = useRef<() => void>(() => {});
+  // The person has read on elsewhere since the last visit here, so an offset
+  // this tab remembers is out of date.
+  const placeMovedRef = useRef(false);
+  // The open response landed (or failed): nothing better will come.
+  const answeredRef = useRef(false);
+  const queryClient = useQueryClient();
   // W1.reader — the message-listener effect below (re)assigns these to its
   // own `postScrollFlush`/`postReadingFlush` closures on every run. The
   // recordOpen effect calls through them (never duplicating the POST/retry
@@ -433,6 +456,9 @@ export function useArtifactVisit(
     function start() {
       visitRef.current = { id: null, pendingScrollY: 0 };
       readingSeed.current = null;
+      placeRef.current = null;
+      placeMovedRef.current = false;
+      answeredRef.current = false;
       recordOpen(kb as string, id as string)
         .then((r) => {
           if (!alive) return;
@@ -440,6 +466,13 @@ export function useArtifactVisit(
           // RP-track seed-on-open: stash the resume baseline; posted into the
           // iframe on the next kb-probe.
           readingSeed.current = r.reading ?? null;
+          placeRef.current = r.place ?? null;
+          placeMovedRef.current = r.place_moved === true && !!r.place?.section_id;
+          answeredRef.current = true;
+          // The baseline comes from every corpus that records reading, and
+          // from no other: useReadMark offers its button by this.
+          queryClient.setQueryData(recordsReadingKey(kb as string), !!r.reading);
+          onOpened.current();
           // A scroll/reading beacon may have arrived (and bailed out, since
           // `visitRef.current.id` was still null) while this deferred open
           // was pending — kick both flush paths now that a visit id exists
@@ -452,7 +485,12 @@ export function useArtifactVisit(
             kickReadingFlush.current();
           }
         })
-        .catch((e) => console.warn("[history] open failed", e));
+        .catch((e) => {
+          console.warn("[history] open failed", e);
+          if (!alive) return;
+          answeredRef.current = true;
+          onOpened.current();
+        });
     }
 
     if (typeof document !== "undefined" && document.prerendering) {
@@ -486,11 +524,13 @@ export function useArtifactVisit(
           pend.sections,
           pend.active_ms,
           pend.last_section,
+          pend.reached_end,
         );
       }
       readingPending.current = null;
       readingInflight.current = false;
       readingSeed.current = null;
+      placeRef.current = null;
       visitRef.current = { id: null, pendingScrollY: 0 };
       scrollPending.current = null;
       // Reset inflight too so any old POST that resolves AFTER this
@@ -499,7 +539,7 @@ export function useArtifactVisit(
       // run, but it'll see scrollPending=null and exit cleanly.
       scrollInflight.current = false;
     };
-  }, [kb, id, enabled]);
+  }, [kb, id, enabled, queryClient]);
 
   return {
     visitRef,
@@ -508,6 +548,10 @@ export function useArtifactVisit(
     readingInflight,
     readingPending,
     readingSeed,
+    placeRef,
+    placeMovedRef,
+    answeredRef,
+    onOpened,
     kickScrollFlush,
     kickReadingFlush,
   };
@@ -604,6 +648,8 @@ export default function ArtifactPane({
   const secConsumedRef = useRef(false);
   const secRef = useRef(sec);
   secRef.current = sec;
+  const turnRef = useRef(turn);
+  turnRef.current = turn;
   // Mirror searchParams for the onMessage closure (same staleness trap
   // as kbRef — the effect doesn't rebind on param-only navigation).
   const searchParamsRef = useRef(searchParams);
@@ -627,6 +673,10 @@ export default function ArtifactPane({
     readingInflight,
     readingPending,
     readingSeed,
+    placeRef,
+    placeMovedRef,
+    answeredRef,
+    onOpened,
     kickScrollFlush,
     kickReadingFlush,
   } = useArtifactVisit(kb, id, at === null);
@@ -1182,10 +1232,15 @@ export default function ArtifactPane({
   // Bumped by every newer request and every navigation, so an id lookup that
   // lands late cannot bring back an offer that is out of date.
   const refusedSeq = useRef(0);
+  // The heading the page was opened at, while the way back to the start is
+  // offered. `resumedY` is where that jump landed (null until its beacon).
+  const [resumed, setResumed] = useState<string | null>(null);
+  const resumedY = useRef<number | null>(null);
   const { key: locationKey } = useLocation();
   useEffect(() => {
     refusedSeq.current += 1;
     setRefusedOpen(null);
+    setResumed(null);
   }, [locationKey, reloadNonce]);
 
   // link-flow — the consume-once return seed (see the prop doc). Mirrored
@@ -1242,6 +1297,7 @@ export default function ArtifactPane({
         pending.sections,
         pending.active_ms,
         pending.last_section,
+        pending.reached_end,
       )
         .catch((err) => console.warn("[history] reading POST failed", err))
         .finally(() => {
@@ -1257,6 +1313,70 @@ export default function ArtifactPane({
     // `visitRef.current.id` resolves, rather than duplicating it.
     kickScrollFlush.current = postScrollFlush;
     kickReadingFlush.current = postReadingFlush;
+
+    // Continue at the stored place. Every more specific wish wins: a deep
+    // link, a scroll offset to restore, a return along the reading flow
+    // (unless the person has read on elsewhere since). The
+    // frame's heading list says that the section still exists and that the
+    // frame is listening. A document read to its end opens at the start:
+    // there is nothing left to continue.
+    let headings: TocHeading[] = [];
+    function continueAtPlace() {
+      const place = placeRef.current;
+      const frame = iframeRef.current?.contentWindow;
+      if (!place?.section_id || !frame) return;
+      if (secRef.current || turnRef.current) return;
+      if (flowSeedRef.current !== null && !placeMovedRef.current) return;
+      if (visitRef.current.pendingScrollY > 0) return;
+      const idx = headings.findIndex((h) => h.id === place.section_id);
+      if (idx < 0) return;
+      if (
+        place.state === "read" &&
+        (idx === headings.length - 1 || place.pct >= FULLY_READ_PCT)
+      )
+        return;
+      frame.postMessage(
+        { kind: "kb:scroll-to-id", id: place.section_id, resume: true },
+        artifactOrigin(id, kb, hostSuffix),
+      );
+    }
+
+    // The frame that has announced itself and waits for its offset; null once
+    // it has been given one or has been scrolled.
+    let waiting: string | null = null;
+    // link-flow — the RETURN seed sits between the explicit deep links and
+    // the server's resume: a flow return carries the offset the reader
+    // ACTUALLY left at, while `pendingScrollY` is a debounced server snapshot
+    // that can lag it. Consume-once (its own ref, re-armed when the route
+    // hands over a new seed) so the probe's other fires within this mount
+    // fall through to resume. It waits for the open response, which alone
+    // knows whether the person has read on elsewhere since.
+    function restoreScroll() {
+      const frame = iframeRef.current?.contentWindow;
+      const flowSeed = flowSeedRef.current;
+      const useFlowSeed =
+        flowSeed !== null &&
+        flowSeed > 0 &&
+        !flowSeedConsumedRef.current &&
+        !placeMovedRef.current;
+      if (useFlowSeed && !answeredRef.current && atRef.current === null) return;
+      const y = useFlowSeed ? flowSeed : visitRef.current.pendingScrollY;
+      if (y <= 0 || !frame || !id) return;
+      try {
+        frame.postMessage(
+          { kind: "kb:scroll-to", y },
+          artifactOrigin(id, kb, hostSuffix),
+        );
+        waiting = null;
+        if (useFlowSeed) flowSeedConsumedRef.current = true;
+      } catch (err) {
+        console.warn("[history] scroll-to post failed", err);
+      }
+    }
+    onOpened.current = () => {
+      if (waiting === turnInstanceRef.current) restoreScroll();
+      continueAtPlace();
+    };
 
     // Every permalink built from a frame's message goes through here.
     // `artifactHref` encodes each segment but leaves `.` and `..` alone, and
@@ -1532,27 +1652,8 @@ export default function ArtifactPane({
             }
           }
         } else {
-          // link-flow — the RETURN seed sits between the explicit deep links
-          // above and the server's resume below: an explicit `?sec=`/`?turn=`
-          // is still the more specific intent, but a flow return carries the
-          // offset the reader ACTUALLY left at, while `pendingScrollY` is a
-          // debounced server snapshot that can lag it. Consume-once (its own
-          // ref, re-armed when the route hands over a new seed) so the
-          // probe's other fires within this mount fall through to resume.
-          const flowSeed = flowSeedRef.current;
-          const useFlowSeed =
-            flowSeed !== null && flowSeed > 0 && !flowSeedConsumedRef.current;
-          const y = useFlowSeed
-            ? (flowSeed as number)
-            : visitRef.current.pendingScrollY;
-          if (y > 0 && frame && targetOrigin) {
-            try {
-              frame.postMessage({ kind: "kb:scroll-to", y }, targetOrigin);
-              if (useFlowSeed) flowSeedConsumedRef.current = true;
-            } catch (err) {
-              console.warn("[history] scroll-to post failed", err);
-            }
-          }
+          waiting = turnInstanceRef.current;
+          restoreScroll();
         }
         // OL IDEA6 - (re)hand the runtime this document's doors. The runtime
         // keeps the last list and replaces it wholesale, so re-posting on
@@ -1600,6 +1701,13 @@ export default function ArtifactPane({
         const max = typeof msg.max === "number" ? msg.max : 0;
         if (y < 0 || max < 0) return;
         if (userJustActed()) leftAt = Date.now();
+        // From here the page's own offset is the place; a remount must not
+        // jump again. Half a screen of reading on, the offer has served.
+        placeRef.current = null;
+        waiting = null;
+        if (resumedY.current === null) resumedY.current = y;
+        const half = (iframeRef.current?.clientHeight ?? 0) / 2;
+        if (Math.abs(y - resumedY.current) > half) setResumed(null);
         // W7 (R15/LF-2) — follow mode's "pinned" signal, read as a side
         // effect of this SAME beacon (no second listener): near the bottom
         // ⇒ pinned. `max === 0` (a doc shorter than the viewport, or not
@@ -1679,10 +1787,21 @@ export default function ArtifactPane({
           active_ms: typeof msg.active_ms === "number" ? msg.active_ms : 0,
           last_section:
             typeof msg.last_section === "string" ? msg.last_section : null,
+          reached_end: msg.reached_end === true,
         };
         if (!readingInflight.current) {
           postReadingFlush();
         }
+      } else if (msg.kind === "kb:toc") {
+        if (!isTocHeadings(msg.toc)) return;
+        headings = msg.toc;
+        continueAtPlace();
+      } else if (msg.kind === "kb:resumed") {
+        const landed = headings.find((h) => h.id === msg.id);
+        if (!landed) return;
+        placeRef.current = null;
+        resumedY.current = null;
+        setResumed(landed.text);
       }
     }
     window.addEventListener("message", onMessage);
@@ -2108,6 +2227,31 @@ export default function ArtifactPane({
           </>
         )}
         {folio && doc && <FolioColophon kb={kb} doc={doc} />}
+        {resumed !== null && !removed && (
+          <Notice
+            tone="info"
+            className="kb-resumed"
+            attrs={{ "data-testid": "resumed" }}
+            onDismiss={() => setResumed(null)}
+            actions={
+              <button
+                type="button"
+                className="kb-since-visit__act"
+                onClick={() => {
+                  setResumed(null);
+                  iframeRef.current?.contentWindow?.postMessage(
+                    { kind: "kb:scroll-to", y: 0 },
+                    artifactOrigin(id, kb, hostSuffix),
+                  );
+                }}
+              >
+                From the start
+              </button>
+            }
+          >
+            Continued at “<bdi>{resumed}</bdi>”
+          </Notice>
+        )}
       </div>
       {reviewActive && (
         <AnnotatorBridge

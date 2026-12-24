@@ -75,7 +75,7 @@ export type SearchResultCardProps = {
   query: string;
   // Result-set max score, to normalize the score bar (0..1). 0 hides it.
   scoreMax: number;
-  // Latest-visit reading progress (single-kb scope only; omitted federated).
+  // Reading progress: the furthest point (single-kb scope only; omitted federated).
   progress?: Progress;
   // Show the originating corpus name (federated scope).
   showCorpus?: boolean;

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { isOriginOfArtifact } from "../lib/artifactHost";
-import { FULLY_READ_PCT, liveSummaryFromBeacon } from "../lib/reading";
+import {
+  FULLY_READ_PCT,
+  furthestPct,
+  liveSummaryFromBeacon,
+} from "../lib/reading";
 import type { ReadingSectionBeacon } from "../api/generated/ReadingSectionBeacon";
 import type { ReadingSummary } from "../api/generated/ReadingSummary";
 
@@ -10,8 +14,8 @@ const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 // kb:scroll / kb:reading postMessage stream the POST path already consumes (a
 // second listener is fine — TocSpy proves it). Adds ZERO network / SSE / bump
 // (#19): it only optimistically updates the displayed numbers *between* server
-// refreshes (which fire only on history.recorded — visit INSERT, never scroll/
-// dwell UPDATE), so the rail stops freezing mid-session.
+// refreshes (which fire only on history.recorded, never on a scroll or dwell
+// beacon), so the rail stops freezing mid-session.
 //
 // rAF-coalesced (schedule-on-message, NOT a standing loop): a burst of scroll
 // messages collapses to one React commit per frame — the "light" guarantee; the
@@ -29,15 +33,18 @@ export function useLiveReading(
 
   // Latest values between frames; the rAF commits them once.
   const hiPctRef = useRef(0);
+  const scrolledRef = useRef(0);
   const beaconRef = useRef<{
     sections: ReadingSectionBeacon[];
     activeMs: number;
+    reachedEnd: boolean;
   } | null>(null);
   const frameRef = useRef<number | null>(null);
 
   // Reset on artifact change so the next doc starts clean.
   useEffect(() => {
     hiPctRef.current = 0;
+    scrolledRef.current = 0;
     beaconRef.current = null;
     setLivePct(null);
     setLiveSummary(null);
@@ -47,17 +54,18 @@ export function useLiveReading(
     if (!id) return;
     function commit() {
       frameRef.current = null;
-      const pct = hiPctRef.current;
+      // The percentage counts words, which only the beacon carries.
+      const beacon = beaconRef.current;
+      if (!beacon) return;
+      const pct = Math.max(
+        hiPctRef.current,
+        furthestPct(beacon.sections, beacon.reachedEnd, scrolledRef.current),
+      );
+      hiPctRef.current = pct; // high-water mark
       setLivePct(pct);
-      if (beaconRef.current) {
-        setLiveSummary(
-          liveSummaryFromBeacon(
-            beaconRef.current.sections,
-            beaconRef.current.activeMs,
-            pct,
-          ),
-        );
-      }
+      setLiveSummary(
+        liveSummaryFromBeacon(beacon.sections, beacon.activeMs, pct),
+      );
     }
     function schedule() {
       if (frameRef.current != null) return;
@@ -75,20 +83,24 @@ export function useLiveReading(
         max?: number;
         sections?: ReadingSectionBeacon[];
         active_ms?: number;
+        reached_end?: boolean;
       } | null;
       if (!data || typeof data !== "object" || !data.kind) return;
       if (data.kind === "kb:scroll") {
         const y = typeof data.y === "number" ? data.y : 0;
         const max = typeof data.max === "number" ? data.max : 0;
         if (max > 0) {
-          const pct = clampPct((y / max) * 100);
-          if (pct > hiPctRef.current) hiPctRef.current = pct; // high-water mark
+          scrolledRef.current = Math.max(
+            scrolledRef.current,
+            clampPct((y / max) * 100),
+          );
         }
         schedule();
       } else if (data.kind === "kb:reading") {
         beaconRef.current = {
           sections: Array.isArray(data.sections) ? data.sections : [],
           activeMs: typeof data.active_ms === "number" ? data.active_ms : 0,
+          reachedEnd: data.reached_end === true,
         };
         schedule();
       }

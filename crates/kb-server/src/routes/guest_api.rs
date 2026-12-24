@@ -2679,6 +2679,7 @@ mod tests {
             revoked: false,
             revoked_at: None,
             comments: false,
+            reads_as: None,
             drop: false,
             sessions: false,
         };

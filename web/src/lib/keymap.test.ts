@@ -138,6 +138,12 @@ describe("W2.6b — hints/marks single-key globals resolve without a pending ste
     expect(REGISTRY.filter((b) => b.keys.startsWith("r "))).toEqual([]);
   });
 
+  test("x is a doc-only reader binding and never resolves at scope global", () => {
+    const row = REGISTRY.find((b) => b.actionId === "reader.toggleReadMark");
+    expect(row).toMatchObject({ keys: "x", scope: "reader", group: "Reader" });
+    expect(resolve(initialKeymapState(), { key: "x" }, "global").kind).toBe("none");
+  });
+
   test("y p is doc-only (reader scope) — resolve() never sees it at scope global", () => {
     const yankRow = REGISTRY.find((b) => b.actionId === "reader.yankProvenance");
     expect(yankRow?.scope).toBe("reader");

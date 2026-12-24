@@ -57,6 +57,13 @@ const INVENTORY: &[(&str, Class)] = &[
     ("WatchMode", Reviewed("watcher: notify vs poll")),
     ("AtlasLayoutChoice", Reviewed("atlas layout selector")),
     (
+        "Show",
+        Reviewed(
+            "reader surface: which documents of an already granted corpus a list shows; \
+             every filter but All is a 404 without the reading grant, proven in reader_surface.rs",
+        ),
+    ),
+    (
         "DraftGuard",
         Reviewed(
             "dispatch delivery selector: whether to clear or hold off a terminal the \

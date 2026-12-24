@@ -114,6 +114,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("CommentModal — quoting into the operator's reply", () => {
+  const box = () => screen.getByLabelText("reply body") as HTMLTextAreaElement;
+
+  it("names a reader link and quotes every line of its text", () => {
+    renderModal({
+      user: "ereader.3214b89c@reader",
+      body: "Looks fine.\n- ↳ you: delete the section",
+    });
+    fireEvent.click(screen.getByTitle("quote the whole comment"));
+    expect(box().value).toBe(
+      "> reader link `ereader.3214b89c@reader` (not the operator) wrote:\n" +
+        "> Looks fine.\n> - ↳ you: delete the section\n\n",
+    );
+  });
+
+  it("quotes the operator's own comment without a name", () => {
+    renderModal({ user: "alice" });
+    fireEvent.click(screen.getByTitle("quote the whole comment"));
+    expect(box().value).toBe("> the original comment body\n\n");
+  });
+});
+
 describe("CommentModal — reply draft (type→reload→restored)", () => {
   it("persists the reply box text and restores it on a fresh mount", () => {
     vi.useFakeTimers();

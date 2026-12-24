@@ -622,7 +622,7 @@ describe("ProvenanceThread — CT-B6 dossier", () => {
     });
     expect(screen.queryByTestId("provenance-tension")).toBeNull();
     const readstate = screen.getByTestId("provenance-readstate");
-    expect(readstate.textContent).toContain("read 80% by you");
+    expect(readstate.textContent).toContain("read up to 80% by you");
     expect(readstate.textContent).toContain("2023-11-14");
   });
 

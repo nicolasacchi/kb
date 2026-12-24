@@ -27,11 +27,18 @@
 //!    second time, because a rule that spans a quote or `>` can leave
 //!    attacker-shaped markup behind.
 //!
+//! [`render_body`] gives that fragment to the guest text and the CLI.
+//! [`render_document`] is the same pipeline for the reader's pages
+//! ([`crate::reader_pages`]): it also numbers the headings and in-document
+//! links before the redaction, so that a page can address a section by number
+//! while the server still knows which element of the live document it is.
+//!
 //! Pure and deterministic: same input, same bytes.
 
 use crate::scrub::OutboundCache;
 use lol_html::html_content::ContentType;
 use lol_html::{element, end_tag, rewrite_str, HtmlRewriter, MemorySettings, Settings};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// Prefix on every heading id and every kept `#fragment`, so a document's own
@@ -378,11 +385,393 @@ fn href_safe(v: &str) -> bool {
     }
 }
 
+/// The sanitised body of a document for [`crate::reader_pages::paginate`]:
+/// the fragment [`render_body`] makes, with every heading carrying a number
+/// instead of an id and every in-document link the number of its heading.
+#[derive(Debug, Clone)]
+pub struct SanitisedBody {
+    pub(crate) html: String,
+    /// What the website knows about the numbered h1-h3.
+    pub(crate) headings: HashMap<usize, LiveHeading>,
+    /// Element ids a request may name, to the number of the heading a reader
+    /// is taken to; `None` is the text before the first heading. Authored ids
+    /// that are the same after the redaction.
+    pub(crate) ids: HashMap<String, Option<usize>>,
+    /// The other ids of the file. An answer for one of these tells that a
+    /// withheld value exists, so they serve stored places only.
+    pub(crate) hidden_ids: HashMap<String, Option<usize>>,
+}
+
+/// An h1-h3 as the website sees it. The texts can hold what an `[outbound]`
+/// rule hides: they are for lookups and storage, never for a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveHeading {
+    /// Its element id in the website's frame, authored or generated
+    /// ([`crate::headings::heading_id`]). `None` for a heading without text.
+    pub(crate) id: Option<String>,
+    /// The number a generated id falls back to.
+    pub(crate) ordinal: usize,
+    /// Its text in the file. `None` when it is too long to be a title.
+    pub(crate) text: Option<String>,
+    /// The number of the heading it stands under.
+    pub(crate) parent: Option<usize>,
+}
+
+/// Where a numbered link leads.
+enum LinkTarget {
+    /// This document: a heading's number, or its top.
+    Here(Option<usize>),
+    /// Another document, at the element with this id.
+    There(String),
+}
+
+/// Carries the number of a heading or link through the redaction. Never
+/// survives the sanitiser.
+const MARK_ATTR: &str = "data-kbr-mark";
+/// Start of a written number. The digits are letters, so that a rule for
+/// digits (a phone number, a card number) cannot eat a number.
+const MARK_PREFIX: &str = "kbm";
+
+/// Longest fragment passed on to another document, in bytes.
+const MAX_FRAGMENT: usize = 512;
+/// Longest [`LiveHeading::text`], in bytes. A heading path has at most three.
+const MAX_TITLE: usize = 1000;
+/// Headings of a document that get a number. Later ones are only text: no
+/// section, no link target.
+pub(crate) const MAX_HEADINGS: usize = 4096;
+/// Headings nested in headings whose text is collected at the same time.
+const MAX_OPEN_HEADINGS: usize = 8;
+
+fn write_mark(n: usize) -> String {
+    let mut out = String::from(MARK_PREFIX);
+    for d in format!("{n:x}").bytes() {
+        let v = if d.is_ascii_digit() {
+            d - b'0'
+        } else {
+            d - b'a' + 10
+        };
+        out.push((b'a' + v) as char);
+    }
+    out
+}
+
+/// The number [`write_mark`] wrote; `None` for anything else, for example a
+/// number a redaction rule changed.
+pub(crate) fn read_mark(s: &str) -> Option<usize> {
+    let digits = s.strip_prefix(MARK_PREFIX)?;
+    if digits.is_empty() || digits.len() > 8 {
+        return None;
+    }
+    digits.bytes().try_fold(0usize, |n, b| {
+        matches!(b, b'a'..=b'p').then(|| n * 16 + usize::from(b - b'a'))
+    })
+}
+
+/// Run the pipeline for the paged reader. Same steps and same guarantees as
+/// [`render_body`]; an in-document link whose target does not exist becomes
+/// plain text, and a link to a part of another document carries `?h=<id>`.
+pub fn render_document(html: &str, ctx: &RenderCtx<'_>) -> Result<SanitisedBody, RenderError> {
+    let stripped = strip_kb_prompt(html)?;
+    let marked = mark_pass(&stripped)?;
+    let redacted = redact_text(&marked, ctx.rules);
+    let file = survey(&marked);
+    let mut links = HashMap::new();
+    for (mark, href) in &file.links {
+        match classify_href(href) {
+            HrefKind::Fragment(f) => {
+                if let Some(to) = file.target(&f) {
+                    links.insert(*mark, LinkTarget::Here(to));
+                }
+            }
+            HrefKind::Relative(rel) => {
+                let f = rel.split_once('#').map(|(_, f)| percent_decode(f));
+                if let Some(f) = f.filter(|f| {
+                    !f.is_empty() && f.len() <= MAX_FRAGMENT && redact_text(f, ctx.rules) == **f
+                }) {
+                    links.insert(*mark, LinkTarget::There(f));
+                }
+            }
+            HrefKind::Empty | HrefKind::External(_) => {}
+        }
+    }
+    let out = finish(&redacted, ctx, Some(&links))?;
+    let mut headings = file.headings;
+    let mut found = file.targets;
+    let mut hidden_ids = HashMap::new();
+    // A visitor who is not on loopback gets the document after the redaction,
+    // and there the website generates its ids from what is left of a heading.
+    // Those are the live ids; the ids of the file stay valid for a stored
+    // place.
+    if redacted != marked {
+        let mut served = survey(&redacted);
+        for (mark, h) in &mut headings {
+            let s = served.headings.remove(mark);
+            h.id = s.as_ref().and_then(|s| s.id.clone());
+            h.ordinal = s.map_or(0, |s| s.ordinal);
+        }
+        hidden_ids = std::mem::replace(&mut found, served.targets);
+        for (id, mark) in file.generated {
+            hidden_ids.entry(id).or_insert(Some(mark));
+        }
+    }
+    let shows = |id: &str| {
+        let decoded = percent_decode(id);
+        redact_text(id, ctx.rules) == id && redact_text(&decoded, ctx.rules) == decoded
+    };
+    let mut ids = HashMap::new();
+    for (id, to) in found {
+        if shows(&id) {
+            hidden_ids.remove(&id);
+            ids.insert(id, to);
+        } else {
+            hidden_ids.entry(id).or_insert(to);
+        }
+    }
+    Ok(SanitisedBody {
+        html: out,
+        headings,
+        ids,
+        hidden_ids,
+    })
+}
+
+/// Number every link of the document and its first [`MAX_HEADINGS`] headings.
+fn mark_pass(html: &str) -> Result<String, RenderError> {
+    let next = Cell::new(0usize);
+    let headings = Cell::new(0usize);
+    let settings = Settings::new()
+        .with_strict(false)
+        .append_element_content_handler(element!("h1, h2, h3, h4, h5, h6, a[href]", |el| {
+            if heading_level(&el.tag_name()).is_some() {
+                if headings.get() == MAX_HEADINGS {
+                    // The document may have written one itself.
+                    el.remove_attribute(MARK_ATTR);
+                    return Ok(());
+                }
+                headings.set(headings.get() + 1);
+            }
+            el.set_attribute(MARK_ATTR, &write_mark(next.get()))?;
+            next.set(next.get() + 1);
+            Ok(())
+        }));
+    rewrite_str(html, settings).map_err(|e| RenderError::Rewrite(e.to_string()))
+}
+
+/// The numbered headings, links and ids of a document as a browser parses it.
+struct Survey {
+    headings: HashMap<usize, LiveHeading>,
+    /// Number and `href` of every link, entities decoded.
+    links: Vec<(usize, String)>,
+    /// Authored ids.
+    targets: HashMap<String, Option<usize>>,
+    /// Ids the website gives to the headings without one.
+    generated: HashMap<String, usize>,
+}
+
+impl Survey {
+    fn target(&self, fragment: &str) -> Option<Option<usize>> {
+        let decoded = percent_decode(fragment);
+        self.targets
+            .get(fragment)
+            .or_else(|| self.targets.get(&decoded))
+            .copied()
+            .or_else(|| self.generated.get(&decoded).copied().map(Some))
+            // The two names every document has.
+            .or_else(|| {
+                (fragment.is_empty() || fragment.eq_ignore_ascii_case("top")).then_some(None)
+            })
+    }
+}
+
+/// Read headings, links and ids from numbered HTML.
+///
+/// The heading ids follow the frame's `buildToc`: h1-h3 in document order,
+/// blank ones skipped without using up an ordinal, an authored id verbatim,
+/// nothing inside a `<template>`.
+///
+/// An id that is not on a heading leads to the heading it opens (a
+/// `<section id>` directly before its h2), else to the heading above it.
+fn survey(html: &str) -> Survey {
+    use ego_tree::iter::Edge;
+    use scraper::Node;
+
+    struct Found {
+        mark: Option<usize>,
+        level: u8,
+        id: Option<String>,
+        text: String,
+    }
+    let doc = scraper::Html::parse_document(html);
+    let mut found: Vec<Found> = Vec::new();
+    let mut links = Vec::new();
+    let mut targets: HashMap<String, Option<usize>> = HashMap::new();
+    // Headings being read (index into `found`), outermost first.
+    let mut open = Vec::new();
+    // Ids since the last text: they belong to what comes next.
+    let mut waiting: Vec<String> = Vec::new();
+    let mut above: Option<usize> = None;
+    let mut skipped = None;
+
+    for edge in doc.tree.root().traverse() {
+        match edge {
+            Edge::Close(node) => {
+                if skipped == Some(node.id()) {
+                    skipped = None;
+                }
+                if open.last().is_some_and(|(_, id)| *id == node.id()) {
+                    open.pop();
+                }
+            }
+            Edge::Open(_) if skipped.is_some() => {}
+            Edge::Open(node) => match node.value() {
+                Node::Text(t) => {
+                    for (i, _) in open.iter().take(MAX_OPEN_HEADINGS) {
+                        let f: &mut Found = &mut found[*i];
+                        f.text.push_str(t);
+                    }
+                    let shown = !waiting.is_empty()
+                        && !t.trim().is_empty()
+                        && !node
+                            .parent()
+                            .and_then(|p| p.value().as_element())
+                            .is_some_and(|p| matches!(p.name(), "script" | "style"));
+                    if shown {
+                        for id in waiting.drain(..) {
+                            targets.entry(id).or_insert(above);
+                        }
+                    }
+                }
+                Node::Element(el) => {
+                    let id = el.attr("id").filter(|id| !id.is_empty());
+                    let mark = el.attr(MARK_ATTR).and_then(read_mark);
+                    if el.name() == "template" {
+                        skipped = Some(node.id());
+                        continue;
+                    }
+                    if let Some(level) = heading_level(el.name()) {
+                        if mark.is_some() {
+                            above = mark;
+                        }
+                        for id in waiting.drain(..) {
+                            targets.entry(id).or_insert(above);
+                        }
+                        if let Some(id) = id {
+                            targets.entry(id.to_string()).or_insert(above);
+                        }
+                        open.push((found.len(), node.id()));
+                        found.push(Found {
+                            mark,
+                            level,
+                            id: id.map(str::to_string),
+                            text: String::new(),
+                        });
+                        continue;
+                    }
+                    if let Some(id) = id {
+                        if open.is_empty() {
+                            waiting.push(id.to_string());
+                        } else {
+                            targets.entry(id.to_string()).or_insert(above);
+                        }
+                    }
+                    if let ("a", Some(mark), Some(href)) = (el.name(), mark, el.attr("href")) {
+                        links.push((mark, href.to_string()));
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    for id in waiting {
+        targets.entry(id).or_insert(above);
+    }
+
+    let mut headings = HashMap::new();
+    let mut generated = HashMap::new();
+    let mut ordinal = 0;
+    // The h1-h3 around the next one: level and number.
+    let mut path: Vec<(u8, Option<usize>)> = Vec::new();
+    for f in found {
+        // An h4-h6 has no live id and is never above an h1-h3.
+        if f.level > 3 {
+            continue;
+        }
+        while path.last().is_some_and(|(level, _)| *level >= f.level) {
+            path.pop();
+        }
+        let parent = path.last().map(|(_, mark)| *mark);
+        path.push((f.level, f.mark));
+        let text = f.text.trim();
+        let nth = ordinal;
+        let mut id = None;
+        if !text.is_empty() {
+            ordinal += 1;
+            id = Some(f.id.unwrap_or_else(|| {
+                let id = crate::headings::heading_id(text, nth);
+                if let Some(mark) = f.mark {
+                    generated.entry(id.clone()).or_insert(mark);
+                }
+                id
+            }));
+        }
+        let Some(mark) = f.mark else {
+            continue;
+        };
+        // Below a heading without a number the path cannot be told.
+        let known = text.len() <= MAX_TITLE && parent != Some(None);
+        headings.insert(
+            mark,
+            LiveHeading {
+                id,
+                ordinal: nth,
+                text: known.then(|| text.to_string()),
+                parent: parent.flatten(),
+            },
+        );
+    }
+    Survey {
+        headings,
+        links,
+        targets,
+        generated,
+    }
+}
+
+fn heading_level(name: &str) -> Option<u8> {
+    match name.as_bytes() {
+        [b'h', d @ b'1'..=b'6'] => Some(d - b'0'),
+        _ => None,
+    }
+}
+
+/// Percent-encode a query value: everything but the unreserved characters.
+fn encode_query(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            // Writing to a String cannot fail.
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 /// Run the whole pipeline over one document's HTML.
 pub fn render_body(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> {
     let stripped = strip_kb_prompt(html)?;
-    let redacted = redact_text(&stripped, ctx.rules);
-    let rewritten = rewrite_pass(&redacted, ctx)?;
+    finish(&redact_text(&stripped, ctx.rules), ctx, None)
+}
+
+/// The steps after the first redaction. `links` is `Some` for numbered HTML.
+fn finish(
+    redacted: &str,
+    ctx: &RenderCtx<'_>,
+    links: Option<&HashMap<usize, LinkTarget>>,
+) -> Result<String, RenderError> {
+    let rewritten = rewrite_pass(redacted, ctx, links)?;
     let cleaned = sanitize(&rewritten, ctx.max_data_image_bytes);
     // The second redaction pass runs over serialised markup, so a greedy rule
     // can swallow a closing quote or `>` and turn the tail of an attribute
@@ -392,7 +781,11 @@ pub fn render_body(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderErro
     Ok(sanitize(&redacted, ctx.max_data_image_bytes))
 }
 
-fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> {
+fn rewrite_pass(
+    html: &str,
+    ctx: &RenderCtx<'_>,
+    links: Option<&HashMap<usize, LinkTarget>>,
+) -> Result<String, RenderError> {
     let max_img = ctx.max_data_image_bytes;
     let resolved = ctx.resolved;
     let doc_href = ctx.doc_href;
@@ -406,11 +799,23 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
                 el.remove_attribute("name");
                 return Ok(());
             };
+            let mark = el.get_attribute(MARK_ATTR).and_then(|m| read_mark(&m));
+            let planned = links.and_then(|l| l.get(&mark?));
             match classify_href(&href) {
                 HrefKind::Empty => {
                     el.remove_attribute("href");
                     el.set_tag_name("span")?;
                 }
+                HrefKind::Fragment(_) if links.is_some() => match planned {
+                    Some(LinkTarget::Here(Some(to))) => {
+                        el.set_attribute("href", &format!("#{}", write_mark(*to)))?;
+                    }
+                    Some(LinkTarget::Here(None)) => el.set_attribute("href", "#")?,
+                    _ => {
+                        el.remove_attribute("href");
+                        el.set_tag_name("span")?;
+                    }
+                },
                 HrefKind::Fragment(f) => {
                     if f.is_empty() {
                         el.set_attribute("href", "#")?;
@@ -441,7 +846,12 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
                     match resolved.get(&rel) {
                         Some(id) => {
                             let mut target = doc_href(id);
-                            if let Some(f) = frag.filter(|f| !f.is_empty()) {
+                            if links.is_some() {
+                                if let Some(LinkTarget::There(f)) = planned {
+                                    target.push_str("?h=");
+                                    target.push_str(&encode_query(f));
+                                }
+                            } else if let Some(f) = frag.filter(|f| !f.is_empty()) {
                                 target.push('#');
                                 target.push_str(&safe_id(f));
                             }
@@ -470,7 +880,17 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
             Ok(())
         }))
         .append_element_content_handler(element!("h1, h2, h3, h4, h5, h6", |el| {
-            if let Some(id) = el.get_attribute("id") {
+            if links.is_some() {
+                // Only a number may pass: an authored id can hold a value
+                // the redaction hides elsewhere.
+                match el
+                    .get_attribute(MARK_ATTR)
+                    .filter(|m| read_mark(m).is_some())
+                {
+                    Some(mark) => el.set_attribute("id", &mark)?,
+                    None => el.remove_attribute("id"),
+                }
+            } else if let Some(id) = el.get_attribute("id") {
                 el.set_attribute("id", &safe_id(&id))?;
             }
             Ok(())
@@ -478,7 +898,7 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
     rewrite_str(html, settings).map_err(|e| RenderError::Rewrite(e.to_string()))
 }
 
-fn sanitize(html: &str, max_data_image_bytes: usize) -> String {
+pub(crate) fn sanitize(html: &str, max_data_image_bytes: usize) -> String {
     let tags: HashSet<&str> = TAGS.iter().copied().collect();
     let clean_content: HashSet<&str> = CLEAN_CONTENT.iter().copied().collect();
     let mut tag_attrs: HashMap<&str, HashSet<&str>> = HashMap::new();
@@ -833,6 +1253,177 @@ mod tests {
         ] {
             assert!(out.contains(keep), "`{keep}` missing: {out}");
         }
+    }
+
+    fn document(html: &str, rules: Option<&OutboundCache>) -> SanitisedBody {
+        let resolved = HashMap::from([
+            (
+                "other.html#Part%20one".to_string(),
+                "abc123def456".to_string(),
+            ),
+            ("other.html".to_string(), "abc123def456".to_string()),
+            (
+                "other.html#alice@example.com".to_string(),
+                "abc123def456".to_string(),
+            ),
+        ]);
+        render_document(
+            html,
+            &RenderCtx {
+                rules,
+                resolved: &resolved,
+                doc_href: &|id| format!("../d/{id}"),
+                max_data_image_bytes: DEFAULT_MAX_DATA_IMAGE_BYTES,
+                print_external_urls: true,
+            },
+        )
+        .expect("renders")
+    }
+
+    fn mail_rule() -> OutboundCache {
+        OutboundCache {
+            strip_kb_prompt: false,
+            rules: vec![CompiledRule {
+                regex: regex::Regex::new(r"[\w.+-]+@[\w-]+\.[\w.-]+").unwrap(),
+                replacement: "[mail]".to_string(),
+            }],
+        }
+    }
+
+    /// Live ids in document order.
+    fn live_ids(body: &SanitisedBody) -> Vec<String> {
+        let mut v: Vec<_> = body.headings.iter().collect();
+        v.sort_by_key(|(mark, _)| **mark);
+        v.into_iter().filter_map(|(_, h)| h.id.clone()).collect()
+    }
+
+    #[test]
+    fn marks_survive_a_round_trip_and_reject_everything_else() {
+        for n in [0, 1, 15, 16, 4095, 1_000_000] {
+            assert_eq!(read_mark(&write_mark(n)), Some(n));
+        }
+        for bad in ["", "kbm", "kbmz", "kbm1", "abc", "kbmaaaaaaaaaaaaaaaaaaaa"] {
+            assert_eq!(read_mark(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn live_ids_are_the_ones_the_website_gives() {
+        let html = r##"<body><template><h1>Hidden</h1></template>
+            <h1 id="Top &amp; more">Title</h1><h2></h2><h2>日本</h2>
+            <h3>Set<em>up</em></h3><h4>Not in the outline</h4>
+            <script>var s = "<h2>no</h2>";</script><h2>Set up!</h2></body>"##;
+        let body = document(html, None);
+        assert_eq!(
+            live_ids(&body),
+            ["Top & more", "kb-h-h1", "kb-h-setup", "kb-h-set-up"]
+        );
+        // The scanner that agents' line anchors use agrees.
+        let scanned: Vec<String> = crate::headings::heading_anchors(html)
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(live_ids(&body), scanned);
+        let setup = body
+            .headings
+            .values()
+            .find(|h| h.id.as_deref() == Some("kb-h-setup"))
+            .expect("numbered");
+        let above = &body.headings[&setup.parent.expect("under an h2")];
+        assert_eq!(setup.text.as_deref(), Some("Setup"));
+        assert_eq!(above.text.as_deref(), Some("日本"));
+    }
+
+    #[test]
+    fn a_document_carries_no_id_and_no_dead_link() {
+        let body = document(
+            r##"<section id="intro"><h2>Intro</h2><p><a href="#gone">gone</a>
+            <a href="#sec%20two">two</a> <a href="#">up</a></p></section>
+            <h2 id="sec two">Two</h2><h5 id="deep">Deep</h5>
+            <p><a href="other.html#Part%20one">part</a> <a href="other.html">whole</a></p>"##,
+            None,
+        );
+        for bad in ["intro", "sec two", "sec-two", "deep\"", "#gone", MARK_ATTR] {
+            assert!(!body.html.contains(bad), "`{bad}` in {}", body.html);
+        }
+        assert!(body.html.contains("<span>gone</span>"), "{}", body.html);
+        assert!(body.html.contains("<a href=\"#\">up</a>"), "{}", body.html);
+        assert!(
+            body.html
+                .contains(r#"href="../d/abc123def456?h=Part%20one""#),
+            "{}",
+            body.html
+        );
+        assert!(
+            body.html.contains(r#"href="../d/abc123def456">whole"#),
+            "{}",
+            body.html
+        );
+        let two = body.ids["sec two"].expect("a heading");
+        assert!(
+            body.html
+                .contains(&format!("href=\"#{}\"", write_mark(two))),
+            "{}",
+            body.html
+        );
+        // The wrapper's id leads to the heading it opens.
+        assert_eq!(
+            body.ids["intro"].map(|m| body.headings[&m].id.clone()),
+            Some(Some("kb-h-intro".to_string()))
+        );
+    }
+
+    #[test]
+    fn redacted_headings_keep_their_live_id_off_the_page() {
+        let rules = mail_rule();
+        let body = document(
+            r##"<h1>Ask alice@example.com now</h1><h2 id="alice@example.com">Two</h2>
+            <h2>bob&#64;example.com</h2><p><a href="#alice@example.com">x</a>
+            <a href="other.html#alice@example.com">y</a></p>"##,
+            Some(&rules),
+        );
+        for bad in ["alice", "bob", "example"] {
+            assert!(!body.html.contains(bad), "`{bad}` in {}", body.html);
+        }
+        // As the website generates it for a visitor from outside.
+        assert_eq!(live_ids(&body)[0], "kb-h-ask-mail-now");
+        // The file's own ids serve stored places only, and the link works.
+        assert!(body
+            .hidden_ids
+            .contains_key("kb-h-ask-alice-example-com-now"));
+        let two = body.hidden_ids["alice@example.com"].expect("a heading");
+        assert!(body.ids.keys().all(|id| id == "[mail]"), "{:?}", body.ids);
+        assert!(
+            body.html
+                .contains(&format!("href=\"#{}\"", write_mark(two))),
+            "{}",
+            body.html
+        );
+    }
+
+    #[test]
+    fn headings_past_the_limit_are_only_text() {
+        let html = format!(
+            "{}<h2 id=\"late\" {MARK_ATTR}=\"{}\">x</h2>",
+            "<h6>a</h6>".repeat(MAX_HEADINGS),
+            write_mark(0)
+        );
+        let body = document(&html, None);
+        assert!(body.html.ends_with("<h2>x</h2>"));
+        assert!(body.headings.is_empty());
+    }
+
+    #[test]
+    fn a_rule_that_eats_a_number_only_costs_the_live_id() {
+        let rules = OutboundCache {
+            strip_kb_prompt: false,
+            rules: vec![CompiledRule {
+                regex: regex::Regex::new("kbm[a-p]+").unwrap(),
+                replacement: "x".to_string(),
+            }],
+        };
+        let body = document("<h1 id=\"a\">Title</h1><p>text</p>", Some(&rules));
+        assert_eq!(body.html, "<h1>Title</h1><p>text</p>");
     }
 
     #[test]

@@ -9,7 +9,7 @@ import { CANNED, QuickButtons, threadAwaitsResponse } from "./QuickButtons";
 import { useConfirm } from "./ConfirmProvider";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { canEditComment } from "../lib/canEditComment";
-import { relTime, anchorLabel } from "../lib/commentFmt";
+import { relTime, anchorLabel, linkUser, quoteLines } from "../lib/commentFmt";
 import { useDraft } from "../lib/drafts";
 
 // Expanded "bigger view" of a single comment: read the full markdown,
@@ -99,13 +99,15 @@ export default function CommentModal({
     if (!editing) setDraft(comment.body);
   }, [comment.body, editing]);
 
-  function quote(text: string) {
+  // The quote becomes part of the operator's own reply, which agents read as
+  // the operator's words: text from a reader link says whose it is.
+  function quote(text: string, link: string | null) {
     const t = text.trim();
     if (!t) return;
-    const block = t
-      .split("\n")
-      .map((l) => `> ${l}`)
-      .join("\n");
+    const block = quoteLines(
+      link ? `reader link \`${link}\` (not the operator) wrote:\n${t}` : t,
+      "> ",
+    );
     setReplyBody(replyBody ? `${replyBody}\n\n${block}\n\n` : `${block}\n\n`);
     editorRef.current?.focusWrite();
   }
@@ -115,7 +117,12 @@ export default function CommentModal({
   // click handler could read it. preventDefault keeps it alive.
   function quoteSelection(e: React.MouseEvent) {
     e.preventDefault();
-    quote(window.getSelection()?.toString() ?? "");
+    const sel = window.getSelection();
+    const at = sel?.anchorNode;
+    const row = (at instanceof Element ? at : at?.parentElement)?.closest(
+      "[data-reader-link]",
+    );
+    quote(sel?.toString() ?? "", row?.getAttribute("data-reader-link") ?? null);
   }
 
   function saveEdit() {
@@ -170,7 +177,10 @@ export default function CommentModal({
           </button>
         </header>
 
-        <div className="cp__modal-body">
+        <div
+          className="cp__modal-body"
+          data-reader-link={linkUser(comment) ?? undefined}
+        >
           {editing ? (
             <MarkdownEditor
               value={draft}
@@ -216,7 +226,10 @@ export default function CommentModal({
             <button onMouseDown={quoteSelection} title="quote the selected text into a reply">
               ❝ quote selection
             </button>
-            <button onClick={() => quote(comment.body)} title="quote the whole comment">
+            <button
+              onClick={() => quote(comment.body, linkUser(comment))}
+              title="quote the whole comment"
+            >
               ❝ quote all
             </button>
           </div>
@@ -225,7 +238,11 @@ export default function CommentModal({
         {comment.replies.length > 0 && (
           <div className="cp__modal-replies">
             {comment.replies.map((r) => (
-              <div key={r.id} className={`cp__reply cp__reply--${r.author}`}>
+              <div
+                key={r.id}
+                className={`cp__reply cp__reply--${r.author}`}
+                data-reader-link={linkUser(r) ?? undefined}
+              >
                 <div className="cp__row-meta">
                   <span className="cp__row-author">{r.author}</span>
                   <UserChip user={r.user} me={me} className="cp__row-user" />

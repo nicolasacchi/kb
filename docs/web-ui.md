@@ -153,7 +153,8 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
   rail's About tab reads top-down: Explore from here, a two-line Passport (folder
   · category · mtime, then the id; a Details disclosure holds the rest), one
-  Reading line, and a collapsed "Topics (N)". The rail's count badges sit on
+  Reading line with the read state and **Mark as read / unread** (`x`) under it,
+  and a collapsed "Topics (N)". The rail's count badges sit on
   the tab icon, not on the stretched tab button. Block highlights are clipped to
   their scroll container: a table taller than its `overflow: auto` wrapper no
   longer paints a band over the next heading.
@@ -251,10 +252,11 @@ Filter via the left rail and arrange via the Library's ViewBar:
 - **Capabilities**, **date range** (7d / 30d / all), and an
   **index-only** toggle.
 - **Reading** — all / never opened / in progress / read / **changed since
-  visit** (`?read=changed`): artifacts you opened in the reader and that
-  were modified after your newest such visit. Library only. Every
+  visit** (`?read=changed`): artifacts you opened and that
+  were modified after your newest visit. Library only. Every
   Reading token, the reading badges, search's read filter and the desk's
-  never-opened / changed-since-read state count your browser visits only:
+  never-opened / changed-since-read state count your own visits only, here or
+  through a [reader link](configuration.md#reader) that reads as you:
   an agent `kb cat`/`get`/`read` leaves an artifact never opened. The same
   index-snapshot caveats as the reader's since-visit banner apply.
 - **Sort** by recent / indexed / created / title / words, with a direction toggle.
@@ -303,7 +305,17 @@ the following features apply:
 
 - **Sibling navigation** — prev/next within the artifact's folder.
 - **Reading progress** — your scroll position is persisted per visit (a
-  30-minute window) and resumes when you reopen.
+  30-minute window) and resumes when you reopen. After that a document opens at
+  the section you stopped in, on this or any other device, and says so
+  ("Continued at …", with "From the start"). A link to a section always wins,
+  and a document you have read to its end opens at the start. The percentage is
+  the furthest point you reached, counted in words, over all visits: opening a
+  document again never lowers it. Scrolling to the end makes it 100%; a document
+  that fits on one screen counts as read only after half its reading time, at
+  most 20 seconds.
+- **Mark as read / unread** — in the inspector's About tab, or `x`, with Undo.
+  A mark decides the state in every list until you clear it. Marked unread, a
+  document starts over; reading on clears that mark.
 - **Since your last visit** — a one-line banner above the artifact when
   it changed after your last visit ("Changed since your last visit, Oct
   12 · 2 sections: Risks, Appendix · View changes"). Section chips jump

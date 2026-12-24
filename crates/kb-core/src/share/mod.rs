@@ -1000,11 +1000,10 @@ fn render_comments_section(file: &ReviewFile, ref_map: &BTreeMap<String, String>
         ));
         for r in &c.replies {
             out.push_str("<div class=\"kb-c-reply\">");
-            // A reader link has no reply route, so a reply is never a link row.
             out.push_str(&render_one(
                 &r.body,
                 &r.author,
-                false,
+                r.link_user().is_some(),
                 false,
                 None,
                 &r.attachments,
@@ -2697,7 +2696,7 @@ mod tests {
                 edited_at: None,
                 choices: vec![],
                 attachments: vec![attachment("../../token")],
-                user: None,
+                user: Some("ereader.1a2b3c4d@reader".into()),
             }],
             choices: vec![],
             attachments: vec![
@@ -2735,6 +2734,11 @@ mod tests {
             "the thread still ships: {page}"
         );
         assert!(page.contains("REPLY-BODY"), "the reply still ships: {page}");
+        assert!(
+            page.contains("<span class=\"kb-c-author\">reader</span>")
+                && !page.contains("1a2b3c4d"),
+            "a reply from a link is named by role only: {page}"
+        );
         assert!(!page.contains("token"), "no path in the page: {page}");
     }
 
