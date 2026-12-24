@@ -17,7 +17,7 @@
 //!
 //! Both fns are BLOCKING (a real `git` subprocess, synchronous stdout
 //! read) — an async caller MUST wrap them in `spawn_blocking`, exactly like
-//! `blame::incremental::run_streaming`'s own doc requires.
+//! `blame::incremental::run_collect`'s own doc requires.
 //!
 //! [`parse_numstat_line`]'s counts step (`"N\tM"` → insertions/deletions,
 //! `"-\t-"` → binary) funnels through `crate::numstat::parse_counts` — the
@@ -70,7 +70,7 @@ pub struct CommitNumstat {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiffError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git show failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },

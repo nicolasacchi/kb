@@ -152,17 +152,24 @@ pub fn common_dir(repo_root: &Path) -> Result<PathBuf> {
 /// whole reachable graph), which is why resolution never runs on the bind
 /// path (V72-B0(a)) and why [`resolve_and_upsert`] pays it ONCE per volume
 /// — the second boot reads the recorded sha out of `workspaces` instead.
-/// An error (unborn HEAD, a git too old, an unreadable repo) is `None`,
-/// never a fabricated sha.
+/// A git that answered no (unborn HEAD, a git too old, an unreadable repo)
+/// is `None`, never a fabricated sha. One that gave no answer, stopped at a
+/// limit of `crate::exec`, is an error: the id is persisted, and `None`
+/// would give the repository another one.
 pub fn root_commit(repo_root: &Path) -> Result<Option<String>> {
-    let out = match git(repo_root, &["rev-list", "--max-parents=0", "HEAD"]) {
+    let out = match crate::history::run_git_raw(
+        &crate::git::roots::WorkTreeRoot::user_clone(repo_root),
+        &["rev-list", "--max-parents=0", "HEAD"],
+    ) {
         Ok(o) => o,
         // An unborn HEAD (a freshly `git init`'d repo) is a legitimate
         // state, not a failure: `rev-list` exits non-zero and we report
         // "no root commit" rather than refusing to identify the workspace.
-        Err(_) => return Ok(None),
+        Err(crate::history::HistoryError::GitFailed { .. }) => return Ok(None),
+        Err(e) => return Err(WorkspaceError::Git(e.to_string())),
     };
-    let mut roots: Vec<&str> = out
+    let text = String::from_utf8_lossy(&out);
+    let mut roots: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
@@ -527,7 +534,14 @@ pub fn resolve_and_upsert(store: &Store, repos: &[RepoEntry]) -> Vec<Resolved> {
         let known = store.workspace_by_common_dir(&common_s).ok().flatten();
         let root = match &known {
             Some(w) => w.root_commit.clone(),
-            None => root_commit(&r.path).unwrap_or(None),
+            None => match root_commit(&r.path) {
+                Ok(root) => root,
+                Err(e) => {
+                    tracing::warn!(repo = %r.name, error = %e,
+                        "kb-code: could not read the root commit — skipping until the next boot");
+                    continue;
+                }
+            },
         };
         let ws = workspace_id(&common, root.as_deref());
         if let Err(e) = store.upsert_workspace(&ws, &common_s, root.as_deref(), now) {

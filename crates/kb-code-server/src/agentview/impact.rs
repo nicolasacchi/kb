@@ -158,7 +158,7 @@ async fn walk_co_changes(
 ) -> Result<(usize, Vec<(String, u32)>), ApiError> {
     let repo_root = repo_root.to_path_buf();
     let path = path.to_string();
-    tokio::task::spawn_blocking(move || -> Result<(usize, Vec<(String, u32)>), ApiError> {
+    crate::exec::spawn_blocking(move || -> Result<(usize, Vec<(String, u32)>), ApiError> {
         let shas = commits_touching(&repo_root, &path)?;
         let mut counts: BTreeMap<String, u32> = BTreeMap::new();
         for sha in &shas {

@@ -547,7 +547,7 @@ pub fn run_backfill(
 /// and a boot that paid for that on every restart would be the salt-sweep
 /// hang again in a new costume.
 pub fn spawn_rekey(store: Arc<Store>, repos: Vec<RepoEntry>, flag: Arc<AtomicU8>) {
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         flag.store(STATE_RUNNING, Ordering::Relaxed);
         let resolved = crate::workspace::resolve_and_upsert(&store, &repos);
         for r in &resolved {
