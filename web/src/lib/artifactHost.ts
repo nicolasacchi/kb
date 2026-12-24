@@ -240,5 +240,10 @@ export function verifyAgainstIdentity(
   return warnings;
 }
 
-/// Strip the `-dirty` suffix a working-tree build stamp may carry. Shared with `buildDrift`.
-export const baseSha = (s: string): string => s.replace(/-dirty$/, "");
+/// Strip the `-dirty` suffix a working-tree build stamp may carry, and the
+/// `+spa.<hex>` suffix of an SPA-overlay hotfix bundle (BPH-A3: stamp
+/// `<daemon sha>+spa.<spa sha>`), so a hotfix SPA served by the daemon it was
+/// cut from compares equal and raises no permanent build-mismatch banner.
+/// Shared with `buildDrift`.
+export const baseSha = (s: string): string =>
+  s.replace(/-dirty$/, "").replace(/\+spa\.[0-9a-f]+$/, "");

@@ -1,0 +1,163 @@
+# SPA-only hotfix image (BPH-A3). Publishes
+#   ghcr.io/<owner>/kb:spa-hotfix-<base12>-<spa12>
+# = the daemon image that is ALREADY deployed (main-<base12>) plus a freshly
+# built web/dist layer (Dockerfile.spa-overlay). Ready in minutes; no Rust build.
+#
+# HOW TO USE (docs/self-host.md "Hotfix lanes"):
+#   1. cut `hotfix/<slug>` from the DEPLOYED sha, cherry-pick the web/ui fix;
+#   2. push it; the full ci sweep runs on the hotfix/** push (never cancelled);
+#   3. once that ci run is green:
+#        gh workflow run spa-hotfix.yml --ref hotfix/<slug> -f base_tag=main-<base12>
+#   4. deploy the printed tag with the usual redeploy script (pinned image),
+#      then merge the same fix to main normally.
+#
+# GATES (all fail closed, in this order):
+#   - dispatched on a `hotfix/**` ref of THIS repository (the ref input is the
+#     dispatch ref itself);
+#   - `base_tag` is exactly main-<12 hex>;
+#   - the dispatched sha has a SUCCESSFUL ci.yml `push` run on that hotfix
+#     branch (the same "green ci only" sentence as build-image.yml);
+#   - the base sha is an ANCESTOR of the hotfix head, and every file changed
+#     since it lives under web/ or ui/ (NOT web/src/api/generated/, which is
+#     derived from the daemon's wire): the HTTP contract cannot have moved;
+#   - the base image exists on ghcr.
+#
+# This partly reverses the v0.44 A15-3/A15-4 ruling that the SPA is baked into
+# the image from the SAME commit as the daemon. It is allowed for hotfixes ONLY,
+# because the gates above pin the daemon to the commit the SPA was cut from.
+name: spa-hotfix
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Tag of the DEPLOYED daemon image, e.g. main-0123456789ab (the hotfix branch must be cut from that sha)"
+        type: string
+        required: true
+
+concurrency:
+  group: spa-hotfix
+  # Queue, never kill: an overlay in flight is minutes of work for an operator
+  # who is waiting for it.
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# Least privilege: nothing by default; the job declares its own grants.
+permissions: {}
+
+jobs:
+  overlay:
+    name: build SPA overlay (ghcr.io)
+    if: >-
+      github.repository == 'nicolasacchi/kb'
+      && startsWith(github.ref, 'refs/heads/hotfix/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate inputs, ci verdict, ancestry and path allowlist
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BASE_TAG" =~ ^main-[0-9a-f]{12}$ ]]; then
+            echo "base_tag must look like main-<12 hex>, got a different shape" >&2; exit 1
+          fi
+          BASE12="${BASE_TAG#main-}"
+          HEAD12="${HEAD_SHA:0:12}"
+          n="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$HEAD_SHA" \
+                 --branch "$REF_NAME" --event push --status success \
+                 --json databaseId --jq 'length')"
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "no successful ci.yml push run on $REF_NAME for $HEAD_SHA - refusing (wait for ci to go green)." >&2
+            exit 1
+          fi
+          BASE_FULL="$(git rev-parse --verify --quiet "${BASE12}^{commit}")" || {
+            echo "base sha $BASE12 is not in this repository" >&2; exit 1; }
+          if ! git merge-base --is-ancestor "$BASE_FULL" "$HEAD_SHA"; then
+            echo "base $BASE12 is not an ancestor of the hotfix head: cut the branch from the deployed sha" >&2
+            exit 1
+          fi
+          bad="$(git diff --name-only "$BASE_FULL" "$HEAD_SHA" \
+                   | grep -Ev '^(web|ui)/' || true)"
+          gen="$(git diff --name-only "$BASE_FULL" "$HEAD_SHA" \
+                   | grep -E '^web/src/api/generated/' || true)"
+          if [ -n "$bad" ] || [ -n "$gen" ]; then
+            echo "an SPA overlay may only carry web/ and ui/ changes (not web/src/api/generated/); offending paths:" >&2
+            printf '%s\n%s\n' "$bad" "$gen" | sed '/^$/d' | head -20 >&2
+            echo "Use a full hotfix image (push hotfix/** and let build-image publish hotfix-<sha12>) instead." >&2
+            exit 1
+          fi
+          VERSION="$(git describe --tags --match 'v[0-9]*' --always)"
+          {
+            echo "base12=${BASE12}"
+            echo "head12=${HEAD12}"
+            echo "version=${VERSION#v}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image name
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "image=ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Require the base image on ghcr
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+          BASE_TAG: ${{ inputs.base_tag }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "${IMAGE}:${BASE_TAG}" >/dev/null \
+            || { echo "base image ${IMAGE}:${BASE_TAG} not found on ghcr" >&2; exit 1; }
+
+      - name: Build + push the overlay
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile.spa-overlay
+          push: true
+          provenance: false
+          build-args: |
+            KB_BASE_IMAGE=${{ steps.img.outputs.image }}:${{ inputs.base_tag }}
+            KB_GIT_SHA=${{ steps.gate.outputs.base12 }}+spa.${{ steps.gate.outputs.head12 }}
+            KB_BUILD_VERSION=${{ steps.gate.outputs.version }}
+          tags: ${{ steps.img.outputs.image }}:spa-hotfix-${{ steps.gate.outputs.base12 }}-${{ steps.gate.outputs.head12 }}
+
+      - name: Report what was published
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+          BASE12: ${{ steps.gate.outputs.base12 }}
+          HEAD12: ${{ steps.gate.outputs.head12 }}
+        run: |
+          set -euo pipefail
+          echo "pushed ${IMAGE}:spa-hotfix-${BASE12}-${HEAD12} (base main-${BASE12} + SPA from ${HEAD12})" >> "$GITHUB_STEP_SUMMARY"

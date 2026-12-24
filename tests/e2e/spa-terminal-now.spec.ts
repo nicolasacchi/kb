@@ -92,9 +92,16 @@ test.describe("RAILNOW Now tab", () => {
     await expect(pulse).toBeVisible();
     await expect(pulse).toHaveAccessibleName("Session pulse");
     await expect(page.locator('[data-testid="pulse-empty"]')).toHaveCount(0);
-    const pulseBox = (await pulse.boundingBox())!;
-    const needsBox = (await page.locator('[data-testid="now-sec-needs"]').boundingBox())!;
-    expect(pulseBox.y + pulseBox.height, "the pulse sits above the first section").toBeLessThanOrEqual(needsBox.y + 0.5);
+    // Both boxes in one read: the tab still grows while its facts arrive.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const box = (id: string) => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+          return box("now-pulse").bottom - box("now-sec-needs").top;
+        }),
+        { message: "the pulse sits above the first section" },
+      )
+      .toBeLessThanOrEqual(0.5);
     await expect(pulse.locator('[data-testid="pulse-context"] h3')).toHaveText("Context 41%");
     await expect(pulse.locator('[data-testid="pulse-cost"]')).toHaveCount(0);
     await expect(pulse.locator('[data-testid="pulse-time"] h3')).toHaveText("Time split");

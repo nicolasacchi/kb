@@ -9,6 +9,11 @@ describe("buildDrift", () => {
     expect(buildDrift("abc123", "abc123-dirty")).toBe("same");
     expect(buildDrift("abc123-dirty", "def456")).toBe("drift");
   });
+  it("an SPA-overlay hotfix stamp compares on the daemon sha it was cut from", () => {
+    expect(buildDrift("abc123def456+spa.0123456789ab", "abc123def456")).toBe("same");
+    expect(buildDrift("abc123def456+spa.0123456789ab-dirty", "abc123def456")).toBe("same");
+    expect(buildDrift("abc123def456+spa.0123456789ab", "fff000fff000")).toBe("drift");
+  });
   it.each(["", "  ", "unknown", "0.0.0-dev", "unknown-dirty", null, undefined])(
     "a %j stamp on either side is unknown",
     (bad) => {
