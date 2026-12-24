@@ -638,6 +638,11 @@ pub async fn serve_with_paths(
     // operator (the hook that asked died with the old process), eagerly, so
     // no card outlives it. One-shot; inert unless `[dispatch] enabled`.
     tasks.push(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
+    // OMPATTEST — after a boot, bind the sessions the runner attests to
+    // their terminals (a session that waits for the operator never beats).
+    // Inert unless `[terminal]` is enabled; watches the shutdown signal and
+    // is joined in `teardown_tasks` (#13).
+    tasks.push(terminal::rebind::spawn_boot_sweep(handles.clone()));
     // GHOST1 — the guest surface's token-store diff (5 s) and access-log
     // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
     // on the shutdown watch and are joined in `teardown_tasks` (#13).
@@ -1990,6 +1995,27 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     paths: KbPaths,
     spa_dist: Option<std::path::PathBuf>,
 ) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+    serve_fixture(config, paths, spa_dist, Vec::new()).await
+}
+
+/// `serve_on_random_port_with_paths` that also runs the boot sweep of the
+/// terminals (OMPATTEST), at `tries` after the boot. The other fixtures do
+/// not sweep: their tests count the runner's requests and decide themselves
+/// when a session is bound, and a sweep would race both.
+pub async fn serve_on_random_port_with_boot_sweep(
+    config: KbConfig,
+    paths: KbPaths,
+    tries: Vec<std::time::Duration>,
+) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+    serve_fixture(config, paths, None, tries).await
+}
+
+async fn serve_fixture(
+    config: KbConfig,
+    paths: KbPaths,
+    spa_dist: Option<std::path::PathBuf>,
+    sweep_tries: Vec<std::time::Duration>,
+) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
     let paths = Arc::new(paths);
     paths.ensure_dirs().context("create state dirs")?;
 
@@ -2098,6 +2124,12 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     // DISP42 — the boot expiry of waiting permission requests, here too, so
     // an integration test can pin it. Detached like the tasks above.
     drop(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
+    if !sweep_tries.is_empty() {
+        drop(terminal::rebind::spawn_boot_sweep_at(
+            handles.clone(),
+            sweep_tries,
+        ));
+    }
     // GHOST1 — the guest surface's two tickers, detached like the tasks above.
     drop(routes::guest::spawn_tasks(handles.clone()));
     let app = build_router(handles);
