@@ -1000,6 +1000,41 @@ else
   bad "KB_TERM_ID_echoes_as_term (got: $g_with)"
 fi
 
+# --- 55b. every beat names the harness's pid --------------------------------
+# The daemon binds a terminal only while a beat's pid is the pane's pid. A tool,
+# permission or question beat goes through a wrapper script: were that script's
+# pid sent, each tool call would lose the binding. `harness` stands in for the
+# harness: it prints its own pid, then runs one hook the way a harness does.
+harness="$TMPROOT/harness.sh"
+cat >"$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$"
+"$@"
+exit 0
+SH
+chmod +x "$harness"
+# beat_pid_is_harness <name> <stdin-json> <hook> [args...]
+beat_pid_is_harness() {
+  local name="$1" stdin="$2" got want body
+  shift 2
+  got="$(printf '%s' "$stdin" | env KB_BEAT_DRYRUN=1 "$harness" "$@" 2>/dev/null)"
+  want="${got%%$'\n'*}"
+  body="${got#*$'\n'}"
+  if [ -n "$want" ] && [ "$(jget "$body" '.pid')" = "$want" ]; then
+    ok "$name: the beat names the harness's pid"
+  else
+    bad "$name: pid must be $want (got: $body)"
+  fi
+}
+pid_tool='"cwd":"/tmp/proj-a","tool_name":"Bash","tool_input":{"command":"true"}}'
+beat_pid_is_harness "kb-beat.sh prompt" '{"session_id":"s-pid-1","cwd":"/tmp/proj-a","prompt":"hi"}' "$BEAT" claude prompt
+beat_pid_is_harness "kb-beat-throttle.sh claude" "{\"session_id\":\"s-pid-2\",$pid_tool" "$BEAT_THROTTLE" claude
+beat_pid_is_harness "kb-beat-throttle.sh omp" "{\"session_id\":\"s-pid-3\",$pid_tool" "$BEAT_THROTTLE" omp
+beat_pid_is_harness "kb-beat-pretool.sh omp" "{\"session_id\":\"s-pid-4\",$pid_tool" "$HOOKS_DIR/kb-beat-pretool.sh" omp
+beat_pid_is_harness "kb-beat-pretool.sh question" \
+  '{"session_id":"s-pid-5","cwd":"/tmp/proj-a","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"q?"}]}}' \
+  "$HOOKS_DIR/kb-beat-pretool.sh" claude
+
 # --- 56. KB_TERM_ID_unset_omits_term ----------------------------------------
 if [ "$(printf '%s' "$g_without" | jq -r 'has("term")')" = "false" ]; then
   ok "KB_TERM_ID_unset_omits_term"
