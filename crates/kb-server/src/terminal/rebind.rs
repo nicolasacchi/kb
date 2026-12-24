@@ -370,11 +370,11 @@ mod tests {
         remember(&state.terminals.rebind, Some(vec![entry]));
         let now = chrono::Utc::now().timestamp();
         assert_eq!(
-            attempt(&state, "other", None, now).await,
+            attempt(&state, "other", None, REUSE, now).await,
             Rebind::Refused(Reason::None)
         );
         assert_eq!(
-            attempt(&state, "s1", None, now).await,
+            attempt(&state, "s1", None, REUSE, now).await,
             Rebind::Bound("term0001".into())
         );
         let told: Vec<_> = state
