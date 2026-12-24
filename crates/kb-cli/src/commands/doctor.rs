@@ -1231,8 +1231,10 @@ struct StaleSlateMarker {
 /// when it starts with one of these literals.
 ///
 /// `context-scent-` (`kb-recall.sh`), `beat-heartbeat-` (`kb-beat-throttle.sh`),
-/// `beat-tool-` (`kb-beat-pretool.sh`, the last tool-start name sent) and
-/// `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
+/// `beat-tool-` (`kb-beat-pretool.sh`, the last tool-start name sent),
+/// `status-` (`kb-status-tee.sh`, the last status sent and looked at),
+/// `distill-nudged-` and `distill-scan-` (the distill nudges: already asked,
+/// and how far the transcript was read) and `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
 /// behind; nothing writes them any more) are the other
 /// per-session files that accumulate forever beside the slate cursor/topic
 /// pair. The slate ledger is not in this list and is never touched. Files
@@ -1244,6 +1246,9 @@ const SESSION_MARKER_PREFIXES: &[&str] = &[
     "context-scent-",
     "beat-heartbeat-",
     "beat-tool-",
+    "status-",
+    "distill-nudged-",
+    "distill-scan-",
     "waked-",
 ];
 
@@ -3650,6 +3655,8 @@ mod tests {
         assert!(is_slate_marker_name("context-scent-sess-a"));
         assert!(is_slate_marker_name("beat-heartbeat-sess-a"));
         assert!(is_slate_marker_name("beat-tool-sess-a"));
+        assert!(is_slate_marker_name("status-checked-sess-a"));
+        assert!(is_slate_marker_name("distill-scan-omp-sess-a"));
         assert!(is_slate_marker_name("waked-kimi-sess-a"));
         // A non-marker is not selected. The slate ledger is not a marker
         // name, and a prefix without the trailing hyphen is not either.

@@ -240,6 +240,29 @@ quiet "a failing giveup prints nothing"
 run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_BODY='{"state":"gone"}'
 quiet "a giveup answered gone prints nothing"
 
+# How often it asks. A fake clock: `sleep` only moves the time `date` reports, and
+# without EPOCHSECONDS (unset loses its meaning) the hook asks `date`.
+cp -R "$FAKE/path" "$FAKE/clockpath"
+rm -f "$FAKE/clockpath/date" "$FAKE/clockpath/sleep"
+printf '#!/usr/bin/env bash\ncat "$FAKE_CLOCK"\n' >"$FAKE/clockpath/date"
+printf '#!/usr/bin/env bash\necho $(( $(cat "$FAKE_CLOCK") + $1 )) >"$FAKE_CLOCK"\n' >"$FAKE/clockpath/sleep"
+chmod +x "$FAKE/clockpath/date" "$FAKE/clockpath/sleep"
+printf 'unset EPOCHSECONDS\n' >"$TMPROOT/noepoch.sh"
+polls_over() { # <wait secs> [env...]: sets N to the number of polls of one unanswered wait
+  local w="$1"
+  shift
+  echo 1000000 >"$TMPROOT/clock"
+  run "$GOOD" PATH="$FAKE/clockpath" FAKE_CLOCK="$TMPROOT/clock" BASH_ENV="$TMPROOT/noepoch.sh" \
+    FAKE_POLL_SEQ=pending KB_PERM_WAIT_SECS="$w" "$@"
+  N="$(cat "$D/p" 2>/dev/null || echo 0)"
+}
+# 0..14 every second, then 15, 18, ... 117; the give-up is a call of its own.
+polls_over 120
+[ "$N" = 50 ] && ok "a 120 s wait polls every second for 15 s, then every 3 s (50 polls)" || bad "polls over 120 s: $N (want 50)"
+[ "$(calls)" = 52 ] && ok "and still ends with one give-up" || bad "calls over 120 s: $(calls) (want 52)"
+polls_over 40 KB_PERM_POLL_SECS=5
+[ "$N" = 8 ] && ok "a longer KB_PERM_POLL_SECS is kept after the first 15 s" || bad "polls over 40 s at 5 s: $N (want 8)"
+
 # Any other way of leaving without an answer reports it too.
 run "$GOOD" FAKE_POLL_SEQ="http500"
 quiet "a poll error prints nothing, even with a giveup"

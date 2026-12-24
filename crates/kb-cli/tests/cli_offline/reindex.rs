@@ -18,6 +18,11 @@ fn reindex_help_lists_kb_daemon_json() {
     assert!(text.contains("--kb"), "missing --kb");
     assert!(text.contains("--daemon"), "missing --daemon");
     assert!(text.contains("--json"), "missing --json");
+    // The daemon's warning about missing files tells the operator to run it.
+    assert!(
+        text.contains("--accept-deletes"),
+        "missing --accept-deletes"
+    );
 }
 
 #[test]

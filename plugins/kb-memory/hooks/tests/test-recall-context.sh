@@ -4,7 +4,7 @@
 #   1. Flag off: no --transcript anywhere (calls byte-identical to before).
 #   2. Flag on + readable .transcript_path: `kb recall` gets --transcript <path>.
 #   3. Flag on + missing file (or no path): no --transcript.
-#   4. Flag on + KB_TURN=1: `kb turn` gets --transcript <path>.
+#   4. Flag on + `kb turn` (the default): it gets --transcript <path>.
 #   The prompt argument always stays .prompt.
 #
 # Fake `kb` on PATH logs its argv; `jq` is real.
@@ -40,7 +40,9 @@ chmod +x "$TMPROOT/bin/kb"
 export PATH="$TMPROOT/bin:$PATH"
 export XDG_CACHE_HOME="$TMPROOT/cache"
 # An operator who has opted in exports these; each case sets its own.
-unset KB_RECALL_CONTEXT KB_TURN
+unset KB_RECALL_CONTEXT
+# The separate calls, except where a case asks for `kb turn`.
+export KB_TURN=0
 
 TR="$TMPROOT/transcript.jsonl"
 echo '{}' >"$TR"

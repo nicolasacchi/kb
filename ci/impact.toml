@@ -596,6 +596,7 @@ reads = [
   "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt",
   "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-v2.txt",
   "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-pack.json",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-scent-line.txt",
   # include_str! in crates/kb-core/src/config.rs (unit tests)
   "docs/configuration.md",
   # include_str! in crates/kb-server/src/middleware.rs (unit tests)
