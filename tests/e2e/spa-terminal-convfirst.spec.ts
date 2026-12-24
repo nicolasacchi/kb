@@ -115,14 +115,16 @@ test.describe("conversation first, desktop", () => {
     const stats = await open(page, { as: "conversation" });
     await alone(page, stats);
     stats.setBlocked(true, "Bash", { kind: "permission", tool: "Bash", summary: "cargo test" });
-    const yes = page.locator('[data-testid="convpanel-ask"] [data-testid="answer-1"]');
+    // omp takes no digits: Enter is the answer, on the option its cursor is on, and is named after it.
+    const yes = page.locator('[data-testid="convpanel-ask"] [data-testid="answer-Enter"]');
     // The live status is polled every 10 s.
     await expect(yes).toBeVisible({ timeout: 20_000 });
+    await expect(yes).toHaveText(/^1\. Yes/);
     await expect(page.locator('[data-testid="answer-screen"]')).toContainText("Do you want to proceed?");
     await expect(yes).toHaveAttribute("aria-disabled", "false");
     await page.waitForTimeout(SETTLED);
     await yes.click();
-    await expect.poll(() => ops(stats, "keys")).toEqual([{ keys: ["1"], prompt: stats.prompt.token }]);
+    await expect.poll(() => ops(stats, "keys")).toEqual([{ keys: ["Enter"], prompt: stats.prompt.token }]);
     expect(stats.tickets).toBe(0);
     expect(stats.sockets).toBe(0);
   });
@@ -141,7 +143,8 @@ test.describe("conversation first, desktop", () => {
 
     await page.locator(BAR_CONVERSATION).click();
     await expect(page.locator(READER)).toBeVisible();
-    await expect(page.locator(".xterm")).toHaveCount(0);
+    // The terminal is kept, out of the page's sight.
+    await expect(page.locator(".xterm:visible")).toHaveCount(0);
     await expect(page.locator(INPUT)).toHaveValue("half a thought");
     await backAt(page, was);
 
