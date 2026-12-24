@@ -576,6 +576,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // the gate runs in the handler; a static path like `commands`).
         .route("/terms/search", post(terminal::search::search))
         .route("/sessions/beat", post(routes::sessions::beat))
+        // LIVEWORDS — kb's omp extension reports the message being written,
+        // while somebody looks (the beat's posture; memory only, answered by
+        // the terminal tier's tail route alone).
+        .route("/sessions/writing", post(terminal::conv_tail_words::report))
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same
         // posture as `live-status` directly above (`auth_bearer`, identical

@@ -222,6 +222,11 @@ interface Props {
    */
   followKey?: string;
   /**
+   * LIVEWORDS: the message being written (`ConvWriting`), after the last turn. It is no turn: it has no id, no
+   * place to remember and nothing to fold, and the finished message takes its place as a turn or a part of one.
+   */
+  writing?: ReactElement | null;
+  /**
    * CVRICH1: group runs of folded tool calls and thoughts under one row. Desktop only (the phone
    * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
    */
@@ -1129,10 +1134,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     [jumpTo, scrollToEnd, breakAt],
   );
 
-  // First blocks: restore the remembered place, else open at the newest turn.
+  // First blocks: restore the remembered place, else open at the newest turn. A first answer that is only
+  // being written is content too, and is followed.
   const placedRef = useRef(false);
+  const nothing = blocks.length === 0 && !props.writing;
   useLayoutEffect(() => {
-    if (placedRef.current || blocks.length === 0 || props.placePending) return;
+    if (placedRef.current || nothing || props.placePending) return;
     placedRef.current = true;
     const at = place === null ? null : openingPlace(place, drawn.current);
     if (at) {
@@ -1143,7 +1150,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       scrollToEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blocks.length, props.placePending]);
+  }, [nothing, props.placePending]);
 
   // Follow the end while the operator is there; a prepend keeps the turn being read in place.
   const lastBlock = blocks.length > 0 ? blocks[blocks.length - 1] : undefined;
@@ -1482,6 +1489,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
           ) : (
             rows.map((r) => <div key={r.key}>{renderRow(r)}</div>)
           )}
+          {props.writing}
         </div>
         </ConvOpenedContext.Provider>
       </ConvBlockHostContext.Provider>

@@ -3,6 +3,7 @@
 // client-side before it is fetched.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { composeHere } from "../composeHere";
 import { lineFact } from "./lineFact";
 import {
   DriveError,
@@ -177,6 +178,29 @@ describe("sendKey and sendText: the one guard", () => {
     replies.push(json(422, { type: "urn:kb:errors:terminal-refused", detail: "multi-line paste refused" }));
     await expect(sendText(mkDrive(), "a\nb", { enter: true })).rejects.toBeInstanceOf(DriveError);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("while the terminal is shown as its conversation alone", () => {
+  it("text without Enter goes into the message being written; what is meant for the prompt, or sent, goes there", async () => {
+    const insert = vi.fn();
+    const end = composeHere("abcd1234", { insert, send: vi.fn(), openTerminal: vi.fn() });
+    try {
+      expect(await sendText(mkDrive(), "a saved prompt", { enter: false })).toEqual({ kind: "sent" });
+      await paste(mkDrive(), "/a/path");
+      expect(insert.mock.calls).toEqual([["a saved prompt"], ["/a/path"]]);
+      expect(calls).toHaveLength(0);
+      // Another terminal's prompt is its own.
+      await sendText(mkDrive({ termId: "other" }), "x", { enter: false });
+      await sendText(mkDrive(), "/model", { enter: false, toPrompt: true });
+      await sendText(mkDrive(), "go on", { enter: true });
+      expect(calls.map((c) => c.url)).toEqual(["/api/terms/other/paste", "/api/terms/abcd1234/paste", "/api/terms/abcd1234/paste"]);
+    } finally {
+      end();
+    }
+    await sendText(mkDrive(), "a saved prompt", { enter: false });
+    expect(calls).toHaveLength(4);
+    expect(insert).toHaveBeenCalledTimes(2);
   });
 });
 

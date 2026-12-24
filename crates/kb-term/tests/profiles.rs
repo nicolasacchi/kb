@@ -549,12 +549,47 @@ fn profiles_claude_fullscreen_renderer_golden() {
     ));
 }
 
-/// A fullscreen renderer is for claude only and never with a handoff.
+/// A full-screen omp gets three more keys in kb's own overlay and nothing
+/// else: argv, env and what is unset equal a classic launch, whose overlay
+/// stays the pinned file. A handoff into omp gets the same overlay.
 #[test]
-fn profiles_fullscreen_renderer_is_claude_only_and_not_for_handoff() {
+fn profiles_omp_fullscreen_renderer_is_three_overlay_keys() {
     let dir = tempfile::tempdir().unwrap();
     let env = base_env();
-    for harness in ["omp", "codex", "opencode", "grok"] {
+    let mut req = request("omp", dir.path(), &env);
+    req.renderer = Some(Renderer::Classic);
+    let classic = profiles::plan(&req).unwrap();
+    let written = |plan: &profiles::LaunchPlan| {
+        std::fs::read_to_string(plan.overlay_path.as_ref().unwrap()).unwrap()
+    };
+    assert_eq!(written(&classic), profiles::OMP_OVERLAY);
+
+    let pins = profiles::OMP_OVERLAY.strip_prefix("tui:\n").unwrap();
+    let keys = "  screen: fullscreen\n  fullscreenMouse: true\n  exitTranscript: true\n";
+    let want = format!("tui:\n{keys}{pins}");
+    for handoff in [None, Some("sid-1")] {
+        let mut req = request("omp", dir.path(), &env);
+        req.renderer = Some(Renderer::Fullscreen);
+        req.handoff_from = handoff;
+        let full = profiles::plan(&req).unwrap();
+        assert_eq!(written(&full), want);
+        assert_eq!(full.env, classic.env);
+        assert_eq!(full.unset_after_login, classic.unset_after_login);
+        if handoff.is_none() {
+            assert_eq!(full.argv, classic.argv);
+        }
+    }
+    // The approved pins are still all there, under their own sections.
+    assert!(kb_term::doctor::overlay_missing_keys(&want).is_empty());
+}
+
+/// A fullscreen renderer is for claude and omp, and never for a handoff into
+/// claude.
+#[test]
+fn profiles_fullscreen_renderer_needs_a_harness_that_has_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = base_env();
+    for harness in ["codex", "opencode", "grok"] {
         let mut req = request(harness, dir.path(), &env);
         req.renderer = Some(Renderer::Fullscreen);
         assert_eq!(

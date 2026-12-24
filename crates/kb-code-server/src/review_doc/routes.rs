@@ -287,7 +287,7 @@ pub async fn repo_inputs(
     let root = repo_root.clone();
     let base = ps.base_sha.clone();
     let tip = ps.tip_sha.clone();
-    let changed = tokio::task::spawn_blocking(move || files_changed(&root, &base, &tip))
+    let changed = crate::exec::spawn_blocking(move || files_changed(&root, &base, &tip))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let changed_paths = changed.iter().map(|f| f.path.clone()).collect();

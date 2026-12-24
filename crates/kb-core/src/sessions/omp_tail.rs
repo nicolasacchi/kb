@@ -135,6 +135,8 @@ pub struct OmpTailTranslator {
     intent_order: VecDeque<String>,
     responses: HashSet<String>,
     response_order: VecDeque<String>,
+    /// omp's own start time (epoch milliseconds) of the newest answer.
+    last_answer_ms: Option<i64>,
     /// A line was emitted since the last fresh start.
     emitted: bool,
 }
@@ -265,8 +267,17 @@ impl OmpTailTranslator {
             intent_order: VecDeque::new(),
             responses: HashSet::new(),
             response_order: VecDeque::new(),
+            last_answer_ms: None,
             emitted: false,
         }
+    }
+
+    /// When omp began the newest answer translated so far, in epoch
+    /// milliseconds: the `timestamp` INSIDE the message. An extension sees the
+    /// same number while the message is written, so it tells whether a text
+    /// being written is in the transcript by now.
+    pub fn last_answer_ms(&self) -> Option<i64> {
+        self.last_answer_ms
     }
 
     /// Translate the complete lines of `raw_lines`, which follow whatever was
@@ -325,6 +336,7 @@ impl OmpTailTranslator {
     /// Back to a fresh translator of the same session.
     fn forget(&mut self) {
         self.forget_live();
+        self.last_answer_ms = None;
         self.started = false;
         self.leaf = None;
         self.emitted = false;
@@ -417,6 +429,9 @@ impl OmpTailTranslator {
     }
 
     fn assistant(&mut self, m: &Value, id: &str, ts: Value) -> Map<String, Value> {
+        if let Some(ms) = m.get("timestamp").and_then(Value::as_i64) {
+            self.last_answer_ms = Some(ms);
+        }
         let mut blocks = Vec::new();
         for part in each(m.get("content")) {
             if let Some(block) = assistant_block(part) {
@@ -1339,6 +1354,26 @@ mod tests {
 
     fn says(n: u32, parent: Option<u32>, text: &str) -> String {
         asst(n, parent, json!([{"type": "text", "text": text}]))
+    }
+
+    #[test]
+    fn the_newest_answer_is_known_by_omps_own_start_time() {
+        let began = |n: u32, parent: Option<u32>, ms: i64| {
+            let content = json!([{"type": "text", "text": "a"}]);
+            let msg = json!({"role": "assistant", "content": content, "timestamp": ms});
+            message(n, parent, msg)
+        };
+        let mut t = OmpTailTranslator::new(SID, CWD);
+        t.push(&[header(), user(1, None, "q")].concat());
+        assert_eq!(t.last_answer_ms(), None);
+        t.push(&began(2, Some(1), 1_700));
+        t.push(&user(3, Some(2), "more"));
+        assert_eq!(t.last_answer_ms(), Some(1_700));
+        t.push(&began(4, Some(3), 1_900));
+        assert_eq!(t.last_answer_ms(), Some(1_900));
+        // Another branch: what the old one held says nothing any more.
+        assert!(t.push(&began(5, Some(1), 2_000)).reset);
+        assert_eq!(t.last_answer_ms(), None);
     }
 
     fn calls(n: u32, parent: Option<u32>, call: &str, tool: &str) -> String {

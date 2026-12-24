@@ -33,6 +33,7 @@ import type { SessionCommitsResponse } from "./generated/SessionCommitsResponse"
 // carries once such a brief was pasted into it.
 import type { HandoffOut } from "./generated/HandoffOut";
 import type { SessionLink } from "./generated/SessionLink";
+import type { SaveNote } from "./generated/SaveNote";
 // MI-W4.6 — the provenance thread's 3rd hop: per-commit touched-file
 // staleness.
 import type { TouchedFileOut } from "./generated/TouchedFileOut";
@@ -417,6 +418,8 @@ export type LiveLane = {
   confidence?: Confidence,
   since_secs?: number,
   blocked?: boolean,
+  /** Present only while the agent no longer saves the session to its own file. */
+  save?: SaveNote,
 };
 
 export type SlatePost = {

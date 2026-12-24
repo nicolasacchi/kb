@@ -17,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Mutable
 import { flushSync } from "react-dom";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import type { ConversationResult } from "../../api/sessions";
+import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { ConvTerm } from "../convview/convTerm";
@@ -27,7 +28,7 @@ import { readerWasOpen, rememberReader } from "../convview/readerMemory";
 import { blankRowsBelow, promptTopRow, stripRowsFor } from "../convview/stripRows";
 import { useConvViewPin } from "../convview/useConvViewPin";
 import { toast } from "../../lib/toast";
-import { harnessCaps } from "../harnessCaps";
+import { agentOnAltScreen, harnessCaps } from "../harnessCaps";
 import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
 
 export const PHONE_CONV_NO_CAPTURE_TEXT = "No conversation has been captured for this session yet.";
@@ -63,7 +64,7 @@ export interface PhoneConvOpts {
   watch: HTMLElement | null;
   mode: "watch" | "read";
   harness: string;
-  /** The terminal's renderer; a `"fullscreen"` Claude has no Conversation view. */
+  /** The terminal's renderer; a `"fullscreen"` Claude has no Conversation view, a `"fullscreen"` omp has. */
   renderer?: "fullscreen";
   termId: string;
   sid: string | undefined;
@@ -107,24 +108,29 @@ function statusOf(res: ConversationResult | undefined, failed: boolean): ReadSta
 /** Renders nothing: reads the conversation and the live row, and reports them. */
 function PhoneConvData(p: {
   sid: string;
+  /** The terminal of a VERIFIED session: its first turn has no capture yet, and the live tail can draw it. */
+  verifiedTerm: string | undefined;
   onData: (d: ConvData) => void;
   /** Ask the server (again); joins a read that is already out. */
   askRef: MutableRefObject<(() => Promise<ReadStatus>) | null>;
 }): null {
   const { data: res, isError, refetch } = useConversation(p.sid);
   const { rows } = useLiveSessions();
-  const { askRef, onData } = p;
+  const { askRef, onData, sid } = p;
+  const row = rows.find((r) => r.session_id === sid);
+  const firstTurnOf = row?.holder === "agent" ? p.verifiedTerm : undefined;
   useEffect(() => {
     askRef.current = async () => {
       const r = await refetch({ cancelRefetch: false });
-      return r.isError ? "error" : statusOf(r.data, false);
+      if (r.isError) return "error";
+      const status = statusOf(r.data, false);
+      return status === "none" && firstTurnOf !== undefined && (await tailShows(firstTurnOf, sid)) ? "ok" : status;
     };
     return () => {
       askRef.current = null;
     };
-  }, [askRef, refetch]);
+  }, [askRef, refetch, firstTurnOf, sid]);
   const status = statusOf(res, isError);
-  const row = rows.find((r) => r.session_id === p.sid);
   const blocked = row?.blocked === true;
   const run = convRunState(row, true);
   useEffect(() => {
@@ -172,6 +178,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
   // A terminal whose view was open when the operator switched away opens it again.
   const [open, setOpen] = useState(() => readerWasOpen(termId));
   const boundSid = o.sid && harnessCaps(harness, renderer).conversation ? o.sid : undefined;
+  const agentOnAlt = agentOnAltScreen(harness, renderer);
   // A binding that is lost while the view is open does not close it: it keeps the session it reads.
   const lastSid = useRef(boundSid);
   if (boundSid) lastSid.current = boundSid;
@@ -281,7 +288,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
     let box: { shape: PhoneConvShape; room: number };
     let why: string;
     let shift = 0;
-    if (buf.type === "normal") {
+    if (buf.type === "normal" || agentOnAlt) {
       const seen = blankRowsBelow(buf, rows);
       let blank = seen;
       if (how.believed !== undefined) blank = Math.min(seen, how.believed);
@@ -318,7 +325,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
       }
       why = blockedRef.current ? PHONE_CONV_QUESTION_TEXT : kb ? PHONE_CONV_KEYBOARD_TEXT : PHONE_CONV_NO_ROOM_TEXT;
     } else {
-      // A full-screen program has no prompt row to end at: every row is its own.
+      // A full-screen program over the agent has no prompt row to end at: every row is its own.
       box = { shape: watchRect.height >= PHONE_CONV_BAR_PX ? "bar" : "none", room: 0 };
       why = PHONE_CONV_ALT_TEXT;
     }
@@ -336,7 +343,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
     geoRef.current = next;
     if (how.sync) flushSync(() => setGeo(next));
     else setGeo(next);
-  }, [watch, shiftTo]);
+  }, [watch, shiftTo, agentOnAlt]);
   const measureRef = useRef(measure);
   measureRef.current = measure;
 
@@ -411,7 +418,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
   const view: ReactNode =
     sid !== undefined ? (
       <>
-        <PhoneConvData sid={sid} onData={setData} askRef={askRef} />
+        <PhoneConvData sid={sid} verifiedTerm={boundSid && !presumed ? termId : undefined} onData={setData} askRef={askRef} />
         {showing && geo ? (
           <div
             className="kb-term-phone__conv"

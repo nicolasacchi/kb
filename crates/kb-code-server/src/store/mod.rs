@@ -422,7 +422,7 @@ impl StoreBlocking for std::sync::Arc<Store> {
         T: Send + 'static,
     {
         let store = std::sync::Arc::clone(self);
-        tokio::task::spawn_blocking(move || f(&store))
+        crate::exec::spawn_blocking(move || f(&store))
             .await
             // A JoinError here is a panic inside the closure (store code
             // panicked) or runtime shutdown — same abort semantics the old

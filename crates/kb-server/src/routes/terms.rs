@@ -48,7 +48,7 @@ use crate::terminal::keys_allow::{
 };
 use crate::terminal::launch_guard::{
     at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, renderer_unsupported,
-    Outcome,
+    runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
@@ -297,30 +297,44 @@ struct TermsList {
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
-    /// FSR2: the launch renderers the runner's `ping` reports (the Claude
-    /// full-screen capability). Absent when the runner predates the option
-    /// or the probe failed; the SPA then hides the choice.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    launch_renderers: Option<Vec<String>>,
+    #[serde(flatten)]
+    renderers: LaunchRenderers,
 }
 
-/// FSR2: the launch renderers a runner supports, from its `ping` reply.
-/// `None` for an older runner (no field) and for any failure: the probe
-/// never fails the list, it only withholds the capability.
-async fn runner_launch_renderers(state: &Arc<KbHandles>) -> Option<Vec<String>> {
-    match call(state, &RunnerRequest::Ping {}).await {
-        Ok(RunnerReply::Ok { data }) => {
-            let names = data.get("launch_renderers")?.as_array()?;
-            Some(
-                names
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|n| Renderer::parse(n).is_some())
-                    .map(str::to_string)
-                    .collect(),
-            )
-        }
-        _ => None,
+/// FSR2: what a runner's `ping` says of full-screen launches. Both lists are
+/// absent for a runner that predates the option and for any failure: the
+/// probe never fails the list, it only withholds the capability, and the SPA
+/// then hides the choice.
+#[derive(Debug, Default, Serialize)]
+struct LaunchRenderers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_renderers: Option<Vec<String>>,
+    /// The harnesses that may be launched full screen. Absent beside a
+    /// present `launch_renderers`: a runner that takes it for Claude alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fullscreen_harnesses: Option<Vec<String>>,
+}
+
+async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
+    let Ok(RunnerReply::Ok { data }) = call(state, &RunnerRequest::Ping {}).await else {
+        return LaunchRenderers::default();
+    };
+    let known = |key: &str, is_known: fn(&str) -> bool| -> Option<Vec<String>> {
+        let names = data.get(key)?.as_array()?;
+        Some(
+            names
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|n| is_known(n))
+                .map(str::to_string)
+                .collect(),
+        )
+    };
+    LaunchRenderers {
+        launch_renderers: known("launch_renderers", |n| Renderer::parse(n).is_some()),
+        fullscreen_harnesses: known("fullscreen_harnesses", |n| {
+            parse_harness(n).is_some_and(Renderer::has_fullscreen)
+        }),
     }
 }
 
@@ -852,14 +866,14 @@ pub async fn list(
                 }
                 None => data,
             };
-            let launch_renderers = runner_launch_renderers(&state).await;
+            let renderers = runner_launch_renderers(&state).await;
             no_store(
                 axum::Json(TermsList {
                     terms,
                     dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
-                    launch_renderers,
+                    renderers,
                 })
                 .into_response(),
             )
@@ -879,7 +893,7 @@ struct LaunchBody {
     cwd: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
-    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude only.
+    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude and omp.
     /// Parsed against the closed set below; never echoed back.
     renderer: Option<String>,
 }
@@ -965,20 +979,20 @@ async fn launch_admitted(
             return bad(bad_request("handoff_from requires an absolute cwd"));
         }
     }
-    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`), Claude
-    // only, never with a handoff (which always stays classic). `classic` is
-    // forwarded as ABSENT so an older runner keeps working.
+    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`) for
+    // Claude and omp. A handoff into Claude always stays classic. `classic`
+    // is forwarded as ABSENT so an older runner keeps working.
     let renderer_fwd = match parsed.renderer.as_deref() {
         None => None,
         Some(name) => {
             let Some(renderer) = Renderer::parse(name) else {
                 return bad(bad_request("unknown renderer"));
             };
-            if harness != Harness::Claude {
-                return bad(bad_request("renderer requires harness claude"));
+            if !Renderer::has_fullscreen(harness) {
+                return bad(bad_request("renderer requires harness claude or omp"));
             }
-            if parsed.handoff_from.is_some() {
-                return bad(bad_request("renderer excludes handoff_from"));
+            if parsed.handoff_from.is_some() && harness == Harness::Claude {
+                return bad(bad_request("renderer excludes handoff_from to claude"));
             }
             Some(renderer).filter(|r| *r == Renderer::Fullscreen)
         }
@@ -1072,12 +1086,9 @@ async fn launch_admitted(
             )
         }
         Ok(RunnerReply::Err { code, message }) => {
-            // An older runner rejects the unknown `renderer` field at parse
-            // time (`deny_unknown_fields`): name it as a typed refusal
-            // instead of a generic 400.
-            if renderer_fwd.is_some()
-                && code == "bad-request"
-                && message.contains("unknown field `renderer`")
+            // A runner too old for this launch: a typed refusal instead of
+            // a generic 400.
+            if renderer_fwd.is_some() && code == "bad-request" && runner_predates_renderer(&message)
             {
                 return (renderer_unsupported(), Outcome::BadRequest);
             }

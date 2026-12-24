@@ -701,6 +701,10 @@ impl LiveRegistry {
         if status.capture.is_some() {
             merged.capture = status.capture;
         }
+        // Stored for the same reason: `saved` clears an earlier `behind`.
+        if status.save.is_some() {
+            merged.save = status.save;
+        }
         let changed = prev.as_ref() != Some(&merged) || title_changed;
         row.status = Some(merged);
         StatusOutcome {
@@ -2166,6 +2170,34 @@ mod tests {
             stored(&reg, 100).status.unwrap().capture.unwrap().state,
             CaptureState::Ok
         );
+    }
+
+    #[test]
+    fn a_save_note_stays_until_saved_clears_it_and_reports_only_changes() {
+        use kb_core::sessions::live::{SaveNote, SaveState};
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("a", Holder::Agent, 100, 100), 100);
+        let note = |state, copy| LiveStatusInfo {
+            save: Some(SaveNote {
+                state,
+                since: None,
+                copy,
+            }),
+            ..Default::default()
+        };
+        let behind = note(SaveState::Behind, true);
+        assert!(reg.record_status("a", "claude", behind.clone()).changed);
+        // the producer repeats it every turn: no change, so no event
+        assert!(!reg.record_status("a", "claude", behind.clone()).changed);
+        // neither an ordinary status nor a beat clears it
+        reg.record_status("a", "claude", st(Some("m"), None));
+        reg.record_beat(row("a", Holder::Human, 110, 110), 110);
+        assert_eq!(stored(&reg, 110).status.unwrap().save, behind.save);
+        let o = reg.record_status("a", "claude", note(SaveState::Saved, false));
+        assert!(o.changed);
+        let s = stored(&reg, 110).status.unwrap();
+        assert_eq!(s.save.unwrap().state, SaveState::Saved);
+        assert_eq!(s.model.as_deref(), Some("m"));
     }
 
     #[test]
