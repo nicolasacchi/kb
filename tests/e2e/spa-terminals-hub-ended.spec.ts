@@ -78,7 +78,9 @@ test.describe("HUBFIX Clear completed under the groups (not inside a Completed <
     });
   }
 
-  test("a row that is only stale is not a completed one: its action says End, and Clear completed does not count it", async ({ page }) => {
+  // BPH-A4: a stale row is over as far as the page knows, so it says Remove and Clear completed
+  // counts it. Both remove it reap-only, so a holder that answers after all is left running.
+  test("a row that is only stale is a completed one: its action says Remove, and Clear completed counts it", async ({ page }) => {
     const STALE = "t-e2e-stale";
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await page.route("**/api/terms", (route) => {
@@ -96,11 +98,11 @@ test.describe("HUBFIX Clear completed under the groups (not inside a Completed <
     await expect(group).toHaveCount(1, { timeout: 20_000 });
     const stale = page.locator(`${id("hub-item")}[data-term="${STALE}"]`);
     await expect(stale).toHaveCount(1);
-    await expect(stale.locator(id("kb-term-end"))).toHaveAttribute("aria-label", /^End /);
-    await expect(stale.getByRole("button", { name: /^Remove / })).toHaveCount(0);
+    await expect(stale.locator(id("kb-term-end"))).toHaveAttribute("aria-label", /^Remove /);
+    await expect(stale.getByRole("button", { name: /^End / })).toHaveCount(0);
     await page.locator(id("hub-clear-ended")).click();
-    await expect(page.getByRole("dialog")).toContainText("Remove 2 ended terminals");
-    await expect(page.getByRole("dialog")).toContainText("1 terminal that is not answering stays: end it with its own End.");
+    await expect(page.getByRole("dialog")).toContainText("Remove 3 ended terminals");
+    await expect(page.getByRole("dialog")).not.toContainText("not answering");
   });
 
   test("clicking the summary toggles the group (no dialog) and Tab goes summary, End all live, then Clear completed while closed", async ({ page }) => {

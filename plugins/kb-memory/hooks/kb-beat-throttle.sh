@@ -17,11 +17,15 @@
 #
 # Unlike kb-capture-throttle.sh (which stats the session's own capture
 # HTML file), there is no artifact to check the mtime of here, so the
-# gate is a per-session marker file's mtime instead. Same fail-open
+# gate is a per-session marker file holding the epoch of the last beat (a
+# marker without one is dated by its mtime). Same fail-open
 # contract as kb-beat.sh: every failure path degrades to "skip silently,
 # exit 0" — this script only decides WHETHER to invoke kb-beat.sh, then
-# hands it the identical stdin payload unmodified (kb-beat.sh owns all
-# field extraction / body construction / posting).
+# hands it the payload without the tool's result, which no beat reads
+# (kb-beat.sh owns all field extraction / body construction / posting).
+# A `tool` beat is sent detached (kb-hook-lib.sh hook_beat_detached): the next
+# model step does not wait for it. An `unblocked` beat is sent in the
+# foreground, because its order of arrival is its meaning.
 #
 # Default ON (unlike kb-capture-throttle.sh's default-off
 # KB_CAPTURE_LIVE gate) — a beat is a few-hundred-byte fire-and-forget
@@ -39,7 +43,7 @@
 # once per block.
 #
 # Usage: kb-beat-throttle.sh <harness>   (stdin = the PostToolUse payload,
-# forwarded to `kb-beat.sh <harness> tool` unmodified when not throttled)
+# forwarded to `kb-beat.sh <harness> tool` when not throttled)
 set -u
 
 case "${KB_BEAT:-}" in
@@ -49,8 +53,10 @@ esac
 command -v jq >/dev/null 2>&1 || exit 0
 
 MIN_INTERVAL="${KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS:-180}"
+case "$MIN_INTERVAL" in '' | *[!0-9]*) MIN_INTERVAL=180 ;; esac
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOOK_DIR="${BASH_SOURCE[0]%/*}"
+[ "$HOOK_DIR" != "${BASH_SOURCE[0]}" ] || HOOK_DIR=.
 . "$HOOK_DIR/kb-hook-lib.sh" 2>/dev/null || {
   # No shared lib => no unified session key: fail open (no heartbeat).
   exit 0
@@ -59,55 +65,51 @@ BEAT_SH="$HOOK_DIR/kb-beat.sh"
 
 harness="${1:-claude}"
 
-input="$(cat 2>/dev/null)" || input=""
-[ -n "$input" ] || exit 0
+hook_tool_input || exit 0
 
-# One jq for both fields: line 1 = session id, line 2 = tool name.
-{ IFS= read -r sid; IFS= read -r tool_name; } < <(
-  printf '%s' "$input" | jq -r '(.session_id // .sessionId // ""), (.tool_name // .toolName // "")' 2>/dev/null
-) || true
-
-[ -n "$sid" ] || {
+[ -n "$in_sid" ] || {
   # No session id to throttle against — let kb-beat.sh make its own
   # (identical) determination rather than silently drop the beat.
-  printf '%s' "$input" | "$BEAT_SH" "$harness" tool
+  hook_beat_detached "$in_payload" "$BEAT_SH" "$harness" tool
   exit 0
 }
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
-mkdir -p "$marker_dir" 2>/dev/null || exit 0
-safe_sid="$(hook_sid_key "$sid")"
+[ -d "$marker_dir" ] || mkdir -p "$marker_dir" 2>/dev/null || exit 0
+now="${EPOCHSECONDS:-$(date +%s)}"
+[ -n "$now" ] || exit 0
+safe_sid="$(hook_sid_key "$in_sid")"
 marker="$marker_dir/beat-heartbeat-$safe_sid"
+stamp() { { printf '%s\n' "$now" >"$marker"; } 2>/dev/null || true; }
 
 # Upgrade compatibility: a heartbeat marker written under the pre-v0.45 lossy
 # name still throttles (its mtime is read), so no extra beat fires after the
 # upgrade. The new marker is always written under the unified key.
 gate="$marker"
 if [ ! -f "$marker" ]; then
-  legacy="$marker_dir/beat-heartbeat-$(hook_sid_key_lossy "$sid")"
+  legacy="$marker_dir/beat-heartbeat-$(hook_sid_key_lossy "$in_sid")"
   [ "$legacy" != "$marker" ] && [ -f "$legacy" ] && gate="$legacy"
 fi
 
 # kb-beat.sh writes the blocked marker under the id it resolved; for codex that
 # is the rollout's session_meta.payload.id, which may differ from the hook
 # payload's own session_id. Resolve it the same way here.
-blocked_sid="$sid"
-if [ "$harness" = "codex" ]; then
-  _tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
-  if [ -n "$_tpath" ] && [ -f "$_tpath" ]; then
-    _meta_id="$(head -1 "$_tpath" 2>/dev/null \
-      | jq -r 'select(.type == "session_meta") | .payload.id // empty' 2>/dev/null)"
-    [ -z "$_meta_id" ] || blocked_sid="$_meta_id"
-  fi
+blocked_key="$safe_sid"
+if [ "$harness" = "codex" ] && [ -n "$in_tpath" ] && [ -f "$in_tpath" ]; then
+  _meta_line=""
+  IFS= read -r _meta_line 2>/dev/null <"$in_tpath" || true
+  _meta_id="$(printf '%s' "$_meta_line" \
+    | jq -r 'select(.type == "session_meta") | .payload.id // empty' 2>/dev/null)"
+  [ -z "$_meta_id" ] || blocked_key="$(hook_sid_key "$_meta_id")"
 fi
-blocked_marker="$marker_dir/beat-blocked-$(hook_sid_key "$blocked_sid")"
+blocked_marker="$marker_dir/beat-blocked-$blocked_key"
 if hook_inferred_unblock "$harness" && [ -f "$blocked_marker" ]; then
-  marker_agent="$(cat "$blocked_marker" 2>/dev/null)" || marker_agent=""
-  this_agent="$(printf '%s' "$input" | jq -r '.agent_id // empty' 2>/dev/null)"
-  if [ "$marker_agent" = "$this_agent" ]; then
+  marker_agent=""
+  IFS= read -r marker_agent 2>/dev/null <"$blocked_marker" || true
+  if [ "$marker_agent" = "$in_agent" ]; then
     rm -f "$blocked_marker" 2>/dev/null
-    printf '%s' "$input" | "$BEAT_SH" "$harness" unblocked
-    touch "$marker" 2>/dev/null || true
+    printf '%s' "$in_payload" | "$BEAT_SH" "$harness" unblocked
+    stamp
     gate="$marker"
   fi
 fi
@@ -121,9 +123,9 @@ fi
 # hook process tree serves each edit instead of a second PostToolUse
 # group. KB_BEAT_PATHS=0 removes the paths from the beat, so there is
 # nothing to report and such a call stays an ordinary throttled tool call.
-if [ "${KB_BEAT_PATHS:-}" != "0" ] && hook_write_tool "$harness" "$tool_name"; then
-  printf '%s' "$input" | "$BEAT_SH" "$harness" tool
-  touch "$marker" 2>/dev/null || true
+if [ "${KB_BEAT_PATHS:-}" != "0" ] && hook_write_tool "$harness" "$in_tool"; then
+  stamp
+  hook_beat_detached "$in_payload" "$BEAT_SH" "$harness" tool
   exit 0
 fi
 
@@ -131,14 +133,12 @@ case "${KB_BEAT_HEARTBEAT:-}" in
   0 | false | FALSE | no | NO) exit 0 ;;
 esac
 
-now="$(date -u +%s)" || exit 0
 if [ -f "$gate" ]; then
-  mtime="$(stat -c %Y "$gate" 2>/dev/null || stat -f %m "$gate" 2>/dev/null || echo 0)"
-  case "$mtime" in '' | *[!0-9]*) mtime=0 ;; esac
-  age=$((now - mtime))
-  [ "$age" -ge "$MIN_INTERVAL" ] || exit 0
+  last_at=""
+  IFS= read -r last_at 2>/dev/null <"$gate" || true
+  hook_marker_fresh "$gate" "$last_at" "$now" "$MIN_INTERVAL" && exit 0
 fi
 
-printf '%s' "$input" | "$BEAT_SH" "$harness" tool
-touch "$marker" 2>/dev/null || true
+stamp
+hook_beat_detached "$in_payload" "$BEAT_SH" "$harness" tool
 exit 0

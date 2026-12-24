@@ -15,14 +15,10 @@ import { BASE, PORT } from "./helpers";
 // doc-counts on the shared temp corpus (same rationale as zz-live-fs).
 //
 // Seeding strategy — ALL fixture folders are written in ONE file-level
-// beforeAll, before any test mutates the corpus. A file created inside a
-// brand-new directory right after a recursive dir removal can miss the
-// inotify watcher (add-watch race) and stay invisible until the 60s
-// reconcile pass — far past any sane poll timeout. Seeding everything on
-// the fresh watcher (and cleaning up once in afterAll) removes that
-// window entirely; the moves/renames the tests then perform are
-// actor-backed (the relocate engine updates storage directly), so their
-// post-move waits never depend on watcher pickup.
+// beforeAll, before any test mutates the corpus, and cleaned up once in
+// afterAll. The moves/renames the tests then perform are actor-backed (the
+// relocate engine updates storage directly), so their post-move waits never
+// depend on watcher pickup.
 
 type Doc = {
   id: string;
@@ -86,11 +82,7 @@ test.beforeAll(async () => {
     writeFileSync(join(dir, s.file), htmlArtifact(s.title), "utf-8");
   }
   // Wait until every seed is indexed (fetch — the `request` fixture is
-  // test-scoped and unavailable in beforeAll). A file written into a
-  // brand-new directory can land in the watcher's dir-create→add-watch
-  // blind window (the 60s reconciler is the daemon's designed heal); when
-  // a seed hasn't appeared, REWRITE it — by then the directory watch is
-  // established, so the fresh write event always lands.
+  // test-scoped and unavailable in beforeAll).
   const missingSeeds = async (): Promise<typeof SEEDS> => {
     const r = await fetch(`${BASE}/api/kb/canon/docs?limit=200`);
     if (!r.ok) return SEEDS;
@@ -99,25 +91,12 @@ test.beforeAll(async () => {
       (s) => !docs.some((d) => d.source_relative === `${s.folder}/${s.file}`),
     );
   };
-  for (let round = 0; round < 3; round++) {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if ((await missingSeeds()).length === 0) return;
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    for (const s of await missingSeeds()) {
-      writeFileSync(
-        join(CORPUS as string, s.folder, s.file),
-        htmlArtifact(s.title),
-        "utf-8",
-      );
-    }
-  }
-  const still = await missingSeeds();
-  expect(
-    still.map((s) => `${s.folder}/${s.file}`),
-    "seeds never indexed after retouch rounds",
-  ).toEqual([]);
+  await expect
+    .poll(
+      async () => (await missingSeeds()).map((s) => `${s.folder}/${s.file}`),
+      { message: "seeds never indexed", timeout: 30_000 },
+    )
+    .toEqual([]);
 });
 
 test.afterAll(() => {

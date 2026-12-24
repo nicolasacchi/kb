@@ -399,7 +399,16 @@ GET    /api/kb/{kb}/shares                  list recorded shares (newest-first).
 DELETE /api/kb/{kb}/shares/{name}           revoke: tear down host objects + drop
                                             the registry row. 404 if unknown.
 POST /api/kb/{kb}/sources/{src}/reindex     trigger reindex
-POST /api/kb/{kb}/reindex                   reindex every source in the kb
+POST /api/kb/{kb}/reindex                   reindex every source in the kb.
+                                            Both take optional booleans, as
+                                            query params or JSON fields, off by
+                                            default: re_embed (embed again
+                                            instead of reusing vectors) and
+                                            accept_deletes (for this run, delete
+                                            the documents of missing files that
+                                            the daemon keeps; see
+                                            last_reconcile_held_by in the stats;
+                                            409 while the folder is missing)
 POST /api/kb/{kb}/sources/{src}/{pause,resume}
                                             v0.24 D6: paused is ENFORCED at the
                                             ingest gate (watcher + reconcile +
@@ -2912,7 +2921,24 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             answers with any other
                                             tmux error, or not at all
                                             in time, removes nothing
-                                            and fails.
+                                            and fails. `?only=stale`
+                                            (BPH-A4) makes it a
+                                            reap-only removal: the
+                                            runner `reap` op removes
+                                            the leftovers only when no
+                                            holder answers, and a
+                                            holder that answers is 409
+                                            `urn:kb:errors:terminal-not-stale`
+                                            with nothing removed (no
+                                            key sent, no unit
+                                            stopped). A runner that
+                                            predates the op is 409
+                                            `urn:kb:errors:terminal-reap-unsupported`;
+                                            the route never falls back
+                                            to a kill. Any other
+                                            `only` value is 400. The
+                                            SPA sends it for every
+                                            row listed `stale`.
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:
@@ -3773,7 +3799,11 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             daemon's own [kb.*] config (no
                                             storage): the first configured one
                                             wins, none fails OPEN to unscoped
-                                            recall.
+                                            recall. The confirmed pair scopes
+                                            the scent too, as memory_project /
+                                            memory_visible_to on /api/context:
+                                            it counts this project's memories
+                                            and names its slate items in play.
                                             lanes= is a csv of
                                             recall|context|slate (absent =
                                             recall + context, plus slate when
@@ -3787,7 +3817,9 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             other lanes with a blank line, and
                                             `head_seq` is what the CLIENT
                                             advances its own cursor to (this
-                                            route writes no cursor). slate=
+                                            route writes no cursor; `kb turn`
+                                            reports it through POST
+                                            /api/slates/{slug}/cursor). slate=
                                             is the slug (cwd -> slug lives in
                                             the CLI); an unknown slate is
                                             empty text, no head_seq; lanes=slate

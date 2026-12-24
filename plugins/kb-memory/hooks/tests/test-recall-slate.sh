@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# test-recall-slate.sh — SL3: kb-recall.sh's slate per-prompt DELTA.
+# test-recall-slate.sh — SL3: kb-recall.sh's own slate lane, the one that runs
+# when `kb turn` did not carry it (KB_TURN=0 here; test-recall-turn.sh covers
+# the lane inside that call).
 #
-# Cursor-gated: an absent `~/.cache/kb/slate-cursor-<sid>` means the wake
-# hook never opened this session's slate, so the delta stays silent and
-# `kb slate delta` must not even be invoked (the wake hook seeds the
-# cursor; without one this hook SEEDS via open --hybrid). When a cursor exists, `timeout 2 kb slate
+# Without a `~/.cache/kb/slate-cursor-<sid>` the hook SEEDS through `kb slate
+# open --hybrid`, unless KB_SLATE_SEED=0. When a cursor exists, `timeout 2 kb slate
 # delta --since <cursor> --session-id <sid> --cwd <cwd> --budget 1500
 # --json` runs; a non-empty `.text` is appended (blank-line separated)
 # after the ordinary recall block AND advances the cursor to `.head_seq`
@@ -23,6 +23,8 @@ set -u
 # SG-Q3: these cases test rendering/lanes, not the trivial-prompt skip (their
 # prompts are deliberately short); test-recall-dedup.sh covers the skip.
 export KB_RECALL_SKIP_TRIVIAL=0
+export KB_TURN=0
+unset KB_SLATE_SEED
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOKS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -68,7 +70,7 @@ case "$1" in
     body="${SLATE_JSON:-}"
     [ -n "$body" ] || body='{"text":"","head_seq":1}'
     printf '%s' "$body"
-    exit 0
+    exit "${SLATE_RC:-0}"
     ;;
 esac
 exit 0
@@ -119,6 +121,22 @@ unset SLATE_FAIL
   || bad "no cursor + kb failure -> byte-identical output (differs: $out0b)"
 [ ! -e "$TMPROOT/cache0b/kb/slate-cursor-rc-sid-0b" ] && ok "no cursor + kb failure -> no cursor file written" \
   || bad "no cursor + kb failure -> no cursor file written"
+
+# --- 1c. NO cursor, KB_SLATE_SEED=0 -> kb slate is not asked ----------------
+export XDG_CACHE_HOME="$TMPROOT/cache0c"
+mkdir -p "$TMPROOT/cache0c"
+out0c="$(printf '%s' "{\"session_id\":\"rc-sid-0c\",\"cwd\":\"$CWD\",\"prompt\":\"hello\"}" \
+  | KB_SLATE_SEED=0 KB_ARGV_SPY="$TMPROOT/argv0c.txt" SLATE_JSON='{"text":"seeded","head_seq":7}' "$RECALL")"
+[ "$out0c" = "$base_out" ] && [ ! -e "$TMPROOT/argv0c.txt" ] && [ ! -e "$TMPROOT/cache0c/kb/slate-cursor-rc-sid-0c" ] \
+  && ok "KB_SLATE_SEED=0 without a cursor -> no slate call, no block, no cursor" \
+  || bad "KB_SLATE_SEED=0 without a cursor (spy: $(cat "$TMPROOT/argv0c.txt" 2>/dev/null); got: $out0c)"
+# The next prompt does not carry it, and seeds.
+out0c="$(printf '%s' "{\"session_id\":\"rc-sid-0c\",\"cwd\":\"$CWD\",\"prompt\":\"hello\"}" \
+  | SLATE_JSON='{"text":"seeded","head_seq":7}' "$RECALL")"
+case "$out0c" in
+  *seeded*) ok "the next prompt without KB_SLATE_SEED seeds" ;;
+  *) bad "the next prompt without KB_SLATE_SEED seeds (got: $out0c)" ;;
+esac
 
 # --- 2. cursor exists, non-empty delta text: appended + cursor advances ----
 export XDG_CACHE_HOME="$TMPROOT/cache1"
@@ -174,6 +192,26 @@ unset SLATE_JSON
 cur4="$(cat "$TMPROOT/cache4/kb/slate-cursor-rc-sid-4" 2>/dev/null)"
 [ "$cur4" = "20" ] && ok "cursor unchanged on malformed delta JSON" \
   || bad "cursor unchanged on malformed delta JSON (got: $cur4)"
+
+# --- 5b. the 2 s cap runs out AFTER the answer was printed (the verb was still
+# reporting its cursor): the answer counts. Half an answer does not. --------
+export XDG_CACHE_HOME="$TMPROOT/cache4b"
+mkdir -p "$TMPROOT/cache4b/kb"
+printf '20' >"$TMPROOT/cache4b/kb/slate-cursor-rc-sid-4b"
+capped() { # <slate json>
+  printf '%s' "{\"session_id\":\"rc-sid-4b\",\"cwd\":\"$CWD\",\"prompt\":\"hello\"}" \
+    | SLATE_RC=124 SLATE_JSON="$1" "$RECALL"
+}
+out4b="$(capped '{"text":"half an ans')"
+cur4b="$(cat "$TMPROOT/cache4b/kb/slate-cursor-rc-sid-4b")"
+[ "$out4b" = "$base_out" ] && [ "$cur4b" = "20" ] && ok "timeout with half an answer -> nothing used, cursor unchanged" \
+  || bad "timeout with half an answer (cursor $cur4b, got: $out4b)"
+out4b="$(capped '{"text":"late delta line","head_seq":24}')"
+cur4b="$(cat "$TMPROOT/cache4b/kb/slate-cursor-rc-sid-4b")"
+case "$out4b" in
+  *"late delta line"*) [ "$cur4b" = "24" ] && ok "timeout after a whole answer -> used, cursor advanced" || bad "timeout after a whole answer: cursor $cur4b" ;;
+  *) bad "timeout after a whole answer -> used (got: $out4b)" ;;
+esac
 
 # --- 6. plain bare-stdout branch carries the delta block --------------------
 export XDG_CACHE_HOME="$TMPROOT/cache5"
