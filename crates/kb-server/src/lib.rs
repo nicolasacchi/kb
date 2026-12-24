@@ -1282,13 +1282,15 @@ fn futile_pass(before: u64, out: &kb_core::storage::lance::CompactStats) -> Opti
 /// Refuse to repeat a futile pass until the fragment count has moved by a
 /// whole [`COMPACT_EXCESS_FRAGMENTS`] or [`COMPACT_FUTILE_RETRY`] is over.
 ///
-/// Lance merges only neighbouring fragments covered by the same indexes, so a
-/// corpus can sit well above the [`wants_compaction`] bar with nothing left to
-/// merge. The bar alone would then run a pass on every tick, for good, and
-/// 10x a sub-second pass ([`compact_backoff_skip`]) is shorter than a tick.
+/// Lance merges only neighbouring fragments covered by the same index
+/// segments. A corpus above the [`wants_compaction`] bar with nothing to merge
+/// is a defect, not a normal state: a vector index in many segments was one,
+/// and `compact_all` now drops it first. This is the brake for the next one.
+/// The bar alone would run a pass on every tick, for good, and 10x a
+/// sub-second pass ([`compact_backoff_skip`]) is shorter than a tick.
 /// The count is compared with slack because ordinary writes move it by one;
-/// the time limit is there because a pass also updates the indexes, which can
-/// make fragments mergeable at an unchanged count.
+/// the time limit is there because an index update can make fragments mergeable
+/// at an unchanged count.
 fn futile_backoff_skip(last: &FutilePass, fragments: u64, elapsed: Duration) -> bool {
     elapsed < COMPACT_FUTILE_RETRY && fragments.abs_diff(last.fragments) < COMPACT_EXCESS_FRAGMENTS
 }
@@ -1309,9 +1311,9 @@ fn futile_backoff_skip(last: &FutilePass, fragments: u64, elapsed: Duration) -> 
 /// When a pass does not lower the count, [`futile_backoff_skip`] holds the
 /// next one back. `futile` is that memory: the ticker keeps it between ticks,
 /// the startup pass starts from `None`. What a held pass delays with it, by at
-/// most [`COMPACT_FUTILE_RETRY`]: pruning versions past the retention window,
-/// the chunk table's optimize and the orphan index sweep. Search freshness is
-/// not part of it; the storage actor updates the indexes on its own schedule.
+/// most [`COMPACT_FUTILE_RETRY`]: the chunk table's optimize. The storage actor
+/// does the rest on its own schedule: it updates the indexes, sweeps orphaned
+/// index directories after each update, and prunes old versions.
 ///
 /// A pass that would otherwise run is skipped while
 /// [`compact_backoff_skip`] is inside 10× the last successful duration

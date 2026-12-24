@@ -2376,8 +2376,8 @@ impl Storage {
 
     /// Fix 3 — sweep orphaned `<table>.lance/_indices/<uuid>` dirs for BOTH
     /// tables (doc + chunk), using the production grace window. Lance's prune
-    /// reaps old manifest versions but never the superseded index dirs those
-    /// versions referenced, and left alone they come to outweigh the data.
+    /// removes a superseded index dir only with the last version that names it,
+    /// a day or more later, and until then they can outweigh the data.
     /// Best-effort: every failure is logged (WARN) and swallowed — the GC never
     /// fails its caller. Returns what was reclaimed (for the INFO log + tests).
     ///
@@ -2425,13 +2425,20 @@ impl Storage {
         use lance::index::DatasetIndexExt;
 
         let mut stats = OrphanGcStats::default();
-        let live: std::collections::HashSet<String> = 'live: {
+        let live: std::collections::HashSet<String> = {
             let Some(wrapper) = table.dataset() else {
                 // Non-native (remote) table — never in kb, but don't GC blind.
-                break 'live Default::default();
+                return stats;
             };
             match wrapper.get().await {
                 Ok(dataset) => match dataset.load_indices().await {
+                    // Lance leaves out an index it cannot read. Only a manifest
+                    // without an index section says that there is none.
+                    Ok(indices)
+                        if indices.is_empty() && dataset.manifest().index_section.is_some() =>
+                    {
+                        return stats;
+                    }
                     Ok(indices) => indices.iter().map(|m| m.uuid.to_string()).collect(),
                     Err(e) => {
                         tracing::warn!(error = %e, dir = %indices_dir.display(),
@@ -2446,12 +2453,6 @@ impl Storage {
                 }
             }
         };
-        if live.is_empty() {
-            // No live indices → nothing on disk can be orphaned-but-deletable
-            // safely distinguishable from "manifest read broke", and the
-            // `None` dataset case above lands here too. Bail conservatively.
-            return stats;
-        }
         let Ok(entries) = std::fs::read_dir(indices_dir) else {
             return stats; // no _indices dir yet — nothing to do
         };
@@ -9048,6 +9049,83 @@ mod tests {
         let pruned = s.dataset_stats().await.unwrap().versions;
         assert_eq!(pruned, on_disk(&s).await);
         assert_eq!(s.version_listing_count(), 2, "a prune forces a new listing");
+    }
+
+    /// Train a vector index whatever the row count, as older builds did.
+    async fn train_vector_index(table: &LanceTable) {
+        table
+            .create_index(
+                &["embedding"],
+                Index::IvfPq(IvfPqIndexBuilder::default().num_partitions(4)),
+            )
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    fn index_dirs(root: &Path, table: &str) -> usize {
+        std::fs::read_dir(root.join(format!("{table}.lance/_indices")))
+            .map(|dirs| dirs.count())
+            .unwrap_or(0)
+    }
+
+    /// The passage table has no index but the vector one. Once a small table
+    /// has lost it, its directory goes too.
+    #[tokio::test]
+    async fn orphan_index_gc_cleans_a_table_that_lost_its_only_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let passages: Vec<ChunkDoc> = (0..300)
+            .map(|i| chunk("d", i, toy_embed(&i.to_string())))
+            .collect();
+        s.upsert_chunks("d", &passages).await.unwrap();
+        train_vector_index(&s.chunk_table).await;
+        assert_eq!(index_dirs(tmp.path(), CHUNK_TABLE_NAME), 1);
+
+        s.compact_all().await.unwrap();
+        assert!(s.chunk_table.list_indices().await.unwrap().is_empty());
+        s.gc_orphan_index_dirs_with_grace(0).await;
+        assert_eq!(index_dirs(tmp.path(), CHUNK_TABLE_NAME), 0);
+    }
+
+    /// An index that this lance cannot read is not in the list it returns.
+    /// When it is the only one, its directory is still in use.
+    #[tokio::test]
+    async fn orphan_index_gc_keeps_the_dir_of_an_index_it_cannot_read() {
+        use lance::index::{DatasetIndexExt, IndexSegment};
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let passages: Vec<ChunkDoc> = (0..300)
+            .map(|i| chunk("d", i, toy_embed(&i.to_string())))
+            .collect();
+        s.upsert_chunks("d", &passages).await.unwrap();
+        train_vector_index(&s.chunk_table).await;
+
+        let wrapper = s.chunk_table.dataset().unwrap();
+        let mut dataset = (*wrapper.get().await.unwrap()).clone();
+        let ours = dataset.load_indices().await.unwrap()[0].clone();
+        let newer = IndexSegment::new(
+            ours.uuid,
+            ours.fragment_bitmap.clone().unwrap(),
+            ours.fields.clone(),
+            ours.index_details.clone().unwrap(),
+            i32::MAX,
+            ours.dataset_version,
+            Vec::<i32>::new(),
+        );
+        dataset
+            .commit_existing_index_segments(&ours.name, "embedding", vec![newer])
+            .await
+            .unwrap();
+        wrapper.update(dataset);
+        drop(s);
+
+        // A new session, so the list is read from the manifest.
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let listed = s.chunk_table.list_indices().await.unwrap();
+        assert!(listed.is_empty(), "not listed: {listed:?}");
+        s.gc_orphan_index_dirs_with_grace(0).await;
+        assert_eq!(index_dirs(tmp.path(), CHUNK_TABLE_NAME), 1);
     }
 
     /// Fix 3 — the orphan `_indices` GC removes an unreferenced uuid dir

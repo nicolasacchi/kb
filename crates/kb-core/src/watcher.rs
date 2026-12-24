@@ -32,6 +32,8 @@ use notify_debouncer_full::{
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_DEBOUNCE_MS: u64 = 400;
@@ -167,6 +169,16 @@ impl WatcherConfig {
 pub struct Watcher {
     _debouncer: HeldDebouncer,
     _drain_thread: std::thread::JoinHandle<()>,
+    /// Tells the drain thread that the end of its channel is intended.
+    stopping: Arc<AtomicBool>,
+}
+
+impl Drop for Watcher {
+    /// Runs before the fields drop, so the flag is up when dropping the
+    /// debouncer closes the channel.
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The watcher backend is chosen at runtime (native vs poll), and the two
@@ -289,6 +301,9 @@ impl Watcher {
         // SC1 — moved (not cloned): at 20k+ artifacts the map is MBs, and
         // only the drain thread's initial walk consumes it.
         let known_for_thread = config.known_mtimes;
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopping_for_thread = stopping.clone();
+        let kb_for_thread = sink.kb().clone();
         let drain_thread = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
@@ -298,13 +313,15 @@ impl Watcher {
                     sources_for_thread,
                     skips_for_thread,
                     known_for_thread,
-                )
+                );
+                log_exit(&kb_for_thread, stopping_for_thread.load(Ordering::SeqCst));
             })
             .map_err(|e| crate::Error::Storage(format!("watcher thread spawn: {e}")))?;
 
         Ok(Self {
             _debouncer: debouncer,
             _drain_thread: drain_thread,
+            stopping,
         })
     }
 }
@@ -529,11 +546,19 @@ fn drain_loop(
             }
         }
     }
-    // Reached when the debouncer's mpsc senders disconnect — typically
-    // because the `Watcher` value was dropped (clean shutdown). If it
-    // happens while the daemon is still up, the watcher is now dead and
-    // only the reconciliation pass will pick up filesystem changes; log
-    // ERROR so the operator can see it in `journalctl`/daemon logs.
+}
+
+/// Say why the drain thread ended: the debouncer's mpsc senders disconnected.
+///
+/// Normally the `Watcher` value was dropped (`stopping`). If it happens while
+/// the `Watcher` lives, the watcher is now dead and only the reconciliation
+/// pass will pick up filesystem changes; log ERROR so the operator can see it
+/// in `journalctl`/daemon logs.
+fn log_exit(kb_name: &KbName, stopping: bool) {
+    if stopping {
+        tracing::info!(kb = %kb_name, "watcher stopped");
+        return;
+    }
     tracing::error!(
         kb = %kb_name,
         "watcher drain thread exiting (notify mpsc disconnected); reconciler is now the sole source of fs events",
@@ -967,11 +992,27 @@ mod tests {
     use super::*;
     use crate::events::EventBus;
     use std::fs;
-    use std::sync::Arc;
     use tokio::time::timeout;
 
     fn kb() -> KbName {
         KbName::new("smoke").unwrap()
+    }
+
+    /// `tests/watcher_stop.rs` has the other half, a real watcher that is
+    /// dropped.
+    #[test]
+    fn a_channel_that_closes_under_a_live_watcher_is_an_error() {
+        let level = |stopping| {
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(Arc::new(log.reopen().unwrap()))
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || log_exit(&kb(), stopping));
+            fs::read_to_string(log.path()).unwrap()
+        };
+        assert!(level(false).contains(" ERROR "));
+        assert!(level(true).contains(" INFO "));
     }
 
     #[test]
