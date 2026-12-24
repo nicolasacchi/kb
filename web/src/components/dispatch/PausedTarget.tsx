@@ -26,12 +26,25 @@ export function pausedTargetState(state: string): PausedTargetState | null {
 
 const SENDABLE = new Set(["send", "reply"]);
 
+/** Nothing (and no hook, so no query client is needed) unless the act met a paused target. */
 export function PausedTarget({ act, canAct }: { act: DispatchAct; canAct: boolean }): ReactElement | null {
+  const st = pausedTargetState(act.state);
+  if (st === null) return null;
+  return <PausedTargetCard act={act} canAct={canAct} st={st} />;
+}
+
+function PausedTargetCard({
+  act,
+  canAct,
+  st,
+}: {
+  act: DispatchAct;
+  canAct: boolean;
+  st: PausedTargetState;
+}): ReactElement {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const st = pausedTargetState(act.state);
-  if (st === null) return null;
   const text = act.body?.scrubbed;
   const offer = st === "paused" && canAct && !dismissed && SENDABLE.has(act.kind) && typeof text === "string" && text !== "";
   const go = async (): Promise<void> => {

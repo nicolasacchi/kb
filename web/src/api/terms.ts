@@ -289,7 +289,8 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   if (pausing !== null) row.pausing = pausing;
   const memory = decodeMemoryFacts(raw.memory);
   if (memory !== null) row.memory = memory;
-  if (raw.keep_running === true) row.keep_running = true;
+  // The daemon reports the flag on every row (false when not kept); an older daemon leaves it absent.
+  if (typeof raw.keep_running === "boolean") row.keep_running = raw.keep_running;
   if (raw.unresponsive === true) row.unresponsive = true;
   // Label, pin and title stay ABSENT unless the runner reported them; a value
   // of the wrong type is read as not reported.

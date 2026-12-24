@@ -32,8 +32,17 @@ export function ResumeButton({
   );
 }
 
-/** `Pausing in 18 s to free memory` + Keep, for a live row inside its warn window; nothing otherwise. */
+/**
+ * `Pausing in 18 s to free memory` + Keep, for a live row inside its warn window; nothing otherwise. A row
+ * with no `pausing` fact renders nothing and mounts no hook (no tick, no query client), so a hub row that
+ * is not about to pause costs nothing and needs no provider.
+ */
 export function PausingNote({ term }: { term: Pick<TermRow, "id" | "pausing"> }): ReactElement | null {
+  if (term.pausing === undefined) return null;
+  return <PausingNoteLive term={term} />;
+}
+
+function PausingNoteLive({ term }: { term: Pick<TermRow, "id" | "pausing"> }): ReactElement | null {
   const now = useNowTick(1000);
   const actions = usePauseActions();
   const left = pausingSecsLeft(term, now);
