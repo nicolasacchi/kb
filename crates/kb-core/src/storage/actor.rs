@@ -426,11 +426,10 @@ pub enum StorageMsg {
     EnsureChunkVectorIndex {
         reply: oneshot::Sender<Result<()>>,
     },
-    /// Run `Table::optimize(OptimizeAction::All)` — compact data
-    /// fragments, rebuild indices, prune old versions. Single message
-    /// because the underlying lance call already runs the three steps
-    /// internally. The actor runs the (multi-second) optimize on a
-    /// spawned task and keeps servicing non-lance-mutating messages
+    /// Run `Storage::compact_all`: join data fragments and prune old
+    /// versions. The indexes move along with the rows; what they lack is
+    /// left to the next index update. The actor runs the (multi-second)
+    /// pass on a spawned task and keeps servicing non-lance-mutating messages
     /// meanwhile; lance mutations arriving during the window are parked
     /// and replayed FIFO after it completes, so single-writer-per-kb is
     /// preserved without freezing search behind maintenance.
@@ -3324,9 +3323,8 @@ impl StorageActor {
     }
 
     /// Run `compact_all` on a spawned task instead of inline, so a
-    /// multi-second `Table::optimize(OptimizeAction::All)` never
-    /// head-of-line-blocks the actor queue (measured: seconds of frozen
-    /// search/gallery/reader traffic per compaction window). See
+    /// multi-second pass never head-of-line-blocks the actor queue (measured:
+    /// seconds of frozen search/gallery/reader traffic per compaction window). See
     /// [`Self::serve_while`] for what happens meanwhile. A second
     /// `CompactAll` / `CompactAllWithRetention` is in
     /// [`Self::defers_during_maintenance`], so it is parked rather than
@@ -5604,8 +5602,8 @@ impl StorageHandle {
     }
 
     /// Block-on-completion wrapper around the actor's `CompactAll`. Held
-    /// open until lance finishes compaction + index optimize + version
-    /// prune. Callers running this on startup typically spawn it on a
+    /// open until lance finishes compaction + version prune.
+    /// Callers running this on startup typically spawn it on a
     /// background task so kb boot doesn't pay the wall-time.
     pub async fn compact_all(&self) -> Result<CompactStats> {
         self.send_and_await(|reply| StorageMsg::CompactAll { reply })
@@ -8985,7 +8983,7 @@ mod tests {
         );
         let stats = h.compact_all().await.unwrap();
         let after = h.dataset_stats().await.unwrap();
-        // After OptimizeAction::All the dataset should hold the same
+        // After the compaction the dataset should hold the same
         // logical rows but with strictly fewer fragments than the
         // pre-compact count.
         assert_eq!(after.rows, 12);
@@ -9717,6 +9715,41 @@ mod tests {
         assert_eq!(h.dataset_stats().await.unwrap().versions, versions);
         let hits = h.bm25_query("ballot".into(), 5, false).await.unwrap();
         assert_eq!(hits.len(), 2);
+    }
+
+    /// A table that an older build left with a vector index part per write is
+    /// put right by the one update after a start, while searches are answered,
+    /// and its fragments can be joined from then on. The next start finds
+    /// nothing to do.
+    #[tokio::test]
+    async fn a_start_repairs_a_table_full_of_vector_segments_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lance = tmp.path().join("lance");
+        let raw = Storage::open(&lance, Some(16)).await.unwrap();
+        raw.plant_vector_segments_for_test(300, 6).await;
+        drop(raw);
+
+        let settle = Duration::from_millis(50);
+        let h = indexing_handle(lance.clone(), tmp.path().join("first.db"), settle).await;
+        assert_eq!(h.dataset_stats().await.unwrap().fragments, 7);
+        let centre = Storage::group_centre_for_test(3);
+        let found = h.vector_query(centre.clone(), 9).await.unwrap();
+        assert_eq!(found.len(), 9, "answered before or during the repair");
+        wait_for_index_update(&h).await;
+        let exact: Vec<String> = (0..9).map(|n| format!("v{:04}", 3 + 32 * n)).collect();
+        let hits = h.vector_query(centre, 9).await.unwrap();
+        assert_eq!(hits.into_iter().map(|d| d.id).collect::<Vec<_>>(), exact);
+        h.compact_all().await.unwrap();
+        assert_eq!(h.dataset_stats().await.unwrap().fragments, 1);
+        assert_eq!(h.index_update_count(), 1, "the compaction asks for none");
+        assert_eq!(h.compact_max_in_flight(), 1, "two passes overlapped");
+        h.shutdown().await;
+
+        let h = indexing_handle(lance, tmp.path().join("second.db"), settle).await;
+        let versions = h.dataset_stats().await.unwrap().versions;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(h.index_update_count(), 0);
+        assert_eq!(h.dataset_stats().await.unwrap().versions, versions);
     }
 
     /// An actor that keeps no old version at all, with the first removal due

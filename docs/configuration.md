@@ -289,7 +289,7 @@ convention: an explicit `0` restores the pre-knob lance behavior.
 |---|---|---|---|
 | `lance_index_cache_mb` | u64 | 256 | Cap for lance's per-connection index cache (MiB). Lance's own default is **6 GiB per kb connection** (byte-weighted, held for the table's lifetime) — the cap is what keeps a multi-kb daemon's heap bounded. `0` → lance's default. |
 | `lance_metadata_cache_mb` | u64 | 64 | Cap for lance's per-connection metadata cache (MiB; lance default 1 GiB). `0` → lance's default. |
-| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. A full-text update removes the rows that are gone and reads the text of new and changed rows only; ranking is the same as after a full rebuild. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. `0` → update after every pause in writes. |
+| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. A full-text update removes the rows that are gone and reads the text of new and changed rows only; ranking is the same as after a full rebuild. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. A vector index exists only on a corpus of 20,000 documents or more (it goes again below 10,000) and is trained anew once it lacks a tenth of them; on a smaller corpus every vector search compares all vectors, which is exact. `0` → update after every pause in writes. |
 
 ```toml
 [storage]
@@ -310,6 +310,12 @@ version uses. These old versions are deleted once they are 24 hours old: by
 every compaction, and every 6 hours on a corpus that needs none. So an old
 version stays for 24 to about 30 hours. Deletions are logged at INFO
 (`old versions removed`).
+
+A smaller corpus may still have a vector index from an older kb, in up to
+thousands of parts. The first start removes it (`vector index removed` at INFO),
+and the first compaction then joins the data files it had kept apart. That
+compaction rewrites most of the corpus once. Searches are answered meanwhile;
+changes to that corpus wait until it is done.
 
 ## `[defaults]`
 
@@ -1249,7 +1255,8 @@ unusual.
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
   `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
-  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`) is packed into **one** kb's tarball — the first
+  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
+  after a restore each device turns its messages on again) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`

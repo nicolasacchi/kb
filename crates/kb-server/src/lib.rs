@@ -610,6 +610,9 @@ pub async fn serve_with_paths(
     ) {
         tasks.push(h);
     }
+    // Push messages to the devices registered for them. It dials nobody while
+    // there is none. Joined in `teardown_tasks` like the bridge above.
+    tasks.push(terminal::push::spawn(handles.clone()));
     // R3 — daemon-wide opt-in retention prune. Spawns NOTHING unless
     // `[retention]` sets at least one window; when set, one daily task (also
     // running once at boot) deletes history + reading_sections rows older than

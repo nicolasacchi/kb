@@ -296,6 +296,13 @@ impl KbPaths {
         self.state.join("term-launches.json")
     }
 
+    /// `<state>/term-push.json` — the devices that get push messages from the
+    /// terminals, with the key that signs them (`kb-term-push/1`). A secret:
+    /// never packed into a backup.
+    pub fn term_push_file(&self) -> PathBuf {
+        self.state.join("term-push.json")
+    }
+
     /// `<state>/dispatch/` — the `kb-dispatch/1` ledger directory (kbt2
     /// DISP11): one daemon-wide ledger plus its rotated archives, outside
     /// every kb's state dir and source root, so `kb reset` and the indexer
@@ -557,6 +564,9 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
+            // Not packed: whoever has it can send notifications to the
+            // operator's devices. After a restore a device registers again.
+            member("term-push.json", self.term_push_file(), Daemon, Regenerable),
             member("dispatch", self.dispatch_dir(), Daemon, Persistent(Copy)),
             member(
                 "term-pauses",

@@ -5315,6 +5315,33 @@ DELETE /api/term-launches/{id}              remove one, answer the list;
                                             500 `launches-corrupt` (`launches-io`
                                             when it cannot be read or written)
                                             on every route [terminal]
+GET    /api/term-push                       {public_key, devices:[{id, name,
+                                            finished, created_unix}]}: what a
+                                            browser subscribes with (made at the
+                                            first call) and the devices that get
+                                            push messages. A device's address and
+                                            keys never leave the daemon. Kept in
+                                            one 0600 file (`kb-term-push/1`),
+                                            not packed by backup [terminal]
+POST   /api/term-push                       {name, endpoint, p256dh, auth,
+                                            finished}: register this browser's
+                                            `PushSubscription`, 200 {id}. The
+                                            same endpoint keeps its id, so this
+                                            also changes `finished` (messages at
+                                            the end of a turn too). The endpoint
+                                            must be the https address of a push
+                                            service: 400 `bad-push-device`; the
+                                            21st is 409 `push-devices-full`
+                                            [terminal]
+DELETE /api/term-push/{id}                  forget a device: 204, 404
+                                            `push-device-not-found` [terminal]
+POST   /api/term-push/{id}/test             send it a test message now:
+                                            {outcome: accepted | gone | refused |
+                                            unreachable, status?}. `gone` also
+                                            forgets the device. An unknown schema
+                                            is 500 `push-corrupt`, a failed read
+                                            or write 500 `push-io`, on every
+                                            route [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:

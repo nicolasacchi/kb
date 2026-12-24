@@ -35,6 +35,7 @@ pub mod pause;
 pub mod pause_rows;
 pub mod pause_tick;
 pub mod prompts;
+pub mod push;
 pub mod rebind;
 pub mod runner_client;
 pub mod search;
@@ -79,6 +80,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of the devices
+    /// that get push messages (`push::change`), held like `prompts_lock`.
+    pub(crate) push_lock: tokio::sync::Mutex<()>,
     /// kbt2 HUBGUARD — the ONE daemon-wide lock serialising the launch
     /// route's `list` -> count -> `launch` so concurrent launches cannot
     /// both pass the `max_terms` check. Held across those runner calls
