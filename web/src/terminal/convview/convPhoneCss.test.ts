@@ -115,6 +115,9 @@ describe("convphone.css", () => {
     expect(head).toContain("width: var(--touch-min)");
     expect(head).toContain("height: var(--touch-min)");
     expect(head).toContain("opacity: 1");
+    // Over the positioned items beside it, or they take its taps.
+    expect(head).toContain("position: relative");
+    expect(head).toContain("inset: auto");
     const copy = block(".kb-convview[data-phone] .kb-convview__copy");
     expect(copy).toContain("width: var(--touch-min)");
     expect(copy).toContain("height: var(--touch-min)");

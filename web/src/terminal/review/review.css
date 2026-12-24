@@ -15,7 +15,7 @@
 }
 .kb-review--phone {
   gap: var(--pad-2h);
-  padding: 0;
+  padding: var(--pad-1) var(--pad-3) 0;
 }
 :where(.kb-review) button {
   font-family: inherit;

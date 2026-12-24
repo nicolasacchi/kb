@@ -362,7 +362,9 @@
 /* The copy button: a persistent 44 px hit cell, 20 px glyph, floated top right so the first line wraps
  * around it; its margin box is only 8 px tall, so later lines use the full width. */
 .kb-convview[data-phone] .kb-convview__turnhead {
-  position: static;
+  /* The items beside it are positioned, so a plain float would lie under them and take no tap. */
+  position: relative;
+  inset: auto;
   float: right;
   display: flex;
   align-items: center;

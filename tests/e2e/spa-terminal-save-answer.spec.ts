@@ -69,6 +69,8 @@ for (const vp of [
       if (vp.phone) for (const b of [save!, copy!]) expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(43.5);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
+      // Nothing lies over Copy either: a trial press goes through every check and presses nothing.
+      await turn.locator(COPY).click({ trial: true });
       await turn.locator(SAVE).click();
       const dialog = page.getByRole("dialog", { name: "Save to kb" });
       await expect(dialog).toBeVisible();
