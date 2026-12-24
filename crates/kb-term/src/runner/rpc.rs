@@ -233,13 +233,16 @@ async fn dispatch_inner<S: Supervisor>(
     req: &Request,
 ) -> Result<Value, RunnerError> {
     match req {
-        // `launch_renderers` is the capability list a newer runner adds:
-        // kb-server relays it so the UI offers the Claude full-screen
-        // choice only against a runner that accepts the field. An older
-        // runner answers `{"pong":true}` alone.
+        // `launch_renderers` and `fullscreen_harnesses` are capability
+        // lists: kb-server relays them so the UI offers the full-screen
+        // choice only for a harness this runner accepts it for. An older
+        // runner answers without the second (Claude alone), an even older
+        // one `{"pong":true}` alone.
         Request::Ping {} => Ok(json!({
             "pong": true,
             "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
+            "fullscreen_harnesses":
+                crate::wire::Renderer::FULLSCREEN_HARNESSES.map(crate::wire::Harness::as_str),
         })),
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
@@ -866,7 +869,7 @@ mod parse_tests {
     }
 }
 
-/// FSR2: the `ping` reply carries the launch-renderer capability list.
+/// FSR2: the `ping` reply carries the launch-renderer capability lists.
 #[cfg(test)]
 mod ping_tests {
     use super::*;
@@ -882,7 +885,11 @@ mod ping_tests {
         match dispatch(&runner, &Request::Ping {}).await {
             Response::Ok { data } => assert_eq!(
                 data,
-                json!({"pong": true, "launch_renderers": ["classic", "fullscreen"]})
+                json!({
+                    "pong": true,
+                    "launch_renderers": ["classic", "fullscreen"],
+                    "fullscreen_harnesses": ["claude", "omp"],
+                })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
         }

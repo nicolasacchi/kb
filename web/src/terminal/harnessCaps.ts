@@ -19,26 +19,55 @@ export type HarnessCaps = {
   bangShell: boolean;
 };
 
-const TABLE: Record<string, HarnessCaps & { name: string }> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude" },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp" },
+interface Row extends HarnessCaps {
+  name: string;
+  /**
+   * Its full-screen renderer keeps the prompt at the bottom of the screen, as the classic one does, so the
+   * Conversation view can lie over the rows above it. The view itself reads the session's file, never the
+   * screen. omp pins its input, approvals and questions there; nothing in this repo says the same of Claude.
+   */
+  fullscreenPromptBelow: boolean;
+}
+
+const TABLE: Record<string, Row> = {
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true },
 };
 
-const UNKNOWN: HarnessCaps & { name: string } = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent" };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false };
 
-function row(harness: string): HarnessCaps & { name: string } {
+function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
 }
 
 /**
- * `renderer` (FSR2) is the terminal's own renderer: a `"fullscreen"` Claude
- * runs on the alternate screen, where the prompt is not a box at the bottom
- * the Conversation view can leave visible, so it is not offered there.
- * Everything else (classic, absent) is the harness row.
+ * `renderer` (FSR2) is the terminal's own renderer. On the alternate screen of
+ * a `"fullscreen"` one the Conversation view is offered only where it can leave
+ * the prompt visible. Everything else (classic, absent) is the harness row.
  */
 export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
-  const { conversation, backgroundGuard, expandKey, bangShell } = row(harness);
-  return { conversation: conversation && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
+  const { conversation, backgroundGuard, expandKey, bangShell, fullscreenPromptBelow } = row(harness);
+  return { conversation: conversation && (renderer !== "fullscreen" || fullscreenPromptBelow), backgroundGuard, expandKey, bangShell };
+}
+
+/**
+ * The alternate screen of this terminal is the agent's own, with its prompt at the bottom: the Conversation
+ * view lies over it as over the normal screen. False: a program on it has covered the agent.
+ */
+export function agentOnAltScreen(harness: string, renderer?: "classic" | "fullscreen"): boolean {
+  return renderer === "fullscreen" && harnessCaps(harness, renderer).conversation;
+}
+
+/** What Find says when it opens over an agent that keeps its history to itself: why it sees only the screen. */
+export function findScreenNote(harness: string): string {
+  const note = `Find sees only this screen: ${agentName(harness)} scrolls its own history.`;
+  return agentOnAltScreen(harness, "fullscreen") ? `${note} Open the Conversation to search all of it.` : note;
+}
+
+/** The same for the phone's Read, which then has nothing to open. */
+export function readScreenNote(harness: string): string {
+  const note = `Read has no history here: ${agentName(harness)} scrolls its own.`;
+  return agentOnAltScreen(harness, "fullscreen") ? `${note} Open the Conversation to read it all.` : note;
 }
 
 /**

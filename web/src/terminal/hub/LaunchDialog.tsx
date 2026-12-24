@@ -39,6 +39,7 @@ import {
   validateCwd,
 } from "../../lib/termLaunch";
 import { pressOf, type Press } from "../focusIntent";
+import { agentName } from "../harnessCaps";
 import type { TermLaunch } from "../launches/launchesApi";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
@@ -54,7 +55,7 @@ import {
 import { useTermLaunches } from "../launches/useLaunches";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
-import { FULLSCREEN_GIVES_UP, useCanLaunchFullscreen } from "./useLaunchRenderers";
+import { fullscreenGivesUp, useCanLaunchFullscreen } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
 import {
   groupCwdsByProject,
@@ -89,10 +90,12 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [tab, setTab] = useState<"new" | "resume">("new");
   const [view, setView] = useState<"form" | "confirm">("form");
   const [harness, setHarness] = useState(() => pickLaunchHarness(loadLastTermHarness()));
-  // FSR2: Claude's own full-screen renderer. A launch-time choice (never remembered), offered only for a
-  // Claude New terminal against a runner that reports the capability.
-  const canFullscreen = useCanLaunchFullscreen();
-  const [fullscreen, setFullscreen] = useState(false);
+  // FSR2: the harness's own full-screen renderer. A launch-time choice (never remembered), offered only for a
+  // New terminal of a harness this runner reports it for. A tick is for the harness it was set on: another
+  // one that is chosen afterwards starts without it, also where the box is not shown.
+  const canFullscreen = useCanLaunchFullscreen(harness);
+  const [fullscreenFor, setFullscreenFor] = useState<string | null>(null);
+  const fullscreen = fullscreenFor === harness;
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
   const [picked, setPicked] = useState<LaunchTarget | null>(null);
@@ -207,7 +210,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   if (prefillSid !== undefined) target = prefillTarget;
   else if (tab === "resume") target = picked;
   else {
-    const fs = canFullscreen && harness === "claude" && fullscreen;
+    const fs = canFullscreen && fullscreen;
     target = newInvalid === null ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}) } : null;
   }
 
@@ -303,7 +306,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     setTab("new");
     setHarness(pickLaunchHarness(l.harness));
     setCwd(l.cwd);
-    setFullscreen(l.renderer === "fullscreen");
+    setFullscreenFor(l.renderer === "fullscreen" ? l.harness : null);
     setPrompt(l.prompt ?? "");
     setTouched(false);
     setError(null);
@@ -312,7 +315,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const stopEditing = () => {
     setEditing(null);
     setCwd("");
-    setFullscreen(false);
+    setFullscreenFor(null);
     setPrompt("");
     setTouched(false);
   };
@@ -425,7 +428,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         <SaveLaunch
           key={saving}
           // The renderer as chosen, also while this runner cannot offer it.
-          target={target.harness === "claude" && fullscreen ? { ...target, renderer: "fullscreen" } : target}
+          target={fullscreen ? { ...target, renderer: "fullscreen" } : target}
           prompt={prompt}
           editing={editing}
           onEditing={setEditing}
@@ -602,7 +605,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           ))}
         </div>
       </div>
-      {canFullscreen && harness === "claude" && (
+      {canFullscreen && (
         <div className="kb-launch__renderer" data-testid="launch-renderer">
           <label className="kb-launch__check">
             <input
@@ -610,12 +613,12 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
               data-testid="launch-fullscreen"
               checked={fullscreen}
               aria-describedby={`${listId}-fs-note`}
-              onChange={(e) => setFullscreen(e.target.checked)}
+              onChange={(e) => setFullscreenFor(e.target.checked ? harness : null)}
             />
-            <span>Full screen (Claude)</span>
+            <span>Full screen ({agentName(harness)})</span>
           </label>
           <small id={`${listId}-fs-note`} data-testid="launch-fullscreen-note">
-            {FULLSCREEN_GIVES_UP}
+            {fullscreenGivesUp(harness)}
           </small>
         </div>
       )}

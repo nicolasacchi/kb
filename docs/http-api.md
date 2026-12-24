@@ -2164,7 +2164,8 @@ GET    /api/terms                           Relay the runner's session
                                             list as `{"terms":[...],
                                             "max_terms":N,
                                             "live_count":N,
-                                            "launch_renderers":[...]}`
+                                            "launch_renderers":[...],
+                                            "fullscreen_harnesses":[...]}`
                                             (`max_terms`/`live_count`
                                             omitted on a malformed
                                             runner list;
@@ -2173,12 +2174,17 @@ GET    /api/terms                           Relay the runner's session
                                             list, e.g. `["classic",
                                             "fullscreen"]`, omitted
                                             when the runner predates
-                                            it or the probe fails; the
-                                            SPA offers the Claude
+                                            it or the probe fails;
+                                            `fullscreen_harnesses` are
+                                            the harnesses it takes
+                                            `fullscreen` for, e.g.
+                                            `["claude", "omp"]`,
+                                            omitted by a runner that
+                                            takes it for Claude
+                                            alone; the SPA offers the
                                             full-screen choice only
-                                            when `fullscreen` is
-                                            listed). A full-screen
-                                            Claude row carries
+                                            for those). A full-screen
+                                            Claude or omp row carries
                                             `renderer:"fullscreen"`;
                                             a classic row has no
                                             `renderer` key. `live_count` is
@@ -2218,13 +2224,16 @@ POST   /api/terms                           Launch: body `{harness,
                                             is `"classic"` (the
                                             default, forwarded as
                                             absent) or `"fullscreen"`
-                                            (Claude's own full-screen
-                                            renderer): Claude only
-                                            and never with
+                                            (the harness's own
+                                            full-screen renderer):
+                                            Claude and omp only, and
+                                            for Claude never with
                                             `handoff_from` (400), any
                                             other value is 400, and a
-                                            runner that predates it
-                                            answers 409 problem type
+                                            runner that predates it,
+                                            or takes it for Claude
+                                            alone, answers 409
+                                            problem type
                                             `urn:kb:errors:terminal-renderer-unsupported`.
                                             `harness` must be
                                             one of the six known

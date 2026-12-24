@@ -28,6 +28,9 @@ import {
 import { resetKeyboardBaselineForTests } from "./keyboardOpen";
 import { resetPhoneDirectPrefForTest, setPhoneDirectPref } from "./phoneDirectPref";
 import { useDirectInput } from "./directInput";
+import { usePhoneFind } from "./phoneFind";
+import { attachAltState, type AltTerm } from "../altState";
+import { findScreenNote, readScreenNote } from "../harnessCaps";
 
 const conv = vi.hoisted(() => ({
   data: undefined as unknown,
@@ -447,6 +450,7 @@ describe("opening", () => {
   it.each([
     ["claude", {}],
     ["omp", { harness: "omp" }],
+    ["a full-screen omp", { harness: "omp", renderer: "fullscreen" }],
   ] as Array<[string, MountOpts]>)("%s with a session: the slot is Conversation and Read mode is a More row", (_n, o) => {
     mount(o);
     expect(has(ICON)).toBe(true);
@@ -834,6 +838,38 @@ describe("the prompt always has its room", () => {
     act(() => term.fireWrite());
     frame();
     expect(height()).toBe("391px");
+  });
+
+  it("a full-screen omp is on the alternate screen itself: the view stays whole over its prompt", async () => {
+    term.type = "alternate";
+    await opened({ harness: "omp", renderer: "fullscreen" });
+    expect(collapsed()).toBeNull();
+    expect(height()).toBe("391px");
+  });
+
+  it("Read and Find over a full-screen omp say where its history is; over another program Read says only that", () => {
+    function FindButton(): ReactElement {
+      const find = usePhoneFind();
+      return createElement("button", { "data-testid": "probe-find", onClick: () => find?.open() }, "find");
+    }
+    const note = (): string | null => host!.querySelector('[data-testid="kb-term-phone-alt-note"]')?.textContent ?? null;
+    const read = (): void => {
+      click('[data-testid="kb-term-phone-more"]');
+      click('[data-testid="kb-term-more-read"]');
+      expect(has('[data-testid="kb-term-read"]')).toBe(false);
+    };
+    attachAltState(term as unknown as AltTerm);
+    term.type = "alternate";
+    mount({ harness: "omp", renderer: "fullscreen", drive: () => createElement(FindButton) });
+    read();
+    expect(note()).toBe(readScreenNote("omp"));
+    click('[data-testid="probe-find"]');
+    expect(note()).toBe(findScreenNote("omp"));
+    act(() => root!.unmount());
+    host!.remove();
+    mount({ harness: "omp", drive: () => createElement(FindButton) });
+    read();
+    expect(note()).toBe("Read is unavailable in a full-screen program");
   });
 
   it("collapsed, the terminal's history scrolls; whole, the terminal stays at its bottom", async () => {

@@ -50,6 +50,7 @@ import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvTerm } from "./usePhoneConvView";
 import { useVisualHeight } from "./useVisualHeight";
 import { altStateOf } from "../altState";
+import { findScreenNote, readScreenNote } from "../harnessCaps";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -57,6 +58,10 @@ const NO_CHIPS: StatusChip[] = [];
 /** How long a Full tap waits for the browser to enter full screen before saying it did not. */
 const FULLSCREEN_GRACE_MS = 1500;
 const FULLSCREEN_FAILED = "Full screen is not available here.";
+/** Why Read did not open: another program lies over the agent. */
+const READ_COVERED = "Read is unavailable in a full-screen program";
+/** How long the note about Read or Find on the alternate screen stays: long enough to read two sentences. */
+const ALT_NOTE_MS = 6000;
 
 export type PhoneMode = "watch" | "read";
 
@@ -102,7 +107,7 @@ export interface PhoneStream {
 export interface PhoneTerminalProps {
   /** The harness name the title row shows (default "Terminal"). */
   harness?: string;
-  /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view. */
+  /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view, a `"fullscreen"` omp has. */
   renderer?: "fullscreen";
   term: PhoneTerm | null;
   profile: PhoneProfile | null;
@@ -347,11 +352,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
   // The Conversation view (sid, harness and terminal id come from the shell's rail context).
+  const agent = rail.harness || harness || "";
   const conv = usePhoneConvView({
     term: term as unknown as PhoneConvTerm | null,
     watch,
     mode,
-    harness: rail.harness || harness || "",
+    harness: agent,
     renderer: props.renderer,
     termId: rail.termId,
     sid: rail.sid || undefined,
@@ -363,23 +369,28 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // say so after a short grace instead of failing silently.
   const [fsNote, setFsNote] = useState<string | null>(null);
   // ALTSCREEN1: Read walks the normal screen's buffer, which a full-screen program is covering. Say so, do not
-  // open a stale transcript. The note clears itself.
-  const [altNote, setAltNote] = useState(false);
+  // open a stale transcript. FSR2: an agent that is full screen itself is named, with where its history is; Find
+  // then says the same as it opens. The note clears itself.
+  const [altNote, setAltNote] = useState<string | null>(null);
   useEffect(() => {
-    if (!altNote) return;
-    const id = window.setTimeout(() => setAltNote(false), 4000);
+    if (altNote === null) return;
+    const id = window.setTimeout(() => setAltNote(null), ALT_NOTE_MS);
     return () => window.clearTimeout(id);
   }, [altNote]);
+  const ownScreen = props.renderer === "fullscreen";
   const requestMode = useCallback(
     (m: PhoneMode): void => {
       if (m === "read" && altStateOf(termRef.current).alt) {
-        setAltNote(true);
+        setAltNote(ownScreen ? readScreenNote(agent) : READ_COVERED);
         return;
       }
       onMode(m);
     },
-    [onMode],
+    [onMode, ownScreen, agent],
   );
+  useEffect(() => {
+    if (findOpen && ownScreen && altStateOf(termRef.current).alt) setAltNote(findScreenNote(agent));
+  }, [findOpen, ownScreen, agent]);
   const readAltState = useCallback(() => altStateOf(termRef.current), []);
   const sendAlt = useCallback((bytes: string): void => void sendInput?.(bytes), [sendInput]);
   const fsOnRef = useRef(false);
@@ -595,9 +606,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         }}
       />
       <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
-        {altNote ? (
+        {altNote !== null ? (
           <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-alt-note" role="status">
-            Read is unavailable in a full-screen program
+            {altNote}
           </span>
         ) : null}
         {fsNote !== null ? (
