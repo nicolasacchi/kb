@@ -1531,8 +1531,8 @@ writes the same `session-<ts>-<sid>.html`: the `<pre>` transcript block stays
 **byte-identical** to the historical heredoc (`recover_jsonl_from_capture`
 reads only `<pre>` — round-trip safety is the invariant), while new blocks are
 **additive after `</pre>` and absent when empty**: `<script type=
-"application/json" id="kb-session-commits">` (per detected sha, one capture-time
-`git show -s` at the record cwd resolves `sha_full`, true subject, author,
+"application/json" id="kb-session-commits">` (one capture-time `git show -s` at
+the record cwd resolves, per detected sha, `sha_full`, true subject, author,
 parent count, and existing trailers — best-effort, `resolved=0` on
 missing repo/unresolvable sha; old captures keep transcript-detected values,
 `resolved=0`) and `<script … id="kb-session-subagents">` (the
@@ -2907,14 +2907,16 @@ and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
-termId]` (the Conversation view's live tail, `GET /api/terms/{id}/conversation/tail`)
-is registered here and reserved for the client unit, which does not exist yet. It
-will be a finite-stale poll with no SSE tie (a short `staleTime`, a few seconds
-`refetchInterval` while the view is visible and a slower one while hidden), merged
-by turn id under the held capture windows and dropped when a capture lands. The
-server answers idle polls from a cache and reads the runner at most once a second
-per terminal, so the poll cadence is the client's to choose. Terminal bytes still
-never enter the cache; the key holds interpreted, scrubbed turns only.
+termId, sid, after]` (the Conversation view's live tail, `GET
+/api/terms/{id}/conversation/tail`, `web/src/hooks/useConvTail.ts`) is a
+finite-stale poll with no SSE tie: every 3 s while the view is open, the tab
+visible and the session working; one read when a finished turn is not captured
+yet; none for 60 s after an answer that says there is no tail. `after` is the
+newest captured turn, so a capture that lands is a new key and an immediate read.
+The tail is merged by turn id under the held capture windows and dropped when a
+capture lands. The server answers idle polls from a cache and reads the runner at
+most once a second per terminal. Terminal bytes still never enter the cache; the
+key holds interpreted, scrubbed turns only.
 
 *TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
 later additions conform to the rules above and register no query key. The

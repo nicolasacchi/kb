@@ -2133,6 +2133,30 @@ async fn turn_route_slate_lane_serves_open_then_delta_with_head_seq() {
     );
 }
 
+/// The seed folds aged found and idea posts into the same count line as
+/// `kb slate open --hybrid`, so the two inject the same text.
+#[tokio::test]
+async fn turn_route_slate_seed_folds_aged_posts_like_the_open_verb() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    for b in [
+        with_ref(body("found", "the old orchard map", Some("sess-a"))),
+        body("idea", "graft in autumn", Some("sess-a")),
+    ] {
+        assert_eq!(post(&client, addr, "orchard", b).await.0, 201);
+    }
+    let past_the_fold = kb_core::slate::FOUND_FOLD_AGE_SECS + 60;
+    age_ledger(&paths, "orchard", past_the_fold);
+    let fresh = body("now", "pruning the north rows", Some("sess-a"));
+    assert_eq!(post(&client, addr, "orchard", fresh).await.0, 201);
+
+    let open = get_json(&client, addr, "/api/slates/orchard?mode=hybrid&budget=2000").await;
+    assert_eq!(open["found_idea_folded"], 2, "{open}");
+    let seed = get_json(&client, addr, "/api/turn?q=hello&lanes=slate&slate=orchard").await;
+    assert_eq!(seed["text"], open["text"]);
+    assert_eq!(seed["head_seq"], open["head_seq"]);
+}
+
 async fn close_asks(
     client: &reqwest::Client,
     addr: std::net::SocketAddr,

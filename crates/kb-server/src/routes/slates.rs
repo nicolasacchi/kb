@@ -879,7 +879,7 @@ pub(crate) async fn turn_slate(
     let policy = LivePolicy::default();
     let presence = presence_slice(state, now_unix);
     let Some(since) = since else {
-        let opts = read_opts(
+        let mut opts = read_opts(
             &slug,
             &loaded.posts,
             Mode::Hybrid,
@@ -890,6 +890,8 @@ pub(crate) async fn turn_slate(
             None,
             loaded.meta.cursors.clone(),
         );
+        // As `get` does without `?all=1`.
+        opts.fold_aged = true;
         let digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
         return Ok(Some(TurnSlate {
             text: digest.text,
