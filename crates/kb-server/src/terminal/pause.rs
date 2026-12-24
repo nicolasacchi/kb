@@ -983,9 +983,8 @@ pub(crate) fn dispatch_refusal(state: &KbHandles, sid: &str, now: i64) -> Option
             let resuming = rec
                 .resumed_at
                 .is_some_and(|at| now - at < RESUMING_WINDOW_SECS);
-            if busy {
-                Some("target-resuming")
-            } else if resuming && state.live_registry.term_for_session(sid, now).is_none() {
+            // Busy, or resumed a moment ago and not bound to a terminal again yet.
+            if busy || (resuming && state.live_registry.term_for_session(sid, now).is_none()) {
                 Some("target-resuming")
             } else {
                 None
