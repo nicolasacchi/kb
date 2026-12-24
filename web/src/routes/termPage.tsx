@@ -1,9 +1,9 @@
-// BSHELL — /terminals/:id (HUBDOOR; /term/:id redirects here), the terminal's own page. A thin route over `TermShell`:
-// it reads the id (`openTermParam`), the `["terms"]` row (`useTerms`) and the
-// admission bit, then wraps the lazy `TerminalPanel` (the same seam the slot
-// and the launched-terminal host use, so xterm stays out of the main chunk).
+// BSHELL — /terminals/:id (HUBDOOR; /term/:id redirects here), the terminal's own page, or two terminals
+// side by side: /terminals/<left>?beside=<right> (`terminal/split/`). A thin route over `TermShell`: it reads
+// the ids, the `["terms"]` rows (`useTerms`) and the admission bit, and says which pane is the active one:
+// the shell, the terminals column and the tab's title follow that one.
 
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
@@ -11,25 +11,24 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
 import { openTermParam } from "../lib/termId";
-import { TerminalControls, cwdBase, useEndTerm } from "../components/TermControls";
+import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
-import { BindingChip } from "../terminal/BindingChip";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
-import { takeFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { HubFrame } from "../terminal/hub/HubFrame";
-import TermSwitcher from "../terminal/switcher/TermSwitcher";
-import { TermRestartContext } from "../terminal/TermRestartContext";
-import { useHubRowActions } from "../terminal/hub/useHubActions";
-import { rowActions } from "../terminal/hub/hubActions";
-import { joinHub } from "../terminal/hub/termHub";
-import { useTermPrefs } from "../terminal/hub/useTermPrefs";
 import { useTermTitle } from "../terminal/useTermTitle";
-import type { TermRow } from "../api/terms";
-import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
-
-const TerminalPanel = lazy(() => import("../terminal/TerminalPanel.lazy"));
+import { clearDrafts, forgetDrafts } from "../terminal/drafts";
+import { clearPool, forgetMissing } from "../terminal/enginePool";
+import { askFocus, dropFocusIntent, focusPlace, moveKeyboard, muteKey, type FocusPlace } from "../terminal/focusIntent";
+import { minPanePx } from "../terminal/paneRoom";
+import { useTermFont } from "../terminal/termFont";
+import { roomLook, useHoldsTwo } from "../terminal/usePaneRoom";
+import { SplitPanes } from "../terminal/split/SplitPanes";
+import { TermPane } from "../terminal/split/TermPane";
+import { activePane, otherPane, panesOf, splitUrl, swapPanes, type ActivePane, type PaneIds } from "../terminal/split/splitModel";
+import { paneOfState, publishSplit } from "../terminal/split/splitPage";
+import { useOtherPaneKey } from "../terminal/split/useOtherPaneKey";
 
 /** A just-launched term whose row may not be listed yet (navigation state). */
 type LaunchHint = { id: string; harness: string };
@@ -41,59 +40,24 @@ function launchHint(state: unknown): LaunchHint | undefined {
     : undefined;
 }
 
-/** TIDY2: a row stand-in while only a launch hint exists (Restart is then not offered). */
-function placeholderRow(id: string, harness: string): TermRow {
-  return {
-    id,
-    harness,
-    cwd: null,
-    started_unix: null,
-    resume_sid: null,
-    pane_pid: null,
-    cols: null,
-    rows: null,
-    bracket_paste_flag: false,
-    pane_dead: false,
-    exit_code: null,
-    grid_owner: null,
-    conf_version: 0,
-    anchor_pid: null,
-    stale: false,
-  };
-}
+/** The router state of an entry that replaces this one: only the way back to the hub is kept. */
+const keptState = (state: unknown): object | null => (hubDepth(state) > 0 ? fromHubState(hubDepth(state)) : null);
 
-const NOOP = (): void => {};
-const ASSUME_ENDED = { assumeEnded: true } as const;
-
-/**
- * TIDY2: provides the ended card's Restart: the hub row's own restart path (resume the
- * same session in the same cwd, carry the label/pin, kill the old row). Always rendered
- * at the same tree position (so the panel never remounts when the row appears); with no
- * row it provides nothing and the card offers no Restart. The context value keeps its
- * identity until the row, the prefs or the launch state change, so the panel subtree is
- * not handed a new object on every render of the route.
- */
-function TermRestartHost({
-  row,
-  termId,
-  harness,
-  children,
-}: {
-  row: TermRow | undefined;
-  termId: string;
-  harness: string;
-  children: ReactElement;
-}): ReactElement {
-  const prefs = useTermPrefs();
-  const hubRow = useMemo(() => joinHub([row ?? placeholderRow(termId, harness)], [], prefs)[0]!, [row, termId, harness, prefs]);
-  const { restart, busy } = useHubRowActions(hubRow, NOOP, ASSUME_ENDED);
-  const hasRow = row !== undefined;
-  const value = useMemo(() => {
-    if (!hasRow) return null;
-    const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
-    return { run: () => void restart(), busy, why: plan.ok ? null : plan.why };
-  }, [hasRow, hubRow, restart, busy]);
-  return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
+/** `typed`: the operator was typing in the terminal that went, and what comes next is no shortcut of the page. */
+function NotFound({ title, typed }: { title: string; typed: boolean }): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (typed) box.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the terminal went
+  }, []);
+  return (
+    <div data-testid="term-not-found" ref={box} tabIndex={typed ? -1 : undefined} onKeyDown={(e) => (e.target === e.currentTarget ? muteKey(e) : undefined)}>
+      <StateCard kind="empty" title={title} reason="It may have ended." />
+      <p>
+        <Link to="/sessions">Back to sessions</Link>
+      </p>
+    </div>
+  );
 }
 
 export default function TermPageRoute(): ReactElement {
@@ -108,58 +72,128 @@ export default function TermPageRoute(): ReactElement {
   // width predicate the hosts always used (a landscape phone keeps the dock tall).
   const narrow = useIsMobile();
   const phonePanel = usePhonePanel();
-  const row = termId ? terms.find((t) => t.id === termId) : undefined;
-  // TIDY2: remembered per id, so a Restart that lands on a NEW id still honours its launch hint.
-  const seenId = useRef<string | null>(null);
-  if (row) seenId.current = row.id;
+  const refused = identity !== null && identity.terminal_admitted !== true;
+  useEffect(() => {
+    if (!refused) return;
+    clearPool();
+    clearDrafts();
+  }, [refused]);
+
   // The launch hint is consumed once: remembered here, then cleared from
-  // history.state so a reload cannot resurrect a panel for a dead id.
-  const hintRef = useRef<LaunchHint | undefined>(undefined);
-  const stateHint = launchHint(location.state);
-  if (stateHint) hintRef.current = stateHint;
+  // history.state so a reload cannot resurrect a panel for a dead id. It stands in for a row that is not
+  // listed yet, never for one that was (a Restart lands on a NEW id, whose hint is its own).
+  const hints = useRef(new Map<string, LaunchHint>());
+  const listedOnce = useRef(new Set<string>());
   // The same launch tells the panel to fit its grid to this window once (the panel checks that the
   // terminal really is new). It holds for the launched terminal only until the reader leaves it.
-  const launchedRef = useRef<string | undefined>(undefined);
-  if (stateHint) launchedRef.current = stateHint.id;
-  else if (launchedRef.current !== termId) launchedRef.current = undefined;
-  const hint = hintRef.current;
-  const hinted = termId !== null && hint?.id === termId && seenId.current !== termId ? hint : undefined;
-  const hasStateHint = stateHint !== undefined;
+  const launched = useRef(new Set<string>());
+  const stateHint = launchHint(location.state);
+  if (stateHint) {
+    hints.current.set(stateHint.id, stateHint);
+    launched.current.add(stateHint.id);
+  }
+  const rowOf = (id: string) => terms.find((t) => t.id === id);
+  const hintOf = (id: string): LaunchHint | undefined => (listedOnce.current.has(id) ? undefined : hints.current.get(id));
+  const panes = panesOf(termId, location.search, (id) => rowOf(id) !== undefined || hintOf(id) !== undefined);
+  // The phone layout holds one terminal, the first of the two: the other is a tap away in its switcher.
+  const ids: PaneIds | null = panes === null ? null : phonePanel ? [panes.ids[0]] : panes.ids;
+  for (const id of ids ?? []) if (rowOf(id)) listedOnce.current.add(id);
+  if (ids !== null) for (const id of launched.current) if (!(ids as readonly string[]).includes(id)) launched.current.delete(id);
+
+  // The active pane. It belongs to the page, not to the address: an entry may name the pane it opened, and
+  // that is read once, when the entry is entered, and cleared from it (below), so neither Back nor a reload
+  // says it again. From then on it is where the focus was last.
+  const [held, setHeld] = useState<{ entry: string; pane: ActivePane | null }>({ entry: "", pane: null });
+  let active: string | null = null;
+  if (ids !== null) {
+    const entered = held.entry !== location.key;
+    const named = entered ? paneOfState(location.state) : null;
+    const pane = activePane(named !== null ? { id: named, side: held.pane?.side ?? 0 } : held.pane, ids);
+    active = pane.id;
+    if (entered || pane.id !== held.pane?.id || pane.side !== held.pane.side) setHeld({ entry: location.key, pane });
+  }
+  // Also for a pane under the other one's full screen: only the active pane covers the page, so the cover
+  // ends with this.
+  const activate = useCallback((id: string): void => {
+    setHeld((h) => (h.pane?.id === id ? h : { ...h, pane: { id, side: h.pane?.side ?? 0 } }));
+  }, []);
+  // What an entry's state says is used once: the launch at once, the pane when there is one to make active.
+  const spent = stateHint !== undefined || (active !== null && paneOfState(location.state) !== null);
   useEffect(() => {
-    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: hubDepth(location.state) > 0 ? fromHubState(hubDepth(location.state)) : null });
-  }, [hasStateHint, navigate, location.pathname, location.search, location.hash, location.state]);
-  // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
-  // dev double-render cannot eat it); a reload or a second visit gets none.
-  const [first, setFirst] = useState<{ id: string; text: string } | null>(null);
+    if (spent) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: keptState(location.state) });
+  }, [spent, navigate, location.pathname, location.search, location.hash, location.state]);
+  // The keyboard is in the active pane: whatever made another one that (a key, a press, a notification, Back,
+  // a terminal that went), it comes along. Read while the old panes still stand: one that goes takes it away.
+  const wasActive = useRef<string | null>(null);
+  const place = useRef<FocusPlace | null>(null);
+  const shownAt = location.pathname + location.search;
+  const wasAt = useRef(shownAt);
+  if (wasActive.current !== active) place.current = focusPlace();
+  useLayoutEffect(() => {
+    const was = wasActive.current;
+    // Another address is the operator's own; at the same one a terminal that went has ended somewhere else.
+    const byItself = was !== null && wasAt.current === shownAt && ids?.includes(was) === false;
+    if (was !== null && active !== null && place.current !== null && !phonePanel) moveKeyboard(active, place.current, byItself);
+    wasActive.current = active;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- another layout of the page moves no focus
+  }, [active]);
+  useLayoutEffect(() => void (wasAt.current = shownAt), [shownAt]);
+
+  const pair = ids?.length === 2;
+  const both = useHoldsTwo() && pair;
+  const idKey = ids?.join(" ") ?? "";
+  useLayoutEffect(() => {
+    const now = idKey.split(" ");
+    // A terminal alone on its own address is what everybody takes the address for anyway.
+    if (active === null || phonePanel || refused || (now.length === 1 && now[0] === termId)) return publishSplit(null);
+    publishSplit({ pageId: termId, ids: now as unknown as PaneIds, active, shown: both ? now : [active], activate });
+  }, [idKey, active, both, phonePanel, refused, termId, activate]);
+  useLayoutEffect(() => () => publishSplit(null), []);
+  useOtherPaneKey(pair, activate);
+
+  // The terminals this tab keeps open go when their rows leave the list (ended and removed, or restarted
+  // under a new id), and all of them when access is lost. The ones on screen are kept until the reader leaves
+  // them: hence again on a switch, and on the way out.
+  const listed = !isLoading && !isError;
   useEffect(() => {
-    const text = termId ? takeFirstPrompt(termId) : undefined;
-    if (termId && text !== undefined) setFirst({ id: termId, text });
-  }, [termId]);
-  const harness = row?.harness ?? hinted?.harness ?? "terminal";
+    if (!listed) return;
+    const forget = (): void => {
+      const present = new Set(terms.map((t) => t.id));
+      forgetMissing(present);
+      forgetDrafts(present);
+    };
+    forget();
+    return forget;
+  }, [listed, terms, idKey]);
+
+  const row = active === null ? undefined : rowOf(active);
+  const harnessOf = (id: string): string => rowOf(id)?.harness ?? hintOf(id)?.harness ?? "terminal";
+  const harness = active === null ? "terminal" : harnessOf(active);
   const base = row ? cwdBase(row.cwd) : "";
   // TERMUI: the terminal's automatic name (the one the hub, the switcher and the title bar show),
   // read off the shared caches.
-  const named = useTermTitle(termId ?? "");
+  const named = useTermTitle(active ?? "");
   const autoName = named !== null && named.source !== "fallback" ? named.title : null;
 
-  // The tab title names the terminal while it is open, through the shared
+  // The tab title names the active terminal while it is open, through the shared
   // title module (so the attention prefix composes): its automatic name when it
   // has one, else harness and directory. Null until the row or the launch hint
   // exists, which falls back to "kb".
   let tabTitle: string | null = null;
   if (autoName !== null) tabTitle = `${autoName} · ${harness} — terminal`;
-  else if (row || hinted) tabTitle = base ? `${harness} · ${base} — terminal` : `${harness} — terminal`;
+  else if (active !== null) tabTitle = base ? `${harness} · ${base} — terminal` : `${harness} — terminal`;
   useDocumentTitle(tabTitle, { bare: true });
 
-  const retry = (): void => void qc.invalidateQueries({ queryKey: ["terms"] });
-  // PHUI-TERM: the phone More sheet's End row. The host keeps the confirm and the kill (one home, #30): the
-  // sheet only asks. Always called (hooks), offered only where a confirm host exists.
-  const endCtl = useEndTerm(retry);
+  // The narrowest pane is counted in columns at the terminal's text size.
+  const font = useTermFont();
+  const minPane = useMemo(() => minPanePx({ ...roomLook(), font }), [font]);
+
+  const retry = useCallback((): void => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
 
   if (identity === null) {
     return <StateCard kind="loading" title="Loading terminal" />;
   }
-  if (identity.terminal_admitted !== true) {
+  if (refused) {
     return (
       <StateCard
         kind="refused"
@@ -168,16 +202,9 @@ export default function TermPageRoute(): ReactElement {
       />
     );
   }
-  const notFound = (title: string): ReactElement => (
-    <div data-testid="term-not-found">
-      <StateCard kind="empty" title={title} reason="It may have ended." />
-      <p>
-        <Link to="/sessions">Back to sessions</Link>
-      </p>
-    </div>
-  );
-  if (termId === null) return notFound("Not a terminal id");
-  if (!row && !hinted) {
+  const notFound = (title: string): ReactElement => <NotFound title={title} typed={place.current?.inTerminal === true && !phonePanel} />;
+  if (panes === null || ids === null || active === null) {
+    if (termId === null) return notFound("Not a terminal id");
     if (isLoading) return <StateCard kind="loading" title="Loading terminal" reason={termId} />;
     if (isError) {
       return (
@@ -197,16 +224,25 @@ export default function TermPageRoute(): ReactElement {
   // BINDFIX: `b.sid` may be the server's cwd guess (`b.presumed`): it feeds READS only. Navigation
   // keeps the verified id.
   const b = resolveBinding(row);
-  const sessionId = b.presumed ? undefined : b.sid;
-  // DK-TERM-A: the desktop End is a row of the panel's More menu (the phone's is the More sheet's last row):
-  // both ask this host through `onRequestEnd`, which keeps the one confirm and the one kill (#30).
-  const endTarget = { termId, harness, cwd: row?.cwd, stale: row?.stale === true, ended: row?.pane_dead === true };
   // A landscape phone (wide, but the panel is the phone one) keeps the shell bar's End exactly as before: its
   // DOM is not part of this unit. A desktop panel has no shell bar and no TerminalControls at all.
   const landscapePhoneControls =
-    phonePanel && !narrow ? <TerminalControls target={endTarget} onEnded={retry} /> : undefined;
-  const requestEnd = endCtl.available ? (): void => void endCtl.end(endTarget) : undefined;
-  const close = (): void => {
+    phonePanel && !narrow ? (
+      <TerminalControls
+        target={{ termId: active, harness, cwd: row?.cwd, stale: row?.stale === true, ended: row?.pane_dead === true }}
+        onEnded={retry}
+      />
+    ) : undefined;
+  const close = (id: string, byFinger = false): void => {
+    // One of two: the other one stays, alone, with the keyboard. Back does not open again what was closed.
+    const rest = otherPane(ids, id);
+    if (rest !== null) {
+      if (byFinger) dropFocusIntent();
+      else askFocus(rest);
+      return void navigate(buildHubUrl({ id: rest }), { replace: true, state: keptState(location.state) });
+    }
+    const its = resolveBinding(rowOf(id));
+    const sessionId = its.presumed ? undefined : its.sid;
     // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
     // switches too); anything else leaves as before: its session page, else the hub (replace).
     if (narrow) {
@@ -216,34 +252,47 @@ export default function TermPageRoute(): ReactElement {
     }
     void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
   };
+  const rewrite = (to: PaneIds): void => void navigate(splitUrl(to), { replace: true, state: keptState(location.state) });
 
   return (
-    <HubFrame termId={termId}>
-      <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} toolbarInHeader={!narrow} header={landscapePhoneControls}>
-        <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
-          <TermRestartHost row={row} termId={termId} harness={harness}>
-            <TerminalPanel
-              termId={termId}
-              sid={b.sid ?? ""}
-              harness={harness}
-              initialInput={first?.id === termId ? first.text : undefined}
-              fitOnOpen={launchedRef.current === termId}
-              onClose={close}
-              headerActions={
-                <>
-                  {b.presumed ? <BindingChip /> : null}
-                  {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-                  <TermSwitcher currentId={termId} iconOnly />
-                </>
-              }
-              switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
-              binding={b.presumed ? <BindingChip /> : undefined}
-              onRequestEnd={requestEnd}
-              endRemove={endTarget.ended || endTarget.stale}
-              endPending={endCtl.pending}
+    <HubFrame termId={active} panes={both ? 2 : 1}>
+      <TermShell
+        termId={active}
+        harness={harness}
+        sid={b.sid}
+        presumed={b.presumed}
+        cwd={b.cwd}
+        toolbarInHeader={!narrow}
+        header={landscapePhoneControls}
+        panelsOf={both ? (named?.title ?? harness) : undefined}
+      >
+        <SplitPanes
+          ids={ids}
+          two={both}
+          active={active}
+          address={location.pathname + location.search}
+          problem={listed ? panes.problem : null}
+          minPane={minPane}
+          phone={phonePanel}
+          onActivate={activate}
+          onDismissProblem={() => rewrite(ids)}
+          factsOf={(id) => {
+            const its = resolveBinding(rowOf(id));
+            return { harness: harnessOf(id), sid: its.sid, presumed: its.presumed, cwd: its.cwd };
+          }}
+          renderPane={(id) => (
+            <TermPane
+              termId={id}
+              harness={harnessOf(id)}
+              row={rowOf(id)}
+              binding={resolveBinding(rowOf(id))}
+              fitOnOpen={launched.current.has(id)}
+              onClose={(byFinger) => close(id, byFinger)}
+              onEnded={retry}
+              onSwapSides={pair ? () => rewrite(swapPanes(ids)) : undefined}
             />
-          </TermRestartHost>
-        </Suspense>
+          )}
+        />
       </TermShell>
     </HubFrame>
   );

@@ -214,6 +214,41 @@ describe("FUPHONELINKS ReadView links, copy and centring", () => {
   });
 });
 
+describe("ReadView over a short history", () => {
+  it("asks for the rest, says what it and Copy all cover, and takes the snapshot again when it is there", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    let rows = ["new"];
+    const onNeedHistory = vi.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const show = (history: "whole" | "short" | "loading"): void =>
+      act(() => root!.render(createElement(ReadView, { read: () => buffer(rows), fontSize: 13, cols: 120, history, onNeedHistory, onWatch: () => {} })));
+    const caption = () => host!.querySelector('[data-testid="kb-term-read-caption"]')!.textContent;
+    const copy = () => host!.querySelector('[data-testid="kb-term-read-copy"]') as HTMLElement;
+
+    show("short");
+    expect(onNeedHistory).toHaveBeenCalledTimes(1);
+    expect(caption()).toMatch(/^Snapshot at \d\d:\d\d:\d\d, last 2,000 lines only$/);
+    show("loading");
+    expect(caption()).toMatch(/, last 2,000 lines, loading the rest$/);
+    await act(async () => copy().click());
+    expect(writeText).toHaveBeenLastCalledWith("new");
+    expect(copy().textContent).toBe("Copied last 2,000 lines only");
+
+    rows = ["old", "new"];
+    show("whole");
+    expect(text()).toBe("old\nnew\n");
+    expect(caption()).toMatch(/^Snapshot at \d\d:\d\d:\d\d$/);
+    // What is on the clipboard is still the short one.
+    expect(copy().textContent).toBe("Copy all");
+    await act(async () => copy().click());
+    expect(writeText).toHaveBeenLastCalledWith("old\nnew");
+    expect(onNeedHistory).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ReadView PHONEMIN2: Find", () => {
   it("the bar has a Find button (a 44 px phone button) that toggles the find row without a mode change or a Refresh", () => {
     const onWatch = mount(() => buffer(["alpha", "beta"]));

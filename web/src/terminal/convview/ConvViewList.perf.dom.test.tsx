@@ -2,7 +2,8 @@
 // CVPERF - what the list does (and does not do) to open fast: older turns load when a scroll
 // leaves the top, the reading block holds its place across the prepend, folded bodies are not in
 // the DOM, and a capture that changes one turn re-renders only that turn. Layout is stubbed
-// (jsdom has none): the scroller is 500px tall and each block is 200px.
+// (jsdom has none): the scroller is 500px tall and each block is 200px, shared by its turns. The
+// windowed list has its own file (ConvViewList.window.dom.test.tsx).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
@@ -59,6 +60,13 @@ function installLayout(): void {
       const idx = all.indexOf(this);
       const top = CAPTION_H + idx * BLOCK_H - (scrollTops.get(this.closest('[data-testid="convview-scroll"]') as Element) ?? 0);
       return { top, bottom: top + BLOCK_H, left: 0, right: 300, width: 300, height: BLOCK_H, x: 0, y: top, toJSON: () => ({}) };
+    }
+    const block = this.hasAttribute("data-turn") ? this.closest("[data-block]") : null;
+    if (block) {
+      const turns = Array.from(block.querySelectorAll("[data-turn]"));
+      const h = BLOCK_H / turns.length;
+      const top = block.getBoundingClientRect().top + turns.indexOf(this) * h;
+      return { top, bottom: top + h, left: 0, right: 300, width: 300, height: h, x: 0, y: top, toJSON: () => ({}) };
     }
     return protoRect.call(this);
   };

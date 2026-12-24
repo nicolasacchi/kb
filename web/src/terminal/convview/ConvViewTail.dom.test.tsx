@@ -59,6 +59,7 @@ vi.mock("../../hooks/useConvFind", async (orig) => ({
   useConvFind: () => ({ status: "ok", q: "", result: { kind: "ok", find: { q: "", scope: "all", total_matches: 0, truncated: false, matches: [] } } }),
 }));
 
+import { __resetLooked, readMark, watchLooking } from "../looked";
 import { ConvView } from "./ConvView";
 
 const id = (n: number) => `t-${n.toString(16).padStart(12, "0")}`;
@@ -323,16 +324,70 @@ describe("scrolling with the live tail", () => {
 
   it("a reader at the end follows the growing turn", async () => {
     fake.row = working;
-    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })]) };
+    // The same instant in both answers: it is the text that moves the list, not the clock.
+    const asOfUnix = Math.floor(Date.now() / 1000) - 5;
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix }) };
     const { container, rerender } = render(<ConvView {...props(false)} />);
     await settle();
     // at the end: scrollHeight - scrollTop - clientHeight == 0
     await scrollTo(container, 700);
 
     metrics.scrollHeight = 1200;
-    fake.tail = { state: "ok", result: result([wire(3, "a bit more of it", { provisional: true })], { asOfUnix: Math.floor(Date.now() / 1000) - 1 }) };
+    fake.tail = { state: "ok", result: result([wire(3, "a bit more of it", { provisional: true })], { asOfUnix }) };
     rerender(<ConvView {...props(false, 401)} />);
     await settle();
     expect(tops.get(scroller(container))).toBe(1200);
   });
+
+  it("a poll that changed nothing does not touch the scroller of a reader at the end", async () => {
+    fake.row = working;
+    const now = Math.floor(Date.now() / 1000);
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix: now - 5 }) };
+    const { container, rerender } = render(<ConvView {...props(false)} />);
+    await settle();
+    await scrollTo(container, 700);
+    // Where a scroll to the end would be seen: it writes the full scroll height.
+    tops.set(scroller(container), 700);
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix: now - 2 }) };
+    rerender(<ConvView {...props(false)} />);
+    await settle();
+    expect(tops.get(scroller(container))).toBe(700);
+  });
+});
+
+it("the turn still being written is not seen: the mark names the one before it, and the turn itself once it is done", async () => {
+  window.localStorage.clear();
+  const real = Date.now;
+  let ahead = 0;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  __resetLooked();
+  let stop = (): void => {};
+  const lookAndLeave = async (): Promise<void> => {
+    focus.mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    // The view says what it shows once its list has come to rest.
+    await act(() => new Promise<void>((done) => setTimeout(done, 250)));
+    ahead += 2_000;
+    focus.mockReturnValue(false);
+    act(() => void window.dispatchEvent(new Event("blur")));
+  };
+  try {
+    fake.row = working;
+    fake.tail = { state: "ok", result: result([wire(3, "closed live answer"), wire(4, "still being written", { provisional: true })]) };
+    const { rerender } = render(<ConvView {...props(false)} />);
+    act(() => {
+      stop = watchLooking("t1", "sid-1", () => false);
+    });
+    await lookAndLeave();
+    expect(readMark("sid-1")?.turn).toBe(id(3));
+    fake.tail = { state: "ok", result: result([wire(3, "closed live answer"), wire(4, "written to its end")]) };
+    rerender(<ConvView {...props(false)} />);
+    await lookAndLeave();
+    expect(readMark("sid-1")?.turn).toBe(id(4));
+  } finally {
+    act(() => stop());
+    clock.mockRestore();
+    focus.mockRestore();
+  }
 });

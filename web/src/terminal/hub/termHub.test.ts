@@ -107,6 +107,33 @@ describe("joinHub", () => {
     expect(r.pinned).toBe(true);
   });
 
+  it("the server's label, pin and title win over this browser's; a local copy speaks where the server has none", () => {
+    const local: HubPrefs = {
+      ...prefs({ a: "local", c: "local", f: "local" }, ["c", "f"]),
+      names: { d: { name: "", source: "osc", osc: "Seen here", at: 1 }, e: { name: "", source: "osc", osc: "Seen here", at: 1 } },
+    };
+    const rows = joinHub(
+      [
+        term("a", { label: "server", pinned: false }),
+        term("b", { label: null, pinned: false, title: "Fix login" }),
+        term("c"),
+        term("d", { label: null, pinned: true, title: "Fix login" }),
+        term("e", { label: null, pinned: false, title: null }),
+        term("f", { label: null, pinned: false, title: "Fix login" }),
+      ],
+      [live("s-e", { title: "First prompt" })],
+      local,
+    );
+    expect(rows.map((r) => [r.title, r.titleSource, r.pinned])).toEqual([
+      ["server", "label", false],
+      ["Fix login", "osc", false],
+      ["local", "label", true],
+      ["Fix login", "osc", true],
+      ["First prompt", "derived", false],
+      ["local", "label", true],
+    ]);
+  });
+
   it("a stale row with the wire's null facts joins without throwing (filed under 'Not answering', titled by its id)", () => {
     // The runner's stale shape: every fact null (wire.rs SessionInfo stale golden).
     // One such row once threw in cwd.split("/") on every page via the app-wide notifier.

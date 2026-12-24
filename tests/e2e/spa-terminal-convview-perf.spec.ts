@@ -32,8 +32,9 @@ const ANSWER = Array.from(
   (_, k) => `Paragraph ${k + 1} of a synthetic answer. ${"filler text for height ".repeat(14)}`,
 ).join("\n\n");
 
-function turn(i: number): unknown {
-  const human = i % 2 === 0;
+/** Turn `i`: every second one is a prompt, or, in an agent's long run, only the first. */
+function turn(i: number, run = false): unknown {
+  const human = run ? i === 0 : i % 2 === 0;
   return {
     id: `t-${String(i).padStart(12, "0")}`,
     ordinal: i,
@@ -51,8 +52,8 @@ interface Seen {
   views: string[];
 }
 
-async function mockView(page: Page): Promise<Seen> {
-  const turns = Array.from({ length: TOTAL }, (_, i) => turn(i)) as Array<{ ordinal: number }>;
+async function mockView(page: Page, run = false): Promise<Seen> {
+  const turns = Array.from({ length: TOTAL }, (_, i) => turn(i, run)) as Array<{ ordinal: number }>;
   const gen = `${Math.floor(Date.now() / 1000) - 30}-${TOTAL}`;
   const seen: Seen = { views: [] };
   await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
@@ -194,5 +195,56 @@ test.describe("CVPERF desktop 1280x720", () => {
     // The block that was at the top is still on screen (the prepend did not throw the reader away).
     expect(place!.bottom).toBeGreaterThan(0);
     expect(place!.top).toBeLessThan(place!.height);
+  });
+
+  test("a long run under one prompt mounts only the turns near the screen, and keeps the turn being read when older ones load", async ({ page }) => {
+    test.setTimeout(90_000);
+    await seedReaderMode(page, "pane");
+    await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX });
+    await mockView(page, true);
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await awaitFitSettled(page);
+    await openReader(page);
+    await expect.poll(() => page.locator(TURN).count()).toBeGreaterThan(0);
+
+    const scroll = page.locator(SCROLL);
+    const loaded = async (): Promise<number> =>
+      Number(/the last (\d+) of/.exec((await page.locator('[data-testid="convview-caption"]').textContent()) ?? "")?.[1] ?? 0);
+    /** The turn at the list's top edge, or turn `id`: where it stands under that edge. */
+    const place = (id: string | null): Promise<{ id: string; offset: number } | null> =>
+      scroll.evaluate((el, want) => {
+        const top = el.getBoundingClientRect().top;
+        for (const t of Array.from(el.querySelectorAll<HTMLElement>("[data-turn]"))) {
+          const r = t.getBoundingClientRect();
+          if (want === null ? r.bottom > top : t.dataset.turn === want) return { id: t.dataset.turn ?? "", offset: r.top - top };
+        }
+        return null;
+      }, id);
+
+    // 12 turns, then 40 more each time: the list becomes windowed on the way.
+    for (let k = 0; k < 3; k += 1) {
+      // Let the last press be over: a scroll right after the reader's own input loads by itself.
+      await page.waitForTimeout(3000);
+      await scroll.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await page.waitForTimeout(300);
+      const held = await loaded();
+      const reading = (await place(null))!;
+      await page.locator('[data-testid="convview-load-earlier"]').click();
+      await expect.poll(loaded, { timeout: 10_000 }).toBeGreaterThan(held);
+      await expect
+        .poll(async () => Math.abs(((await place(reading.id))?.offset ?? Number.NaN) - reading.offset), { message: `the place of ${reading.id}` })
+        .toBeLessThanOrEqual(2);
+    }
+    expect(await loaded()).toBeGreaterThan(100);
+    expect(await page.locator(TURN).count()).toBeLessThan(80);
+
+    // The end is one press away, and it is the real end.
+    await page.locator('[data-testid="convview-latest"]').click();
+    await expect.poll(() => scroll.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+    await expect(page.locator(`[data-turn="t-${String(TOTAL - 1).padStart(12, "0")}"]`)).toBeVisible();
+    expect(await page.locator(TURN).count()).toBeLessThan(80);
   });
 });

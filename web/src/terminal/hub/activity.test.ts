@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { describeActivity } from "./activity";
+import { describeActivity, finishedSince } from "./activity";
 
 function term(o: Partial<TermRow> = {}): TermRow {
   return {
@@ -241,5 +241,23 @@ describe("describeActivity: facts", () => {
     expect(a.tool).toBe("Edit");
     expect(a.model).toBe("son net");
     expect(a.branch).toBe("main");
+  });
+});
+
+describe("finishedSince", () => {
+  const LOOKED = 5_000_000;
+
+  it("is the end of a turn that came after the look, also once the session has gone cold", () => {
+    expect(finishedSince("idle", live({ state: "waiting", since_unix: 5001 }), LOOKED)).toBe(5001);
+    expect(finishedSince("idle", live({ state: "cold", since_unix: 5001 }), LOOKED)).toBe(5001);
+  });
+
+  it("says nothing when it is not known: seen already, never looked at, no live row, still running, asking", () => {
+    expect(finishedSince("idle", live({ state: "waiting", since_unix: 5000 }), LOOKED)).toBeNull();
+    expect(finishedSince("idle", live({ state: "waiting", since_unix: 5001 }), null)).toBeNull();
+    expect(finishedSince("idle", null, LOOKED)).toBeNull();
+    expect(finishedSince("idle", live({ state: "presumed_ended", since_unix: 5001 }), LOOKED)).toBeNull();
+    expect(finishedSince("working", live({ state: "working", since_unix: 5001 }), LOOKED)).toBeNull();
+    expect(finishedSince("needs", live({ state: "waiting", since_unix: 5001 }), LOOKED)).toBeNull();
   });
 });

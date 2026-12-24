@@ -3,6 +3,8 @@
 // CaptureSheet pattern) around the shared `CommandList`.
 
 import { useEffect, useId, useRef, type ReactElement } from "react";
+import { useSplitPage } from "../../split/splitPage";
+import { useTermTitle } from "../../useTermTitle";
 import { CommandList } from "./CommandList";
 
 export interface CommandPaletteProps {
@@ -17,6 +19,11 @@ export interface CommandPaletteProps {
 export function CommandPalette({ termId, harness, onDismiss, onSent }: CommandPaletteProps): ReactElement {
   const ref = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
+  const toId = useId();
+  // Two terminals on the page: the palette covers both, so it says which one it types into.
+  const page = useSplitPage();
+  const name = useTermTitle(termId)?.title ?? harness;
+  const to = page !== null && page.ids.length === 2 ? `To the ${page.ids[0] === termId ? "left" : "right"} terminal: ${name}` : null;
 
   useEffect(() => {
     const dlg = ref.current;
@@ -44,12 +51,18 @@ export function CommandPalette({ termId, harness, onDismiss, onSent }: CommandPa
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      aria-describedby={to === null ? undefined : toId}
       data-testid="kb-cmdp-dialog"
     >
       <div className="kb-cmdp-dialog__head">
         <h2 id={titleId} className="kb-cmdp-dialog__title">
           Commands
         </h2>
+        {to === null ? null : (
+          <p id={toId} className="kb-cmdp-dialog__to" dir="auto" data-testid="kb-cmdp-to">
+            {to}
+          </p>
+        )}
         <button type="button" className="kb-cmdp__btn" aria-label="Close commands" onClick={onDismiss}>
           Close
         </button>

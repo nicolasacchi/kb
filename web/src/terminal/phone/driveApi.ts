@@ -9,32 +9,22 @@
 //
 // ONE `sendKey` / `sendText` wrapper owns the Claude background guard, so a
 // button, a menu entry and the composer cannot each grow their own check.
+// Everything that types goes through the terminal's one line (`../inputLine.ts`),
+// so it arrives in the order it was made; a grid call is no input and does not.
 // Terminal bytes and pictures never enter TanStack Query and nothing here
 // polls or subscribes.
 
 import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
+import { inLine, keysInLine, type Overtakes } from "../inputLine";
+import { DriveError } from "./driveError";
 import { needsConfirm } from "./guards";
 import { askGuard } from "./leftConfirm";
-import { guardCtx, keyLineEvent, lineFact } from "./lineFact";
+import { guardCtx, keyLineEvent, lineFact, reduceLineFact } from "./lineFact";
 import type { KeyName } from "./keys";
 
-/** A non-2xx answer (or a client-side refusal, status 0) from a Drive call. */
-export class DriveError extends Error {
-  readonly status: number;
-  /** problem+json `type` (e.g. `urn:kb:errors:terminal-conflict`), or null. */
-  readonly type: string | null;
-  /** The problem `detail`, verbatim (what the runner said), or the status line. */
-  readonly detail: string;
-  constructor(status: number, type: string | null, detail: string) {
-    super(detail);
-    this.name = "DriveError";
-    this.status = status;
-    this.type = type;
-    this.detail = detail;
-  }
-}
+export { DriveError };
 
 export async function driveError(res: Response): Promise<DriveError> {
   let type: string | null = null;
@@ -54,7 +44,7 @@ export function url(termId: string, op: string): string {
   return `${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/${op}`;
 }
 
-async function postJson<T>(termId: string, op: string, body: Record<string, unknown>): Promise<T> {
+async function postJson<T>(termId: string, op: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url(termId, op), {
     method: "POST",
     headers: {
@@ -63,6 +53,7 @@ async function postJson<T>(termId: string, op: string, body: Record<string, unkn
       [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
     },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) throw await driveError(res);
   return (await res.json()) as T;
@@ -85,29 +76,50 @@ export interface Drive {
 
 /** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). */
 export async function paste(d: Drive, text: string): Promise<void> {
-  await postJson(d.termId, "paste", withViewer({ text }, d.viewer));
+  await inLine(d.termId, { send: (signal) => postJson(d.termId, "paste", withViewer({ text }, d.viewer), signal) });
   lineFact.feed(d.termId, { kind: "paste" });
 }
 
 /** `POST …/enter`: the runner waits for a quiet pane and refuses (409) while the session is blocked. */
 export async function pressEnter(d: Drive): Promise<void> {
-  await postJson(d.termId, "enter", withViewer({}, d.viewer));
+  await inLine(d.termId, {
+    enter: true,
+    empties: true,
+    send: (signal) => postJson(d.termId, "enter", withViewer({}, d.viewer), signal),
+  });
   lineFact.feed(d.termId, { kind: "submit" });
 }
 
-/** `POST …/keys` with ONE named key (no guard: use [`sendKey`]). */
-export async function postKey(d: Drive, key: KeyName): Promise<void> {
-  await postJson(d.termId, "keys", withViewer({ keys: [key] }, d.viewer));
-  const ev = keyLineEvent(key);
-  if (ev) lineFact.feed(d.termId, ev);
+function postKeys(d: Drive, keys: readonly KeyName[], signal: AbortSignal, prompt?: string): Promise<void> {
+  return postJson(d.termId, "keys", withViewer({ keys: [...keys], ...(prompt === undefined ? {} : { prompt }) }, d.viewer), signal);
 }
 
-/** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */
-export async function postKeys(d: Drive, keys: readonly KeyName[]): Promise<void> {
-  await postJson(d.termId, "keys", withViewer({ keys: [...keys] }, d.viewer));
+/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it got its answer; only a part of what it asks about is shown; somebody types there; it cannot be read. */
+export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";
+export const PROMPT_ANSWERED_TYPE = "urn:kb:errors:term-prompt-answered";
+export const PROMPT_ABRIDGED_TYPE = "urn:kb:errors:term-prompt-abridged";
+export const JUST_TYPED_TYPE = "urn:kb:errors:term-just-typed";
+export const SCREEN_UNREAD_TYPE = "urn:kb:errors:term-screen-unread";
+
+function empties(key: KeyName): boolean {
+  const ev = keyLineEvent(key);
+  return ev !== null && !reduceLineFact(true, ev);
+}
+
+/** One named key, no guard. `overtakes`: see `inputLine.ts`. */
+async function postKey(d: Drive, key: KeyName, overtakes?: Overtakes): Promise<void> {
+  await keysInLine(d.termId, d.viewer, [key], {
+    empties: empties(key),
+    overtakes,
+    post: (keys, signal) => postKeys(d, keys, signal),
+  });
+  feedKeys(d.termId, [key]);
+}
+
+function feedKeys(termId: string, keys: readonly KeyName[]): void {
   for (const key of keys) {
     const ev = keyLineEvent(key);
-    if (ev) lineFact.feed(d.termId, ev);
+    if (ev) lineFact.feed(termId, ev);
   }
 }
 
@@ -133,21 +145,55 @@ export async function releaseSize(d: Pick<Drive, "termId">): Promise<void> {
 
 export type SendKeyResult = { kind: "sent" } | { kind: "declined" };
 
+/** Ask the guard about each key. Null when there is nothing to ask: the keys then take their place at once. */
+function confirmKeys(d: Drive, keys: readonly KeyName[]): Promise<boolean> | null {
+  const copyFor = (key: KeyName) => needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
+  if (keys.every((key) => copyFor(key) === null)) return null;
+  return (async () => {
+    for (const key of keys) {
+      const copy = copyFor(key);
+      if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return false;
+    }
+    return true;
+  })();
+}
+
 /** Send one key. The Claude guard asks first (every `Left`); declining sends nothing. */
 export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
-  const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
-  if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
-  await postKey(d, key);
+  const asked = confirmKeys(d, [key]);
+  if (asked !== null && !(await asked)) return { kind: "declined" };
+  await postKey(d, key, overtakes(key));
   return { kind: "sent" };
 }
 
-/** Send several keys in one request. The guard asks about each key first; declining sends nothing. */
-export async function sendKeys(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
-  for (const key of keys) {
-    const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
-    if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
-  }
-  await postKeys(d, keys);
+/** What a key made now does not wait for. */
+function overtakes(key: KeyName): Overtakes | undefined {
+  return key === "C-c" ? "all" : key === "Esc" ? "enter" : undefined;
+}
+
+/**
+ * Send several keys in one request. The guard asks about each key first; declining sends nothing. With
+ * `prompt` (the token of `TermPrompt`) the keys go only while that prompt is on the screen.
+ */
+export async function sendKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<SendKeyResult> {
+  const asked = confirmKeys(d, keys);
+  if (asked !== null && !(await asked)) return { kind: "declined" };
+  await inLine<void>(d.termId, {
+    empties: keys.some(empties),
+    send: (signal) => postKeys(d, keys, signal, prompt),
+  });
+  feedKeys(d.termId, keys);
+  return { kind: "sent" };
+}
+
+/**
+ * Send a chord: its keys one after the other, with nothing between them that was made later. The guard asks
+ * about each key first; declining sends nothing. A chord that starts with Ctrl-C or Esc passes like that key.
+ */
+export async function sendChord(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
+  const asked = confirmKeys(d, keys);
+  if (asked !== null && !(await asked)) return { kind: "declined" };
+  await Promise.all(keys.map((key, i) => postKey(d, key, i === 0 ? overtakes(key) : undefined)));
   return { kind: "sent" };
 }
 
@@ -178,11 +224,19 @@ export async function sendText(
 ): Promise<SendTextResult> {
   const copy = needsConfirm(d.harness, { kind: "text", text });
   if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
-  const reply = await postJson<PasteReply>(
-    d.termId,
-    "paste",
-    withViewer(opts.enter ? { text, enter: true } : { text }, d.viewer),
-  );
+  const reply = await inLine<PasteReply>(d.termId, {
+    enter: opts.enter,
+    empties: opts.enter,
+    send: (signal) =>
+      postJson<PasteReply>(
+        d.termId,
+        "paste",
+        withViewer(opts.enter ? { text, enter: true } : { text }, d.viewer),
+        signal,
+      ),
+    // The Enter was refused: keys made after it must not meet the text without it.
+    took: (r) => !opts.enter || r.entered !== false,
+  });
   // The text is in the pane either way; only a delivered Enter empties the line.
   lineFact.feed(d.termId, opts.enter && reply.entered !== false ? { kind: "submit" } : { kind: "composer-send-no-enter" });
   if (opts.enter && reply.entered === false) {
