@@ -6,6 +6,8 @@ import { fetchClientErrors, type ClientErrorEntry } from "../../api/client";
 // ring. Invariant #23: a bare TanStack query (staleTime Infinity) under the
 // key ["client-errors"]; the SSE bridge invalidates it on `spa.error`
 // (queryClient.ts). The server already scrubbed every field shown here.
+// Every variant carries data-testid="client-errors": the desktop DOM golden skips it,
+// because what it shows depends on what earlier specs left in the daemon's ring.
 
 const HOUR_S = 3600;
 const SHOWN = 20;
@@ -38,15 +40,15 @@ export default function ClientErrorsLine() {
 
   if (q.isError) {
     const msg = q.error instanceof Error ? q.error.message : String(q.error);
-    return <div className="settings__hint">Browser errors: unavailable ({msg})</div>;
+    return <div className="settings__hint" data-testid="client-errors">Browser errors: unavailable ({msg})</div>;
   }
-  if (!q.data) return <div className="settings__hint">Browser errors: loading</div>;
+  if (!q.data) return <div className="settings__hint" data-testid="client-errors">Browser errors: loading</div>;
 
   const errors = q.data.errors;
   const line = summarize(errors, Math.floor(Date.now() / 1000));
-  if (errors.length === 0) return <div className="settings__hint">{line}</div>;
+  if (errors.length === 0) return <div className="settings__hint" data-testid="client-errors">{line}</div>;
   return (
-    <details className="settings__hint" aria-label="browser errors">
+    <details className="settings__hint" aria-label="browser errors" data-testid="client-errors">
       <summary>{line}</summary>
       <ul>
         {errors.slice(0, SHOWN).map((e, i) => (
