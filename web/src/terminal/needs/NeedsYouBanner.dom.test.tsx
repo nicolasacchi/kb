@@ -13,6 +13,13 @@ import { makeSnooze } from "../../lib/snooze";
 import { __resetSnoozes, addSnooze, removeSnooze } from "../../lib/snoozeStore";
 import type { LiveStatusRow } from "../../api/sessions";
 
+// Node's process without Node's typings, which this app does not have.
+const { process: proc } = globalThis as unknown as {
+  process: { cwd(): string; getBuiltinModule(id: "node:fs"): { readFileSync(path: string, enc: "utf8"): string } };
+};
+/** The strip's stylesheet as text (vitest gives an imported one no rules). */
+const NEEDS_CSS = proc.getBuiltinModule("node:fs").readFileSync(`${proc.cwd()}/src/terminal/needs/needsYou.css`, "utf8");
+
 const SINCE = 1_700_000_000;
 const blockedRow = (over: Record<string, unknown> = {}) => ({ session_id: "sid-1", blocked: true, blocked_since_unix: SINCE, ...over });
 const okConv = (q: string, gen = `${SINCE + 1}-1`) => ({
@@ -86,6 +93,16 @@ describe("NeedsYouBanner", () => {
     expect(screen.getByTestId("needs-you-tool").textContent).toBe("Bash");
     expect(screen.getByTestId("needs-you-last").textContent).toBe("ran ls");
     expect(screen.getByTestId("needs-you-fresh").textContent).toBe("Question text appears after the next capture");
+  });
+
+  it("the pending request is the line and the card's text, and the card says where it came from", () => {
+    const request = { kind: "permission", tool: "Bash", summary: "Run cargo test" };
+    liveMock.mockReturnValue({ rows: [blockedRow({ request, blocked_tool: "Bash" })], loading: false });
+    mount("sid-1");
+    expect(screen.getByTestId("needs-you-line").textContent).toBe("Permission \u00b7 Run cargo test");
+    fireEvent.click(screen.getByTestId("needs-you-toggle"));
+    expect(screen.getByTestId("needs-you-text").textContent).toBe("Run cargo test");
+    expect(screen.getByTestId("needs-you-fresh").textContent).toBe("Reported live by the session");
   });
 
   it("DK-TERM-B desktop: one Notice line 'Question - first line', Show and Show in Conversation, no Dismiss", () => {
@@ -231,6 +248,28 @@ describe("NeedsYouBanner on a phone", () => {
     convMock.mockReturnValue(okConv("Ask one?", `${SINCE + 100}-1`));
     mount("sid-1");
     expect(screen.getByTestId("needs-you")).toBeTruthy();
+  });
+
+  it("is out of sight while the conversation view or the More sheet is open over the terminal, and back after", () => {
+    const style = document.createElement("style");
+    style.textContent = NEEDS_CSS;
+    document.head.append(style);
+    try {
+      liveMock.mockReturnValue({ rows: [blockedRow()], loading: false });
+      mount("sid-1");
+      const display = (): string => getComputedStyle(screen.getByTestId("needs-you")).display;
+      expect(display()).toBe("flex");
+      for (const cls of ["kb-term-phone__conv", "kb-term-more"]) {
+        const over = document.createElement("div");
+        over.className = cls;
+        document.body.append(over);
+        expect(display(), cls).toBe("none");
+        over.remove();
+        expect(display(), cls).toBe("flex");
+      }
+    } finally {
+      style.remove();
+    }
   });
 
   it("the dismissal is browser memory only: nothing is written to storage", () => {

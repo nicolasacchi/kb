@@ -67,6 +67,8 @@ export interface GuestGrant {
   /** Paused by any means (its own mark, the global one, an unreadable ledger): this drives the chip and the button. */
   effective_paused: boolean;
   drop: boolean;
+  /** May follow the operator's sessions in progress (GSESS). Absent on an older daemon: read as false. */
+  sessions?: boolean;
   kbs: GuestKbs;
   last_call_at: number | null;
   stats24h: GuestStats24h;
@@ -81,6 +83,12 @@ export interface GuestBlocked {
   why: string;
 }
 
+/** The tier's own switch for sessions: `projects` are the names a guest sees (never paths). Absent on an older daemon. */
+export interface GuestSessionsTier {
+  enabled: boolean;
+  projects: string[];
+}
+
 /** `GET /api/guest` when the tier is mounted. */
 export interface GuestOverview {
   state: "mounted";
@@ -89,6 +97,7 @@ export interface GuestOverview {
   ceiling: string[];
   blocked: GuestBlocked[];
   drops: { enabled: boolean; why_not: string | null };
+  sessions?: GuestSessionsTier;
   store: { ok: boolean; why: string | null };
   paused_all: GuestPauseMark | null;
   /** Every key reads as paused and no mark says why: show this text. */

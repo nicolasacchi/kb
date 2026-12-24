@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationResult, LiveStatusRow } from "../../api/sessions";
-import { captureMtime, deriveNeeds, firstLine, GENERIC_NEEDS_TEXT, needsKey, type NeedsYou } from "./needsYou";
+import { describeActivity } from "../hub/activity";
+import { mkTerm } from "../hub/switchTestKit";
+import { captureMtime, deriveNeeds, firstLine, GENERIC_NEEDS_TEXT, needsKey, needWord, type NeedsYou } from "./needsYou";
 
 const SINCE = 1_700_000_000;
 
@@ -79,6 +81,54 @@ describe("deriveNeeds", () => {
     expect(deriveNeeds(live(), { kind: "none" })).toMatchObject({ kind: "attention", text: "Waiting for you", source: "none" });
   });
 
+  describe("the request the live row carries", () => {
+    const bash = { kind: "permission" as const, tool: "Bash", summary: "Run cargo test -p kb-server" };
+
+    it("is the text while no capture knows the question, ahead of the bare reason", () => {
+      const n = deriveNeeds(live({ request: bash, detail_reason: "Claude needs your permission to use Bash" }), undefined);
+      expect(n).toMatchObject({
+        kind: "permission",
+        text: "Run cargo test -p kb-server",
+        tool: "Bash",
+        source: "request",
+        sinceUnix: SINCE,
+      });
+      const stale = conv(`${SINCE - 1}-2`, { q: "stale question" });
+      expect(deriveNeeds(live({ request: bash }), stale)?.text).toBe("Run cargo test -p kb-server");
+    });
+
+    it("gives way to the question of a capture at least as new as the block", () => {
+      const row = live({ request: { kind: "question", question: "Which db?" } });
+      expect(deriveNeeds(row, undefined)?.source).toBe("request");
+      const n = deriveNeeds(row, conv(`${SINCE}-2`, { q: "Which db?\nIt decides the schema.", options: ["pg"] }));
+      expect(n).toMatchObject({ source: "capture", text: "Which db?\nIt decides the schema.", options: ["pg"] });
+    });
+
+    it("keeps its own kind and options, and is one line whatever the harness sent", () => {
+      const q = live({ request: { kind: "question", question: " Which\n\tdb?\u0007 ", options: ["pg", "sqlite"] } });
+      expect(deriveNeeds(q, undefined)).toMatchObject({ kind: "question", text: "Which db?", options: ["pg", "sqlite"] });
+      expect(deriveNeeds(live({ request: { kind: "plan", summary: "Ship it" } }), undefined)?.kind).toBe("plan");
+    });
+
+    it("without text it names the kind and leaves the text to the reason", () => {
+      const r = { kind: "plan" as const, summary: " \n " };
+      expect(deriveNeeds(live({ request: r, detail_reason: "why" }), undefined)).toMatchObject({
+        kind: "plan",
+        text: "why",
+        source: "beat",
+      });
+      expect(deriveNeeds(live({ request: r }), undefined)).toMatchObject({ kind: "plan", text: GENERIC_NEEDS_TEXT, source: "none" });
+    });
+
+    it("says the same words as the terminal's row in the list", () => {
+      const rows = [bash, { ...bash, question: "Allow it?" }, { kind: "question" as const, question: "Which\ndb?" }];
+      for (const request of rows) {
+        const row = live({ request });
+        expect(deriveNeeds(row, undefined)?.text).toBe(describeActivity(mkTerm("t"), row, "needs", null).headline);
+      }
+    });
+  });
+
   it("last_line is secondary and never becomes the text", () => {
     const n = deriveNeeds(live({ last_line: "ran the tests" }), undefined);
     expect(n?.text).toBe(GENERIC_NEEDS_TEXT);
@@ -92,6 +142,10 @@ describe("deriveNeeds", () => {
     const n = deriveNeeds(live(), conv(`${SINCE}-2`, { q: evil }));
     expect(n?.text).toBe(evil);
   });
+});
+
+it("needWord: one terminal needs you, any other count need you", () => {
+  expect([0, 1, 2, 11].map((n) => `${n} ${needWord(n)}`)).toEqual(["0 need you", "1 needs you", "2 need you", "11 need you"]);
 });
 
 describe("PHONEMIN needsKey / firstLine", () => {

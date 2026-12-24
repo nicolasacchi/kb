@@ -4,6 +4,7 @@ import { expect, type Page } from "@playwright/test";
 // (Fit to phone, Release grid, the font stepper, Commands, Edit quick replies, Full screen, the Icon guide,
 // End) are rows of ONE bottom panel opened by the title bar's More button. Where the terminal has a
 // conversation to read, the title bar's reading slot is Conversation and Read mode is a row here too.
+// On the terminal's own page there is a Panels row, which opens the panels sheet.
 
 export const MORE_BTN = '[data-testid="kb-term-phone-more"]';
 export const MORE_SHEET = '[data-testid="kb-term-more-sheet"]';
@@ -19,6 +20,7 @@ export const MORE_ROW = {
   guide: '[data-testid="kb-term-more-guide"]',
   end: '[data-testid="kb-term-end"]',
   read: '[data-testid="kb-term-more-read"]',
+  panels: '[data-testid="kb-term-more-panels"]',
 } as const;
 
 /** The title bar's reading slot when it is Read mode (a terminal with no conversation to read). */

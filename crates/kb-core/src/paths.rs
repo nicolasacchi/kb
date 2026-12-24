@@ -154,6 +154,13 @@ impl KbPaths {
         self.kb_state(kb).join(".review")
     }
 
+    /// `<state>/<kb>/.deletes-held` — exists while reconcile holds back the
+    /// deletes of files that went missing in bulk. Empty; only its presence
+    /// counts.
+    pub fn kb_deletes_held_file(&self, kb: &KbName) -> PathBuf {
+        self.kb_state(kb).join(DELETES_HELD_FILE)
+    }
+
     /// `<state>/<kb>/.review/<id>.json` — review file for a single artifact.
     pub fn kb_review_file(&self, kb: &KbName, id: &str) -> PathBuf {
         self.kb_review_dir(kb).join(format!("{id}.json"))
@@ -492,6 +499,14 @@ impl KbPaths {
                 PerKb,
                 Persistent(Copy),
             ),
+            // Not packed: `kb restore` always sets it, and the first reconcile
+            // pass that misses no file clears it.
+            member(
+                DELETES_HELD_FILE,
+                self.kb_deletes_held_file(kb),
+                PerKb,
+                Regenerable,
+            ),
             member(
                 "slates",
                 self.state.join("slates"),
@@ -733,6 +748,9 @@ pub fn doc_folder(absolute_path: &str, source_root: &Path) -> String {
         None => String::new(),
     }
 }
+
+/// File name of [`KbPaths::kb_deletes_held_file`].
+pub const DELETES_HELD_FILE: &str = ".deletes-held";
 
 /// Whose state a [`StateMember`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

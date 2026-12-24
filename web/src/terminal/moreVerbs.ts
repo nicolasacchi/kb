@@ -76,7 +76,7 @@ export interface MoreVerb {
 }
 
 /** What the Conversation icon does, for its tooltip and its line of the Icon guide. */
-const READER_WHAT = "Read the session as a conversation, full screen. The prompt stays under it.";
+const READER_WHAT = "Read the session as a conversation. The prompt stays under it.";
 
 /** The menu's groups, top to bottom. End is alone in the last group, after a rule. */
 export const VERBS_GROUP: readonly MoreVerb[] = [

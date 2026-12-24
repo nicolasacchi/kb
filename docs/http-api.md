@@ -399,7 +399,16 @@ GET    /api/kb/{kb}/shares                  list recorded shares (newest-first).
 DELETE /api/kb/{kb}/shares/{name}           revoke: tear down host objects + drop
                                             the registry row. 404 if unknown.
 POST /api/kb/{kb}/sources/{src}/reindex     trigger reindex
-POST /api/kb/{kb}/reindex                   reindex every source in the kb
+POST /api/kb/{kb}/reindex                   reindex every source in the kb.
+                                            Both take optional booleans, as
+                                            query params or JSON fields, off by
+                                            default: re_embed (embed again
+                                            instead of reusing vectors) and
+                                            accept_deletes (for this run, delete
+                                            the documents of missing files that
+                                            the daemon keeps; see
+                                            last_reconcile_held_by in the stats;
+                                            409 while the folder is missing)
 POST /api/kb/{kb}/sources/{src}/{pause,resume}
                                             v0.24 D6: paused is ENFORCED at the
                                             ingest gate (watcher + reconcile +
@@ -4936,7 +4945,9 @@ POST   /api/shutdown                        graceful daemon shutdown (loopback)
 
 GET  /                                      SPA shell
 GET  /a/{kb}/{id}                           SPA permalink (no-cache)
-GET  /assets/*                              hashed SPA assets (immutable cache)
+GET  /assets/*                              hashed SPA assets (immutable cache;
+                                            brotli or gzip when the request's
+                                            Accept-Encoding allows it)
 
 GET  /                                      with Host=<id>.artifacts.localhost
                                             (or the v2-qualified

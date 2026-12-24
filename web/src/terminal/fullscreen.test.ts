@@ -123,6 +123,20 @@ describe("FUMINPANEL races", () => {
     expect(r.panel.requestFullscreen).toHaveBeenCalledTimes(2);
   });
 
+  it("a request refused after the panel is gone puts no overlay on it", async () => {
+    const r = rig();
+    let refuse: () => void = () => {};
+    r.panel.requestFullscreen = vi.fn(
+      () => new Promise<void>((_resolve, reject) => (refuse = () => reject(new Error("denied")))),
+    );
+    const entering = r.ctl.enter();
+    r.ctl.dispose();
+    refuse();
+    await entering;
+    expect(r.classes.has(MAX_CLASS)).toBe(false);
+    expect(r.changes).toEqual([]);
+  });
+
   it("a rejected keyboard.lock leaves fullscreen on, does not throw, and the next change retries the lock", async () => {
     const r = rig();
     r.lock.mockRejectedValueOnce(new Error("lock refused"));

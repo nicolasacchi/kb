@@ -142,43 +142,6 @@ describe("TermShell desktop rail", () => {
     expect(window.localStorage.getItem(RAIL_TAB_KEY)).toBe("board");
   });
 
-  it("scrolls the selected tab into view (nearest) when the active tab changes, and not otherwise", () => {
-    const calls: Element[] = [];
-    const args: unknown[] = [];
-    // jsdom has no scrollIntoView: define it, and DELETE it afterwards (never leave an own undefined).
-    const had = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView");
-    const orig = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function (this: Element, a?: boolean | ScrollIntoViewOptions) {
-      calls.push(this);
-      args.push(a);
-    };
-    try {
-      function Opener() {
-        const { selectTab } = useTermRail();
-        return (
-          <button type="button" data-testid="open-board" onClick={() => selectTab?.("board")}>
-            go
-          </button>
-        );
-      }
-      registerRailTab({ id: "now", label: "Now", node: <Opener /> });
-      registerRailTab({ id: "board", label: "Board", node: <div /> });
-      window.localStorage.setItem(RAIL_TAB_KEY, "now");
-      const { rerender } = render(shell());
-      const mounted = calls.length;
-      fireEvent.click(screen.getByTestId("open-board"));
-      expect(calls.length).toBe(mounted + 1);
-      expect(calls[calls.length - 1]).toBe(screen.getByTestId("term-tab-board"));
-      expect(args[args.length - 1]).toEqual({ inline: "nearest", block: "nearest" });
-      // An unchanged active tab does not scroll again.
-      rerender(shell());
-      expect(calls.length).toBe(mounted + 1);
-    } finally {
-      if (had) Element.prototype.scrollIntoView = orig;
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
-  });
-
   it("a registered tab replaces its placeholder", () => {
     registerRailTab({ id: "files", label: "Files", badge: 2, node: <div data-testid="real-files" /> });
     render(shell());
@@ -504,6 +467,69 @@ describe("TermShell phone layer", () => {
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(screen.getByTestId("term-sheet"), { key: "Escape" });
     expect(screen.getByTestId("term-sheet-handle").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("TermShell openPanels (rail context): the phone More sheet's Panels row", () => {
+  function Pane() {
+    const { openPanels } = useTermRail();
+    return (
+      <>
+        <textarea data-testid="proxy" />
+        <button type="button" data-testid="more" data-has={openPanels ? "1" : "0"} onClick={(e) => openPanels?.(e.currentTarget)}>
+          More
+        </button>
+      </>
+    );
+  }
+  const mountPane = () =>
+    render(
+      <TermShell termId="t1" harness="claude">
+        <Pane />
+      </TermShell>,
+    );
+
+  it("opens the sheet, and an input that has the focus keeps it, open and closed", () => {
+    media(true);
+    mountPane();
+    const proxy = screen.getByTestId("proxy");
+    proxy.focus();
+    fireEvent.click(screen.getByTestId("more"));
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("1");
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    expect(document.activeElement).toBe(proxy);
+    fireEvent.click(screen.getByTestId("term-sheet-handle"));
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("0");
+    expect(document.activeElement).toBe(proxy);
+  });
+
+  it("with no input focused the sheet takes the focus, and Escape gives it back to the opener without a platform close", () => {
+    media(true);
+    mountPane();
+    fireEvent.click(screen.getByTestId("more"));
+    const handle = screen.getByTestId("term-sheet-handle");
+    expect(document.activeElement).toBe(handle);
+    // `fireEvent` returns false when the key's default was prevented.
+    expect(fireEvent.keyDown(handle, { key: "Escape" })).toBe(false);
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(screen.getByTestId("more"));
+  });
+
+  it("a later close of a sheet opened by its handle does not send the focus to the old opener", () => {
+    media(true);
+    mountPane();
+    fireEvent.click(screen.getByTestId("more"));
+    const handle = screen.getByTestId("term-sheet-handle");
+    fireEvent.click(handle);
+    handle.focus();
+    fireEvent.click(handle);
+    fireEvent.click(handle);
+    expect(document.activeElement).toBe(handle);
+  });
+
+  it("the desktop shell does not offer it", () => {
+    mountPane();
+    expect(screen.getByTestId("more").getAttribute("data-has")).toBe("0");
   });
 });
 

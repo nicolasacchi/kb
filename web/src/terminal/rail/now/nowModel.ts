@@ -10,8 +10,10 @@ import type { ConvAsk } from "../../../api/generated/ConvAsk";
 import type { SessionCard } from "../../../api/sessions";
 import type { SlateBoardCard } from "../../../api/slateTypes";
 import type { TermRow } from "../../../api/terms";
+import { rowRequest } from "../../../lib/liveRowWire";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
 import { joinHub } from "../../hub/termHub";
+import { requestLine } from "../../needs/needsYou";
 import { statusChips, type StatusChip } from "../../statusChips";
 import type { TermMarks } from "../../notify/attention";
 import { contextPercent, contextWindowAssumed } from "./contextWindow";
@@ -34,9 +36,9 @@ export interface NeedsView {
   tool: string | null;
   /** "just now" / "4m ago" since the block began, or null when unknown. */
   since: string | null;
-  /** The question text, else the live detail reason, else "Waiting for you". */
+  /** The question text, else the pending request, else the live detail reason, else "Waiting for you". */
   text: string;
-  textSource: "question" | "reason" | "default";
+  textSource: "question" | "request" | "reason" | "default";
   /** Muted secondary line; never the question. */
   lastLine: string | null;
 }
@@ -165,16 +167,20 @@ export function pendingAsk(conv: Conversation | null | undefined, blockedSince: 
 }
 
 function deriveNeeds(row: LiveStatusRow, conv: Conversation | null | undefined, nowUnix: number): NeedsView {
-  const ask = row.blocked_tool ? null : pendingAsk(conv, row.blocked_since_unix);
-  const kind: NeedsKind = row.blocked_tool ? "permission" : ask ? (ask.kind === "plan" ? "plan" : "question") : "waiting";
+  const request = rowRequest(row);
+  // A question and a plan review name their tool too: only a permission rules the captured question out.
+  const permission = request ? request.kind === "permission" : Boolean(row.blocked_tool);
+  const ask = permission ? null : pendingAsk(conv, row.blocked_since_unix);
+  const kind: NeedsKind = ask ? (ask.kind === "plan" ? "plan" : "question") : (request?.kind ?? (permission ? "permission" : "waiting"));
   const q = ask && ask.q.trim() !== "" ? ask.q : null;
+  const asked = requestLine(request) ?? null;
   const reason = row.detail_reason && row.detail_reason.trim() !== "" ? row.detail_reason : null;
   return {
     kind,
-    tool: row.blocked_tool ?? null,
+    tool: permission ? (row.blocked_tool ?? request?.tool ?? null) : null,
     since: ageText(row.blocked_since_unix, nowUnix),
-    text: q ?? reason ?? "Waiting for you",
-    textSource: q ? "question" : reason ? "reason" : "default",
+    text: q ?? asked ?? reason ?? "Waiting for you",
+    textSource: q ? "question" : asked ? "request" : reason ? "reason" : "default",
     lastLine: row.last_line && row.last_line.trim() !== "" ? row.last_line : null,
   };
 }
