@@ -41,7 +41,7 @@ const show = (over: Partial<ReturnType<typeof mkDrive>> = {}): Mounted => {
 };
 /** The prompt was read, and the bar has stood still for a while. */
 async function ready(): Promise<void> {
-  await settle(12);
+  await settle(40);
   act(() => void vi.advanceTimersByTime(SETTLE_MS));
 }
 
@@ -109,10 +109,10 @@ describe("ChoiceBar", () => {
     rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-1"));
-    await settle(12);
+    await settle(40);
     expect(byId(m!.host, "kb-drive-choice-1").getAttribute("aria-disabled")).toBe("false");
     press(byId(m!.host, "kb-drive-choice-1"));
-    await settle(12);
+    await settle(40);
     expect(rig.sent()).toEqual([]);
   });
 
@@ -131,7 +131,7 @@ describe("ChoiceBar", () => {
     press(byId(m!.host, "kb-drive-choice-1"));
     await ready();
     press(byId(m!.host, "kb-drive-choice-1"));
-    await settle(12);
+    await settle(40);
     expect(rig.sent()).toHaveLength(1);
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Answer sent.");
   });

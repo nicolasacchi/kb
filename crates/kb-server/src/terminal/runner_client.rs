@@ -424,7 +424,8 @@ impl UnixRunner {
 /// 8-byte BE offset header + payload, exactly as the tap emitted
 /// them); `Text` bodies are the frame's UTF-8 text. Both are relayed
 /// byte-for-byte — kb-server never re-chunks, re-orders or inspects
-/// the payload.
+/// the payload. The one change on the way to a browser that asked for it
+/// is the compression of large binary frames (`deflate`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StreamItem {
     Binary(Vec<u8>),
@@ -623,10 +624,11 @@ impl TermStream {
     }
 }
 
-/// The resume coordinates a browser reconnect carries on the upgrade
-/// query (`from`, `epoch`, `mseq`), forwarded to the runner verbatim:
-/// the relay never interprets them, the tap decides resume vs full join.
-/// `epoch` and `mseq` are only meaningful with `from`.
+/// What a browser asks for on the upgrade query: the resume coordinates of
+/// a reconnect (`from`, `epoch`, `mseq`) and how much history it wants,
+/// forwarded to the runner verbatim. The relay never interprets them, the
+/// tap decides resume vs full join. `epoch` and `mseq` are only meaningful
+/// with `from`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamResume {
     /// Absolute byte offset to resume from; `None` = a full join.
@@ -635,6 +637,21 @@ pub(crate) struct StreamResume {
     pub(crate) epoch: Option<String>,
     /// Newest marker sequence the client applied.
     pub(crate) mseq: Option<u64>,
+    /// Most history lines a full join sends; `None` = all of them.
+    pub(crate) history: Option<u32>,
+}
+
+/// Why one dial of the `stream` op did not open.
+enum DialError {
+    /// An older runner does not know the `history` field.
+    HistoryUnknown,
+    Stream(StreamError),
+}
+
+impl From<StreamError> for DialError {
+    fn from(e: StreamError) -> Self {
+        DialError::Stream(e)
+    }
 }
 
 impl UnixRunner {
@@ -643,16 +660,38 @@ impl UnixRunner {
     /// live spliced connection. The runner answers the request line
     /// first, so a runner refusal surfaces here as `NotFound` (or
     /// `BadReply`) rather than mid-relay.
+    ///
+    /// An older runner refuses a request that names a history. It is dialled
+    /// once more without it: the browser then gets all of it, as it always
+    /// did from that runner.
     pub(crate) async fn open_stream(
         &self,
         id: &str,
         resume: &StreamResume,
     ) -> Result<TermStream, StreamError> {
+        let mut opened = self.dial_stream(id, resume, resume.history).await;
+        if matches!(opened, Err(DialError::HistoryUnknown)) {
+            opened = self.dial_stream(id, resume, None).await;
+        }
+        opened.map_err(|e| match e {
+            DialError::Stream(e) => e,
+            DialError::HistoryUnknown => StreamError::BadReply,
+        })
+    }
+
+    /// One connection and one `stream` request for [`Self::open_stream`].
+    async fn dial_stream(
+        &self,
+        id: &str,
+        resume: &StreamResume,
+        history: Option<u32>,
+    ) -> Result<TermStream, DialError> {
         let req = RunnerRequest::Stream {
             id: id.to_string(),
             from: resume.from,
             epoch: resume.epoch.clone(),
             mseq: resume.mseq,
+            history,
         };
         let line = serde_json::to_string(&req).map_err(|_| StreamError::BadReply)?;
         let mut stream = tokio::net::UnixStream::connect(&self.path)
@@ -684,12 +723,19 @@ impl UnixRunner {
             RunnerReply::Err { code, .. }
                 if code == "not-found" || code == "no-session" || code == "invalid-id" =>
             {
-                return Err(StreamError::NotFound);
+                return Err(StreamError::NotFound.into());
             }
             RunnerReply::Err { code, .. } if code == "too-many-viewers" => {
-                return Err(StreamError::TooManyViewers);
+                return Err(StreamError::TooManyViewers.into());
             }
-            RunnerReply::Err { .. } => return Err(StreamError::BadReply),
+            RunnerReply::Err { code, message }
+                if history.is_some()
+                    && code == "bad-request"
+                    && message.contains("unknown field `history`") =>
+            {
+                return Err(DialError::HistoryUnknown);
+            }
+            RunnerReply::Err { .. } => return Err(StreamError::BadReply.into()),
         };
         // Any bytes the reply read buffered past the newline are the
         // first spliced envelopes; seed the stream with them.
@@ -1196,6 +1242,49 @@ mod tests {
             Err(StreamError::NotFound) => {}
             Ok(_) => panic!("expected NotFound, got Ok"),
             Err(e) => panic!("expected NotFound, got {e:?}"),
+        }
+    }
+
+    /// An older runner refuses the `history` field: one more dial without it
+    /// opens the stream. A runner that knows it is dialled once.
+    #[tokio::test]
+    async fn stream_open_drops_the_history_only_for_a_runner_that_does_not_know_it() {
+        const OK: &str = "{\"status\":\"ok\",\"data\":{\"viewer\":\"ws-test0001\"}}\n";
+        const UNKNOWN: &str = "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown field `history`, expected one of `id`, `from`, `epoch`, `mseq`\"}\n";
+        for (old, histories) in [(true, vec![Some(2000), None]), (false, vec![Some(2000)])] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("runner.sock");
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            let dials = histories.len();
+            let task = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..dials {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(req["from"], 7, "the resume is asked for each time");
+                    let history = req.get("history").and_then(|v| v.as_u64());
+                    let reply = if old && history.is_some() {
+                        UNKNOWN
+                    } else {
+                        OK
+                    };
+                    reader.write_all(reply.as_bytes()).await.unwrap();
+                    seen.push(history);
+                }
+                seen
+            });
+            let runner = UnixRunner::new(sock, Duration::from_secs(5));
+            let resume = StreamResume {
+                from: Some(7),
+                history: Some(2000),
+                ..StreamResume::default()
+            };
+            let opened = runner.open_stream("abcd1234", &resume).await;
+            assert!(opened.is_ok(), "old {old}: {:?}", opened.err());
+            assert_eq!(task.await.unwrap(), histories, "old {old}");
         }
     }
 

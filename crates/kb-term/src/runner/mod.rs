@@ -287,6 +287,10 @@ pub struct Runner<S: Supervisor> {
     stream_slots: StreamSlots,
     /// Pulsed each time a [`StreamSlot`] is released.
     slot_released: std::sync::Arc<tokio::sync::Notify>,
+    /// The taps that refuse a `viewer-open` with a `history`, by terminal: a
+    /// running terminal keeps the tap it was launched with. The stamp says
+    /// which tap it was, so the mark ends with that tap.
+    old_taps: std::sync::Mutex<HashMap<String, stream::TapStamp>>,
     paste_only: Mutex<HashMap<String, bool>>,
     buffer_seqs: Mutex<HashMap<String, u64>>,
     /// The `exec` children alive right now, counted against
@@ -315,6 +319,7 @@ impl Runner<DirectSupervisor> {
             viewers: std::sync::Arc::new(Mutex::new(HashMap::new())),
             stream_slots: StreamSlots::default(),
             slot_released: std::sync::Arc::default(),
+            old_taps: std::sync::Mutex::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
@@ -336,6 +341,7 @@ impl Runner<SystemdSupervisor> {
             viewers: std::sync::Arc::new(Mutex::new(HashMap::new())),
             stream_slots: StreamSlots::default(),
             slot_released: std::sync::Arc::default(),
+            old_taps: std::sync::Mutex::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
@@ -359,6 +365,7 @@ impl<S: Supervisor> Runner<S> {
             viewers: std::sync::Arc::new(Mutex::new(HashMap::new())),
             stream_slots: StreamSlots::default(),
             slot_released: std::sync::Arc::default(),
+            old_taps: std::sync::Mutex::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),

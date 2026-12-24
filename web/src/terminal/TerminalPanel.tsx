@@ -80,7 +80,8 @@ import type { WindowMeasure } from "./fitWindow";
 import type { OpenPicture } from "./gfx";
 import { Lightbox } from "./Lightbox";
 import { FullscreenPortal } from "./FullscreenPortal";
-import { countHits, findNext, FIND_START, type FindHit } from "./find";
+import { beforeMoved, countHits, findNext, FIND_START, type FindHit } from "./find";
+import { shortCountNote, useWholeHistory } from "./shortHistory";
 import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
 import { inputLabel } from "./input";
@@ -170,7 +171,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       selectionInsideView(window.getSelection(), paneRef.current?.querySelector<HTMLElement>("[data-kb-convview]") ?? null),
   }));
   const { engineRef, termRef, facts, closeOnLeave, close } = useTermEngine(props.termId, isMobile ? "phone" : "desktop", view);
-  const { state, term: termInst, grid, scrollback, widthActive, gfx, progTitle, viewer, behind, transient } = facts;
+  const { state, term: termInst, grid, scrollback, widthActive, gfx, progTitle, viewer, behind, history, transient } = facts;
   // The operator looks at the terminal's screen: a live one, or the last one of a program that has ended. On the
   // phone the sheet must be up and the screen, not its text (Read mode), on it.
   const rail = useTermRail();
@@ -204,7 +205,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
-  const [findNote, setFindNote] = useState("");
+  /** The last search: how many matches, whether it stands on one, and whether the history counts (not on the alternate screen). */
+  const [found, setFound] = useState<{ total: number; hit: boolean; inHistory: boolean } | null>(null);
   const findHitRef = useRef<FindHit>({ ...FIND_START });
   // A hit of the search over all terminals opened this one: its Find starts with the text found. The
   // phone's Find is another one (`PhoneFindBar`), and there the terminal only opens.
@@ -215,6 +217,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     setFindQuery(text);
     setFindOpen(true);
   }, [props.termId, isMobile]);
+  const findDirRef = useRef<1 | -1>(1);
   // FUTERMFULL — the panel element (state, so the full-screen control binds once it exists),
   // whether the terminal has focus, whether the view is scrolled up, and the
   // refit the full-screen change asks for.
@@ -684,14 +687,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
       lineToString: (y: number): string => buf.getLine(y)?.translateToString(true) ?? "",
     };
     if (!findQuery) {
-      setFindNote("");
+      setFound(null);
       return;
     }
+    findDirRef.current = dir;
+    // Find may have been opened over a full-screen program, whose screen is all there is to search.
+    const inHistory = buf.type !== "alternate";
+    if (inHistory && history === "short") engineRef.current?.loadHistory();
     const hit = findNext(source, findQuery, findHitRef.current, dir);
-    if (!hit) {
-      setFindNote(`0/${countHits(source, findQuery)}`);
-      return;
-    }
+    setFound({ total: countHits(source, findQuery), hit: hit !== null, inHistory });
+    if (!hit) return;
     findHitRef.current = hit;
     // A hit's line, like `select`'s row, counts from the top of the scrollback. Keep the hit on
     // screen: scroll only when it is outside the rows on show, and then to the middle.
@@ -700,8 +705,27 @@ export function TerminalPanel(props: TerminalPanelProps) {
       term.scrollLines(top - buf.viewportY);
     }
     term.select(hit.col, hit.line, hit.length);
-    setFindNote(`${countHits(source, findQuery)} matches`);
   };
+  // Find in a terminal that was opened with its newest lines only: the older ones are fetched as soon
+  // as it is open, and the search is made again when they are there. It stays on the match it stood
+  // on; with none before, it finds the first one of all.
+  useWholeHistory(history, findOpen, {
+    need: () => {
+      if (termRef.current?.buffer.active.type !== "alternate") engineRef.current?.loadHistory();
+    },
+    rows: () => termRef.current?.buffer.active.length ?? 0,
+    arrived: (added) => {
+      if (found === null || !found.inHistory) return;
+      if (!found.hit) return runFind(findDirRef.current);
+      findHitRef.current = beforeMoved(findHitRef.current, added);
+      runFind(1);
+    },
+  });
+  const findNote =
+    found === null ? ""
+    : found.inHistory && history !== "whole" ? shortCountNote(found.total, history)
+    : found.hit ? `${found.total} matches`
+    : `0/${found.total}`;
 
   // DK-TERM-A: the desktop More menu's rows. Hooks first (this runs before the phone early return).
   const gridActs = useGridActions(
@@ -973,6 +997,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onReconnect={() => engineRef.current?.reconnect()}
           overlayFirstConnect={firstConnect}
           announce={announce}
+          history={history}
+          onNeedHistory={() => engineRef.current?.loadHistory()}
           sendInput={(d) => engineRef.current?.sendInput(d) ?? false}
           renderDrive={({ measure }) => (
             <DriveDock
@@ -1047,7 +1073,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
                     setFindQuery(e.target.value);
                     // A new query starts from the top, never from the old hit.
                     findHitRef.current = { ...FIND_START };
-                    setFindNote("");
+                    setFound(null);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") runFind(e.shiftKey ? -1 : 1);

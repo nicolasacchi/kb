@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lineFact } from "./lineFact";
 import {
   DriveError,
+  PROMPT_CHANGED_TYPE,
   paste,
   pressEnter,
   releaseSize,
+  sendChord,
   sendKey,
   sendKeys,
   sendText,
@@ -238,6 +240,67 @@ describe("sendKeys: several keys in one request", () => {
     expect(r).toEqual({ kind: "declined" });
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("what leaves together arrives in order", () => {
+  it("an Enter behind a paste waits for its answer, and is not sent when the Enter of a Send was refused", async () => {
+    replies.push(json(200, { entered: true }));
+    const d = mkDrive();
+    await Promise.all([sendText(d, "one", { enter: true }), pressEnter(d), sendKey(d, "Down")]);
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["paste", "enter", "keys"]);
+
+    calls = [];
+    replies.push(json(200, { entered: false, enter_error: { status: 409, detail: "busy" } }));
+    const [first, second] = await Promise.allSettled([sendText(d, "two", { enter: true }), sendKey(d, "Down")]);
+    expect(first).toEqual({ status: "fulfilled", value: { kind: "pasted-not-sent", detail: "busy", conflict: true } });
+    expect(second.status).toBe("rejected");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("an answer to a question goes behind the input before it; when it is refused, the key after it does not go", async () => {
+    replies.push(json(200, {}), json(409, { type: PROMPT_CHANGED_TYPE, detail: "changed" }));
+    const d = mkDrive();
+    const all = await Promise.allSettled([paste(d, "x"), sendKeys(d, ["Enter"], "ab12"), sendKey(d, "Down")]);
+    // The key behind it was meant for the same question.
+    expect(all.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["paste", "keys"]);
+    expect(body(calls[1]).prompt).toBe("ab12");
+  });
+
+  it("a chord sends its keys in order, with no key made later between them", async () => {
+    const d = mkDrive();
+    await Promise.all([sendChord(d, ["Esc", "Esc", "Up"]), sendKey(d, "Tab")]);
+    expect(calls.map((c) => body(c).keys)).toEqual([["Esc"], ["Esc"], ["Up", "Tab"]]);
+  });
+
+  it("a Ctrl-C goes before an answer that still waits for its turn, and the answer is not sent after it", async () => {
+    const d = mkDrive();
+    const before = paste(d, "x");
+    const answer = sendKeys(d, ["Enter"], "ab12").catch((e: unknown) => e);
+    await sendKey(d, "C-c");
+    expect(await answer).toBeInstanceOf(DriveError);
+    await before;
+    await sendKey(d, "Tab");
+    expect(calls.slice(1).map((c) => body(c).keys)).toEqual([["C-c"], ["Tab"]]);
+  });
+
+  it("a chord that is a Ctrl-C does not wait for the request before it", async () => {
+    const d = mkDrive();
+    const first = paste(d, "x");
+    const stop = sendChord(d, ["C-c"]);
+    expect(calls).toHaveLength(2);
+    await Promise.all([first, stop]);
+  });
+
+  it("Left asks while an Enter is on its way: the line will be empty", async () => {
+    const confirm = vi.fn(async () => false);
+    const d = mkDrive({ harness: "claude", confirm });
+    lineFact.set(d.termId, true);
+    const enter = pressEnter(d);
+    expect(await sendKey(d, "Left")).toEqual({ kind: "declined" });
+    await enter;
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
 

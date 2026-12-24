@@ -32,6 +32,7 @@ import {
   sendKeys,
   type Drive,
 } from "../phone/driveApi";
+import { tellOnce } from "../inputLine";
 import { targetsMoved, targetsSettled } from "../pressGuards";
 import { SHOWN_COLS, answerKeys, markedOption, movesOnly, refuses, shownLines, withOptions, type Asking } from "./answerModel";
 
@@ -198,7 +199,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
         again();
         void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
       }
-      toast.err(refused ?? (e instanceof DriveError ? e.detail : "Could not reach the terminal"));
+      if (tellOnce(e)) toast.err(refused ?? (e instanceof DriveError ? e.detail : "Could not reach the terminal"));
     } finally {
       inFlight.current = false;
       setSending(false);

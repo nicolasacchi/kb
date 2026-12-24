@@ -20,7 +20,9 @@
 export const TERM_ID = "t-e2e";
 export const SID = "spec-t14-terminal";
 
-const LINE_LEN = 8; // "L000001\r\n"
+/** Bytes `seedLines` counts per line: one less than a line has, so a seed usually ends inside one. */
+const LINE_LEN = 8;
+const LINE_BYTES = 9; // "L000001\r\n"
 
 function numberedStream(total) {
   const lines = [];
@@ -259,6 +261,10 @@ export function fakeTermMeta(opts = {}) {
  *     still counted in `tickets`.
  *   - `holdAt` option + `release()`: the stream pauses at that absolute
  *     byte offset until released, so a test can act while it is "live".
+ *   - `shortHistory` option: a full join answers the `history` of its URL
+ *     like a current tap, with that many lines and `partial: true` when the
+ *     seed holds more. Without it the fake is an older tap: always the whole
+ *     seed. `stats.histories` lists what each socket asked for.
  *
  * T18 (all additive, inert unless `opts.drive` is true): the phone Drive
  * controls. `drive: true` also fakes `POST /api/terms/*\/{paste,enter,keys,
@@ -351,6 +357,7 @@ export async function installFakeTerminal(page, opts = {}) {
     ticketRequests: [],
     sockets: 0,
     froms: [],
+    histories: [],
     inputs: [],
     closes: [],
     dropNow: (code = 1001) => {
@@ -524,6 +531,8 @@ export async function installFakeTerminal(page, opts = {}) {
     const fromParam = url.searchParams.get("from");
     const from = fromParam === null ? 0 : Number(fromParam);
     stats.froms.push(fromParam === null ? null : from);
+    const history = url.searchParams.get("history");
+    stats.histories.push(history === null ? null : Number(history));
     let closed = false;
     let cursor = 0;
     const entry = {
@@ -563,16 +572,17 @@ export async function installFakeTerminal(page, opts = {}) {
     );
     const full = from === 0;
     if (full) {
-      const seed = stream.subarray(0, seedByteLen);
       // Like the tap: the seed is captured at X = the stream position
       // (here the seed byte length) and every seed chunk carries X;
       // live bytes continue from exactly X.
-      const X = seed.length;
-      sendText(JSON.stringify({ t: "seed", offset: X, len: seed.length }));
+      const X = Math.min(seedByteLen, stream.length);
+      const cut = opts.shortHistory && history !== null ? Math.max(0, X - Number(history) * LINE_BYTES) : 0;
+      const seed = stream.subarray(cut, X);
+      sendText(JSON.stringify({ t: "seed", offset: X, len: seed.length, ...(cut > 0 ? { partial: true } : {}) }));
       for (let i = 0; i < seed.length; i += 4096) {
         sendBinary(X, seed.subarray(i, Math.min(seed.length, i + 4096)));
       }
-      cursor = seed.length;
+      cursor = X;
     } else {
       cursor = Math.max(0, from - rewind);
     }

@@ -57,9 +57,9 @@ const blocked = (over: Partial<LiveStatusRow> = {}): Partial<LiveStatusRow> => (
 
 /** What is due happens, and the bar has stood still for a while. */
 async function ready(): Promise<void> {
-  await settle(12);
+  await settle(40);
   act(() => void vi.advanceTimersByTime(SETTLE_MS));
-  await settle(12);
+  await settle(40);
 }
 async function show(harness: string, row: Partial<LiveStatusRow>): Promise<void> {
   rows = [row];

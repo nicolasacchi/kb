@@ -27,6 +27,17 @@
 //     else it full-joins (seed) and this client resets as above.
 //   * A phone's session adds `&profile=phone` to every connect, so any full
 //     join sends the shorter history. A desktop's URL never names a profile.
+//   * A new session asks for the last SHORT_HISTORY lines only
+//     (`&history=2000`), so its first screen is there soon. A seed that left
+//     older lines out says `partial`: the history is then "short" until
+//     `loadHistory` has joined again for all of it, or the program cleared its
+//     history. A session that once had all of it asks for all of it from then
+//     on. The state follows the write queue, like everything a reader sees.
+//   * A browser that can expand compressed frames says so on every connect
+//     (`&deflate=1`). `inflate.ts` then puts plain frames, in the order they
+//     arrived, in front of everything here: offsets and lengths are always
+//     those of the plain bytes. After one frame that did not expand the session
+//     asks for plain frames.
 //   * `resize` is applied inside the write queue, after prior writes.
 //   * The write queue hands the sink ONE BATCH at a time. Payloads that
 //     arrive while a batch is in flight are collected and written
@@ -87,6 +98,8 @@ import {
   type ProfileFrame,
   type ServerTextFrame,
 } from "./wire";
+import { inOrder, type Inflate } from "./inflate";
+import { SHORT_HISTORY, type HistoryState } from "./shortHistory";
 import { TermsApiError, wsUrl } from "../api/terms";
 
 export type Phase =
@@ -132,6 +145,8 @@ export interface SessionEffects {
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
   random(): number;
+  /** Expands a compressed frame. Left out where the browser cannot: frames then come plain. */
+  inflate?: Inflate;
 }
 
 /** The term-side surface the machine drives (xterm instance, or a fake in tests). */
@@ -168,6 +183,8 @@ export interface SessionCallbacks {
   onViewer?(viewer: string | null): void;
   /** The seed of a full join is parsed: the terminal shows all of it. */
   onSeeded?(): void;
+  /** The terminal holds another part of its history now. After a seed: once it is parsed. */
+  onHistory?(history: HistoryState): void;
   /** Transient caption-only notice (e.g. dropped input while not live). */
   onTransient?(message: string): void;
 }
@@ -191,6 +208,8 @@ const MAX_BACKOFF_MS = 10_000;
 const PROBE_AFTER_SILENCE_MS = 8000;
 /** FUTERMLIVE: no frame this long after a ping means the socket is half-open. */
 const PROBE_TIMEOUT_MS = 2500;
+/** Input typed longer ago than this on a connection that is gone is no longer in doubt: the reader has seen the drop. */
+const TYPED_DOUBT_MS = 5000;
 /** FUTERMLIVE: a tab hidden this long releases its socket (frees a viewer slot). */
 const HIDDEN_RELEASE_MS = 180_000;
 /** FUTERMLIVE: consecutive closes before any frame arrived that earn the "cannot reach" caption. */
@@ -239,6 +258,16 @@ export class TermSession {
   /** The tap advertised the pong capability on this connection's hello. */
   private pongCapable = false;
   private lastHeardAt = 0;
+  /** The socket generation that carried input nobody has proven to have arrived, and when it was typed last. */
+  private typedGen: number | null = null;
+  private typedAt = 0;
+  /** Pings sent and pongs heard on this socket. A tap answers each ping, in order. */
+  private pingsSent = 0;
+  private pongsHeard = 0;
+  /** Whoever waits for the pong with this number (`typedArrived`). */
+  private pongAwaited: { nth: number; heard(): void } | null = null;
+  /** What `typedArrived` promised last, until it is settled. */
+  private arriving: Promise<boolean> | null = null;
   /** True once any frame arrived on the current socket generation. */
   private heardThisSocket = false;
   private preHelloFails = 0;
@@ -251,6 +280,8 @@ export class TermSession {
   private socketGen = 0;
   private disposed = false;
   private mintAbort: AbortController | null = null;
+  /** A frame did not expand: ask for plain ones from the next connect on. */
+  private inflateBroken = false;
 
   private watchdog: unknown = null;
   private liveResetTimer: unknown = null;
@@ -264,8 +295,9 @@ export class TermSession {
   /** The tap advertised `park` on this connection's hello, and was asked to stop sending. */
   private parkCapable = false;
   private parkSent = false;
-  /** The last seed left older history out (the answer to an `unpark` that missed much). */
-  private partial = false;
+  private history: HistoryState = "whole";
+  /** Every full join asks for the whole history from now on. */
+  private wantsWhole = false;
 
   // Seed bookkeeping: the seed payload chunks all carry seed.offset.
   private seeding = false;
@@ -273,6 +305,7 @@ export class TermSession {
   private seedOffset = 0;
   private seedLen = 0;
   private seedWritten = 0;
+  private seedPartial = false;
 
   // Write-order queue: reset/resize apply after prior writes' callbacks.
   private readonly writeQueue: QueueItem[] = [];
@@ -364,11 +397,7 @@ export class TermSession {
     if (this.fx.now() - this.lastHeardAt <= PROBE_AFTER_SILENCE_MS) return;
     const gen = this.socketGen;
     const pingAt = this.fx.now();
-    try {
-      this.socket.send(encodePing());
-    } catch {
-      // A throwing send is a dead socket: fall through to the timeout path.
-    }
+    this.ping(this.socket);
     this.probeTimer = this.fx.setTimer(() => {
       this.probeTimer = null;
       if (this.disposed || gen !== this.socketGen || this.phase !== "live") return;
@@ -382,6 +411,15 @@ export class TermSession {
       this.emit();
       void this.connect();
     }, PROBE_TIMEOUT_MS);
+  }
+
+  private ping(socket: SessionSocket): void {
+    this.pingsSent += 1;
+    try {
+      socket.send(encodePing());
+    } catch {
+      // A throwing send is a dead socket: whoever waits for the pong times out.
+    }
   }
 
   /**
@@ -433,9 +471,30 @@ export class TermSession {
     return this.parkSent && this.phase === "live";
   }
 
-  /** Older history exists that the last seed left out; `rejoinFull` brings it. */
-  isPartial(): boolean {
-    return this.partial;
+  /**
+   * Fetch the older lines a seed left out: a new full join, whose seed replaces what the terminal
+   * holds. Nothing happens when none are missing, or while the stream is not live.
+   */
+  loadHistory(): void {
+    if (this.disposed || this.history !== "short" || this.phase !== "live") return;
+    // Nothing applied: a full join is under way. If it asked for everything it brings them.
+    const coming = this.applied === 0 && this.wantsWhole;
+    this.wantsWhole = true;
+    this.setHistory("loading");
+    if (!coming) this.rejoinFull();
+  }
+
+  /** The program cleared its history: the older lines are gone at the tap too, so nothing is missing. */
+  historyCleared(): void {
+    if (this.history !== "short") return;
+    this.wantsWhole = true;
+    this.setHistory("whole");
+  }
+
+  private setHistory(history: HistoryState): void {
+    if (this.history === history) return;
+    this.history = history;
+    this.cb.onHistory?.(history);
   }
 
   /** Give the socket back and keep the position: the next kick resumes from it. */
@@ -483,22 +542,75 @@ export class TermSession {
    * Send one keystroke payload. Returns false (and does not queue)
    * when the stream is not live or parked — the caller drops it with a
    * transient caption. Binary (xterm `onBinary`) bytes are UTF-8
-   * decoded to the pinned string frame.
+   * decoded to the pinned string frame. `held`: it was typed while the terminal
+   * was still shown and had to wait for input before it, so parking does not
+   * refuse it.
    */
-  sendInput(data: string | Uint8Array): boolean {
-    if (this.phase !== "live" || this.socket === null || this.disposed || this.parked) {
+  sendInput(data: string | Uint8Array, held = false): boolean {
+    if (this.phase !== "live" || this.socket === null || this.disposed || (this.parked && !held)) {
       this.cb.onTransient?.("input dropped (not live)");
       return false;
     }
     this.socket.send(typeof data === "string" ? encodeInput(data) : encodeBinaryInput(data));
+    this.typedGen = this.socketGen;
+    this.typedAt = this.fx.now();
     return true;
+  }
+
+  /**
+   * Whether the input sent here has reached the program, for a request that must
+   * come after it: null when nothing is in doubt, or an older tap cannot say. It
+   * costs one ping, because the runner types what came before a ping before it
+   * passes the ping on. False: the connection does not answer or is gone, so the
+   * last keys may be lost. Who asks while an earlier question is open (an Esc that
+   * passes an Enter) gets the same answer.
+   */
+  typedArrived(): Promise<boolean> | null {
+    const gen = this.typedGen;
+    if (gen === null) return this.arriving;
+    this.typedGen = null;
+    if (this.phase !== "live" || this.socket === null || gen !== this.socketGen) {
+      return this.fx.now() - this.typedAt > TYPED_DOUBT_MS ? null : Promise.resolve(false);
+    }
+    if (!this.pongCapable) return null;
+    this.ping(this.socket);
+    const nth = this.pingsSent;
+    const arriving = new Promise<boolean>((resolve) => {
+      let late: unknown = null;
+      const waited = {
+        nth,
+        heard: (): void => {
+          this.fx.clearTimer(late);
+          this.pongAwaited = null;
+          resolve(true);
+        },
+      };
+      this.pongAwaited = waited;
+      const arm = (): void => {
+        const since = this.fx.now();
+        late = this.fx.setTimer(() => {
+          // The pong can stand behind a long screen that is still coming in.
+          if (this.pongAwaited === waited && this.lastHeardAt > since) {
+            arm();
+            return;
+          }
+          if (this.pongAwaited === waited) this.pongAwaited = null;
+          resolve(false);
+        }, PROBE_TIMEOUT_MS);
+      };
+      arm();
+    });
+    this.arriving = arriving;
+    void arriving.then(() => {
+      if (this.arriving === arriving) this.arriving = null;
+    });
+    return arriving;
   }
 
   /** Discard stream position and rejoin FULL (used when the Profile grid changes). */
   rejoinFull(): void {
     if (this.disposed || this.isSettled()) return;
     this.applied = 0;
-    this.partial = false;
     // Asleep or expired: the full join happens at the wake (applied is already 0).
     if (this.phase === "sleeping" || this.phase === "expired") return;
     this.clearAllTimers();
@@ -550,6 +662,7 @@ export class TermSession {
     }
     this.mintAbort = null;
     if (this.disposed || this.isInert()) return;
+    const inflate = this.inflateBroken ? undefined : this.fx.inflate;
     const url = wsUrl(
       this.termId,
       ticket,
@@ -557,6 +670,8 @@ export class TermSession {
       from !== undefined ? (this.epoch ?? undefined) : undefined,
       from !== undefined ? this.mseq : undefined,
       this.profile,
+      inflate !== undefined,
+      this.wantsWhole ? undefined : SHORT_HISTORY,
     );
     const gen = ++this.socketGen;
     // A seed cut short by the previous socket must not swallow this
@@ -564,10 +679,13 @@ export class TermSession {
     this.seeding = false;
     this.heardThisSocket = false;
     this.pongCapable = false;
+    this.pingsSent = 0;
+    this.pongsHeard = 0;
+    this.pongAwaited = null;
     this.parkCapable = false;
     this.parkSent = false;
     this.clearProbe();
-    const socket = this.fx.openSocket(url, {
+    const handlers: SocketHandlers = {
       onMessageBinary: (frame) => {
         if (gen === this.socketGen) this.onBinary(frame);
       },
@@ -577,8 +695,13 @@ export class TermSession {
       onClose: (code, reason) => {
         if (gen === this.socketGen) this.onClose(code, reason ?? "");
       },
-    });
-    this.socket = socket;
+    };
+    this.socket = this.fx.openSocket(
+      url,
+      inflate === undefined ? handlers : inOrder(handlers, inflate, () => {
+        this.inflateBroken = true;
+      }),
+    );
     this.armWatchdog(gen);
     this.emit();
   }
@@ -893,12 +1016,7 @@ export class TermSession {
       }
       this.enqueue(payload);
       this.seedWritten += payload.length;
-      if (this.seedWritten >= this.seedLen) {
-        this.seeding = false;
-        this.applied = this.seedOffset;
-        this.enqueueSeeded();
-        this.markLive();
-      }
+      if (this.seedWritten >= this.seedLen) this.seedArrived();
     } else if (offset === this.applied) {
       this.enqueue(payload);
       this.applied += payload.length;
@@ -923,9 +1041,19 @@ export class TermSession {
     this.emit();
   }
 
-  private enqueueSeeded(): void {
-    const { onSeeded } = this.cb;
-    if (onSeeded) this.enqueue(() => onSeeded());
+  /** The whole seed is queued: live bytes go on from its offset. */
+  private seedArrived(): void {
+    this.seeding = false;
+    this.applied = this.seedOffset;
+    const partial = this.seedPartial;
+    if (!partial) this.wantsWhole = true;
+    // Behind the seed's bytes: the reader has the older lines only once they are parsed, and output
+    // of before the seed that is still queued may clear a history this seed brings back.
+    this.enqueue(() => {
+      this.cb.onSeeded?.();
+      this.setHistory(partial ? "short" : "whole");
+    });
+    this.markLive();
   }
 
   /** A marker from before the seed was taken: its effect is on the terminal already. */
@@ -990,7 +1118,7 @@ export class TermSession {
         }
         this.enqueueReset();
         if (frame.mseq !== undefined) this.noteMarkerSeq(frame.mseq);
-        this.partial = frame.partial === true;
+        this.seedPartial = frame.partial === true;
         // The terminal was just reset: until the seed payload is fully
         // written nothing is applied, so a socket lost mid-seed
         // rejoins FULL instead of resuming from a stale offset.
@@ -1001,12 +1129,7 @@ export class TermSession {
         this.seedWritten = 0;
         this.resets += 1;
         this.clearWatchdog();
-        if (frame.len === 0) {
-          this.seeding = false;
-          this.applied = frame.offset;
-          this.enqueueSeeded();
-          this.markLive();
-        }
+        if (frame.len === 0) this.seedArrived();
         break;
       }
       case "resize":
@@ -1034,7 +1157,9 @@ export class TermSession {
       case "error":
         break;
       case "pong":
-        // heard() already cancelled the probe; nothing else to do.
+        // heard() already cancelled the probe.
+        this.pongsHeard += 1;
+        if (this.pongAwaited !== null && this.pongsHeard >= this.pongAwaited.nth) this.pongAwaited.heard();
         break;
       case "exit": {
         // Remaining data up to `offset` is already queued ahead of this
@@ -1067,5 +1192,7 @@ export class TermSession {
 
   private emit(): void {
     this.cb.onState(this.getState());
+    // Nothing brings the older lines any more, or not before the reader has signed in again.
+    if (this.history === "loading" && (this.isSettled() || this.phase === "expired")) this.setHistory("short");
   }
 }
