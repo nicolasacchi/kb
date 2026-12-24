@@ -23,7 +23,7 @@ import { parseSharedParams, withoutSharedParams } from "./sharedParams";
 import { buildRows, formatBytes, keepCaption, summarize, type SendRow } from "./sendFileModel";
 import "./sendFile.css";
 
-const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale;
+const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale && t.ended === undefined;
 
 function termLabel(t: TermRow): string {
   const base = typeof t.cwd === "string" ? (t.cwd.split("/").filter(Boolean).pop() ?? t.cwd) : UNKNOWN_FACT;

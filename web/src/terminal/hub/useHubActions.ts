@@ -18,6 +18,7 @@ import { openTerminal, splitPage } from "../split/splitPage";
 import { writeTermPrefs } from "../termEdits";
 import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
 import { termHarness, type HubRow } from "./termHub";
+import { endedKind } from "../pause/pauseModel";
 import { cleanLabel, setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
@@ -184,7 +185,9 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         harness: termHarness(row.term),
         cwd: row.term.cwd,
         stale: row.term.stale,
-        ended: row.term.pane_dead,
+        // Known over (a dead pane or an `ended` fact); a stale row with neither keeps A4's "not answering" copy.
+        ended: row.term.pane_dead || row.term.ended !== undefined,
+        paused: endedKind(row.term) === "paused",
       }),
     [endTerm, row],
   );

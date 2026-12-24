@@ -324,7 +324,7 @@ function deriveSiblings(i: NowInput): SiblingView[] {
   const mine = rows.find((r) => r.term.id === i.termId)?.project;
   const marks = i.marks ?? {};
   return rows
-    // `tier === "ended"`: a dead pane, or a stale row whose holder does not answer.
+    // `tier === "ended"`: a dead pane, a stale row whose holder does not answer, or an `ended` fact (BPH-S3).
     .filter((r) => r.term.id !== i.termId && r.tier !== "ended" && r.project === mine)
     .slice(0, SIBLING_CAP)
     .map((r) => {

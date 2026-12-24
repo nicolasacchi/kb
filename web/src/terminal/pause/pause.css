@@ -1,0 +1,283 @@
+/* BPH-S3 — Pause to free memory: hub rows, the pressure strip, the ended card, the settings block.
+   Tokens only (every var() resolves, lint:css-vars). Text carries every meaning; colour only echoes it.
+   The phone overrides live in styles/phone/pause.css. */
+.kb-pause__resume {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-pause__resume:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kb-pause__pausing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.kb-pause__keep,
+.kb-pause__btn {
+  min-height: 28px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-pause__keepmark {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pause__state {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pause__state[data-kind="killed"] {
+  color: var(--warn);
+}
+.kb-pause__hint {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pause__group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.kb-pause__group > summary,
+.kb-pause__grouphead {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  cursor: pointer;
+  font-size: var(--fs-md);
+}
+.kb-pause__group[data-kind="killed"] > summary {
+  color: var(--warn);
+}
+.kb-pause__all {
+  margin-left: auto;
+}
+/* Pressure strip */
+.kb-pause__strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-pause__strip[data-tone="rising"] {
+  border-color: var(--warn);
+}
+.kb-pause__strip[data-tone="tight"] {
+  border-color: var(--warn);
+  border-width: 2px;
+}
+.kb-pause__striptext {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: var(--fs-md);
+}
+.kb-pause__brake,
+.kb-pause__muted {
+  margin: 0;
+  flex-basis: 100%;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pause__stripbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-pause__chev {
+  transition: transform 0.15s;
+}
+.kb-pause__chev.is-open {
+  transform: rotate(90deg);
+}
+.kb-pause__queue {
+  flex-basis: 100%;
+}
+.kb-pause__queuetitle {
+  margin: 0 0 var(--pad-2);
+  font-size: var(--fs-md);
+}
+.kb-pause__queuelist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-pause__cand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-pause__candname {
+  font-weight: 600;
+}
+.kb-pause__candfacts {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-pause__chip {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-sm);
+}
+.kb-pause__candacts {
+  display: inline-flex;
+  gap: var(--pad-2);
+  margin-left: auto;
+}
+/* The ended card */
+.kb-pausecard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-2);
+  max-width: 40rem;
+  margin: var(--pad-4) auto;
+  padding: var(--pad-4) var(--pad-3);
+  text-align: center;
+}
+.kb-pausecard__announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-pausecard__icon {
+  color: var(--ink-mute);
+}
+.kb-pausecard--killed .kb-pausecard__icon,
+.kb-pausecard--killed .kb-pausecard__title {
+  color: var(--warn);
+}
+.kb-pausecard__title {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.kb-pausecard__name,
+.kb-pausecard__quote,
+.kb-pausecard__reason,
+.kb-pausecard__caveat,
+.kb-pausecard__failure,
+.kb-pausecard__tight,
+.kb-pausecard__read {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-pausecard__name,
+.kb-pausecard__quote {
+  color: var(--ink-mute);
+}
+.kb-pausecard__failure {
+  color: var(--warn);
+}
+.kb-pausecard__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--pad-2);
+  margin-top: var(--pad-2);
+}
+.kb-pausecard__primary,
+.kb-pausecard__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kb-pausecard__primary {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+}
+.kb-pausecard__primary:disabled,
+.kb-pausecard__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+/* Conversation banner (rail) */
+.kb-pause__banner {
+  margin: 0 0 var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  font-size: var(--fs-sm);
+}
+/* Settings block */
+.kb-pauseset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  max-width: 40rem;
+}
+.kb-pauseset__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+}
+.kb-pauseset__modes {
+  display: inline-flex;
+  gap: var(--pad-2);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.kb-pauseset__acts {
+  margin: 0;
+  padding-left: var(--pad-3);
+  font-size: var(--fs-sm);
+}
+/* Dispatch board: a send that met a paused target */
+.kb-dispatch__paused {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-dispatch__paused-note {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}

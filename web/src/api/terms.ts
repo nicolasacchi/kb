@@ -25,6 +25,7 @@ import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
 import type { TermItem } from "./generated/TermItem";
+import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
 
 /**
  * The intent-header pair the terminal gate requires on every POST and
@@ -285,6 +286,15 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     session_hint: hint,
   };
   if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  const ended = decodeEnded(raw.ended);
+  if (ended !== null) row.ended = ended;
+  const pausing = decodePausing(raw.pausing);
+  if (pausing !== null) row.pausing = pausing;
+  const memory = decodeMemoryFacts(raw.memory);
+  if (memory !== null) row.memory = memory;
+  // The daemon reports the flag on every row (false when not kept); an older daemon leaves it absent.
+  if (typeof raw.keep_running === "boolean") row.keep_running = raw.keep_running;
+  if (raw.unresponsive === true) row.unresponsive = true;
   // Label, pin and title stay ABSENT unless the runner reported them; a value
   // of the wrong type is read as not reported.
   if (raw.label === null || typeof raw.label === "string") row.label = raw.label;

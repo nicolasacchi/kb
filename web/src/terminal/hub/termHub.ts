@@ -204,9 +204,10 @@ export function joinHub(
     const label = term.label || own(prefs.labels, term.id) || null;
     const pinned = term.pinned === true || prefs.pins.has(term.id);
     const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
-    // Ended, for every surface and every reading of the row = the pane died or its holder does
-    // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
-    const ended = term.pane_dead || term.stale;
+    // Ended, for every surface and every reading of the row = the pane died, its holder does
+    // not answer, or it carries an `ended` fact (BPH-S3: a paused one has no pane).
+    // `tier === "ended"` holds exactly when `run === "ended"`.
+    const ended = term.pane_dead || term.stale || term.ended !== undefined;
     const tier = tierOf(term, lv, pinned, ended);
     const run = runOf({
       paneDead: ended,
@@ -249,6 +250,9 @@ function cmpRows(a: HubRow, b: HubRow): number {
     c = (a.needsSince ?? 0) - (b.needsSince ?? 0); // oldest block first
   } else if (a.tier === "pinned") {
     c = cmpStr(a.label ?? "", b.label ?? "");
+  } else if (a.tier === "ended") {
+    // BPH-S3: ended rows read newest-ended first; a row with no `ended` fact falls back to its start time.
+    c = (b.term.ended?.at_unix ?? b.term.started_unix ?? 0) - (a.term.ended?.at_unix ?? a.term.started_unix ?? 0);
   } else {
     c = (b.term.started_unix ?? 0) - (a.term.started_unix ?? 0); // newest first
   }
