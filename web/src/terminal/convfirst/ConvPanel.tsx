@@ -23,7 +23,6 @@ import { cwdBase } from "../../components/TermControls";
 import { useDispatchHolds } from "../../hooks/useDispatch";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
-import { toast } from "../../lib/toast";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
 import { focusBack, focusFirstControl, isLeaveKey } from "../barFocus";
@@ -34,7 +33,6 @@ import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import type { HubRow } from "../hub/termHub";
-import { tellOnce } from "../inputLine";
 import { useLooking } from "../looked";
 import { END_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
@@ -50,13 +48,14 @@ import { useTermFont } from "../termFont";
 import { useFullscreen } from "../useFullscreen";
 import { useTouchGuard } from "../useScrollPin";
 import { CommandSheet } from "../phone/CommandSheet";
-import { Composer, saveDraft, type ComposerHandle } from "../phone/Composer";
-import { DriveError, sendKey, sendText, type Drive } from "../phone/driveApi";
+import { Composer, type ComposerHandle } from "../phone/Composer";
+import { sendKey, type Drive } from "../phone/driveApi";
 import { terminalOwnsEscape } from "../phone/escape";
 import { readFont } from "../phone/fontSteps";
 import { MoreActionsContext, createMoreActions, useRegisterMoreAction } from "../phone/moreActions";
 import type { MoreItem } from "../phone/moreItem";
 import { MoreSheet, restoreFocusAfterMore } from "../phone/MoreSheet";
+import { leaveInPrompt, openedWith, sendFailed } from "../phone/openWith";
 import { LISTED, LISTED_WORD } from "../phone/PhoneTitleBar";
 import { useSheetHistory } from "../phone/useSheetHistory";
 import { useVisualHeight } from "../phone/useVisualHeight";
@@ -84,18 +83,6 @@ export interface ConvPanelProps
 
 const NOTHING = (): void => undefined;
 const NO_FULLSCREEN = { available: false, on: false, toggle: NOTHING };
-
-const failed = (e: unknown): void => {
-  if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
-};
-
-/** Said when a text needs the terminal: the terminal opens with it in the prompt, not entered. */
-export function openedWith(text: string): string {
-  const word = text.trim().split(/\s/, 1)[0];
-  if (word.startsWith("/")) return `${word} may open a menu, so here is the terminal. Press Enter there to run it.`;
-  if (word.startsWith("@")) return "A message that starts with @ needs the terminal. Press Enter there to send it.";
-  return "No session is linked to this terminal now, so here is the terminal. Your message is in its prompt.";
-}
 
 /** The height of `box` in whole px; null before it is laid out. */
 function useBoxHeight(box: HTMLElement | null): number | null {
@@ -152,7 +139,7 @@ function StopButton({ drive, off, title }: { drive: Drive; off: boolean; title: 
         setSent(true);
         sendKey(drive, "Esc").catch((e: unknown) => {
           setSent(false);
-          failed(e);
+          sendFailed(e);
         });
       }}
     >
@@ -244,21 +231,12 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const terminal = useRef(props.onTerminal);
   terminal.current = props.onTerminal;
   const showTerminal = useCallback((): void => terminal.current(), []);
-  /** The terminal opens with `text` in its prompt. Should it not get there, it is a draft again. */
   const openWith = useCallback(
     (text: string): void => {
       terminal.current(openedWith(text));
-      sendText(drive, text, { enter: false, toPrompt: true }).then(
-        (r) => {
-          if (r.kind === "declined") saveDraft(termId, text);
-        },
-        (e: unknown) => {
-          saveDraft(termId, text);
-          failed(e);
-        },
-      );
+      leaveInPrompt(drive, text);
     },
-    [drive, termId],
+    [drive],
   );
   useLayoutEffect(() => {
     if (!alive) return;

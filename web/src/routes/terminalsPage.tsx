@@ -58,6 +58,7 @@ import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import {
   buildHubUrl,
   FROM_HUB_STATE,
@@ -325,6 +326,7 @@ function HubList(): ReactElement {
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
+        <ReviewDoor rows={all} />
         {phone ? (
           <>
             {state === null ? (

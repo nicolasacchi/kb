@@ -3145,6 +3145,8 @@ finite-stale poll with no SSE tie: every 3 s while the view is open, the tab
 visible and the session working; one read when a finished turn is not captured
 yet; none for 60 s after an answer that says there is no tail. `after` is the
 newest captured turn, so a capture that lands is a new key and an immediate read.
+A card of the To review page (`/terminals/_review`) uses the same key for that one
+read, when its capture is older than the end of the turn, and never polls.
 The tail is merged by turn id under the held capture windows and dropped when a
 capture lands. The server answers idle polls from a cache and reads the runner at
 most once a second per terminal. Terminal bytes still never enter the cache; the
@@ -3189,7 +3191,9 @@ looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load. The
 reader still reads only the capture-scoped keys named above, mounted only
-while it is open.
+while it is open. The To review page registers no key: each of its cards reads the
+same ones once it is near the screen, three cards at a time, and which cards there
+are comes from the terminals list, `live-status` and the marks of `kb-term-looked`.
 
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates
