@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Page, type Route } from "./test";
 import type { APIRequestContext } from "@playwright/test";
 import { BASE } from "./helpers";
 

@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // SNOOZE - snooze a blocked session from the Now band: it leaves the header chip, stays listed with a "snoozed
