@@ -93,7 +93,9 @@ The server never draws for a viewer. Three consequences drive the design:
 - An agent running `tmux kill-server` in its pane ends only its own session.
 
 Output reaches viewers only through the tap: `kb-tap@<id>` (Bun/TypeScript, a
-compiled single binary; `PartOf=kb-term@<id>`) attaches to the holder in tmux
+compiled single binary; `PartOf=kb-term@<id>`, and the holder unit's
+`ExecStopPost` stops it, so a holder that dies on its own takes its tap along)
+attaches to the holder in tmux
 control mode, sanitises and numbers the byte stream, keeps a twin terminal and
 a ring, and serves viewers over a per-session unix socket. Viewer keystrokes do
 not travel through the tap: they go through a per-viewer hidden tmux client
@@ -863,12 +865,19 @@ naming the harness and directory, then sends one `POST /api/terms/{id}/kill`
 through the terminal gate (same-origin, intent header, no token). Cancel sends
 nothing. The client never marks the terminal ended itself: the panel's exit frame
 and the `term.ended` event do. A failure is a toast and leaves the row as it was.
-A 200 for a session whose holder was already gone counts as success. An ended row
-(the runner reported its pane dead) offers **Remove**: the same kill, which only
-clears the entry. A **stale** row (its holder does not answer) keeps **End**, and
-its confirm says "This terminal is not answering. If it is still running, this
-ends it. If it is not, this clears its leftover entry." Restart on a stale row
-asks first with the same sentence, before anything is launched.
+A 200 for a session whose holder was already gone counts as success. A **stale**
+or ended row offers **Remove**. For an ended (pane-dead) row it is the same kill.
+For a **stale** row it is reap-only (`POST /api/terms/{id}/kill?only=stale`): a
+stale row only means a holder did not answer the list's short probe, which a
+slow live holder under memory pressure can also do, so the runner removes the
+leftovers only when no holder answers and otherwise refuses (409
+`terminal-not-stale`), and the page says "This terminal answered, so it is
+alive. Nothing was removed." **Clear completed** does the same per row: pane-dead
+rows are killed as before, stale rows are reaped only, and a row that answered is
+named and left running. An old runner (without the `reap` op) makes a stale
+Remove fail with 409 `terminal-reap-unsupported` instead of killing; update the
+runner. Stale rows do not count against `[terminal] max_terms` (nor do pane-dead
+ones); the limit itself is unchanged. Restart on a stale row asks first (the old terminal may be alive), launches the new one, then reaps the old one reap-only.
 Close on the page is a plain disconnect; leaving the page in any other way keeps
 the terminal open in that browser tab for a while.
 
@@ -3442,6 +3451,15 @@ gets the same cleanup. The id must match the runner's id grammar; a malformed or
 path-traversing id, a symlinked entry, or an entry that is not a socket or a
 plain directory is refused with nothing removed, and a probe that fails to
 complete (as opposed to a tmux that answers "no server") removes nothing.
+When it reaps a stale entry the runner also tells the supervisor to forget the
+dead holder: under systemd it stops `kb-tap@<id>` with `--no-block` and runs
+`systemctl --user reset-failed` on both units, so a killed holder leaves no
+running tap and no failed unit (the holder unit's `ExecStopPost` does the tap
+stop for a holder that died unannounced; units installed before it keep their
+tap until the runner reaps the entry). The runner's `reap` op (`kb-termd --ops`
+lists it) is the same probe without the kill: it refuses with `not-stale` when
+a holder answers. A daemon that sends it to a runner that lacks the op gets
+`bad-request` (`unknown variant reap`) and refuses.
 Exit codes: 0 done, 2 usage (bad id), 3 runner unreachable, 4 nothing by that
 id, 1 anything else.
 

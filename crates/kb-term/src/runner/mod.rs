@@ -122,6 +122,9 @@ pub enum RunnerError {
     /// A file read or listing named a path the hard deny list refuses:
     /// dotenv files, private key material, a git object store (BROWSEROOT).
     Denied(String),
+    /// A reap-only request found a holder that answers (BPH-A4): nothing was
+    /// removed.
+    NotStale(String),
 }
 
 impl RunnerError {
@@ -157,6 +160,7 @@ impl RunnerError {
             RunnerError::OutsideRoot(_) => "outside-root",
             RunnerError::UnknownRoot(_) => "unknown-root",
             RunnerError::Denied(_) => "denied",
+            RunnerError::NotStale(_) => "not-stale",
         }
     }
 
@@ -191,6 +195,7 @@ impl RunnerError {
             | RunnerError::OutsideRoot(m)
             | RunnerError::UnknownRoot(m)
             | RunnerError::Denied(m)
+            | RunnerError::NotStale(m)
             | RunnerError::Internal(m) => m.clone(),
         }
     }

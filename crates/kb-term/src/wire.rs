@@ -708,6 +708,18 @@ pub enum Request {
         #[serde(default)]
         grace_secs: Option<u64>,
     },
+    /// Remove the leftovers of a stale entry, and nothing else (BPH-A4). The
+    /// runner runs the kill's holder probe: when no server answers it reaps the
+    /// socket, the session dir and the systemd units exactly as a kill of a
+    /// stale entry does; when the holder answers it refuses with `not-stale`
+    /// and touches nothing. It never sends a key and never stops a holder. A
+    /// runner that predates the op answers `bad-request` (unknown variant
+    /// `reap`), which a caller must treat as a refusal, never as a cue to
+    /// fall back to `kill`.
+    Reap {
+        /// Session id.
+        id: String,
+    },
     /// Resize the session grid.
     Resize {
         /// Session id.
@@ -1047,6 +1059,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "list",
     "launch",
     "kill",
+    "reap",
     "resize",
     "ping",
     "paste",

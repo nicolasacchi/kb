@@ -18,8 +18,9 @@
 // rename, copy attach command); labels and pins are the runner's, or this
 // browser's own for a runner that cannot keep them (the shared join decides). Ended rows (pane dead or holder gone) stay
 // in their project's Completed group until removed, with one confirmed
-// "Clear completed" for the whole view. That one removes dead panes only: a
-// terminal that is merely not answering may be alive, and is never ended in bulk.
+// "Clear completed" for the whole view. A stale row is removed reap-only (BPH-A4):
+// a terminal that is merely not answering may be alive, and one that answers is
+// named and left running, never ended in bulk.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -34,7 +35,7 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { toast } from "../lib/toast";
-import { killTerm } from "../api/terms";
+import { isNotStale, killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
@@ -195,8 +196,8 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
-  // Only what the runner reported as ended: a terminal that is merely not answering may be
-  // alive, and the kill that clears an entry would end it (see `clearCompletedPlan`).
+  // Dead panes plus stale rows. A stale row is removed reap-only (BPH-A4), so one that answers after
+  // all is named and left running (see `clearCompletedPlan`).
   const clearPlan = clearCompletedPlan(rows);
   const clearable = clearPlan.targets;
   const clearEnded = async (): Promise<void> => {
@@ -208,16 +209,28 @@ function HubList(): ReactElement {
       const ok = await confirm({ title: clearPlan.title, body: clearPlan.body, confirmLabel: "Remove" });
       if (!ok) return;
       const failed: string[] = [];
-      for (const id of targets) {
+      const alive: string[] = [];
+      for (const { id, stale } of targets) {
         try {
-          await killTerm(id);
-        } catch {
-          failed.push(id);
+          // A stale row is removed reap-only (BPH-A4): a holder that answers after all is left running.
+          await killTerm(id, undefined, { reapOnly: stale });
+        } catch (e) {
+          if (isNotStale(e)) alive.push(id);
+          else failed.push(id);
         }
       }
       refresh();
-      if (failed.length === 0) toast.ok(`Removed ${n} of ${n}`);
-      else toast.err(`Removed ${n - failed.length} of ${n}; could not remove ${failed.join(", ")}`);
+      const removed = n - failed.length - alive.length;
+      if (failed.length === 0 && alive.length === 0) toast.ok(`Removed ${n} of ${n}`);
+      else {
+        const parts = [`Removed ${removed} of ${n}`];
+        if (alive.length > 0) {
+          const verb = alive.length === 1 ? "is" : "are";
+          parts.push(`${alive.join(", ")} answered and ${verb} still running (left alone)`);
+        }
+        if (failed.length > 0) parts.push(`could not remove ${failed.join(", ")}`);
+        toast.err(parts.join("; "));
+      }
     } finally {
       setClearing(false);
     }

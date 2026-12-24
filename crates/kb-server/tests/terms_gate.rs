@@ -2001,6 +2001,102 @@ async fn kb_grammar_ids_the_runner_rejects_or_does_not_know_map_to_4xx_never_502
     }
 }
 
+/// BPH-A4: `POST …/kill?only=stale` is a reap-only request. The runner is
+/// sent `reap` (never `kill`, never a viewer close); success is a 200, a
+/// holder that answers is the typed 409 `terminal-not-stale`, and a runner
+/// that predates the op is the typed 409 `terminal-reap-unsupported` with NO
+/// fall back to a kill.
+#[tokio::test]
+async fn reap_only_kill_sends_reap_and_never_a_kill() {
+    async fn run(reply: Option<&str>) -> (u16, String, Vec<String>) {
+        let mut replies = std::collections::HashMap::new();
+        if let Some(r) = reply {
+            replies.insert("reap".to_string(), r.to_string());
+        }
+        // A kill must never be asked for; if it were, this would say ok.
+        replies.insert(
+            "kill".to_string(),
+            ok_reply("{\"exit_code\":null,\"forced\":false}"),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = client()
+            .post(format!(
+                "{}/api/terms/{TERM_ID}/kill?only=stale",
+                base_url(addr)
+            ))
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        let (status, text) = body_text(resp).await;
+        let ops = fake
+            .reqs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r["op"].as_str().unwrap().to_string())
+            .collect();
+        (status, text, ops)
+    }
+
+    let (status, _text, ops) = run(Some(&ok_reply("{\"stale_removed\":true}"))).await;
+    assert_eq!(status, 200);
+    assert_eq!(ops, vec!["reap".to_string()], "only the reap op, no kill");
+
+    let (status, text, ops) = run(Some(
+        "{\"status\":\"err\",\"code\":\"not-stale\",\"message\":\"the holder of abcd1234 answers; nothing was removed\"}",
+    ))
+    .await;
+    assert_eq!(status, 409);
+    assert_problem(&text, "urn:kb:errors:terminal-not-stale");
+    assert!(
+        text.contains("answers"),
+        "the runner's words reach the SPA: {text}"
+    );
+    assert_eq!(ops, vec!["reap".to_string()]);
+
+    // An old runner: the op is an unknown variant. Refused, never a kill.
+    let (status, text, ops) = run(Some(
+        "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown variant `reap`, expected one of `list`, `launch`\"}",
+    ))
+    .await;
+    assert_eq!(status, 409);
+    assert_problem(&text, "urn:kb:errors:terminal-reap-unsupported");
+    assert_eq!(ops, vec!["reap".to_string()], "no fall back to kill");
+}
+
+/// BPH-A4: any `only` value but `stale` is a 400 that never reaches the
+/// runner, and a plain kill (no query) still sends `kill`.
+#[tokio::test]
+async fn kill_only_param_is_closed_and_the_plain_kill_is_unchanged() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "kill".to_string(),
+        ok_reply("{\"exit_code\":null,\"forced\":false}"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .post(format!(
+            "{}/api/terms/{TERM_ID}/kill?only=all",
+            base_url(addr)
+        ))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    let resp = post_json(addr, &format!("/{TERM_ID}/kill"), "{}").await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(fake.reqs.lock().unwrap()[0]["op"], "kill");
+}
+
 /// `tracing-subscriber` writer that retains every line the server logs.
 #[derive(Clone)]
 struct CaptureWriter {
