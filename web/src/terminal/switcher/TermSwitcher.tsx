@@ -45,7 +45,6 @@ import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { useTermPrefs } from "../hub/useTermPrefs";
-import { titleAmongOthers } from "../hub/autoName";
 import { RUN_LABEL, countRuns } from "../hub/runState";
 import { OPEN_GROUP_MIN, disconnectNames } from "../hub/switchModel";
 import { opensHere } from "../hub/railModel";
