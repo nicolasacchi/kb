@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
+import { getContextLimit } from "../notify/contextFull";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
 let m: Mounted | null = null;
@@ -48,6 +49,22 @@ describe("TerminalPrefsSection", () => {
     expect(caption).toBe("On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.");
     expect(caption).not.toContain("Experimental");
     expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+  });
+});
+
+describe("the context notice", () => {
+  it("is on from 80% and keeps the choice", () => {
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-context-limit") as HTMLSelectElement;
+    expect(sel.value).toBe("80");
+    for (const v of ["off", "90"]) {
+      act(() => {
+        sel.value = v;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(sel.value).toBe(v);
+      expect(String(getContextLimit())).toBe(v);
+    }
   });
 });
 
