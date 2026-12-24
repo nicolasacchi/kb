@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
+import { resetOpenAsForTest } from "../openAs";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
 let m: Mounted | null = null;
@@ -48,6 +49,22 @@ describe("TerminalPrefsSection", () => {
     expect(caption).toBe("On by default. Browser-local. If typing misbehaves on your keyboard, untick this to use the message composer instead.");
     expect(caption).not.toContain("Experimental");
     expect(maybeById(m.host, "settings-terminal-prefs")?.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+  });
+});
+
+describe("Open agents as", () => {
+  it("offers Terminal, the default, and Conversation, and keeps the choice in this browser", () => {
+    resetOpenAsForTest();
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-open-as") as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.textContent)).toEqual(["Terminal", "Conversation"]);
+    expect(sel.value).toBe("terminal");
+    act(() => {
+      sel.value = "conversation";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(window.localStorage.getItem("kb.term.openAs")).toBe("conversation");
+    expect(sel.value).toBe("conversation");
   });
 });
 

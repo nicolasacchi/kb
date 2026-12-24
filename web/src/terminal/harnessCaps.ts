@@ -41,6 +41,22 @@ export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"
   return { conversation: conversation && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
 }
 
+/**
+ * The commands that open no menu and ask nothing: they can be sent without the terminal on show. A command
+ * that is not here may open one, whatever it is.
+ */
+const PLAIN_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["/clear", "/compact", "/init", "/review"],
+  omp: ["/compact", "/kb-context", "/kb-desk", "/kb-distill", "/kb-slate", "/new", "/retry"],
+};
+
+/** `text` is one of those commands, with or without arguments, on one line. */
+export function isPlainCommand(harness: string, text: string): boolean {
+  const line = text.trim();
+  if (/[\r\n]/.test(line) || !Object.prototype.hasOwnProperty.call(PLAIN_COMMANDS, harness)) return false;
+  return PLAIN_COMMANDS[harness].includes(line.split(/\s/, 1)[0]);
+}
+
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;

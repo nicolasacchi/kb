@@ -17,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Mutable
 import { flushSync } from "react-dom";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import type { ConversationResult } from "../../api/sessions";
+import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import type { ConvTerm } from "../convview/convTerm";
@@ -107,24 +108,29 @@ function statusOf(res: ConversationResult | undefined, failed: boolean): ReadSta
 /** Renders nothing: reads the conversation and the live row, and reports them. */
 function PhoneConvData(p: {
   sid: string;
+  /** The terminal of a VERIFIED session: its first turn has no capture yet, and the live tail can draw it. */
+  verifiedTerm: string | undefined;
   onData: (d: ConvData) => void;
   /** Ask the server (again); joins a read that is already out. */
   askRef: MutableRefObject<(() => Promise<ReadStatus>) | null>;
 }): null {
   const { data: res, isError, refetch } = useConversation(p.sid);
   const { rows } = useLiveSessions();
-  const { askRef, onData } = p;
+  const { askRef, onData, sid } = p;
+  const row = rows.find((r) => r.session_id === sid);
+  const firstTurnOf = row?.holder === "agent" ? p.verifiedTerm : undefined;
   useEffect(() => {
     askRef.current = async () => {
       const r = await refetch({ cancelRefetch: false });
-      return r.isError ? "error" : statusOf(r.data, false);
+      if (r.isError) return "error";
+      const status = statusOf(r.data, false);
+      return status === "none" && firstTurnOf !== undefined && (await tailShows(firstTurnOf, sid)) ? "ok" : status;
     };
     return () => {
       askRef.current = null;
     };
-  }, [askRef, refetch]);
+  }, [askRef, refetch, firstTurnOf, sid]);
   const status = statusOf(res, isError);
-  const row = rows.find((r) => r.session_id === p.sid);
   const blocked = row?.blocked === true;
   const run = convRunState(row, true);
   useEffect(() => {
@@ -411,7 +417,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
   const view: ReactNode =
     sid !== undefined ? (
       <>
-        <PhoneConvData sid={sid} onData={setData} askRef={askRef} />
+        <PhoneConvData sid={sid} verifiedTerm={boundSid && !presumed ? termId : undefined} onData={setData} askRef={askRef} />
         {showing && geo ? (
           <div
             className="kb-term-phone__conv"

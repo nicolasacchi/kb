@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, harnessCaps } from "./harnessCaps";
+import { agentName, harnessCaps, isPlainCommand } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -47,6 +47,15 @@ describe("harnessCaps expandKey (TERMEXPAND)", () => {
     expect(harnessCaps("omp").expandKey).toBe(false);
     expect(harnessCaps("omp", "fullscreen").expandKey).toBe(false);
     for (const h of ["codex", "", "constructor"]) expect(harnessCaps(h).expandKey, h).toBe(false);
+  });
+});
+
+describe("isPlainCommand", () => {
+  it("knows the commands that open no menu, with arguments too; everything else may open one", () => {
+    for (const t of ["/compact", " /compact keep the plan ", "/new", "/retry"]) expect(isPlainCommand("omp", t), t).toBe(true);
+    for (const t of ["/model", "/resume", "/tree", "/compacted", "/clear", "compact", "", "/compact\nrm x"]) expect(isPlainCommand("omp", t), t).toBe(false);
+    expect(isPlainCommand("claude", "/clear")).toBe(true);
+    for (const h of ["codex", "", "constructor"]) expect(isPlainCommand(h, "/compact"), h).toBe(false);
   });
 });
 

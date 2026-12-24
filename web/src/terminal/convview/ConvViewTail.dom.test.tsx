@@ -11,7 +11,9 @@ import { unavailableTail, type TailResult, type TailTurnWire } from "../../api/c
 
 const fake = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
-  tail: { state: "off", result: undefined } as { state: "ok" | "off"; result: unknown },
+  tail: { state: "off", result: undefined } as { state: "ok" | "off"; result: unknown; writing?: unknown; receivedAt?: number },
+  /** No capture so far: the first turn. */
+  bare: false,
 }));
 const toastErr = vi.hoisted(() => vi.fn());
 const toastOk = vi.hoisted(() => vi.fn());
@@ -37,12 +39,13 @@ vi.mock("../../hooks/useConvTurns", () => {
     captureGen: "1000-2",
     windows: [{ from: 1, to: 2, turns: [turn(1, "human", "synthetic question"), turn(2, "assistant", "synthetic captured answer")] }],
   };
+  const none = { total: 0, captureGen: "", windows: [] };
   return {
     useConvTurns: () => ({
-      value,
+      value: fake.bare ? none : value,
       query: { isError: false, isPending: false, refetch: vi.fn() },
       turnsByOrdinal: new Map(),
-      total: 2,
+      total: fake.bare ? 0 : 2,
       loadedFrom: 1,
       visibleCount: 2,
       loadOlder: vi.fn(async () => undefined),
@@ -162,6 +165,7 @@ let writeText: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   installLayout();
   metrics.scrollHeight = 1000;
+  fake.bare = false;
   fake.row = null;
   fake.tail = { state: "off", result: undefined };
   toastErr.mockClear();
@@ -272,6 +276,101 @@ describe.each([false, true])("the live tail in the Conversation view (phone=%s)"
   });
 });
 
+const HALF = [{ kind: "text", text: "half an **answer** " }];
+const writingTail = (turns: TailTurnWire[], blocks: unknown[] = HALF, over: Record<string, unknown> = {}) => {
+  const asOfUnix = Math.floor(Date.now() / 1000);
+  return {
+    state: "ok" as const,
+    result: result(turns, { asOfUnix, lastEntryUnix: asOfUnix - 24, lastAnswerUnix: asOfUnix - 24 }),
+    writing: { secs: 24, blocks, cut: false, ...over },
+    receivedAt: Date.now(),
+  };
+};
+const said = (c: HTMLElement, text: string): number => (c.textContent ?? "").split(text).length - 1;
+
+describe.each([false, true])("the message being written (phone=%s)", (phone) => {
+  it("stands last, marked as unfinished, is no turn, and its log announces nothing", () => {
+    fake.row = working;
+    fake.tail = writingTail([wire(3, "so far", { provisional: true })]);
+    const { container, getByTestId, getAllByTestId } = render(<ConvView {...props(phone)} />);
+    const el = getByTestId("convview-writing");
+    expect(el.textContent).toContain("half an answer");
+    expect(el.querySelector("strong")?.textContent).toBe("answer");
+    expect(getByTestId("convview-writing-mark").textContent).toBe("unfinished");
+    const log = el.closest('[role="log"]');
+    expect(log?.getAttribute("aria-live")).toBe("off");
+    expect(log?.lastElementChild).toBe(el);
+    expect(getAllByTestId("convview-turn")).toHaveLength(3);
+    expect(el.querySelector("button")).toBeNull();
+    expect(container.querySelectorAll('[data-testid="convview-writing"]')).toHaveLength(1);
+  });
+
+  it("gives its place to the finished message in one step: no moment with both or with neither", () => {
+    fake.row = working;
+    fake.tail = writingTail([wire(3, "so far", { provisional: true })], [{ kind: "text", text: "the whole line" }]);
+    const { container, queryByTestId, rerender } = render(<ConvView {...props(phone)} />);
+    expect(said(container, "the whole line")).toBe(1);
+    const done = wire(3, "so far", { provisional: true });
+    fake.tail = {
+      state: "ok",
+      result: result([{ ...done, items: [...done.items, { item: "Prose", text: "the whole line" }] }]),
+      writing: undefined,
+      receivedAt: Date.now(),
+    };
+    rerender(<ConvView {...props(phone, 401)} />);
+    expect(said(container, "the whole line")).toBe(1);
+    expect(queryByTestId("convview-writing")).toBeNull();
+  });
+
+  it("folded kinds show their size, a cut message says so, and a figure is not drawn from half its source", () => {
+    fake.row = working;
+    const blocks = [
+      { kind: "thinking", text: "private reasoning" },
+      { kind: "text", text: "see\n\n```mermaid\ngraph TD; A-->\n```\n" },
+    ];
+    fake.tail = writingTail([], blocks, { cut: true });
+    const { getByTestId, container } = render(<ConvView {...props(phone)} />);
+    expect(getByTestId("convview-writing-folded").textContent).toBe("Thinking, 17 characters");
+    expect(container.textContent).not.toContain("private reasoning");
+    expect(getByTestId("convview-writing-cut").textContent).toBe("This message is longer. The rest shows when it is finished.");
+    expect(getByTestId("convview-writing").querySelector("iframe")).toBeNull();
+    expect(getByTestId("convview-writing").textContent).toContain("graph TD");
+  });
+
+  it("the footer says what the agent does and since when, and its name does not count", () => {
+    fake.row = working;
+    fake.tail = writingTail([]);
+    const a = render(<ConvView {...props(phone)} />);
+    const foot = a.getByTestId("convview-footer");
+    expect(foot.textContent).toMatch(/^Writing for 2[45] s$/);
+    if (phone) for (const name of ["title", "aria-label"]) expect(foot.getAttribute(name)).toBe("Writing");
+    cleanup();
+    // Claude, or an older plugin: no words, and still not "Live".
+    fake.tail = { ...writingTail([]), writing: undefined };
+    const b = render(<ConvView {...props(phone)} />);
+    expect(b.getByTestId("convview-footer").textContent).toMatch(/^Writing for 2[45] s$/);
+    expect(b.queryByTestId("convview-writing")).toBeNull();
+  });
+
+  it("the first turn is drawn from the tail alone, before any capture and before any turn", () => {
+    fake.bare = true;
+    fake.row = { ...working, since_unix: Math.floor(Date.now() / 1000) - 12 };
+    fake.tail = { state: "off", result: { ...unavailableTail(null, "not-found"), sessionId: "sid-1" }, receivedAt: Date.now() };
+    const { getByTestId, queryByTestId, rerender, getAllByTestId } = render(<ConvView {...props(phone)} />);
+    expect(getByTestId("convview-empty").textContent).toBe("The first answer shows here as soon as it is written.");
+    expect(getByTestId("convview-footer").textContent).toMatch(/^Writing for 1[23] s$/);
+    fake.tail = { ...fake.tail, writing: { secs: 13, blocks: HALF, cut: false } };
+    rerender(<ConvView {...props(phone, 401)} />);
+    expect(queryByTestId("convview-empty")).toBeNull();
+    expect(getByTestId("convview-writing").textContent).toContain("half an answer");
+    fake.tail = { state: "ok", result: result([wire(1, "a question", { role: "human" }), wire(2, "half an answer and its end")], { requestedAfter: null }), receivedAt: Date.now() };
+    rerender(<ConvView {...props(phone, 402)} />);
+    expect(getAllByTestId("convview-turn")).toHaveLength(2);
+    expect(queryByTestId("convview-writing")).toBeNull();
+    expect(getByTestId("convview-caption").textContent).toBe("Showing the last 2 of 2 turns");
+  });
+});
+
 describe("Copy conversation with the live tail", () => {
   const copy = async (): Promise<string> => {
     const { getByTestId } = render(<ConvView {...props(false)} />);
@@ -337,6 +436,27 @@ describe("scrolling with the live tail", () => {
     rerender(<ConvView {...props(false, 401)} />);
     await settle();
     expect(tops.get(scroller(container))).toBe(1200);
+  });
+
+  it("the message being written moves only a reader who is at the end", async () => {
+    fake.row = working;
+    fake.tail = writingTail([], [{ kind: "text", text: "a" }]);
+    const { container, rerender } = render(<ConvView {...props(false)} />);
+    await settle();
+    await scrollTo(container, 700);
+    metrics.scrollHeight = 1200;
+    fake.tail = writingTail([], [{ kind: "text", text: "a bit more of it" }]);
+    rerender(<ConvView {...props(false, 401)} />);
+    await settle();
+    expect(tops.get(scroller(container))).toBe(1200);
+
+    await scrollTo(container, 100);
+    metrics.scrollHeight = 1500;
+    fake.tail = writingTail([], [{ kind: "text", text: "a bit more of it and on" }]);
+    rerender(<ConvView {...props(false, 402)} />);
+    await settle();
+    expect(tops.get(scroller(container))).toBe(100);
+    expect(container.textContent).toContain("and on");
   });
 
   it("a poll that changed nothing does not touch the scroller of a reader at the end", async () => {

@@ -48,6 +48,7 @@ import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
 import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvTerm } from "./usePhoneConvView";
+import { useVisualHeight } from "./useVisualHeight";
 import { altStateOf } from "../altState";
 import "./phone.css";
 
@@ -134,6 +135,10 @@ export interface PhoneTerminalProps {
   onRequestEnd?: () => void;
   /** PHUI-TERM: rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
+  /** The More sheet's rows about which view the terminal has. */
+  viewItems?: readonly MoreItem[];
+  /** The Conversation icon leaves for the conversation alone, instead of opening the view over the terminal. */
+  onConversation?: () => void;
   /** TERMEXPAND: the More sheet's Expand output row (absent when the harness does not offer it). */
   expand?: { state: ExpandState; send: () => boolean };
   /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
@@ -534,24 +539,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   }, [term, wrap, font, mode, refresh, measureCrop]);
 
   // Keyboard never resizes the pty: lay out from the visual viewport only.
-  useEffect(() => {
-    const vv = typeof window === "undefined" ? undefined : window.visualViewport;
-    if (!vv || !viewport) return;
-    const root = viewport.closest<HTMLElement>("[data-kb-term-root]");
-    if (!root) return;
-    const sync = (): void => {
-      // Less what the sheet draws above the root (its handle): the dock's last row then ends at the keyboard.
-      root.style.setProperty("--kb-term-vvh", `${Math.round(vv.height) - root.offsetTop}px`);
-    };
-    sync();
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
-    return () => {
-      vv.removeEventListener("resize", sync);
-      vv.removeEventListener("scroll", sync);
-      root.style.removeProperty("--kb-term-vvh");
-    };
-  }, [viewport]);
+  useVisualHeight(root);
 
   // T18 — what "Fit to phone" fills: the wrapper's visible width and the Watch
   // area's allocated height, over the cell xterm renders at the phone's own font
@@ -588,16 +576,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           binding,
           mode,
           onMode: requestMode,
-          conversation: conv.offered
-            ? {
-                open: conv.open,
-                toggle: () => {
-                  // The view lies over the live terminal: from Read mode the icon goes there first.
-                  if (mode === "read") onMode("watch");
-                  conv.toggle();
-                },
-              }
-            : undefined,
+          conversation: props.onConversation
+            ? { open: false, toggle: props.onConversation }
+            : conv.offered
+              ? {
+                  open: conv.open,
+                  toggle: () => {
+                    // The view lies over the live terminal: from Read mode the icon goes there first.
+                    if (mode === "read") onMode("watch");
+                    conv.toggle();
+                  },
+                }
+              : undefined,
           moreOpen,
           onMore: () => (moreOpen ? closeMore() : openMore()),
           moreRef: moreBtn,
@@ -720,6 +710,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           // In full screen only this root is on screen, and the panels are outside it.
           onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
+          viewItems={props.viewItems}
           menuItems={menuItems}
           expand={expand}
         />

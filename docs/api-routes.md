@@ -246,6 +246,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/threads` | `routes::sessions::threads` |
 | POST | `/api/sessions/threads/save` | `routes::sessions::save_thread` |
 | GET | `/api/sessions/work` | `routes::sessions::work` |
+| POST | `/api/sessions/writing` | `terminal::conv_tail_words::report` |
 | GET | `/api/sessions/{session_id}` | `routes::sessions::get` |
 | GET | `/api/sessions/{session_id}/brief` | `routes::session_brief::brief` |
 | GET | `/api/sessions/{session_id}/card` | `routes::session_card::card` |
@@ -326,4 +327,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_316 routes._
+_317 routes._

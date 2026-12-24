@@ -76,6 +76,10 @@ export function footerKind(row: LiveLike | undefined, captureGen: string | undef
 export function blockedFooter(harness: string): string {
   return `${agentName(harness)} is waiting for you in the terminal`;
 }
+/** The same where no terminal is on show: the question stands under the conversation. */
+export function askingFooter(harness: string): string {
+  return `${agentName(harness)} is waiting for your answer`;
+}
 export const BLOCKED_FOOTER = blockedFooter("claude");
 export const WORKING_BANNER = "The current answer is only in the terminal.";
 /** The phone's banner: one short line beside the working mark, no button. */

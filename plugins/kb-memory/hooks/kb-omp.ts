@@ -59,6 +59,11 @@
 //                                    status permission_mode (plan|default).
 //   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
 //                                    plan rule as mode_changed.
+//   message_update / message_end   ≈ (no Claude analogue) — in a kb terminal
+//                                    only, and only while somebody looks at its
+//                                    Conversation view: the answer being
+//                                    written, at most once a second, straight
+//                                    to the daemon (LIVEWORDS).
 //
 // Every failure degrades silently: handlers never throw, tools never throw
 // (they return a short error string instead), and each shell hook exits 0
@@ -1501,6 +1506,234 @@ export function planReviewAnswer(
   if (state === "allow") return { choice: PLAN_APPROVE_CHOICE };
   return { choice: PLAN_REJECT_CHOICE, input: { feedback: oneLine(message, PERM_VALUE_CAP) || PLAN_REJECT_FEEDBACK } };
 }
+
+// ========================================================= LIVEWORDS (pure part)
+// omp writes a message to its session file when it is finished. While somebody
+// looks at the Conversation view of this terminal, the daemon is told what the
+// message says so far. Rules:
+//   - an update only stores a reference and compares two numbers; text is read
+//     once a second at most, and only while the daemon says somebody looks;
+//   - one report at a time, always made from the newest update: no queue;
+//   - a daemon that is down or does not know the route is left alone for a
+//     while; nothing here is awaited by omp and nothing throws into it.
+// The daemon scrubs the text and holds back a last word that may be half of a
+// secret, so it always gets the whole text so far, never a piece.
+
+/** Least time between two reports while somebody looks. */
+export const WORDS_EVERY_MS = 1_000;
+/** Least time between two questions whether somebody looks. */
+export const WORDS_ASK_MS = 3_000;
+/** An unchanged text is confirmed this often; the daemon drops a silent one after 15 s. */
+export const WORDS_REPEAT_MS = 5_000;
+/** A message without any update for this long is not confirmed any more. */
+export const WORDS_STALL_MS = 60_000;
+/** How long a daemon that did not answer is left alone. */
+export const WORDS_DOWN_MS = 30_000;
+/** The same for one that refused: it is older than this file, or not ours. */
+export const WORDS_ABSENT_MS = 600_000;
+/** Characters of answer text and of reasoning in one report, from the start. */
+export const WORDS_TEXT_CAP = 48_000;
+export const WORDS_THINKING_CAP = 16_000;
+const WORDS_BLOCKS_CAP = 64;
+
+/** Only a session in a kb terminal has a Conversation view; no free text without KB_BEAT_CONTENT. */
+export function wordsEnvAllows(env: Record<string, string | undefined>): boolean {
+  if (env.KB_LIVE_WORDS === "0" || env.KB_BEAT_CONTENT === "0") return false;
+  return /^[a-z0-9]{1,32}$/.test(env.KB_TERM_ID ?? "");
+}
+
+/** `ended`: another block follows, so this one does not grow any more. */
+export type WordsBlock = { kind: "text" | "thinking"; text: string; ended: boolean };
+
+/** At most `cap` characters, without half a character (the daemon's JSON parser refuses one). */
+function wordsText(raw: string, cap: number): string {
+  let s: string & { toWellFormed?(): string } = raw.length > cap ? raw.slice(0, cap) : raw;
+  const last = s.charCodeAt(s.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) s = s.slice(0, -1);
+  return s.toWellFormed?.() ?? s;
+}
+
+/** What is read of an omp message; every field is checked before use. */
+export type WordsMessage = { role?: unknown; timestamp?: unknown; content?: unknown };
+
+/** The text and the reasoning of a message in progress; tool calls and anything else are left out. */
+export function wordsBlocks(msg: WordsMessage | null): { blocks: WordsBlock[]; cut: boolean } {
+  const blocks: WordsBlock[] = [];
+  let cut = false;
+  const left = { text: WORDS_TEXT_CAP, thinking: WORDS_THINKING_CAP };
+  const content: ({ type?: unknown; text?: unknown; thinking?: unknown } | null)[] = Array.isArray(msg?.content)
+    ? msg.content
+    : [];
+  for (const [i, b] of content.entries()) {
+    const kind = b?.type;
+    if (kind !== "text" && kind !== "thinking") continue;
+    const raw = b?.[kind];
+    if (typeof raw !== "string" || raw === "") continue;
+    const cap = left[kind];
+    if (cap <= 0 || blocks.length >= WORDS_BLOCKS_CAP) {
+      cut = true;
+      continue;
+    }
+    const whole = raw.length <= cap;
+    if (!whole) cut = true;
+    left[kind] = whole ? cap - raw.length : 0;
+    blocks.push({ kind, text: wordsText(raw, cap), ended: whole && i < content.length - 1 });
+  }
+  return { blocks, cut };
+}
+
+export type WordsReport =
+  | { phase: "asking" | "ended" }
+  | { phase: "writing"; began_ms: number; age_ms: number; blocks: WordsBlock[]; cut: boolean };
+/** Somebody looks, nobody does, the daemon refused, or it did not answer. */
+export type WordsAnswer = "watched" | "unwatched" | "absent" | "down";
+export type WordsIo = {
+  now(): number;
+  send(sid: string, r: WordsReport): Promise<WordsAnswer>;
+  /** Run `fn` after `ms`; the result cancels it. */
+  later(ms: number, fn: () => void): () => void;
+};
+
+const WORDS_PAUSE: Record<WordsAnswer, number> = {
+  watched: WORDS_EVERY_MS,
+  unwatched: WORDS_ASK_MS,
+  absent: WORDS_ABSENT_MS,
+  down: WORDS_DOWN_MS,
+};
+
+/** Reports the message omp is writing. The clock, the request and the timer are injected. */
+export class LiveWords {
+  private readonly io: WordsIo;
+  private sid = "";
+  /** The newest snapshot of the message being written. */
+  private msg: WordsMessage | null = null;
+  /** omp's own start time of that message, its identity; 0 = none. */
+  private began = 0;
+  /** The same of the last message that ended: omp may deliver its last updates after its end. */
+  private over = 0;
+  private updated = 0;
+  private watched = false;
+  private busy = false;
+  /** No report before this. */
+  private due = 0;
+  /** The daemon may hold words of this message. */
+  private shown = false;
+  /** The session whose words are to be withdrawn. */
+  private withdraw = "";
+  /** What was built last, to see what changed. */
+  private built: WordsBlock[] = [];
+  private sentJson = "";
+  private sentAt = 0;
+  private cancel: (() => void) | null = null;
+
+  constructor(io: WordsIo) {
+    this.io = io;
+  }
+
+  /** One update of a message. `sidOf` is asked once per message; "" = do not report it. */
+  update(msg: WordsMessage, sidOf: () => string): void {
+    const began = msg.timestamp;
+    if (typeof began !== "number" || !Number.isSafeInteger(began) || began === this.over) return;
+    if (began !== this.began) {
+      // One that never ended (a lost stream) gives way to the next.
+      if (this.began !== 0) this.end(this.began);
+      this.began = began;
+      this.sid = sidOf();
+    }
+    if (this.sid === "") return;
+    this.msg = msg;
+    this.updated = this.io.now();
+    // Between two reports nothing is done but to have a timer for the next one.
+    if (!this.busy && (this.updated >= this.due || (this.watched && this.cancel === null))) this.pump();
+  }
+
+  /** The message that began at `began` ended; without it, whatever is being written is over. */
+  end(began?: unknown): void {
+    this.over = typeof began === "number" ? began : this.began || this.over;
+    if (this.shown) this.withdraw = this.sid;
+    this.shown = false;
+    this.began = 0;
+    this.msg = null;
+    this.built = [];
+    this.sentJson = "";
+    this.cancel?.();
+    this.cancel = null;
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.busy) return;
+    if (this.withdraw !== "") {
+      const sid = this.withdraw;
+      this.withdraw = "";
+      this.fire(sid, { phase: "ended" });
+      return;
+    }
+    const now = this.io.now();
+    if (this.msg === null) return;
+    if (!this.watched) {
+      // The next update after the pause asks again; no timer runs for nobody.
+      if (now >= this.due) this.fire(this.sid, { phase: "asking" });
+      return;
+    }
+    if (now - this.updated >= WORDS_STALL_MS) return;
+    if (now >= this.due && !this.report(now)) this.due = now + WORDS_EVERY_MS;
+    if (!this.busy) this.arm(this.due - now);
+  }
+
+  /** Send the message so far; false when there is nothing to say. */
+  private report(now: number): boolean {
+    const { blocks, cut } = wordsBlocks(this.msg);
+    const before = this.built;
+    this.built = blocks;
+    if (blocks.length === 0) return false;
+    // A block counts as finished once it also stood still since the last look.
+    const settled = blocks.map((b, i) => ({ ...b, ended: b.ended && before[i]?.text === b.text }));
+    const json = JSON.stringify([settled, cut]);
+    if (json === this.sentJson && now - this.sentAt < WORDS_REPEAT_MS) return false;
+    this.sentJson = json;
+    this.sentAt = now;
+    this.shown = true;
+    this.fire(this.sid, {
+      phase: "writing",
+      began_ms: this.began,
+      age_ms: Math.max(0, now - this.began),
+      blocks: settled,
+      cut,
+    });
+    return true;
+  }
+
+  private fire(sid: string, r: WordsReport): void {
+    this.busy = true;
+    void Promise.resolve()
+      .then(() => this.io.send(sid, r))
+      .catch((): WordsAnswer => "down")
+      .then((a) => {
+        this.busy = false;
+        this.watched = a === "watched";
+        // Somebody looks: the text goes at once, not a second later.
+        this.due = this.watched && r.phase === "asking" ? 0 : this.io.now() + WORDS_PAUSE[a];
+        if (!this.watched) {
+          // The daemon kept nothing, or drops it by itself.
+          this.shown = false;
+          this.withdraw = "";
+          this.sentJson = "";
+        }
+        this.pump();
+      })
+      .catch(() => {});
+  }
+
+  private arm(ms: number): void {
+    if (this.cancel) return;
+    this.cancel = this.io.later(Math.max(0, ms), () => {
+      this.cancel = null;
+      this.pump();
+    });
+  }
+}
+// ===================================================== end LIVEWORDS (pure part)
 
 export default function kbMemoryOmp(pi: {
   on(event: string, handler: (event: any, ctx: any) => Promise<unknown>): void;
@@ -3307,6 +3540,63 @@ export default function kbMemoryOmp(pi: {
   };
   // ========================================================== end DISP34 region
 
+  // ========================================================== LIVEWORDS region
+  /** Where the reports go; read again every minute, not for every report. */
+  let wordsTo: { at: number; url: string; headers: Record<string, string> } | null = null;
+  const wordsTarget = () => {
+    if (wordsTo && !elapsed(wordsTo.at, Date.now(), 60_000)) return wordsTo;
+    wordsTo = null;
+    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    // Without the token either: what the agent writes goes to the operator's daemon only.
+    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) return null;
+    const token = permConfigLine("token");
+    wordsTo = {
+      at: Date.now(),
+      url: `${base}/api/sessions/writing`,
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    };
+    return wordsTo;
+  };
+  const words = new LiveWords({
+    now: Date.now,
+    later: (ms, fn) => {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return () => clearTimeout(t);
+    },
+    send: async (sid, r) => {
+      const to = wordsTarget();
+      if (!to) return "absent";
+      const res = await fetch(to.url, {
+        method: "POST",
+        headers: to.headers,
+        body: JSON.stringify({ v: 1, session_id: sid, ...r }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (res.status !== 200) return res.status >= 500 || res.status === 429 ? "down" : "absent";
+      const j = (await res.json()) as { watched?: unknown } | null;
+      return j?.watched === true ? "watched" : "unwatched";
+    },
+  });
+  // Not even subscribed elsewhere: omp does work per piece of text for a listener.
+  if (wordsEnvAllows(process.env)) {
+    const onWords = async (
+      event: { type?: unknown; message?: WordsMessage },
+      ctx: { agent?: { kind?: unknown }; sessionManager?: { getSessionId?(): unknown } },
+    ): Promise<void> => {
+      try {
+        const msg = event?.message;
+        if (msg?.role !== "assistant" || ctx?.agent?.kind === "sub") return;
+        if (event.type === "message_end") words.end(msg.timestamp);
+        else words.update(msg, () => (kbOff() ? "" : String(ctx.sessionManager?.getSessionId?.() || "")));
+      } catch {}
+    };
+    pi.on("message_update", onWords);
+    pi.on("message_end", onWords);
+  }
+  // ====================================================== end LIVEWORDS region
+
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
     subs.seen(ctx, false);
@@ -3339,6 +3629,7 @@ export default function kbMemoryOmp(pi: {
   // session's push child must die with it or its wakes land in the new one.
   const onSessionSwapped = async (_event: any, ctx: any) => {
     try {
+      words.end();
       latestCtx = ctx;
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -3972,6 +4263,7 @@ export default function kbMemoryOmp(pi: {
     if (ctx?.agent?.kind !== "sub") subs.reset();
     // DISP34: the dispatch watch child dies first, before any await.
     stopDispatch();
+    if (ctx?.agent?.kind !== "sub") words.end();
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);

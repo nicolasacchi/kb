@@ -73,7 +73,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
-import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -87,6 +87,7 @@ import { useTerminalPaste } from "./useTerminalPaste";
 import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
+import { setOpenAs, useOpenAs } from "./openAs";
 import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -670,6 +671,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
     fitHeldRef: convFitHeldRef,
   });
   useCoveredNeeds(fs.max || conv.view?.full === true, liveRows, setAnnounce);
+  // The conversation alone, in the terminal's place: the page around it comes back first.
+  const alone = props.conversation;
+  const showAlone = (): void => {
+    fs.exit();
+    alone?.show();
+  };
+  const toggleConversation = alone?.first === true ? showAlone : conv.toggle;
+  const openAs = useOpenAs();
 
   // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
@@ -811,11 +820,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
-      onSelect: conv.toggle,
+      onSelect: toggleConversation,
       // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
       ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
       attrs: { "data-testid": "kb-term-conversation" },
     }),
+    // Where the icon goes there already it is the same row twice.
+    ...(alone && !alone.first ? [row(CONVERSATION_ONLY_VERB, { onSelect: showAlone, attrs: { "data-testid": "kb-term-conversation-only" } })] : []),
     row(byId(VERBS_GROUP, "fit"), {
       onSelect: () => void gridActs.fit(),
       disabled: gridActs.busy,
@@ -873,6 +884,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
     { rule: true },
     { heading: "View" },
+    ...(alone
+      ? [
+          row(byId(VIEW_GROUP, "openAs"), {
+            onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
+            attrs: { "data-testid": "kb-term-open-as", role: "menuitemcheckbox", "aria-checked": String(openAs === "conversation") },
+          }),
+        ]
+      : []),
     row(byId(VIEW_GROUP, "screenReader"), {
       onSelect: () => onScreenReader(!screenReader),
       attrs: {
@@ -916,7 +935,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const barActs: BarAct[] = [
     {
       id: "conversation",
-      onClick: conv.toggle,
+      onClick: toggleConversation,
       pressed: conv.open,
       ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
     },
@@ -977,6 +996,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
+          viewItems={props.viewItems}
+          onConversation={alone?.first === true ? alone.show : undefined}
           expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}

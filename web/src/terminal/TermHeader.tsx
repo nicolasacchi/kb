@@ -40,7 +40,7 @@ import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
-import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
+import { LISTED, LISTED_WORD, PhoneTitleBar, markFor, stateUnknown, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
 import { useTermRail, type TermRailContextValue } from "./rail/context";
 import { RUN_LABEL } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
@@ -353,7 +353,7 @@ function writeLay(bar: HTMLElement, lay: BarLay): void {
  */
 export function stateWord(phase: HeaderPhase, mark: StateMarkState): string | null {
   if (mark === "pinned") return null;
-  if (mark === "idle" && phase !== "live") return null;
+  if (mark === "idle" && phase !== "live" && phase !== LISTED) return null;
   return RUN_LABEL[mark];
 }
 
@@ -389,7 +389,7 @@ const StateDot = memo(function StateDot({ phase, mark, word }: { phase: HeaderPh
       data-testid="kb-term-state"
       data-phase={phase}
       data-mark={mark}
-      title={phase}
+      title={phase === LISTED ? LISTED_WORD : phase}
     >
       <span className="kb-term__state-mark" aria-hidden="true">
         <StateMark state={mark} />
@@ -750,7 +750,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           </span>
         ) : null}
       </span>
-      <StateDot phase={phase} mark={mark} word={word} />
+      {stateUnknown(phase, props.needsYou === true, props.working === true, named?.run ?? null) ? null : <StateDot phase={phase} mark={mark} word={word} />}
       {shownTitle ? (
         // The outer box is what the bar squeezes; the inner text drops out of it (termState.css)
         // once the box is too narrow to say anything.

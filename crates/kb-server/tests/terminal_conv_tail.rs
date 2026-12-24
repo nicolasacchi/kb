@@ -17,9 +17,10 @@
 mod common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalSection, UiSection,
+    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, TerminalSection, UiSection,
 };
 use kb_core::paths::KbPaths;
+use kb_core::reader_tokens;
 use kb_core::types::KbName;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,6 +70,14 @@ async fn boot(
     socket: &std::path::Path,
     enabled: bool,
 ) -> (tempfile::TempDir, std::net::SocketAddr) {
+    boot_with(socket, enabled, GuestSection::default()).await
+}
+
+async fn boot_with(
+    socket: &std::path::Path,
+    enabled: bool,
+    guest: GuestSection,
+) -> (tempfile::TempDir, std::net::SocketAddr) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -92,6 +101,7 @@ async fn boot(
             disable_embedder_fallback: true,
         },
         terminal,
+        guest,
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
@@ -830,6 +840,245 @@ async fn an_omp_branch_switch_in_the_appended_bytes_rereads_once_and_still_answe
     assert!(reqs[3].get("from").is_some(), "a delta again");
 }
 
+// ---- the words in progress (LIVEWORDS) ---------------------------------------------
+
+/// What the omp extension posts; the answer's `watched`.
+async fn report(addr: std::net::SocketAddr, body: serde_json::Value) -> bool {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/writing"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    v["watched"].as_bool().unwrap()
+}
+
+/// omp's own start time of the message the tests write.
+const BEGAN_MS: i64 = 1_700_000_000_000;
+
+fn words(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1, "session_id": SID, "phase": "writing", "began_ms": BEGAN_MS, "age_ms": 24_000,
+        "blocks": [
+            {"kind": "thinking", "text": "let me see", "ended": true},
+            {"kind": "text", "text": text, "ended": false}
+        ],
+    })
+}
+
+fn phase(phase: &str) -> serde_json::Value {
+    serde_json::json!({"v": 1, "session_id": SID, "phase": phase})
+}
+
+async fn omp_with_a_question() -> (Fake, tempfile::TempDir, std::net::SocketAddr) {
+    let (fake, tmp, addr) = omp_stack().await;
+    let q = omp_msg(1, None, "user", "first question");
+    fake.write(&format!("{}{q}", omp_header()));
+    (fake, tmp, addr)
+}
+
+#[tokio::test]
+async fn words_are_taken_while_somebody_looks_and_end_with_the_message() {
+    let (_fake, _tmp, addr) = omp_with_a_question().await;
+    assert!(!report(addr, phase("asking")).await, "nobody looks yet");
+    assert!(!report(addr, words("early words ")).await);
+    let v = get_json(addr, "").await;
+    assert!(v.get("writing").is_none(), "it was not kept: {v}");
+
+    assert!(report(addr, phase("asking")).await, "a poll is a look");
+    assert!(report(addr, words("The answer is fort")).await);
+    let v = get_json(addr, "").await;
+    let w = &v["writing"];
+    assert!(w["secs"].as_u64().unwrap() >= 24, "{v}");
+    assert_eq!(w["blocks"][0]["kind"], "thinking");
+    assert_eq!(w["blocks"][0]["text"], "let me see");
+    assert_eq!(w["blocks"][1]["text"], "The answer is ", "the last word");
+    assert!(w.get("cut").is_none());
+
+    // A poll that says no turn changed says it with the words.
+    let cursor = v["cursor"].as_str().unwrap().to_string();
+    assert!(report(addr, words("The answer is forty two")).await);
+    let v = get_json(addr, &format!("?cursor={cursor}")).await;
+    assert_eq!(v["unchanged"], true, "{v}");
+    assert_eq!(v["writing"]["blocks"][1]["text"], "The answer is forty ");
+
+    assert!(report(addr, phase("ended")).await);
+    let v = get_json(addr, "").await;
+    assert!(v.get("writing").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_secret_cut_in_two_never_leaves_the_daemon() {
+    let (_fake, _tmp, addr) = omp_with_a_question().await;
+    let _ = get_json(addr, "").await;
+    let secret = "sk-SyntheticWordsSecretAAAAAAAAAAAA";
+    let full = format!("use {secret} now ");
+    for cut in ["use sk-Synth".len(), 4 + secret.len(), full.len()] {
+        assert!(report(addr, words(&full[..cut])).await);
+        let body = get(addr, "").send().await.unwrap().text().await.unwrap();
+        assert!(body.contains("\"writing\""), "{body}");
+        assert!(!body.contains("sk-Synth"), "at {cut}: {body}");
+    }
+    let v = get_json(addr, "").await;
+    let shown = v["writing"]["blocks"][1]["text"].as_str().unwrap();
+    assert_eq!(shown, "use [redacted:api-key] now ");
+}
+
+#[tokio::test]
+async fn a_finished_message_is_answered_once_as_a_turn_and_never_beside_its_words() {
+    let (fake, _tmp, addr) = omp_with_a_question().await;
+    let _ = get_json(addr, "").await;
+    assert!(report(addr, words("forty two ")).await);
+    // omp wrote the message; the extension's last word is still on its way.
+    past_the_read_interval().await;
+    let entry = omp_msg(2, Some(1), "assistant", "forty two").replace(
+        "\"role\":\"assistant\"",
+        &format!("\"role\":\"assistant\",\"timestamp\":{BEGAN_MS}"),
+    );
+    fake.append(&entry);
+    let v = get_json(addr, "").await;
+    assert_eq!(turn_ids(&v).len(), 2, "{v}");
+    assert_eq!(v["turns"][1]["items"][0]["text"], "forty two");
+    assert!(v.get("writing").is_none(), "no second copy: {v}");
+}
+
+#[tokio::test]
+async fn the_first_answer_has_words_before_there_is_a_transcript() {
+    let (fake, _tmp, addr) = omp_stack().await;
+    fake.set_mode(Mode::NotFound);
+    assert_eq!(get_json(addr, "").await["reason"], "not-found");
+    assert!(report(addr, words("hello there ")).await);
+    let v = get_json(addr, "").await;
+    assert_eq!(v["available"], false);
+    assert_eq!(v["writing"]["blocks"][1]["text"], "hello there ", "{v}");
+}
+
+#[tokio::test]
+async fn a_beat_that_ends_the_turn_drops_the_words() {
+    let (_fake, _tmp, addr) = omp_with_a_question().await;
+    let _ = get_json(addr, "").await;
+    assert!(report(addr, words("forty two ")).await);
+    let beat = serde_json::json!({
+        "v": 1, "session_id": SID, "harness": "omp", "event": "turn_end",
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "cwd": CWD, "pid": 4242, "term": TERM_ID, "detail": {},
+    });
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/beat"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&beat)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v = get_json(addr, "").await;
+    assert_eq!(v["available"], true, "still bound: {v}");
+    assert!(v.get("writing").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn only_a_verified_omp_session_is_ever_watched() {
+    // Claude, bound and looked at.
+    let (fake, _tmp, addr) = bound_stack().await;
+    fake.write(&user(1, "q"));
+    let _ = get_json(addr, "").await;
+    assert!(!report(addr, words("x ")).await);
+    // omp, whose claim is not the pane's process.
+    let fake = spawn_fake();
+    let (_tmp, addr) = boot(&fake.socket, true).await;
+    bind(addr, SID, "omp", 777, true).await;
+    let _ = get_json(addr, "").await;
+    assert!(!report(addr, words("x ")).await);
+    // Terminals switched off.
+    let (_tmp, addr) = boot(&fake.socket, false).await;
+    assert!(!report(addr, words("x ")).await);
+    // A body that is none is refused, not a crash.
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/sessions/writing"))
+        .header("Origin", BEAT_ORIGIN)
+        .json(&serde_json::json!({"phase": "other"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+}
+
+/// The body of a guest's `GET path`, status line included.
+async fn guest_get(addr: std::net::SocketAddr, path: &str, key: &str) -> String {
+    use tokio::io::AsyncReadExt;
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: guest.example.com\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let _ = stream.read_to_end(&mut buf).await;
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+// invariant:11 the words in progress are the operator's alone
+#[tokio::test]
+async fn neither_a_guest_nor_live_status_gets_the_words() {
+    const WORDS: &str = "unfinished-words-3f19 ";
+    let fake = spawn_fake();
+    let keys = tempfile::tempdir().unwrap();
+    let guest = GuestSection {
+        enabled: true,
+        hostname: "guest.example.com".into(),
+        corpora: vec!["smoke".into()],
+        tokens_dir: keys.path().to_string_lossy().into_owned(),
+        session_roots: vec![CWD.into()],
+        ..Default::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    let (key, record) = reader_tokens::issue_with_sessions(
+        &reader_tokens::GUEST,
+        "follower",
+        vec!["smoke".to_string()],
+        now,
+        now + 86_400,
+        false,
+        true,
+    )
+    .unwrap();
+    reader_tokens::write_record(keys.path(), &record).unwrap();
+    let (_tmp, addr) = boot_with(&fake.socket, true, guest).await;
+    bind(addr, SID, "omp", 4242, true).await;
+    fake.write(&format!(
+        "{}{}{}",
+        omp_header(),
+        omp_msg(1, None, "user", "first question"),
+        omp_msg(2, Some(1), "assistant", "a finished answer")
+    ));
+    let path = format!("/g/v1/sessions/{SID}");
+
+    let r = guest_get(addr, &path, &key).await;
+    assert!(r.contains("a finished answer"), "the guest reads: {r}");
+    assert!(
+        !report(addr, phase("asking")).await,
+        "a guest is nobody who looks"
+    );
+
+    let _ = get_json(addr, "").await;
+    assert!(report(addr, words(WORDS)).await);
+    let v = get_json(addr, "").await;
+    assert!(v.to_string().contains(WORDS), "the operator does: {v}");
+    let r = guest_get(addr, &path, &key).await;
+    assert!(r.contains("a finished answer"), "{r}");
+    assert!(!r.contains(WORDS.trim()), "{r}");
+    let live = reqwest::get(format!("http://{addr}/api/sessions/live-status"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(live.contains(SID), "{live}");
+    assert!(!live.contains(WORDS.trim()), "{live}");
+}
+
 // ---- version skew and failures --------------------------------------------------
 
 #[tokio::test]
@@ -1023,6 +1272,10 @@ fn the_tail_modules_write_no_file_and_emit_no_event() {
             "conv_tail_cache.rs",
             include_str!("../src/terminal/conv_tail_cache.rs"),
         ),
+        (
+            "conv_tail_words.rs",
+            include_str!("../src/terminal/conv_tail_words.rs"),
+        ),
     ] {
         let code = non_test(src);
         for needle in [
@@ -1108,6 +1361,13 @@ async fn no_transcript_text_reaches_the_tracing_output() {
         v.to_string().contains(SENTINEL),
         "the tail does carry the text"
     );
+    // The words in progress, taken and answered.
+    let (_omp, _tmp2, omp_addr) = omp_with_a_question().await;
+    let _ = get_json(omp_addr, "").await;
+    let half = words(&format!("half of {SENTINEL} so far "));
+    assert!(report(omp_addr, half).await);
+    let w = get_json(omp_addr, "").await;
+    assert!(w["writing"].to_string().contains(SENTINEL), "{w}");
     // An error path too: an old runner and a missing transcript.
     past_the_read_interval().await;
     fake.set_mode(Mode::NotFound);

@@ -24,6 +24,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -361,6 +362,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const query = useConversation(asking ? sid : undefined);
   const queryRef = useRef(query);
   queryRef.current = query;
+  // The first turn has no capture yet. While the agent of a verified session is at it, the live tail draws it.
+  const firstTurn = useRef(false);
+  firstTurn.current = boundSid !== undefined && !rail.presumed && live?.holder === "agent";
   const { onOpened } = o;
   useEffect(() => {
     if (!asking) return;
@@ -376,9 +380,11 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (data?.kind === "ok") show();
     else
       // Joins the read this press may have started already.
-      void refetch({ cancelRefetch: false }).then((r) => {
+      void refetch({ cancelRefetch: false }).then(async (r) => {
         if (!live) return;
-        if (!r.isError && r.data?.kind === "ok") {
+        const shows = !r.isError && (r.data?.kind === "ok" || (firstTurn.current && sid !== undefined && (await tailShows(termId, sid))));
+        if (!live) return;
+        if (shows) {
           show();
           return;
         }

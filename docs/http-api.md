@@ -1972,6 +1972,36 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             timeout, unconditional exit 0 —
                                             see
                                             docs/live-sessions.md).
+POST /api/sessions/writing                  LIVEWORDS — kb's omp extension reports
+                                            the message omp is writing, which is in
+                                            no transcript until it is finished. Body
+                                            `{session_id, phase: "asking"|"writing"|
+                                            "ended", began_ms?, age_ms?, blocks?:
+                                            [{kind: "text"|"thinking", text,
+                                            ended?}], cut?}`; unknown keys are
+                                            ignored, a body off this shape is 400.
+                                            Answers `{watched}`: whether somebody
+                                            polled `/api/terms/{id}/conversation/tail`
+                                            of the terminal this session is the
+                                            VERIFIED binding of, within 10 s. False
+                                            for any other harness, an unbound session
+                                            and with terminals off; nothing is kept
+                                            then, and the extension sends no text
+                                            before it was told true. `blocks` hold the
+                                            whole text so far each time: it is
+                                            scrubbed as a whole, and the last word (or
+                                            a private key without its end) is held
+                                            back, because half of a secret matches no
+                                            rule. `began_ms` is omp's own start time
+                                            of the message, which tells when the
+                                            transcript holds it. At most 200 KiB and
+                                            64 blocks per message, 16 terminals; kept
+                                            in memory only and dropped at `ended`, a
+                                            `turn_end` or `end` beat, 15 s of silence,
+                                            another session in the terminal, or when
+                                            nobody looks. Read back by that one tail
+                                            route and nothing else. `auth_bearer`,
+                                            like `/api/sessions/beat`. No CLI verb.
 GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
      [?state=&harness=&project=&limit=      every beat-tracked registry row
       &blocked=1]
@@ -2790,7 +2820,23 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             `{schema, available, reason?,
                                             session_id?, turns, capture_newest_turn_id,
                                             next_from, size, gap, cursor?, unchanged?,
-                                            delta?, as_of_unix}`.
+                                            delta?, as_of_unix, last_entry_unix?,
+                                            last_answer_unix?, writing?}`.
+                                            `last_entry_unix` and `last_answer_unix`
+                                            say when the newest entry of the
+                                            transcript, and the newest one of the
+                                            agent, were written.
+                                            `writing` `{secs, blocks: [{kind:
+                                            "text"|"thinking", text}], cut?}` is the
+                                            message an omp session is writing now
+                                            (`POST /api/sessions/writing`): in no
+                                            transcript yet, never a turn, `secs` since
+                                            it began, `cut` when it is longer than
+                                            what is kept. It also comes with
+                                            `not-found`, since omp makes the
+                                            transcript with the first answer, and
+                                            never beside a turn that holds the same
+                                            message. A guest is never given it.
                                             `cursor` is opaque and names what the
                                             caller now holds. A poll that sends it
                                             back is answered `unchanged:true` with
@@ -4884,7 +4930,7 @@ GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
-GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, kb-conv-tail/1 [terminal]
+GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, the message being written, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
 POST   /api/terms/{id}/release-size         release grid [terminal]
