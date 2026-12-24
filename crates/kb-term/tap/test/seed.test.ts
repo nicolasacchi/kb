@@ -147,7 +147,7 @@ test('tracker runs in the write callback: a slow write never resolves early', as
   const gate = new QuiescentJoinGate(twin, ground);
   try {
     // Replace write with a deliberately slow one (callback after the data).
-    let release: (() => void) | null = null;
+    let release: (() => void) | undefined;
     const origWrite = twin.term.write.bind(twin.term);
     (twin.term as { write: unknown }).write = (data: Uint8Array, cb?: () => void) => {
       release = () => origWrite(data, cb);

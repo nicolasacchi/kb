@@ -39,10 +39,6 @@ const FILE_REF_CELLS_BOUND = 5000;
 const note = (...a: unknown[]): void => {
   console.error(...a);
 };
-// Wrong one-liner reads as checked code -- reviewed and this is the single
-// honest way to reach the OS signal API from this Bun script without
-// @types/node. Verified: process exists in Bun and kill() reaches the OS.
-const proc = (globalThis as unknown as { process: { pid: number; kill(pid: number, sig: string): void } }).process;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 interface CompareOut {
   ok: boolean;
@@ -211,7 +207,7 @@ async function main(): Promise<void> {
   // fallback below is what runs; the hook path itself is unit-pinned in
   // control.test.ts and only recorded here as the pauseHookContinued
   // metric.
-  let hookReseed: Promise<ReseededResult> | null = null;
+  let hookReseed: Promise<ReseededResult> | undefined;
   let fallbackTaken = false;
   control.onPause((p) => {
     if (scenario !== 'pause' || p !== pane) return;
@@ -337,7 +333,7 @@ async function main(): Promise<void> {
         note('STALLED');
         touchReady();
         const bytesAtStop = emittedTotal;
-        proc.kill(proc.pid, 'SIGSTOP');
+        process.kill(process.pid, 'SIGSTOP');
         // Resumed by Rust's SIGCONT (Rust verifies /proc State stopped).
         note('RESUMED');
         if (control.lastPauseAfterError) {

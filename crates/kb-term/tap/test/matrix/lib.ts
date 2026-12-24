@@ -72,6 +72,7 @@ export const DECSC_STAGEB_CLASS = 'DECSC saved cursor (restored-position equival
 
 type Term = {
   cols: number;
+  rows: number;
   buffer: { active: { type: string; cursorX: number; cursorY: number; baseY: number } };
   modes: Record<string, unknown>;
   _core: Record<string, unknown>;

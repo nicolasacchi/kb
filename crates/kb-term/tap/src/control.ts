@@ -364,7 +364,7 @@ export class Control {
       this.lastPauseAfterError = err instanceof Error ? err.message : String(err);
       ack();
     });
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('control attach timed out after 10s')), 10_000);
     });

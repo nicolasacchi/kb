@@ -109,7 +109,7 @@ test('fuzz_never_throws_and_never_leaks_apc_g', () => {
     bytesIn += stream.length;
     bytesOut += outBytes.length;
     // No exception (implicit) + no APC G leak.
-    if ((outBytes as Buffer).includes(Buffer.from('\x1b_G'))) {
+    if (Buffer.from(outBytes).includes('\x1b_G')) {
       throw new Error(`seed=${seed} output contains ESC _ G; in=${stream.length}`);
     }
     // Stats identity.

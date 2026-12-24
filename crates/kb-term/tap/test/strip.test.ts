@@ -138,7 +138,7 @@ test('final_strip_list_is_pinned_by_shape', () => {
   const KEPT = `${E}[?2026h`;
   // one block per shape: each query form strips to empty bare, DCS-tmux x1, x4 (nested
   // with a kept sequence), and mixed with a kept sequence (only the kept survives).
-  const shapes: [name: string, query: string, label: string][] = [
+  const shapes: (readonly [name: string, query: string, label: string])[] = [
     ['DA1 c', `${E}[c`, 'DA1'], ['DA1 0c', `${E}[0c`, 'DA1'],
     ['DA2 >c', `${E}[>c`, 'DA2'], ['DA2 >0c', `${E}[>0c`, 'DA2'],
     ['DA3 =c', `${E}[=c`, 'DA3'],
