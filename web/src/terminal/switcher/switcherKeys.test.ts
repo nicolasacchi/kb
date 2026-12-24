@@ -58,6 +58,14 @@ describe("chordOf", () => {
     expect(chordOf(ev("ArrowUp"))).toBe("prev");
     expect(chordOf(ev("KeyN"))).toBe("needs");
   });
+  it("Shift with the two arrows steps over the open terminals; Ctrl, Meta and composition still rule it out", () => {
+    expect(chordOf(ev("ArrowDown", { shiftKey: true }))).toBe("nextOpen");
+    expect(chordOf(ev("ArrowUp", { shiftKey: true }))).toBe("prevOpen");
+    expect(chordOf(ev("ArrowDown", { shiftKey: true, altKey: false }))).toBeNull();
+    expect(chordOf(ev("ArrowDown", { shiftKey: true, ctrlKey: true }))).toBeNull();
+    expect(chordOf(ev("ArrowUp", { shiftKey: true, metaKey: true }))).toBeNull();
+    expect(chordOf(ev("ArrowUp", { shiftKey: true, isComposing: true }))).toBeNull();
+  });
   it("needs Alt alone: no bare key, no Ctrl/Meta/Shift, no composition", () => {
     expect(chordOf(ev("ArrowDown", { altKey: false }))).toBeNull();
     expect(chordOf(ev("KeyN", { altKey: false }))).toBeNull();

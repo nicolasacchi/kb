@@ -21,7 +21,9 @@ import {
   encodeBinaryFrame,
   encodeBinaryInput,
   encodeInput,
+  encodePark,
   encodePing,
+  encodeUnpark,
   KNOWN_CLIENT_KEYS,
   KNOWN_SERVER_KEYS,
   MAX_OFFSET,
@@ -176,3 +178,14 @@ describe("FUTERMLIVE pong / ping frames", () => {
   });
 });
 
+
+describe("park and unpark", () => {
+  it("are bodiless frames, and the capability and the seed's new fields are known keys", () => {
+    expect(encodePark()).toBe('{"t":"park"}');
+    expect(encodeUnpark()).toBe('{"t":"unpark"}');
+    expect(KNOWN_CLIENT_KEYS.park).toEqual(["t"]);
+    expect(KNOWN_CLIENT_KEYS.unpark).toEqual(["t"]);
+    expect(KNOWN_SERVER_KEYS.hello).toContain("park");
+    expect(KNOWN_SERVER_KEYS.seed).toEqual(expect.arrayContaining(["mseq", "partial"]));
+  });
+});

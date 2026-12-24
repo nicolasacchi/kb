@@ -498,6 +498,11 @@ pub enum ControlMessage {
         profile: Profile,
         /// Resume coordinates, if any.
         resume: Option<ResumeInfo>,
+        /// Most history lines a full join sends; absent = all the profile
+        /// holds. A tap from before the field closes the connection on it
+        /// (see `runner::stream::answered_tap`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
     /// Close a viewer session.
     ViewerClose {
@@ -1021,6 +1026,10 @@ pub enum Request {
         /// Newest marker sequence the client applied (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. It
+        /// counts with `from` too: a resume may still end in a full join.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
 }
 

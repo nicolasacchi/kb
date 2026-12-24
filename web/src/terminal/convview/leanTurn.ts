@@ -2,8 +2,9 @@
 // comparison that lets a lean turn and a full turn of the same capture count as one. No React.
 //
 // The generated bindings describe the FULL shape (`raw_lines`, `input_view`, a whole `raw`).
-// A lean read (`?fields=...,lean`, windowed reads only) leaves `raw_lines` and `input_view`
-// off and may replace a result body over the server's cap with `raw: ""` plus these marks.
+// A lean read (`?fields=...,lean`) leaves `raw_lines` and `input_view` off. A windowed one may
+// also replace a result body over the server's cap with `raw: ""` plus these marks; `turns=all`
+// keeps every body whole.
 // A daemon that predates the token answers the full shape; every reader here copes with both.
 
 import type { Item } from "../../api/generated/Item";

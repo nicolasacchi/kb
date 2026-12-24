@@ -14,10 +14,13 @@ const phone = read("../../styles/terminalsHubPhone.css");
 const switcherPopover = read("../switcher/switcher.css");
 const menu = read("../../../../ui/src/menu.css");
 
-/** The body of the first rule whose selector is exactly `sel` in `scope`. */
+/**
+ * The body of the first rule whose selector is exactly `sel` in `scope`. What comes before it is the end of
+ * another rule, selector or comment: a longer selector that only ends in `sel` is another rule.
+ */
 function rule(scope: string, sel: string): string {
   const esc = sel.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&");
-  return new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
+  return new RegExp(`(?:^|[{},;/])\\s*${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
 }
 
 describe("desk/hub.css (DK-HUB)", () => {
@@ -165,6 +168,15 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(rule(switcher, '.kb-hubframe[data-rail="1"]')).toMatch(/grid-template-columns:\s*44px\s/);
     expect(rule(switcher, '.kb-hubframe[data-rail="1"] > .kb-hubframe__side')).toMatch(/width:\s*44px/);
     expect(rule(switcher, ".kb-hubrail")).toMatch(/width:\s*44px/);
+  });
+
+  it("an open row's Disconnect control is always drawn, and a whole touch target on a coarse pointer", () => {
+    const base = rule(switcher, ".kb-hubsw__close");
+    expect(base).toMatch(/width:\s*24px/);
+    expect(base).not.toMatch(/opacity|visibility|display:\s*none/);
+    const at = switcher.indexOf("@media (pointer: coarse)");
+    expect(at).toBeGreaterThan(-1);
+    expect(rule(switcher.slice(at), ".kb-hubsw__close")).toMatch(/width:\s*var\(--touch-min\)/);
   });
 
   it("keeps the class names scrollpin.css selects", () => {

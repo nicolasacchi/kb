@@ -144,4 +144,25 @@ describe("mergeTail", () => {
     expect(b.turns[0]).toBe(a.turns[0]);
     expect(b.turns[1]).not.toBe(a.turns[1]);
   });
+
+  it("reuseTail gives the previous merge back when a poll changed nothing, and only then", () => {
+    const open = { provisional: true };
+    const text = (t: string) => ({ ...open, items: [{ item: "Prose" as const, text: t }] });
+    const poll = (turns: TailTurnWire[], over: Partial<TailResult> = {}) => mergeTail(HELD, tail(turns, over));
+    const a = poll([wire(4), wire(5, open)]);
+    expect(reuseTail(a, poll([wire(4), wire(5, open)], { asOfUnix: 103 }))).toBe(a);
+    // the open turn grew, closed, or was followed by another one
+    expect(reuseTail(a, poll([wire(4), wire(5, text("more"))]))).not.toBe(a);
+    expect(reuseTail(a, poll([wire(4), wire(5)]))).not.toBe(a);
+    expect(reuseTail(a, poll([wire(4), wire(5), wire(6, open)]))).not.toBe(a);
+    // a gap opened, and more turns are behind it
+    const gap = reuseTail(a, poll([wire(9)], { gap: true }));
+    expect(gap.gap).toBe(true);
+    expect(reuseTail(gap, poll([wire(9)], { gap: true }))).toBe(gap);
+    expect(reuseTail(gap, poll([wire(9), wire(10)], { gap: true })).hidden).toBe(2);
+    // the in-progress version of a captured turn
+    const r = poll([wire(3, text("fresher"))]);
+    expect(reuseTail(r, poll([wire(3, text("fresher"))]))).toBe(r);
+    expect(reuseTail(r, poll([wire(3, text("fresher still"))])).replacements.get(id(3))?.items).toEqual([{ item: "Prose", text: "fresher still" }]);
+  });
 });

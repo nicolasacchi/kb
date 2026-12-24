@@ -9,13 +9,14 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
-  premint: vi.fn(),
+  prepare: vi.fn(),
   peek: vi.fn(),
 }));
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
-vi.mock("../ticketStash", () => ({ premintTicket: m.premint }));
+vi.mock("../enginePool", async () => ({ ...(await import("./openTestKit")), prepareTerminal: m.prepare }));
+vi.mock("../useOpenTerminals", () => import("./openTestKit"));
 vi.mock("../peek", () => ({
   usePeekTrigger: (...args: unknown[]) => {
     m.peek(...args);
@@ -24,6 +25,7 @@ vi.mock("../peek", () => ({
 }));
 
 import { HubFrame } from "./HubFrame";
+import { hold, resetOpen } from "./openTestKit";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { RAIL_FADE_PX } from "./railModel";
 import { onLayout } from "../layoutSignal";
@@ -74,13 +76,14 @@ const mark = (id: string): HTMLElement => {
 
 beforeEach(() => {
   m.terms = { terms: fixtureTerms(), isLoading: false, isError: false };
-  m.premint.mockClear();
+  m.prepare.mockClear();
   m.peek.mockClear();
   window.localStorage.clear();
   stubMedia(false);
 });
 afterEach(() => {
   cleanup();
+  resetOpen();
   act(() => __resetMarks());
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -249,6 +252,58 @@ describe("HubFrame mini rail", () => {
     expect(kinds).toEqual(["a", "b", "|", "e", "c", "|", "d"]);
   });
 
+  describe("the Open group", () => {
+    const kinds = (): string[] =>
+      [...screen.getByTestId("hub-rail").querySelectorAll("[data-rail-mark], [role='separator']")].map(
+        (el) => el.getAttribute("data-term") ?? "|",
+      );
+
+    it("leads the rail in opening order, then a separator; its marks are nowhere else", () => {
+      hold(["c", "b"]);
+      render(frame("b", <Child tag="x" />));
+      expect(kinds()).toEqual(["c", "b", "|", "a", "|", "e", "|", "d"]);
+      const open = screen.getByRole("group", { name: "Open" });
+      expect([...open.querySelectorAll("[data-rail-mark]")]).toEqual([mark("c"), mark("b")]);
+      expect(marks().filter((mk) => mk.getAttribute("aria-current") === "page")).toEqual([mark("b")]);
+      // 44 px have no room for a second control: no button hides beside a mark.
+      expect(screen.getByTestId("hub-rail-marks").querySelector("button")).toBeNull();
+    });
+
+    it("the arrow keys walk it like the rest of the rail, from the one tab stop", () => {
+      hold(["c", "b"]);
+      render(frame("b", <Child tag="x" />));
+      expect(marks().filter((mk) => mk.tabIndex === 0)).toEqual([mark("b")]);
+      act(() => mark("b").focus());
+      fireEvent.keyDown(mark("b"), { key: "ArrowDown" });
+      expect(document.activeElement).toBe(mark("a"));
+      fireEvent.keyDown(mark("a"), { key: "Home" });
+      expect(document.activeElement).toBe(mark("c"));
+    });
+
+    it("one held terminal makes no group", () => {
+      hold(["c"]);
+      render(frame("b", <Child tag="x" />));
+      expect(screen.queryByTestId("hub-rail-open")).toBeNull();
+      expect(kinds()).toEqual(["a", "b", "|", "e", "c", "|", "d"]);
+    });
+
+    it("no separator dangles when every terminal is held", () => {
+      hold(["a", "b", "c", "d", "e"]);
+      render(frame("b", <Child tag="x" />));
+      expect(kinds()).toEqual(["a", "b", "c", "d", "e"]);
+    });
+
+    it("a terminal that parks or falls asleep renders no mark again; one that opens renders its own only", () => {
+      hold(["a", "b"]);
+      render(frame("b", <Child tag="x" />));
+      m.peek.mockClear();
+      act(() => hold(["a", "b"], { asleep: true }));
+      expect(m.peek).not.toHaveBeenCalled();
+      act(() => hold(["a", "b", "c"]));
+      expect(new Set(m.peek.mock.calls.map((call) => call[0]))).toEqual(new Set(["c"]));
+    });
+  });
+
   it("a mark draws its run state and is named title, run word and project, with no native tooltip", () => {
     render(frame("b", <Child tag="x" />));
     expect(mark("a").getAttribute("aria-label")).toBe("p1, claude, 00:01, needs you, p1");
@@ -369,18 +424,18 @@ describe("HubFrame mini rail", () => {
     expect(screen.getByTestId("where").textContent).toBe("/terminals");
   });
 
-  it("pressing a mark of another terminal pre-mints its ticket; the open terminal's never does", () => {
+  it("pressing a mark of another terminal prepares it; the open terminal's never does", () => {
     render(frame("b", <Child tag="x" />));
     fireEvent.pointerDown(mark("b"));
     fireEvent.keyDown(mark("b"), { key: "Enter" });
-    expect(m.premint).not.toHaveBeenCalled();
+    expect(m.prepare).not.toHaveBeenCalled();
     fireEvent.pointerDown(mark("a"));
-    expect(m.premint.mock.calls).toEqual([["a"]]);
+    expect(m.prepare.mock.calls).toEqual([["a"]]);
     fireEvent.keyDown(mark("c"), { key: "Enter" });
-    expect(m.premint.mock.calls).toEqual([["a"], ["c"]]);
+    expect(m.prepare.mock.calls).toEqual([["a"], ["c"]]);
     // Arrowing over a mark is not a press.
     fireEvent.keyDown(mark("e"), { key: "ArrowDown" });
-    expect(m.premint).toHaveBeenCalledTimes(2);
+    expect(m.prepare).toHaveBeenCalledTimes(2);
   });
 
   describe("scrolling", () => {
@@ -568,6 +623,15 @@ describe("HubFrame mini rail", () => {
       act(() => mark("b").focus());
       rerender(frame("a", <Child tag="x" />));
       expect(document.activeElement).toBe(mark("a"));
+    });
+
+    it("a focused mark that joins Open keeps focus", () => {
+      hold(["b"]);
+      render(frame("b", <Child tag="x" />));
+      act(() => mark("c").focus());
+      act(() => hold(["b", "c"]));
+      expect(screen.getByTestId("hub-rail-open").contains(mark("c"))).toBe(true);
+      expect(document.activeElement).toBe(mark("c"));
     });
 
     it("focus outside the marks (the handle, a foot link, nothing) is left where it is", () => {

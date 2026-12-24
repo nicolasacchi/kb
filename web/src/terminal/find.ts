@@ -68,3 +68,8 @@ export function countHits(source: FindLineSource, query: string): number {
 
 /** The cursor a fresh search starts from: before the first column of the first line. */
 export const FIND_START: FindHit = { line: 0, col: -1, length: 0 };
+
+/** The cursor from which the next search forward finds `hit` again, once `added` rows came in above it. */
+export function beforeMoved(hit: FindHit, added: number): FindHit {
+  return { line: Math.max(0, hit.line + added), col: hit.col - 1, length: 0 };
+}

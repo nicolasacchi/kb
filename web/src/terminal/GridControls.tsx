@@ -614,7 +614,26 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   // the first live period ending, so a reconnect on the same mount fits nothing.
   // After a terminal id change on the same mount, `stale` holds it back until
   // the previous terminal's stream is gone.
+  //
+  // "Opened" is each time the panel is shown: a terminal that was kept open while the reader looked at
+  // another one is live already when it comes back, and follows this window once more. A panel whose
+  // effects run again (React's development check, a hidden tree shown again) starts over as well.
   const open = useRef({ termId, spent: false, wasLive: false, stale: false });
+  // Before the effect that reads them both.
+  useEffect(() => {
+    alive.current = true;
+    open.current = { termId: latest.current.props.termId, spent: false, wasLive: false, stale: false };
+    return () => {
+      alive.current = false;
+      cancelAuto();
+      if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+      fontTimer.current = null;
+      // A step whose take was never sent is not the size the terminal has.
+      wanted.current = null;
+      fontQueued.current = false;
+      setStepped(null);
+    };
+  }, [cancelAuto]);
   useEffect(() => {
     if (open.current.termId !== termId) open.current = { termId, spent: false, wasLive: false, stale: live === true };
     const o = open.current;
@@ -645,15 +664,6 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     if (fonts && fonts.status === "loading") void fonts.ready.then(go, go);
     else go();
   }, [termId, follows, fitOnOpen, live, startedUnix]);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      cancelAuto();
-      if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
-      fontTimer.current = null;
-    };
-  }, [cancelAuto]);
 
   const px = stepped ?? stored;
   const canStep = live === true && props.phone !== true;

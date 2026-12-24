@@ -282,6 +282,11 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     if (merged.turns.length === 0 && merged.replacements.size === 0) return groupTurns(captured);
     return groupTurns([...captured.map((t) => merged.replacements.get(t.id) ?? t), ...merged.turns]);
   }, [captured, merged]);
+  // Moves when the end of the conversation changed: the tail's turns (the one being written grows in
+  // place) or the newest captured one. An older window loaded above moves nothing, nor does an idle poll.
+  const endRev = useRef(0);
+  const newestCaptured = captured[captured.length - 1];
+  const followRev = useMemo(() => (endRev.current += 1), [merged, newestCaptured]);
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
   const dispatchOn = useDispatchEnabled();
@@ -751,7 +756,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             onPlace={onPlace}
             onAtEnd={setAtEnd}
             foldWork={stored.foldWork}
-            {...(tailOn ? { followKey: `${tail.result?.asOfUnix ?? 0}:${merged.turns.length}:${merged.provisionalId ?? ""}` } : {})}
+            {...(tailOn ? { followKey: String(followRev) } : {})}
           />
           </ConvProvisionalContext.Provider>
           {merged.gap ? (

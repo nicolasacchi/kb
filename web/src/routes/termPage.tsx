@@ -26,6 +26,7 @@ import { rowActions } from "../terminal/hub/hubActions";
 import { joinHub } from "../terminal/hub/termHub";
 import { useTermPrefs } from "../terminal/hub/useTermPrefs";
 import { useTermTitle } from "../terminal/useTermTitle";
+import { clearPool, forgetMissing } from "../terminal/enginePool";
 import type { TermRow } from "../api/terms";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
 
@@ -109,6 +110,20 @@ export default function TermPageRoute(): ReactElement {
   const narrow = useIsMobile();
   const phonePanel = usePhonePanel();
   const row = termId ? terms.find((t) => t.id === termId) : undefined;
+  // The terminals this tab keeps open go when their rows leave the list (ended and removed, or restarted
+  // under a new id), and all of them when access is lost. The one on screen is kept until the reader leaves
+  // it: hence again on a switch, and on the way out.
+  const listed = !isLoading && !isError;
+  useEffect(() => {
+    if (!listed) return;
+    const forget = (): void => forgetMissing(new Set(terms.map((t) => t.id)));
+    forget();
+    return forget;
+  }, [listed, terms, termId]);
+  const refused = identity !== null && identity.terminal_admitted !== true;
+  useEffect(() => {
+    if (refused) clearPool();
+  }, [refused]);
   // TIDY2: remembered per id, so a Restart that lands on a NEW id still honours its launch hint.
   const seenId = useRef<string | null>(null);
   if (row) seenId.current = row.id;
@@ -159,7 +174,7 @@ export default function TermPageRoute(): ReactElement {
   if (identity === null) {
     return <StateCard kind="loading" title="Loading terminal" />;
   }
-  if (identity.terminal_admitted !== true) {
+  if (refused) {
     return (
       <StateCard
         kind="refused"
@@ -206,6 +221,7 @@ export default function TermPageRoute(): ReactElement {
   const landscapePhoneControls =
     phonePanel && !narrow ? <TerminalControls target={endTarget} onEnded={retry} /> : undefined;
   const requestEnd = endCtl.available ? (): void => void endCtl.end(endTarget) : undefined;
+  // The panel asked to go. Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`).
   const close = (): void => {
     // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
     // switches too); anything else leaves as before: its session page, else the hub (replace).
