@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::profiles::{self, PlanRequest};
 use crate::runner::anchor::Anchor;
 use crate::runner::ids::{generate_id, valid_harness, valid_id};
+use crate::runner::meta::as_argument;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerConfig, RunnerError};
@@ -56,7 +57,8 @@ fn literal_format(text: &str) -> String {
 ///
 /// The `-e` entries come from the caller `env` map alone: `KB_TERM_ID`
 /// is NOT hardcoded here because the plan env already carries it (one
-/// source), so the argv never repeats it.
+/// source), so the argv never repeats it. The whole vector is ONE tmux
+/// command, so no argument may end it (`meta::as_argument`).
 #[allow(clippy::too_many_arguments)]
 pub fn gate_argv(
     tmux_bin: &str,
@@ -93,7 +95,7 @@ pub fn gate_argv(
     out.push(tmux_bin.to_string());
     out.push(sock.to_string_lossy().into_owned());
     out.extend(argv.iter().cloned());
-    out
+    out.into_iter().map(as_argument).collect()
 }
 /// Build the pane wrapper script: server-env defence prelude + prefix
 /// snippet + the gate. Pure (no IO) so the defence is pinned by a unit
@@ -625,6 +627,7 @@ async fn set_user_options<S: Supervisor>(
     // is parsed as option=`key`, value=`--`, extra arg → "too many
     // arguments". Set the value directly after the option name.
     for (key, value) in opts {
+        let value = as_argument(value);
         let out = runner
             .tmux
             .run(sock, &["set-option", "-g", key, &value], None)
@@ -1046,6 +1049,48 @@ mod tests {
             plain.remove(at);
             assert_eq!(rest, plain, "{cwd}");
         }
+    }
+
+    /// A `;` at the end of an argument would end the tmux command there: a
+    /// directory, an environment value and a program argument may all end in
+    /// one, and none of them may cut the launch short.
+    #[test]
+    fn no_launch_argument_ends_the_tmux_command() {
+        let env = BTreeMap::from([("FOO".to_string(), "bar;".to_string())]);
+        let got = gate_argv(
+            "/pinned/tmux",
+            Path::new("/run/s/abc12345.sock"),
+            "abc12345",
+            Path::new("/work/odd;"),
+            120,
+            40,
+            &env,
+            &["/usr/bin/omp".to_string(), "last;".to_string()],
+            "exec \"$@\"",
+        );
+        for want in ["/work/odd\\;", "FOO=bar\\;", "last\\;"] {
+            assert!(got.iter().any(|a| a == want), "{want}: {got:?}");
+        }
+    }
+
+    /// The recorded launch directory keeps a `;` at its end.
+    #[tokio::test]
+    async fn a_directory_that_ends_in_a_semicolon_is_recorded_whole() {
+        use crate::runner::discovery::fake_host::{FakeHost, IDS};
+        let host = FakeHost::new(&[]);
+        let mut spec = validate_launch(&claude_launch(None, None), &cfg()).unwrap();
+        spec.cwd = PathBuf::from("/work/odd;");
+        let sock = host.runner.holder_socket(IDS[0]);
+        set_user_options(&host.runner, &sock, IDS[0], &spec, &[], None, 7)
+            .await
+            .unwrap();
+        let calls = host.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.ends_with("set-option -g @kb_cwd /work/odd\\;")),
+            "{calls:?}"
+        );
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! `session.state`: `term.created` (launch confirmed), `term.ended`
 //! (exactly once per id, from the kill handler or from an `exit` text
 //! frame passing through the WS relay), `term.state` (only on
-//! `sizechanged` and on `ended` — never per data frame).
+//! `sizechanged`, on `ended`, on a changed label or pin and when another
+//! session is bound — never per data frame, never per beat).
 //!
 //! The dedup set for `term.ended` lives in memory (`TerminalState`)
 //! behind a sync lock never held across an await (invariant #15); a
@@ -75,7 +76,8 @@ pub(crate) fn term_ended_payload(id: &str, exit_code: Option<i32>) -> serde_json
 
 /// The `term.state` payload `{id, state, cols?, rows?, grid_owner?}` —
 /// `state` is `"live"` or `"ended"`. Emitted only when a `sizechanged`
-/// text frame passes through, or on `ended`.
+/// text frame passes through, on `ended`, when the label or the pin of
+/// the terminal was written, or when another session was bound to it.
 pub(crate) fn term_state_payload(
     id: &str,
     state: &str,
@@ -167,6 +169,30 @@ pub(crate) fn emit_state(
         "term.state",
         term_state_payload(id, state_str, cols, rows, grid_owner),
     );
+}
+
+/// Tell every page to read the terminals list again because the row of `id`
+/// changed (its label, its pin, or the session bound to it): `term.state`
+/// with the state this daemon last knew. What changed is in the list, not on
+/// the event: a label is the operator's text.
+pub(crate) fn emit_row_changed(state: &KbHandles, id: &str) {
+    let ended = state
+        .terminals
+        .ended
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(id);
+    emit_state(state, id, !ended, None, None, None);
+}
+
+/// [`emit_row_changed`] for the terminal of each session in `bound`: the
+/// sessions `LiveRegistry::reevaluate_claims` has just bound.
+pub(crate) fn emit_bound(state: &KbHandles, bound: &[String], now_unix: i64) {
+    for sid in bound {
+        if let Some(term) = state.live_registry.term_for_session(sid, now_unix) {
+            emit_row_changed(state, &term);
+        }
+    }
 }
 
 #[cfg(test)]

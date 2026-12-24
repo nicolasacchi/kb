@@ -382,10 +382,12 @@ impl TargetProbe for LiveProbe {
             match pane_pid.filter(|p| *p > 0) {
                 Some(pid) => {
                     self.0.terminals.term_dir.insert(term_id, pid);
-                    self.0.live_registry.reevaluate_claims(
-                        &self.0.terminals.term_dir,
-                        chrono::Utc::now().timestamp(),
-                    );
+                    let now = chrono::Utc::now().timestamp();
+                    let bound = self
+                        .0
+                        .live_registry
+                        .reevaluate_claims(&self.0.terminals.term_dir, now);
+                    crate::terminal::events::emit_bound(&self.0, &bound, now);
                 }
                 None => crate::terminal::dir_refresh::refresh_term_dir(&self.0).await,
             }
@@ -401,10 +403,15 @@ impl TargetProbe for LiveProbe {
             tracing::debug!(term = %term_id, "bind launched: no pane pid known yet");
             return false;
         };
-        self.0
+        let bound = self
+            .0
             .live_registry
             .bind_by_pane_pid(term_id, pid, harness, chrono::Utc::now().timestamp())
-            .is_some()
+            .is_some();
+        if bound {
+            crate::terminal::events::emit_row_changed(&self.0, term_id);
+        }
+        bound
     }
 
     fn gate(&self, term_id: &str) -> TargetFacts {
@@ -2611,6 +2618,40 @@ mod tests {
             term_id: "t1".into(),
             text: text.into(),
         }
+    }
+
+    /// The bind of a launched child by its pane pid is announced once, so an
+    /// open page shows the session of the new terminal.
+    #[tokio::test]
+    async fn a_bind_by_pane_pid_announces_the_terminal_once() {
+        use axum::extract::{Json, State};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(KbPaths::rooted_at(tmp.path(), "bindpid"));
+        let state = Arc::new(KbHandles::new("bindpid".into(), paths, chrono::Utc::now()));
+        let beat = serde_json::json!({
+            "session_id": "s1",
+            "harness": "claude",
+            "event": "start",
+            "at": chrono::Utc::now().to_rfc3339(),
+            "pid": 42,
+        });
+        let body = Json(serde_json::from_value(beat).unwrap());
+        crate::routes::sessions::beat(State(state.clone()), body).await;
+        let probe = LiveProbe(state.clone());
+        assert!(!probe.bind_launched("term0001", "claude", Some(43)));
+        assert!(probe.bind_launched("term0001", "claude", Some(42)));
+        assert!(!probe.bind_launched("term0001", "claude", Some(42)));
+        let told: Vec<_> = state
+            .bus
+            .snapshot_since(0)
+            .into_iter()
+            .filter(|e| e.type_ == "term.state")
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(
+            told,
+            [serde_json::json!({"id": "term0001", "state": "live"})]
+        );
     }
 
     #[tokio::test]

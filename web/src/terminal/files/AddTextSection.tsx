@@ -6,6 +6,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactElement } from "react";
+import { useDraft } from "../drafts";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES } from "./filesApi";
 import { byteLength, defaultName, normaliseName, payloadOf } from "./linkModel";
 import { enqueueFiles } from "./uploadRunner";
@@ -13,13 +14,15 @@ import { fmtBytes } from "./railShared";
 
 export function AddTextSection({ termId }: { termId: string }): ReactElement {
   const qc = useQueryClient();
-  const [content, setContent] = useState("");
-  const [nameEdit, setNameEdit] = useState<string | null>(null);
+  const [content, setContent] = useDraft(termId, "file-text");
+  // The name typed; without one the suggestion stands, unless the reader has just emptied the field to type.
+  const [typed, setTyped] = useDraft(termId, "file-name");
+  const [emptied, setEmptied] = useState(false);
   const [index, setIndex] = useState(true);
   const [saved, setSaved] = useState(false);
   const id = useId();
   const suggested = defaultName(content);
-  const name = nameEdit ?? suggested;
+  const name = typed !== "" || emptied ? typed : suggested;
   const payload = payloadOf(content);
   const size = byteLength(payload);
   const blank = content.trim() === "";
@@ -29,7 +32,8 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
     const file = new File([payload], normaliseName(name, suggested), { type: "text/plain" });
     enqueueFiles(termId, [file], index, qc);
     setContent("");
-    setNameEdit(null);
+    setTyped("");
+    setEmptied(false);
     setSaved(true);
   };
   return (
@@ -75,7 +79,8 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         spellCheck={false}
         data-testid="addtext-name"
         onChange={(e) => {
-          setNameEdit(e.target.value);
+          setTyped(e.target.value);
+          setEmptied(e.target.value === "");
           setSaved(false);
         }}
       />

@@ -18,6 +18,7 @@ import { ConvFilterRow, ConvMetaRow } from "./ConvPagerBar";
 import { mkRow } from "./convServer.testkit";
 import type { ConvPaging } from "./useConvPaging";
 import type { ResendApi } from "./resend/useResend";
+import { clearDrafts } from "../drafts";
 
 function resendApi(phone: boolean, over: Partial<ResendApi> = {}): ResendApi {
   return {
@@ -36,7 +37,7 @@ function resendApi(phone: boolean, over: Partial<ResendApi> = {}): ResendApi {
 function card(phone: boolean, row: ConvRow, resend = resendApi(phone)) {
   h.phone = phone;
   return render(
-    <ConversationList
+    <ConversationList termId="t1"
       rows={[row]}
       hrefFor={() => "/a/mem/sessions/x.html?turn=t-1"}
       resend={resend}
@@ -76,6 +77,7 @@ const row = mkRow(1, 3);
 
 afterEach(() => {
   cleanup();
+  clearDrafts();
   h.phone = false;
 });
 

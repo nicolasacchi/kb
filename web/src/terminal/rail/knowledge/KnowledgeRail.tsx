@@ -29,6 +29,7 @@ import {
   useKnowledgeSimilar,
 } from "./useKnowledge";
 import { PresumedCaption } from "../../BindingChip";
+import { useDraft } from "../../drafts";
 import "./knowledge.css";
 
 function errMsg(e: unknown): string {
@@ -108,7 +109,7 @@ const SCOPES: ReadonlyArray<{ id: MemoryScope; label: string }> = [
 
 function SearchLane({ flags }: { flags: FlagStore }): ReactElement {
   const qc = useQueryClient();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(useTermRail().termId, "memory-search");
   const [debounced, setDebounced] = useState("");
   const [scope, setScope] = useState<MemoryScope>("project");
   useEffect(() => {

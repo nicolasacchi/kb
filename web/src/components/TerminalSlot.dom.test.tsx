@@ -18,6 +18,7 @@ vi.mock("../terminal/TerminalPanel.lazy", () => {
   };
 });
 
+import { LiveTerminal, MOUSE } from "../terminal/focusTestKit";
 import { TerminalSlot } from "./TerminalSlot";
 
 afterEach(() => {
@@ -78,12 +79,22 @@ describe("TerminalSlot (BSHELL door)", () => {
               />
             }
           />
-          <Route path="/terminals/:id" element={<Where />} />
+          <Route
+            path="/terminals/:id"
+            element={
+              <>
+                <Where />
+                <LiveTerminal id="t1" />
+              </>
+            }
+          />
         </Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByTestId("kb-term-open"));
+    fireEvent.click(screen.getByTestId("kb-term-open"), MOUSE);
     expect(screen.getByTestId("where").textContent).toBe("/terminals/t1");
+    // A press opened it: the keyboard is in the terminal.
+    expect(document.activeElement).toBe(screen.getByTestId("input-t1"));
   });
 
   it("child row (via root) → link text, no door, no panel", () => {

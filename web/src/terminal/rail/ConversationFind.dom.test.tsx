@@ -18,6 +18,7 @@ import { TermRailContext } from "./context";
 import { resetBookmarksForTests } from "./convBookmarks";
 import { NOTE_KEY_PREFIX, resetNotesForTests } from "./convNotes";
 import { mirrorFind, mkRows, serverWindow, type FullText } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -74,6 +75,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();

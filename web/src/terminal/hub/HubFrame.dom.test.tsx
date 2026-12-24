@@ -494,7 +494,9 @@ describe("HubFrame mini rail", () => {
       // The window grows until every mark fits: no fade left.
       size(box(), 400, 400);
       fireEvent(window, new Event("resize"));
-      expect(frames.pending()).toBe(1);
+      fireEvent(window, new Event("resize"));
+      // The rail's one and the page's own (whether the terminal still has its room).
+      expect(frames.pending()).toBe(2);
       frames.run();
       expect(fades()).toBe("none");
     });

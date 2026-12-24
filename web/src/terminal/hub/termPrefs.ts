@@ -1,7 +1,9 @@
 // HUBCORE — browser-local terminal labels, pins and remembered names.
 //
-// Terminal ids are runner-ephemeral, so nothing here roams or reaches the
-// daemon. Every store is bounded (MAX_PREFS, oldest-inserted evicted; a
+// Labels and pins are the runner's (`TermRow.label` / `pinned`). The copies here
+// serve a runner that does not report them, and leave for the runner the first
+// time a row carries the fields (terminal/termEdits.ts). The remembered names
+// never leave this browser. Every store is bounded (MAX_PREFS, oldest-inserted evicted; a
 // program title evicts the name entry written longest ago), keyed
 // by ids that pass the id grammar, and every storage failure (private mode,
 // quota, corrupt JSON) degrades to "no prefs" instead of throwing. Labels and
@@ -124,6 +126,22 @@ function cleanFacts(cwd: unknown, harness: unknown, started: unknown, sid: unkno
   return bound ? { cwd: c, harness: h, started: s, sid } : { cwd: c, harness: h, started: s };
 }
 
+type ReportedFacts = Pick<RememberedFacts, "label" | "pinned" | "title" | "titleSid">;
+
+/** The label, pin and program title among the facts, each only when it is one. */
+function cleanReported(f: { [K in keyof ReportedFacts]?: unknown }): ReportedFacts {
+  const out: ReportedFacts = {};
+  if (f.label === null) out.label = null;
+  else if (typeof f.label === "string") out.label = cleanLabel(f.label) || null;
+  if (typeof f.pinned === "boolean") out.pinned = f.pinned;
+  const title = typeof f.title === "string" ? cleanText(f.title, MAX_TITLE_CHARS) : "";
+  if (title !== "") {
+    out.title = title;
+    if (typeof f.titleSid === "string" && SID_RE.test(f.titleSid)) out.titleSid = f.titleSid;
+  }
+  return out;
+}
+
 function readNames(store: StorageLike | null): NamePair[] {
   const v = readJson(store, NAMES_KEY);
   if (!Array.isArray(v)) return [];
@@ -141,6 +159,7 @@ function readNames(store: StorageLike | null): NamePair[] {
     const osc = typeof o.osc === "string" ? cleanText(o.osc, MAX_OSC_CHARS) : "";
     const f = typeof o.facts === "object" && o.facts !== null ? (o.facts as Record<string, unknown>) : undefined;
     const facts = f === undefined ? undefined : cleanFacts(f.cwd, f.harness, f.started, f.sid);
+    if (f !== undefined && facts !== undefined) Object.assign(facts, cleanReported(f));
     if (name === "" && osc === "" && facts === undefined) continue;
     seen.add(id);
     const entry: AutoNameEntry = { name, source: o.source, at: o.at };
@@ -210,6 +229,26 @@ export function setLabel(
   const clean = typeof label === "string" ? cleanLabel(label) : "";
   if (clean !== "") pairs.push([id, clean]);
   writeJson(store, LABELS_KEY, pairs.slice(-MAX_PREFS));
+}
+
+/** What this browser itself holds for each terminal: a label, a pin, or both. */
+export function loadLocalCopies(
+  store: StorageLike | null = defaultStore(),
+): Map<string, { label?: string; pinned: boolean }> {
+  const out = new Map<string, { label?: string; pinned: boolean }>();
+  for (const [id, label] of readLabels(store)) out.set(id, { label, pinned: false });
+  for (const id of readPins(store)) out.set(id, { ...out.get(id), pinned: true });
+  return out;
+}
+
+/** Drop this browser's own label and/or pin of a terminal; writes only what it holds. */
+export function forgetLocalCopy(
+  id: string,
+  what: { label: boolean; pinned: boolean },
+  store: StorageLike | null = defaultStore(),
+): void {
+  if (what.label && readLabels(store).some(([k]) => k === id)) setLabel(id, null, store);
+  if (what.pinned && readPins(store).includes(id)) togglePin(id, store);
 }
 
 /** Toggle a pin; returns the new pinned state (false for an id outside the grammar). */
@@ -365,6 +404,8 @@ function commitNames(
  * in the list are forgotten. The session is the exception, because a terminal
  * can lose its session while it answers: a `sid` that is given is taken as it
  * is ("" clears the stored one), and only an absent `sid` keeps it.
+ * The label and the pin a row does not carry keep the stored ones; the program
+ * title is taken as it is given with its session.
  * An entry keeps its name and program title. At
  * most one storage write per call, and none when nothing changed; the same
  * bound as `rememberNames`.
@@ -405,12 +446,18 @@ export function rememberFacts(
     };
     const sid = r.sid === undefined ? had?.sid : got.sid;
     if (sid !== undefined) facts.sid = sid;
+    const label = r.label === undefined ? had?.label : r.label;
+    Object.assign(facts, cleanReported({ label, pinned: r.pinned ?? had?.pinned, title: r.title, titleSid: r.titleSid }));
     if (
       had !== undefined &&
       had.cwd === facts.cwd &&
       had.harness === facts.harness &&
       had.started === facts.started &&
-      had.sid === facts.sid
+      had.sid === facts.sid &&
+      had.label === facts.label &&
+      had.pinned === facts.pinned &&
+      had.title === facts.title &&
+      had.titleSid === facts.titleSid
     ) {
       continue;
     }

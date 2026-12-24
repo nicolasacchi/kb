@@ -10,6 +10,7 @@ vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info
 import { MemoryRow } from "./MemoryRow";
 import { resetFlagStore, useFlagStore } from "./flagStore";
 import { TermRailContext, type TermRailContextValue } from "../context";
+import { clearDrafts } from "../../drafts";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 const json = (body: unknown, status = 200) =>
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();
@@ -78,6 +80,25 @@ describe("MemoryRow Flag", () => {
     expect(btn.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(btn);
     expect(screen.queryByTestId("kn-flag-form")).toBeNull();
+  });
+
+  it("a memory in two lanes: flagged in one, the form of the other goes too", async () => {
+    const both = () => (
+      <ul>
+        <MemoryRow row={row()} />
+        <MemoryRow row={row()} />
+      </ul>
+    );
+    const one = render(both());
+    fireEvent.click(screen.getAllByTestId("kn-flag")[0]);
+    fireEvent.change(reason(), { target: { value: "no longer true" } });
+    one.unmount();
+    render(both());
+    expect(screen.getAllByTestId("kn-flag-form")).toHaveLength(2);
+    fireEvent.click(screen.getAllByTestId("kn-flag-submit")[1]);
+    await waitFor(() => expect(screen.getAllByTestId("kn-flagged")).toHaveLength(2));
+    expect(screen.queryByTestId("kn-flag-form")).toBeNull();
+    expect(flagPosts()).toHaveLength(1);
   });
 
   it("an already-open flag toasts info, writes nothing and shows the chip", async () => {
@@ -226,5 +247,21 @@ describe("MemoryRow Flag focus", () => {
     d.focus();
     expect(document.activeElement).toBe(reason());
     d.remove();
+  });
+});
+
+describe("an unsent reason (drafts.ts)", () => {
+  it("comes back under its memory without taking the focus; Cancel ends it", () => {
+    const one = render(<ul><MemoryRow row={row()} /></ul>);
+    fireEvent.click(screen.getByTestId("kn-flag"));
+    fireEvent.change(reason(), { target: { value: "half a reason" } });
+    one.unmount();
+    const two = render(<ul><MemoryRow row={row()} /></ul>);
+    expect(reason().value).toBe("half a reason");
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByTestId("kn-flag-cancel"));
+    two.unmount();
+    render(<ul><MemoryRow row={row()} /></ul>);
+    expect(screen.queryByTestId("kn-flag-form")).toBeNull();
   });
 });

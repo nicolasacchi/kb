@@ -21,6 +21,7 @@ import type { CopyAnswer } from "./convAnswer";
 import { ConversationList, type ConvListHandle, type VirtualOverrides } from "./ConversationList";
 import { WINDOW_THRESHOLD } from "./convPages";
 import { mkRow, mkRows } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const resend = {} as ResendApi;
 const NONE = new Set<string>();
@@ -43,7 +44,7 @@ const virtual: VirtualOverrides = {
 
 function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null) {
   return (
-    <ConversationList
+    <ConversationList termId="t1"
       ref={ref}
       rows={rows}
       hrefFor={() => null}
@@ -61,6 +62,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -145,7 +147,7 @@ describe("ConversationList windowing", () => {
   it("marks the current and matching rows", () => {
     const rows = mkRows(4);
     const { getAllByTestId } = render(
-      <ConversationList
+      <ConversationList termId="t1"
         rows={rows}
         hrefFor={() => null}
         resend={resend}
@@ -273,7 +275,7 @@ describe("ConversationList memoised rows", () => {
   it("a match mark that moved re-renders only the rows whose mark changed", () => {
     const rows = mkRows(10);
     const marked = (matches: ReadonlySet<string>, current: string | null) => (
-      <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={matches} current={current} virtualOptions={virtual} />
+      <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={matches} current={current} virtualOptions={virtual} />
     );
     const { rerender, getAllByTestId } = render(marked(NONE, null));
     rowRenders.ids = [];
@@ -309,7 +311,7 @@ describe("ConversationList memoised rows", () => {
 describe("ConversationList bookmark star", () => {
   const bm = { has: () => false, cursor: null, toggle: vi.fn() };
   const withBm = (rows: ConvRow[]) => (
-    <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} bookmarks={bm} virtualOptions={virtual} />
+    <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} bookmarks={bm} virtualOptions={virtual} />
   );
 
   it("shows a star for any id the server can emit (short, uppercase) and none for a row whose id cannot be toggled", () => {
@@ -324,7 +326,7 @@ describe("ConversationList bookmark star", () => {
 
 describe("ConversationList Copy answer (CONVCOPY)", () => {
   const withCopy = (rows: ConvRow[], copyAnswer?: CopyAnswer) => (
-    <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} copyAnswer={copyAnswer} virtualOptions={virtual} />
+    <ConversationList termId="t1" rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={NONE} current={null} copyAnswer={copyAnswer} virtualOptions={virtual} />
   );
   const write = vi.fn(async (_t: string) => undefined);
   const setup = () => {

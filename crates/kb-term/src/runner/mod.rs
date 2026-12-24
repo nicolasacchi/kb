@@ -28,6 +28,7 @@ pub mod keys;
 pub mod kill;
 pub mod launch;
 pub mod media;
+pub mod meta;
 pub mod paste;
 pub mod persist;
 pub mod recent;

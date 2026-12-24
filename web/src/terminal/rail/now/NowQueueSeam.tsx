@@ -15,6 +15,7 @@ import { PromptsApiError, type PromptItem } from "../../prompts/promptsApi";
 import { byteLength, COUNT_NEAR_BYTES, MAX_PROMPT_BYTES, moveTarget, splitItems, textOk } from "../../prompts/promptsModel";
 import { FLATTENED_CAPTION, MARK_FAILED_CAPTION, sendPrompt } from "../../prompts/sendPrompt";
 import { usePromptActions, useTermPrompts } from "../../prompts/usePrompts";
+import { useDraft, useSending } from "../../drafts";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
 import { useSendGate } from "../resend/useSendGate";
@@ -61,10 +62,17 @@ function Queue({ project }: { project: string }): ReactElement {
   const q = useTermPrompts(project);
   const act = usePromptActions(project);
   const { open, done } = splitItems(q.data);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useDraft(termId, "queue-new");
+  const [busy, setBusy] = useSending(termId, "queue");
   const [note, setNote] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  // The entry being edited, and its text.
+  const [editId, setEditId] = useDraft(termId, "queue-edit-id");
+  const [editText, setEditText] = useDraft(termId, "queue-edit");
+  const editing = editId === "" ? null : { id: editId, text: editText };
+  const setEditing = (next: { id: string; text: string } | null): void => {
+    setEditId(next?.id ?? "");
+    setEditText(next?.text ?? "");
+  };
 
   // One in-flight request at a time: every control is disabled while it runs.
   async function run(fn: () => Promise<void>): Promise<boolean> {
@@ -89,7 +97,7 @@ function Queue({ project }: { project: string }): ReactElement {
 
   const addNow = async (): Promise<void> => {
     if (!textOk(draft)) return;
-    if (await run(async () => void (await act.add(draft)))) setDraft("");
+    if (await run(async () => void (await act.add(draft)))) setDraft((now) => (now === draft ? "" : now));
   };
 
   const send = async (item: PromptItem): Promise<void> => {

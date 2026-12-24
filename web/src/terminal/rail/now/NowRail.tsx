@@ -7,7 +7,7 @@
 // client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
 // last section is its empty seam.
 
-import { useMemo, type ReactElement } from "react";
+import { useMemo, type MouseEvent, type ReactElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
@@ -17,9 +17,10 @@ import { useSessionCard } from "../../../hooks/useSessionCard";
 import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
 import { useTermAttention } from "../../notify/attention";
+import { focusOnOpen } from "../../focusIntent";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
-import { buildHubUrl } from "../../hub/termHub";
+import { openTerminal } from "../../split/splitPage";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
@@ -107,7 +108,15 @@ function Head({
   );
 }
 
-function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: string) => void; onOpenBoard?: () => void }): ReactElement | null {
+function Body({
+  s,
+  onOpen,
+  onOpenBoard,
+}: {
+  s: NowSection;
+  onOpen: (e: MouseEvent, termId: string) => void;
+  onOpenBoard?: () => void;
+}): ReactElement | null {
   switch (s.id) {
     case "needs":
       return (
@@ -218,7 +227,7 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
                 data-testid="now-sibling"
                 data-term={x.id}
                 data-mark={x.mark ?? undefined}
-                onClick={() => onOpen(x.id)}
+                onClick={(e) => onOpen(e, x.id)}
               >
                 <span className="kb-nowrail__sibtitle" dir="auto">
                   {x.title}
@@ -292,7 +301,10 @@ export function NowRail(): ReactElement {
     [termId, sid, row, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
   );
 
-  const open = (id: string): void => void navigate(buildHubUrl({ id }));
+  const open = (e: MouseEvent, id: string): void => {
+    focusOnOpen(e, id);
+    openTerminal(navigate, id);
+  };
 
   return (
     <div className="kb-nowrail" data-testid="now-rail" data-linked={model.linked ? "1" : "0"}>

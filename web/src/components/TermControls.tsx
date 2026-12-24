@@ -21,6 +21,8 @@ import { useConfirmOptional, type ConfirmOptions } from "./ConfirmProvider";
 
 export type EndTarget = {
   termId: string;
+  /// The terminal's name, when it has one: harness and folder can be the same for two.
+  name?: string;
   harness: string;
   cwd?: string | null;
   /// The holder does not answer. The action is "Remove", reap-only: a holder that answers is never ended by it.
@@ -40,24 +42,24 @@ export function endWord(t: Pick<EndTarget, "stale" | "ended">): "End" | "Remove"
 
 /** The confirm a kill of this target asks with. */
 export function endConfirm(t: EndTarget): ConfirmOptions {
-  const where = t.cwd ? ` in ${t.cwd}` : "";
+  const what = `${t.harness} session${t.cwd ? ` in ${t.cwd}` : ""}`;
   if (t.ended === true) {
     return {
       title: "Remove ended terminal",
-      body: `The ${t.harness} session${where} has ended. This clears the ended entry and its exit status from the list.`,
+      body: `${t.name ? `“${t.name}” (${what})` : `The ${what}`} has ended. This clears the ended entry and its exit status from the list.`,
       confirmLabel: "Remove",
     };
   }
   if (t.stale === true) {
     return {
       title: "Remove terminal",
-      body: `${NOT_ANSWERING_END} This clears its leftover entry; if the terminal turns out to be running, it is left alone.`,
+      body: `${t.name ? `“${t.name}”. ` : ""}${NOT_ANSWERING_END} This clears its leftover entry; if the terminal turns out to be running, it is left alone.`,
       confirmLabel: "Remove",
     };
   }
   return {
     title: "End terminal",
-    body: `Ends the ${t.harness} session${where}: its process stops and the terminal cannot be reopened. Close only disconnects.`,
+    body: `Ends ${t.name ? `“${t.name}” (${what})` : `the ${what}`}: its process stops and the terminal cannot be reopened. Close only disconnects.`,
     confirmLabel: "End terminal",
   };
 }

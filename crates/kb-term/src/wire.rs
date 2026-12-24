@@ -804,6 +804,23 @@ pub enum Request {
         /// Session id.
         id: String,
     },
+    /// Write what the operator puts on a session: a label and a pin. They
+    /// are options of its holder, so they live as long as the session does.
+    /// An absent field is left as it is; the runner answers [`MetaData`],
+    /// both values as they are afterwards. An older runner answers
+    /// `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label. The runner removes control and text-direction
+        /// characters, trims it and cuts it at 40 characters; nothing left
+        /// clears the label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -1054,6 +1071,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "release_size",
     "grid",
     "exists",
+    "set_meta",
     "viewer_open",
     "viewer_close",
     "media",
@@ -1156,6 +1174,15 @@ pub struct GridData {
 pub struct ExistsData {
     /// Whether the session's holder socket is there.
     pub exists: bool,
+}
+
+/// Success payload for `set_meta` (`{"label": ..., "pinned": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaData {
+    /// The label, if any.
+    pub label: Option<String>,
+    /// Whether the session is pinned.
+    pub pinned: bool,
 }
 
 /// Empty success payload (`{}` for keys / enter / release / resize).
@@ -1484,6 +1511,24 @@ pub struct SessionInfo {
     /// `fullscreen` terminal, absent means classic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. The three fields are
+/// absent from a row when they are not known (a stale socket, an older
+/// runner); `null` and `false` mean known and not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (`@kb_label`, at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it (`@kb_pinned`).
+    pub pinned: bool,
+    /// The title the program set on its own terminal, cleaned and at most
+    /// 120 characters; `null` when it set none.
+    pub title: Option<String>,
 }
 
 #[cfg(test)]
@@ -1582,6 +1627,25 @@ mod handoff_wire_tests {
         let json = serde_json::to_string(&full).unwrap();
         assert!(json.contains(r#""renderer":"fullscreen""#), "{json}");
         assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), full);
+    }
+
+    /// The label, pin and title of a row are known together or absent
+    /// together: a row from an older runner has none of the three keys, and
+    /// a row that knows them carries an unset one as `null` or `false`.
+    #[test]
+    fn session_info_meta_is_absent_when_unknown_and_explicit_when_unset() {
+        let old = r#"{"id":"abc","harness":"claude","cwd":"/w","started_unix":1,"resume_sid":null,"pane_pid":2,"cols":120,"rows":40,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":1,"anchor_pid":null,"stale":false}"#;
+        let mut info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(info.meta, None);
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
+
+        info.meta = Some(TermMeta::default());
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.ends_with(r#","label":null,"pinned":false,"title":null}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), info);
     }
 }
 

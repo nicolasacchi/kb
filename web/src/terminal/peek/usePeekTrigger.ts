@@ -2,11 +2,13 @@
 // trigger. The hook only talks to peekControl: it renders nothing and fetches
 // nothing (the first request warms the panel chunk, nothing else). It is inert
 // where a hover preview makes no sense: no terminal, disabled by the owner, a
-// device without hover, the phone layout.
+// terminal that is one of two in sight on the page, a device without hover, the
+// phone layout.
 
 import { useEffect, useMemo, type FocusEvent, type PointerEvent } from "react";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { prefetchTerminalPanel } from "../prefetchPanel";
+import { useInSight } from "../split/splitPage";
 import { cancelPeek, requestPeek, type PeekSide } from "./peekControl";
 
 export interface PeekTriggerProps {
@@ -24,7 +26,8 @@ export function usePeekTrigger(
   opts?: { disabled?: boolean; side?: PeekSide },
 ): PeekTriggerProps {
   const phone = usePhonePanel();
-  const id = termId === null || opts?.disabled === true || phone ? null : termId;
+  const inSight = useInSight(termId);
+  const id = termId === null || opts?.disabled === true || inSight || phone ? null : termId;
   const side = opts?.side ?? "right";
 
   // A trigger that unmounts, is disabled or changes terminal under the pointer

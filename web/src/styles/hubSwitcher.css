@@ -118,6 +118,11 @@
   background: var(--accent-bg);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* The other terminal of the page: the outline of the open one, with neither its fill nor its bar. */
+.kb-hubrail__mark[data-beside] {
+  border-color: var(--accent);
+  border-style: dashed;
+}
 /* Keyboard focus is a 2 px ring standing clear of the box. On the open terminal's mark, whose box is
    already accent, the ring is the text ink, so focus never reads as "selected a little more". */
 .kb-hubrail__mark:focus-visible,
@@ -262,11 +267,16 @@
 }
 /* An open row's Disconnect control: over the row's top right corner, always drawn (never on hover only), with
    the name line kept clear of it. It is a sibling of the row's link, so pressing it never opens the terminal. */
-.kb-hubsw__item--open {
+.kb-hubsw__item--open,
+.kb-hubsw__item--beside {
   position: relative;
 }
-.kb-hubsw__item--open > .kb-hubsw__row > :first-child {
+.kb-hubsw__item--open > .kb-hubsw__row > :first-child,
+.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
   padding-right: 24px;
+}
+.kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
+  padding-right: 48px;
 }
 .kb-hubsw__close {
   position: absolute;
@@ -284,9 +294,13 @@
   color: var(--ink-mute);
   cursor: pointer;
 }
+/* "Open beside" stands in the same corner, to the left of Disconnect where a row has both. */
+.kb-hubsw__item--open > .kb-hubsw__close--beside {
+  right: calc(var(--pad-1) + 24px);
+}
 /* On a tinted row the muted ink is too quiet: the same rule as --hubsw-quiet below. */
-.kb-hubsw__row[aria-current="page"] + .kb-hubsw__close,
-.kb-hubsw__row[data-run="needs"] + .kb-hubsw__close {
+.kb-hubsw__row[aria-current="page"] ~ .kb-hubsw__close,
+.kb-hubsw__row[data-run="needs"] ~ .kb-hubsw__close {
   color: var(--ink);
 }
 .kb-hubsw__close:hover {
@@ -298,10 +312,16 @@
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
-  .kb-hubsw__item--open > .kb-hubsw__row {
+  .kb-hubsw__item--open > .kb-hubsw__row,
+  .kb-hubsw__item--beside > .kb-hubsw__row {
     padding-right: var(--touch-min);
   }
-  .kb-hubsw__item--open > .kb-hubsw__row > :first-child {
+  .kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row {
+    padding-right: calc(2 * var(--touch-min));
+  }
+  .kb-hubsw__item--open > .kb-hubsw__row > :first-child,
+  .kb-hubsw__item--beside > .kb-hubsw__row > :first-child,
+  .kb-hubsw__item--open.kb-hubsw__item--beside > .kb-hubsw__row > :first-child {
     padding-right: 0;
   }
   .kb-hubsw__close {
@@ -309,6 +329,9 @@
     right: 0;
     width: var(--touch-min);
     height: var(--touch-min);
+  }
+  .kb-hubsw__item--open > .kb-hubsw__close--beside {
+    right: var(--touch-min);
   }
 }
 /* How many live terminals are in each state, under the title line. */
@@ -391,6 +414,18 @@
   --hubsw-quiet: var(--ink);
   border-color: var(--accent-bor);
   background: var(--accent-bg);
+}
+/* The other terminal of the page: outlined, not filled, and it says so in words. */
+.kb-hubsw__row[data-beside] {
+  border-color: var(--accent-bor);
+}
+.kb-hubsw__onpage {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
 }
 .kb-hubsw__row[aria-current="page"] .kb-hubsw__name {
   font-weight: 600;
@@ -525,6 +560,9 @@
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: -3px;
+  }
+  .kb-hubrail__mark[data-beside] {
+    border: 2px dashed Highlight;
   }
   .kb-hubrail__dot {
     border-color: CanvasText;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveAttention, holdStale, type AttnRow } from "./derive";
+import { NONE_VIEWED, deriveAttention, holdStale, type AttnRow } from "./derive";
 
 const row = (termId: string, p: Partial<AttnRow> = {}): AttnRow => ({
   termId,
@@ -15,56 +15,64 @@ const kinds = (r: ReturnType<typeof deriveAttention>) => r.events.map((e) => e.k
 
 describe("deriveAttention", () => {
   it("first snapshot (null baseline) emits nothing, even for blocked rows", () => {
-    expect(deriveAttention(null, [row("a", { blocked: true })], null).events).toEqual([]);
+    expect(deriveAttention(null, [row("a", { blocked: true })], NONE_VIEWED).events).toEqual([]);
   });
   it("became blocked -> one asks", () => {
-    const r = deriveAttention([row("a")], [row("a", { blocked: true })], null);
+    const r = deriveAttention([row("a")], [row("a", { blocked: true })], NONE_VIEWED);
     expect(r.events).toEqual([{ kind: "asks", termId: "a", title: "T-a", project: "proj" }]);
   });
   it("blocked in both snapshots -> no duplicate", () => {
     const b = row("a", { blocked: true });
-    expect(deriveAttention([b], [b], null).events).toEqual([]);
+    expect(deriveAttention([b], [b], NONE_VIEWED).events).toEqual([]);
   });
   it("working -> waiting -> one finished; stalled -> finished too", () => {
-    expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting" })], null))).toEqual(["finished"]);
+    expect(kinds(deriveAttention([row("a")], [row("a", { state: "waiting" })], NONE_VIEWED))).toEqual(["finished"]);
     expect(
-      kinds(deriveAttention([row("a", { state: "stalled" })], [row("a", { state: "finished" })], null)),
+      kinds(deriveAttention([row("a", { state: "stalled" })], [row("a", { state: "finished" })], NONE_VIEWED)),
     ).toEqual(["finished"]);
   });
   it("the viewed terminal never notifies", () => {
     const r = deriveAttention(
       [row("a"), row("b")],
       [row("a", { blocked: true }), row("b", { state: "waiting" })],
-      "a",
+      new Set(["a"]),
     );
     expect(r.events.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["b"]);
   });
+  it("two terminals on screen: neither notifies, a third does", () => {
+    const r = deriveAttention(
+      [row("a"), row("b"), row("c")],
+      [row("a", { blocked: true }), row("b", { state: "waiting" }), row("c", { blocked: true })],
+      new Set(["a", "b"]),
+    );
+    expect(r.events.map((e) => (e.kind === "summary" ? "" : e.termId))).toEqual(["c"]);
+  });
   it("ended rows emit nothing", () => {
-    expect(deriveAttention([row("a")], [row("a", { blocked: true, ended: true })], null).events).toEqual([]);
+    expect(deriveAttention([row("a")], [row("a", { blocked: true, ended: true })], NONE_VIEWED).events).toEqual([]);
     expect(
-      deriveAttention([row("a", { ended: true })], [row("a", { blocked: true })], null).events,
+      deriveAttention([row("a", { ended: true })], [row("a", { blocked: true })], NONE_VIEWED).events,
     ).toEqual([]);
   });
   it("a row that appears already waiting or blocked is baseline only", () => {
-    expect(deriveAttention([], [row("a", { state: "waiting" }), row("b", { blocked: true })], null).events).toEqual([]);
+    expect(deriveAttention([], [row("a", { state: "waiting" }), row("b", { blocked: true })], NONE_VIEWED).events).toEqual([]);
   });
   it("unbound (sid null) rows emit nothing", () => {
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], null).events).toEqual([]);
-    expect(deriveAttention([row("a", { state: null })], [row("a", { state: "waiting" })], null).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED).events).toEqual([]);
+    expect(deriveAttention([row("a", { state: null })], [row("a", { state: "waiting" })], NONE_VIEWED).events).toEqual([]);
   });
   it("a reset baseline after events emits nothing", () => {
     const next = [row("a", { blocked: true })];
-    expect(deriveAttention([row("a")], next, null).events).toHaveLength(1);
-    expect(deriveAttention(null, next, null).events).toEqual([]);
+    expect(deriveAttention([row("a")], next, NONE_VIEWED).events).toHaveLength(1);
+    expect(deriveAttention(null, next, NONE_VIEWED).events).toEqual([]);
   });
   it("blocked -> waiting without a working state emits nothing", () => {
-    const r = deriveAttention([row("a", { blocked: true, state: "waiting" })], [row("a", { state: "waiting" })], null);
+    const r = deriveAttention([row("a", { blocked: true, state: "waiting" })], [row("a", { state: "waiting" })], NONE_VIEWED);
     expect(r.events).toEqual([]);
   });
   it("exactly 3 stay individual, asks first then by id", () => {
     const prev = [row("c"), row("a"), row("b")];
     const next = [row("c", { blocked: true }), row("a", { state: "waiting" }), row("b", { state: "waiting" })];
-    const r = deriveAttention(prev, next, null);
+    const r = deriveAttention(prev, next, NONE_VIEWED);
     expect(r.events.map((e) => (e.kind === "summary" ? "s" : `${e.kind}:${e.termId}`))).toEqual([
       "asks:c",
       "finished:a",
@@ -75,7 +83,7 @@ describe("deriveAttention", () => {
     const ids = ["a", "b", "c", "d"];
     const prev = ids.map((i) => row(i));
     const next = ids.map((i) => (i < "c" ? row(i, { blocked: true }) : row(i, { state: "waiting" })));
-    expect(deriveAttention(prev, next, null).events).toEqual([
+    expect(deriveAttention(prev, next, NONE_VIEWED).events).toEqual([
       { kind: "summary", count: 4, asks: 2, finished: 2 },
     ]);
   });
@@ -84,18 +92,18 @@ describe("deriveAttention", () => {
     const r = deriveAttention(
       [row("a", { sid: null, state: null })],
       [row("a", { sid: null, state: null, ended: true, title: "starting…", project: "proj" })],
-      null,
+      NONE_VIEWED,
     );
     expect(r.events).toEqual([{ kind: "finished", termId: "a", title: "starting…", project: "proj" }]);
   });
   it("unbound dead in both snapshots, or the viewed one, stays silent", () => {
     const dead = row("a", { sid: null, state: null, ended: true });
-    expect(deriveAttention([dead], [dead], null).events).toEqual([]);
-    expect(deriveAttention([row("a", { sid: null, state: null })], [dead], "a").events).toEqual([]);
+    expect(deriveAttention([dead], [dead], NONE_VIEWED).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null, state: null })], [dead], new Set(["a"])).events).toEqual([]);
   });
   it("unbound blocked or working->waiting gives none (the documented limit)", () => {
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], null).events).toEqual([]);
-    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], null).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], NONE_VIEWED).events).toEqual([]);
+    expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], NONE_VIEWED).events).toEqual([]);
   });
 });
 
@@ -107,7 +115,7 @@ describe("holdStale", () => {
     let prev: readonly AttnRow[] | null = null;
     return reads.map((read, i) => {
       const held = holdStale(prev, read, stale[i] ?? new Set());
-      const out = deriveAttention(prev, held, null).events.map((e) => (e.kind === "summary" ? "summary" : `${e.kind}:${e.termId}`));
+      const out = deriveAttention(prev, held, NONE_VIEWED).events.map((e) => (e.kind === "summary" ? "summary" : `${e.kind}:${e.termId}`));
       prev = held;
       return out;
     });

@@ -4,6 +4,8 @@
 
 import type { ReactElement } from "react";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
+import { focusStayed } from "../../barFocus";
+import { useDraft, useSending } from "../../drafts";
 import { useTermRail } from "../../rail/context";
 import { CommandList } from "./CommandList";
 import { focusTerminalPane } from "./sendEntry";
@@ -11,14 +13,20 @@ import { focusTerminalPane } from "./sendEntry";
 export function CommandsRail(): ReactElement {
   const { termId, harness } = useTermRail();
   const phone = usePhonePanel();
+  const search = useDraft(termId, "command-search");
+  const form = useDraft(termId, "command-arguments");
+  const sending = useSending(termId, "command");
   if (termId === "") return <p className="kb-cmdp__empty">No terminal</p>;
   return (
     <CommandList
       termId={termId}
       harness={harness}
       variant="rail"
-      onSent={() => {
-        if (!phone) focusTerminalPane();
+      search={search}
+      form={form}
+      sending={sending}
+      onSent={(from) => {
+        if (!phone && focusStayed(from)) focusTerminalPane();
       }}
     />
   );

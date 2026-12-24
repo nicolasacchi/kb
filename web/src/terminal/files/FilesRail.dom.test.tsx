@@ -8,6 +8,7 @@ import { FilesRail } from "./FilesRail";
 import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
 import { resetRecent } from "./recentStore";
 import { resetUploads, setUploadTransport } from "./uploadRunner";
+import { clearDrafts } from "../drafts";
 
 const TID = "t1";
 const kbOf = (over: Record<string, unknown> = {}) => ({ status: "stored", reason: null, id: "id1", stub_rel: "files/a.html", created: true, inlined: false, ...over });
@@ -59,6 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   globalThis.localStorage.clear();
   resetUploads();
   resetRecent();

@@ -44,6 +44,7 @@ import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTi
 import { useTermRail, type TermRailContextValue } from "./rail/context";
 import { RUN_LABEL } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
+import { noteTermTitle } from "./termEdits";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
 import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
 import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
@@ -805,7 +806,8 @@ export function TermHeader(props: TermHeaderProps) {
   const { progTitle } = props;
   // The shared caches exist only for a terminal in a shell (it has an id) under a query client. A
   // header mounted without either (a bare panel, an isolated phone view) renders from its props.
-  const shared = useContext(QueryClientContext) !== undefined && termId !== "";
+  const client = useContext(QueryClientContext);
+  const shared = client !== undefined && termId !== "";
   // The ONE place the program's own title is remembered (desktop and phone): the hub, the switcher
   // and the peek card pick it up through the prefs event. A spinner frame is not a change there.
   // The title is stamped with the terminal's VERIFIED session, so it cannot outlive that session and
@@ -825,8 +827,10 @@ export function TermHeader(props: TermHeaderProps) {
     const same = last !== null && last.termId === termId && last.title === progTitle;
     if (same && !(last.sid === null && verified !== null)) return;
     rememberOscTitle(termId, progTitle, presumed === true ? null : sid);
+    // A runner that reports titles names the terminal from the list row: that row learns it now too.
+    if (client !== undefined) noteTermTitle(client, termId, progTitle, verified);
     stamped.current = { termId, title: progTitle, sid: verified };
-  }, [termId, progTitle, sid, presumed]);
+  }, [client, termId, progTitle, sid, presumed]);
 
   return shared ? <NamedBar termId={termId} {...props} /> : <Bar named={null} {...props} />;
 }

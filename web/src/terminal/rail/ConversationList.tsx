@@ -36,6 +36,7 @@ import { Icon } from "@kb/ui/icons";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
+import { useDraft } from "../drafts";
 import { ResendActions } from "./resend/ResendActions";
 import type { ResendApi } from "./resend/useResend";
 import { WINDOW_THRESHOLD } from "./convPages";
@@ -78,6 +79,8 @@ const NOTE_TOO_LONG_MESSAGE = `A note is at most ${MAX_NOTE_CHARS} characters`;
 export type VirtualOverrides = Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>;
 
 interface Props {
+  /** Whose panel it is: an unsaved note is kept for this terminal (`drafts.ts`). */
+  termId: string;
   rows: readonly ConvRow[];
   hrefFor: (row: ConvRow) => string | null;
   resend: ResendApi;
@@ -100,6 +103,7 @@ function plural(n: number, word: string): string {
 }
 
 interface RowProps {
+  termId: string;
   row: ConvRow;
   href: string | null;
   resend: ResendApi;
@@ -114,23 +118,29 @@ interface RowProps {
   measureRef?: Ref<HTMLLIElement>;
 }
 
-const Row = memo(function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, start, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
   const noteOn = !!notes && isTurnId(row.id);
   const note = noteOn ? notes?.get(row.id) : undefined;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(termId, `note ${row.id}`);
+  // "opened" by the reader just now takes the focus; "back" is an editor that came back with its text and does not.
+  const [editor, setEditor] = useState<"opened" | "back" | null>(draft === "" ? null : "back");
+  const editing = editor !== null;
   const [noteErr, setNoteErr] = useState<string | null>(null);
+  const closeEditor = (): void => {
+    setEditor(null);
+    setDraft("");
+  };
   const openEditor = (): void => {
     if (editing) {
-      setEditing(false);
+      closeEditor();
       return;
     }
     setDraft(note ?? "");
     setNoteErr(null);
-    setEditing(true);
+    setEditor("opened");
   };
   const saveNote = (): void => {
     if (!notes) return;
@@ -138,13 +148,13 @@ const Row = memo(function Row({ row, href, resend, mine, mark, bookmarks, notes,
     if (r === "capped") setNoteErr(NOTE_CAP_MESSAGE);
     else if (r === "too-long") setNoteErr(NOTE_TOO_LONG_MESSAGE);
     else if (r === "invalid") setNoteErr("This turn cannot carry a note");
-    else setEditing(false);
+    else closeEditor();
   };
   const onNoteKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      setEditing(false);
+      closeEditor();
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       saveNote();
@@ -380,7 +390,7 @@ const Row = memo(function Row({ row, href, resend, mine, mark, bookmarks, notes,
               maxLength={MAX_NOTE_CHARS}
               rows={3}
               value={draft}
-              autoFocus
+              autoFocus={editor === "opened"}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setNoteErr(null);
@@ -399,13 +409,13 @@ const Row = memo(function Row({ row, href, resend, mine, mark, bookmarks, notes,
                   data-testid="conv-note-delete"
                   onClick={() => {
                     notes?.remove(row.id);
-                    setEditing(false);
+                    closeEditor();
                   }}
                 >
                   Delete
                 </button>
               ) : null}
-              <button type="button" className="kb-convrail__btn" data-testid="conv-note-cancel" onClick={() => setEditing(false)}>
+              <button type="button" className="kb-convrail__btn" data-testid="conv-note-cancel" onClick={closeEditor}>
                 Cancel
               </button>
             </div>
@@ -447,7 +457,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -479,6 +489,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
         return (
           <Row
             key={r.id}
+            termId={termId}
             row={r}
             href={hrefFor(r)}
             resend={resend}
@@ -528,7 +539,7 @@ class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
 }
 
 const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
+  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -739,6 +750,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
         scroller === null ? null : (
         <WindowedBody
           ref={winRef}
+          termId={termId}
           rows={rows}
           hrefFor={hrefFor}
           resend={resend}
@@ -756,7 +768,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
           ))}
         </ul>
       )}

@@ -317,7 +317,7 @@ pub mod fake {
                     // answers as tmux 3.7c does; the grid's own
                     // `<cols> <rows>` query keeps its space-separated form.
                     let stdout = if args.iter().any(|a| a.contains("pane_pid")) {
-                        format!("4242\t0\t\t{cols}\t{rows}\t0\n")
+                        format!("4242\t0\t\t{cols}\t{rows}\t0\thost-1\t\t\thost-1\n")
                     } else {
                         format!("{cols} {rows}\n")
                     };

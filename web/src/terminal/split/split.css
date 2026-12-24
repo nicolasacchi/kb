@@ -1,0 +1,192 @@
+/* The panes of the terminal page (SplitPanes.tsx): one, or two with a divider. Tokens only. */
+.kb-split {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--pad-2);
+  min-width: 0;
+  min-height: 0;
+}
+.kb-split__panes {
+  /* SplitDivider writes the two shares and SplitPanes the narrowest width on this element. */
+  --kb-split-l: 50fr;
+  --kb-split-r: 50fr;
+  --kb-split-min: 0px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+/* Two halves when two minimums do not fit: a pane is never wider than its share of what there is. */
+.kb-split[data-panes="2"] > .kb-split__panes {
+  display: grid;
+  grid-template-columns:
+    minmax(min(var(--kb-split-min), calc(50% - 4px)), var(--kb-split-l))
+    8px
+    minmax(min(var(--kb-split-min), calc(50% - 4px)), var(--kb-split-r));
+  grid-template-rows: minmax(0, 1fr);
+}
+/* No transform, filter, containment or z-index here: a terminal in full screen is a fixed box inside its pane. */
+.kb-split__pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--pad-2);
+  min-width: 0;
+  min-height: 0;
+}
+/* The side is a column, not a place in the document: a swap moves no element. */
+.kb-split__pane[data-side] {
+  grid-row: 1;
+  border-top: 2px solid transparent;
+}
+.kb-split__pane[data-side="left"] {
+  grid-column: 1;
+}
+.kb-split__pane[data-side="right"] {
+  grid-column: 3;
+}
+/* It has the keyboard in place of a terminal that cannot take it yet: the accent line goes all the way round. */
+.kb-split__pane:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+/* The active pane: a line over it, in the room both keep for it, and the stronger frame. */
+.kb-split__pane[data-side][data-active] {
+  border-top-color: var(--accent);
+}
+.kb-split__pane[data-side][data-active] > .kb-term {
+  border-color: var(--accent-bor);
+}
+.kb-split__needs {
+  flex: none;
+  min-width: 0;
+  max-height: 40%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kb-split__needs:empty {
+  display: none;
+}
+
+.kb-split__divider {
+  position: relative;
+  grid-row: 1;
+  grid-column: 2;
+  width: 8px;
+  border-radius: var(--radius-sm);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.kb-split__divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  border-radius: var(--radius-pill);
+  background: var(--rule);
+}
+.kb-split__divider:hover::before,
+.kb-split__divider:focus-visible::before,
+.kb-split__divider[data-dragging]::before {
+  background: var(--accent);
+}
+.kb-split__divider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+/* A finger gets more of it than the eye. */
+@media (pointer: coarse) {
+  .kb-split__divider::after {
+    content: "";
+    position: absolute;
+    inset: 0 -8px;
+  }
+}
+
+/* A window too narrow for two: the active one, and which one that is. */
+.kb-split__switch {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pad-1);
+}
+.kb-split__side {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-split__side:hover {
+  background: var(--bg-card-hi);
+}
+.kb-split__side[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
+}
+.kb-split__side:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-split__mark {
+  display: inline-flex;
+  flex: none;
+}
+.kb-split__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-split__word {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+@media (pointer: coarse) {
+  .kb-split__side {
+    min-height: var(--touch-min);
+  }
+}
+
+/* The boxes the terminals are fitted to take a new width in the frame that sets it, as in terminal.css. */
+@media (prefers-reduced-motion: reduce) {
+  .kb-split,
+  .kb-split__panes,
+  .kb-split__pane {
+    transition: none !important;
+  }
+}
+/* Forced colours draw a transparent border and drop shadows: the active pane and the pressed side say so in the system's own. */
+@media (forced-colors: active) {
+  .kb-split__pane[data-side] {
+    border-top-color: Canvas;
+  }
+  .kb-split__pane[data-side][data-active] {
+    border-top-color: Highlight;
+  }
+  .kb-split__divider::before {
+    background: CanvasText;
+  }
+  .kb-split__divider:hover::before,
+  .kb-split__divider:focus-visible::before,
+  .kb-split__divider[data-dragging]::before {
+    background: Highlight;
+  }
+  .kb-split__side[aria-pressed="true"] {
+    border: 2px solid Highlight;
+  }
+}

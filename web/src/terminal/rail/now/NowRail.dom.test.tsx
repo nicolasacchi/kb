@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 
@@ -37,6 +37,7 @@ vi.mock("../../pulse/usePulse", () => ({
   },
 }));
 
+import { LiveTerminal, MOUSE } from "../../focusTestKit";
 import { NowRail } from "./NowRail";
 import { useNowBadge } from "./useNowBadge";
 import { TermRailContext } from "../context";
@@ -317,6 +318,22 @@ describe("NowRail", () => {
     expect(sib.getAttribute("data-mark")).toBe("asks");
     fireEvent.click(sib);
     expect(screen.getByTestId("loc").textContent).toBe("/terminals/t2");
+  });
+
+  it("a press on a sibling gives its terminal the keyboard; Enter on it does not", () => {
+    render(
+      <>
+        <NowRail />
+        <LiveTerminal id="t2" />
+      </>,
+      { wrapper: wrap(SID) },
+    );
+    const sib = screen.getByTestId("now-sibling");
+    act(() => sib.focus());
+    fireEvent.click(sib);
+    expect(document.activeElement).toBe(sib);
+    fireEvent.click(sib, MOUSE);
+    expect(document.activeElement).toBe(screen.getByTestId("input-t2"));
   });
 
   it("a sibling's name and a branch chip set their own direction; a status chip says what it is in text, not only in its tooltip", () => {

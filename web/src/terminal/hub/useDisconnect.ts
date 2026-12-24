@@ -3,17 +3,19 @@
 //
 // Closing the terminal on screen leads to the open one looked at last, else to
 // the hub. The closed page's history entry is replaced, so Back does not open
-// again what was just closed. After a close the row's button is gone: keyboard
+// again what was just closed. One of two terminals on the page goes alone: the
+// other one stays where it is and has the page to itself. After a close the row's button is gone: keyboard
 // focus goes to a row that is still there, never to the page body.
 
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { closeOpenTerminal, lastShownOther } from "../enginePool";
+import { staysOpen } from "../split/splitPage";
 import { buildHubUrl, fromHubState, hubDepth, type HubRow } from "./termHub";
 
 /** Disconnect the terminal on screen and leave its page. Answers the terminal that opens instead, or null for the hub. */
 export function disconnectShown(id: string, navigate: NavigateFunction, state: unknown): string | null {
-  const next = lastShownOther(id);
+  const next = staysOpen(id) ?? lastShownOther(id);
   closeOpenTerminal(id);
   const depth = hubDepth(state);
   if (next !== null) {
@@ -67,7 +69,7 @@ export function useDisconnect(
       const l = latest.current;
       const hadFocus = ref.current?.contains(document.activeElement) === true;
       let to: string | null;
-      if (id === l.currentId) {
+      if (id === l.currentId || staysOpen(id) !== null) {
         to = disconnectShown(id, l.navigate, l.state);
       } else {
         to = rowBeside(

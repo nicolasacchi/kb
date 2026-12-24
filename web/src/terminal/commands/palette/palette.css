@@ -53,6 +53,17 @@
   font-size: var(--fs-md);
 }
 
+.kb-cmdp-dialog__to {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-dim);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .kb-cmdp {
   display: flex;
   flex-direction: column;

@@ -17,17 +17,30 @@ import { paletteChordLabel, usePaletteChord } from "./paletteChord";
 import { sendEntry, unsendable } from "./sendEntry";
 import "./palette.css";
 
+type Kept<T = string> = readonly [value: T, set: (next: T) => void];
+
+/** The argument form as it is kept: the entry, and what is typed for it. */
+interface FormText {
+  id: string;
+  values: Record<string, string>;
+}
+
 export interface CommandListProps {
   termId: string;
   harness: string;
   variant: "dialog" | "rail" | "sheet";
   /** CMDSHEET: the phone dock's viewer id, so a send carries the same `viewer` the key bar does (absent = none, as before). */
   viewer?: string | null;
-  /** The text reached the pane (sent, or pasted with the Enter refused). */
-  onSent?: () => void;
+  /** The text reached the pane (sent, or pasted with the Enter refused). `from`: what had the focus when it was sent. */
+  onSent?: (from: Element | null) => void;
   /** Called when the Edit commands link is followed. */
   onNavigate?: () => void;
   autoFocus?: boolean;
+  /** Where the search and the open argument form are kept, for a list that must not lose them (absent: they go with the list). */
+  search?: Kept;
+  form?: Kept;
+  /** Where it is kept that a send is under way: with the form it must outlive the list, or it could be sent twice. */
+  sending?: Kept<boolean>;
   /**
    * BPHONE (sheet variant only, default false): the search field sits behind a Search toggle
    * (`aria-expanded`) and is not rendered, so not tabbable, while hidden. The landscape phone
@@ -78,13 +91,20 @@ export function CommandList(props: CommandListProps): ReactElement {
   const confirm = useConfirm();
   const { catalogue, fallback } = useCatalogue();
   const chord = usePaletteChord();
-  const [query, setQuery] = useState("");
+  const ownSearch = useState("");
+  const [query, setQuery] = props.search ?? ownSearch;
   const [active, setActive] = useState(0);
-  const [pending, setPending] = useState<Entry | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
+  const ownForm = useState("");
+  const [formText, setFormText] = props.form ?? ownForm;
+  // The reader opened the form just now: one that came back with its text takes no focus.
+  const [opened, setOpened] = useState(false);
+  const ownBusy = useState(false);
+  const [busy, setBusy] = props.sending ?? ownBusy;
 
   const entries = useMemo(() => forHarness(catalogue, harness), [catalogue, harness]);
+  const form = formText === "" ? null : (JSON.parse(formText) as FormText);
+  const pending = form === null ? null : (entries.find((e) => e.item.id === form.id) ?? null);
+  const values = form?.values ?? {};
   const searching = query.trim() !== "";
   const rows = useMemo(() => (searching ? searchEntries(entries, query) : entries), [entries, query, searching]);
   const groups = useMemo(() => (searching ? [{ id: "results", label: "Results", entries: rows }] : groupEntries(rows)), [rows, searching]);
@@ -94,13 +114,16 @@ export function CommandList(props: CommandListProps): ReactElement {
   async function doSend(ks: Keystrokes): Promise<void> {
     if (busy) return;
     setBusy(true);
+    const from = document.activeElement;
     const drive: Drive = { termId, harness, viewer, confirm };
     const r = await sendEntry(drive, ks);
     setBusy(false);
-    if (r.kind === "sent") onSent?.();
+    // The text is in the terminal: the rail, which stays where it is, goes back to its list.
+    if ((r.kind === "sent" || r.kind === "refused") && variant === "rail") setFormText("");
+    if (r.kind === "sent") onSent?.(from);
     else if (r.kind === "refused") {
       toast.err(CAPTION.enterRefused(r.detail));
-      onSent?.();
+      onSent?.(from);
     } else if (r.kind === "error") toast.err(r.detail);
   }
 
@@ -109,8 +132,8 @@ export function CommandList(props: CommandListProps): ReactElement {
     if ((e.item.args ?? []).length > 0) {
       const init: Record<string, string> = {};
       for (const a of e.item.args ?? []) init[a.name] = a.default ?? "";
-      setValues(init);
-      setPending(e);
+      setFormText(JSON.stringify({ id: e.item.id, values: init } satisfies FormText));
+      setOpened(true);
       return;
     }
     void doSend(toKeystrokes(e));
@@ -164,8 +187,8 @@ export function CommandList(props: CommandListProps): ReactElement {
                 value={values[a.name] ?? ""}
                 placeholder={a.hint}
                 // eslint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus={i === 0}
-                onChange={(ev) => setValues({ ...values, [a.name]: ev.target.value })}
+                autoFocus={i === 0 && opened}
+                onChange={(ev) => setFormText(JSON.stringify({ id: pending.item.id, values: { ...values, [a.name]: ev.target.value } } satisfies FormText))}
                 onKeyDown={(ev) => {
                   if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) {
                     ev.preventDefault();
@@ -192,7 +215,7 @@ export function CommandList(props: CommandListProps): ReactElement {
               onPointerDown={sheet ? (ev) => ev.preventDefault() : undefined}
               onMouseDown={sheet ? (ev) => ev.preventDefault() : undefined}
               onClick={() => {
-                setPending(null);
+                setFormText("");
                 if (sheet) refocusTermInput();
               }}
             >

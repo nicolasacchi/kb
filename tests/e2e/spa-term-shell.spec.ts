@@ -417,10 +417,15 @@ test.describe("BHEAD terminal header", () => {
     await page.addInitScript(() => {
       if (window.localStorage.getItem("kb-term-switch-open") === null) window.localStorage.setItem("kb-term-switch-open", "1");
     });
+    // This narrow both sides are shown shrunk. Opened by a click they stay open at every width from here up.
+    await page.setViewportSize({ width: 862, height: 720 });
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expectLive(page);
     const shell = page.locator('[data-testid="term-shell"]');
     const bar = page.locator('[data-testid="kb-term-bar"]');
+    await page.locator('[data-testid="term-rail-expand"]').click();
+    await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-expanded", "false");
+    await page.locator('[data-testid="hub-switch-toggle"]').click();
     await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
     await expect(shell).toHaveAttribute("data-rail", "open");
     await expect(page.locator('[data-testid="kb-term-name"]')).toHaveText("Synthetic parser refactor", { timeout: 25_000 });

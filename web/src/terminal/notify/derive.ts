@@ -1,4 +1,4 @@
-// TERMNOTIFY - the pure core: which terminals other than the one on screen
+// TERMNOTIFY - the pure core: which terminals other than those on screen
 // just asked for the operator or finished a turn. No React, no DOM, no clock,
 // no query layer; the host feeds it snapshots it already joined.
 
@@ -27,8 +27,12 @@ export const MAX_INDIVIDUAL = 3;
 const WORKING = new Set<LiveState>(["working", "stalled"]);
 const TURN_END = new Set<LiveState>(["waiting", "finished"]);
 
-function eligible(r: AttnRow, viewedId: string | null): boolean {
-  if (r.termId === viewedId) return false;
+/** No terminal is on screen. */
+export const NONE_VIEWED: ReadonlySet<string> = new Set();
+
+/** `viewed`: the terminals on screen, one or two. What the reader is looking at notifies nobody. */
+function eligible(r: AttnRow, viewed: ReadonlySet<string>): boolean {
+  if (viewed.has(r.termId)) return false;
   // An unbound terminal (no session id) is judged by its pane alone: see unboundEnded.
   return r.sid === null || !r.ended;
 }
@@ -84,7 +88,7 @@ export type TermEvent = Extract<AttnEvent, { termId: string }>;
 export function transitions(
   prev: readonly AttnRow[] | null,
   next: readonly AttnRow[],
-  viewedId: string | null,
+  viewed: ReadonlySet<string>,
 ): TermEvent[] {
   if (prev === null) return [];
   const before = new Map<string, AttnRow>();
@@ -94,7 +98,7 @@ export function transitions(
   for (const r of next) {
     if (seen.has(r.termId)) continue;
     seen.add(r.termId);
-    if (!eligible(r, viewedId)) continue;
+    if (!eligible(r, viewed)) continue;
     const p = before.get(r.termId);
     if (p === undefined || p.ended) continue; // appeared in this snapshot: baseline only
     const base = { termId: r.termId, title: r.title, project: r.project };
@@ -122,9 +126,9 @@ export function transitions(
 export function deriveAttention(
   prev: readonly AttnRow[] | null,
   next: readonly AttnRow[],
-  viewedId: string | null,
+  viewed: ReadonlySet<string>,
 ): { events: AttnEvent[] } {
-  const found = transitions(prev, next, viewedId);
+  const found = transitions(prev, next, viewed);
   if (found.length > MAX_INDIVIDUAL) {
     const asks = found.filter((e) => e.kind === "asks").length;
     return { events: [{ kind: "summary", count: found.length, asks, finished: found.length - asks }] };

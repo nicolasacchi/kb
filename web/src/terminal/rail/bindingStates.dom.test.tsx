@@ -30,6 +30,7 @@ import { KnowledgeRail } from "./knowledge/KnowledgeRail";
 import { BoardRail } from "./board/BoardRail";
 import { TermRailContext, type TermRailContextValue } from "./context";
 import { board, card as slateCard } from "./board/boardRows.testkit";
+import { clearDrafts } from "../drafts";
 
 const SID = "sid-verified-1";
 const GUESS = "sid-guessed-9";
@@ -174,6 +175,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.unstubAllGlobals();
 });
 

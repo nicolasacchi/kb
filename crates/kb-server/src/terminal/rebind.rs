@@ -218,7 +218,10 @@ async fn attempt(state: &Arc<KbHandles>, sid: &str, hint_term: Option<&str>, now
         .live_registry
         .bind_attested(&e.id, pane_pid, sid, harness, e.cwd.as_deref(), now)
     {
-        Ok(()) => Rebind::Bound(e.id.clone()),
+        Ok(()) => {
+            crate::terminal::events::emit_row_changed(state, &e.id);
+            Rebind::Bound(e.id.clone())
+        }
         Err(r) => Rebind::Refused(Reason::Registry(r)),
     }
 }
@@ -326,6 +329,45 @@ mod tests {
         );
         n.consent = kb_core::dispatch::Consent::Free;
         n
+    }
+
+    /// The re-derived binding is announced, so an open page shows the session
+    /// of the terminal again after a daemon restart; a refusal is not.
+    #[tokio::test]
+    async fn an_attested_bind_announces_the_terminal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "rebind"));
+        let state = Arc::new(KbHandles::new("rebind".into(), paths, chrono::Utc::now()));
+        let entry = TermSessionEntry {
+            id: "term0001".into(),
+            pane_pid: Some(42),
+            harness: Some("claude".into()),
+            cwd: Some("/work/proj".into()),
+            session_id: Some("s1".into()),
+        };
+        state.config.write().await.terminal.runner_socket = Some(tmp.path().join("absent.sock"));
+        // The answer a runner just gave: nothing is dialled.
+        remember(&state.terminals.rebind, Some(vec![entry]));
+        let now = chrono::Utc::now().timestamp();
+        assert_eq!(
+            attempt(&state, "other", None, now).await,
+            Rebind::Refused(Reason::None)
+        );
+        assert_eq!(
+            attempt(&state, "s1", None, now).await,
+            Rebind::Bound("term0001".into())
+        );
+        let told: Vec<_> = state
+            .bus
+            .snapshot_since(0)
+            .into_iter()
+            .filter(|e| e.type_ == "term.state")
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(
+            told,
+            [serde_json::json!({"id": "term0001", "state": "live"})]
+        );
     }
 
     #[test]

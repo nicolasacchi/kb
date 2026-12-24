@@ -358,8 +358,9 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
 `GET /api/term-prompts/{project}`); mutations use `gate` (`/files`,
 `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the prompt-queue POST, PATCH
-and DELETE). The static path `/terms/commands` cannot be read as a terminal id
-because no bare `GET /terms/{id}` route exists. Files: an upload is a raw body
+and DELETE). The static path `/terms/commands` cannot be read as a terminal id:
+the router prefers a static path, and the one bare `/terms/{id}` route is the
+label and pin PATCH below. Files: an upload is a raw body
 (`Content-Length` required, 32 MiB, relayed to the runner in chunks of at most
 8 MiB), Keep takes a 4 KiB JSON body; downloads of session-directory files stay
 behind `gate_read`, are never persisted by the daemon, and are always
@@ -467,6 +468,27 @@ confirms: key repeat is ignored and a confirm sooner than 500 ms after the arm
 does nothing. The command text and its output are operator content of the
 same tier as PTY bytes: never logged, never on an event, never persisted,
 never indexed. A runner that predates the op is a 200 `runner-too-old`.
+
+*ROAM addendum (2026-12-23): a terminal's label and pin.* `PATCH
+/api/terms/{id}` (runner op `set_meta`) writes the label and the pin of one
+terminal. It is a terminal mutation like the others: `gate` is the handler's
+first statement, no loopback bypass, token callers and guests refused, and a
+refused or malformed request never dials the runner. The daemon still persists
+nothing about terminals: both values are user options of the terminal's own
+tmux holder (`@kb_label`, `@kb_pinned`), beside the harness and the directory
+the runner already records there, and they end with it. The label is free text
+and is treated as such: cleaned and cut at 40 characters by the runner, passed
+to tmux as one argument, read back as the value of a variable that tmux does
+not expand, never logged and never on an event. The write is announced with the
+existing `term.state` event, and so is another session being bound to a
+terminal (a verified binding only, never per beat), because a row names its
+session and a program title belongs to one. The terminals list carries `label`, `pinned` and
+`title` (the program's own terminal title, cleaned the same way, at most 120
+characters); the three keys are ABSENT when they are not known (an older
+runner, a stale row), and `null` or `false` when they are known and unset. A
+runner that predates the op is a 409 `terminal-runner-too-old`. The host verb is
+`kb-term label <id> <text>`; the `kb` CLI has none (the tier's recorded parity
+exemption).
 
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
@@ -2917,7 +2939,9 @@ project]` is invalidated by `term.prompts` (any `rev` change is a reload);
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
 lanes whose only freshness is the existing sessions SSE bridge, and the Board
-rides `slate.updated`. The hub's labels and pins, the rail's open/tab state, the
+rides `slate.updated`. The hub's labels and pins are fields of the `["terms"]`
+rows, invalidated by the `term.state` a write emits (a browser-local copy serves
+only a runner that cannot keep them). The rail's open/tab state, the
 screen-reader and notification preferences are browser-local and never enter the
 cache, and the hub, switcher, badge and notifications are client-side joins of
 queries that already exist (no new fetch). Another terminal asking or finishing
@@ -2959,7 +2983,7 @@ key holds interpreted, scrubbed turns only.
 *TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
 later additions conform to the rules above and register no query key. The
 automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
-are browser-local like the hub's labels and pins: bounded, pruned with them,
+are browser-local: bounded, pruned to the listed terminals,
 never sent to the daemon and never in the cache; they are written only when
 this tab's own terminal list or live rows change, never in answer to another
 tab's write. The same entries carry each listed terminal's last known

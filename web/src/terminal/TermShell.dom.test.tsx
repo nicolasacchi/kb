@@ -5,7 +5,9 @@
 // bottom layer (collapsed by default, content mounted only while expanded).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { TermShell, RAIL_MINI_KEY, RAIL_OPEN_KEY, RAIL_TAB_KEY } from "./TermShell";
+import { TermShell, RAIL_TAB_KEY } from "./TermShell";
+import { RAIL_MINI_KEY, RAIL_OPEN_KEY } from "./sideChoice";
+import { __resetPaneRoom } from "./usePaneRoom";
 import { onLayout } from "./layoutSignal";
 const closeReq = vi.hoisted(() => vi.fn());
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
@@ -39,6 +41,9 @@ function media(matches: boolean) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  // Wide enough that the terminal never needs the rail's room (usePaneRoom.dom.test.tsx has the narrow window).
+  vi.stubGlobal("innerWidth", 1920);
+  __resetPaneRoom();
   media(false);
   hub.rows = [];
 });

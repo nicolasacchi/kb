@@ -88,6 +88,40 @@
   cursor: pointer;
 }
 
+/* A row that can open beside the terminal: a mark at its end for the pointer, drawn while the row is
+ * pointed at or active, in room every such row keeps for it. */
+.kb-term-switcher__row--beside {
+  grid-template-columns: auto minmax(10ch, 1fr) auto auto auto;
+  grid-template-areas:
+    "lead title meta mark beside"
+    "lead doing doing mark beside";
+}
+
+.kb-term-switcher__beside {
+  grid-area: beside;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  visibility: hidden;
+}
+
+.kb-term-switcher__row[data-active="true"] .kb-term-switcher__beside,
+.kb-term-switcher__row:hover .kb-term-switcher__beside {
+  visibility: visible;
+}
+
+.kb-term-switcher__beside:hover {
+  background: var(--bg-card-hi);
+}
+
+.kb-term-switcher__keys {
+  border-top: 1px solid var(--rule);
+}
+
 .kb-term-switcher__row[data-active="true"],
 .kb-term-switcher__row:hover {
   background: var(--bg-panel);

@@ -4,7 +4,9 @@
 // SAME terminal in the page that opens: its row in the terminal list, or its
 // mark in the mini rail (whichever the left column shows). Nothing is taken
 // from a reader who has already put focus somewhere, and nothing happens where
-// the opened page has no such column (the phone).
+// the opened page has no such column (the phone). After a mouse or pen click the
+// focus goes on from there into the terminal once it is live (`focusIntent.ts`);
+// a terminal that never gets that far leaves it on the row or mark.
 
 /** The opened page is a lazy route: its column may mount a moment after the row is gone. */
 const WAIT_MS = 4000;

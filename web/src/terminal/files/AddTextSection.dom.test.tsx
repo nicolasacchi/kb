@@ -7,6 +7,7 @@ import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from ".
 import { resetUploads, setUploadTransport } from "./uploadRunner";
 import { FilesRail } from "./FilesRail";
 import { TermRailContext } from "../rail/context";
+import { clearDrafts } from "../drafts";
 
 const TID = "t1";
 const kb = { status: "stored", reason: null, id: "id1", stub_rel: "files/a.html", created: true, inlined: true };
@@ -47,6 +48,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetUploads();
   setUploadTransport(undefined);
   vi.unstubAllGlobals();
@@ -146,5 +148,36 @@ describe("in the Files rail", () => {
     await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
     await flush();
     expect(screen.getByTestId("files-upload-list").textContent).toContain("Kept in kb");
+  });
+});
+
+describe("unsaved text and name (drafts.ts)", () => {
+  const name = () => screen.getByTestId("addtext-name") as HTMLInputElement;
+  const content = () => screen.getByTestId("addtext-content") as HTMLTextAreaElement;
+
+  it("wait while the tab is off the page; without a typed name the suggestion stands", () => {
+    mount();
+    type(content(), "a few words");
+    type(name(), "mine.txt");
+    cleanup();
+    mount();
+    expect([content().value, name().value]).toEqual(["a few words", "mine.txt"]);
+    // Emptied to be typed anew it stays empty; back on the page it is the suggestion again.
+    type(name(), "");
+    expect(name().value).toBe("");
+    cleanup();
+    mount();
+    expect(name().value).toMatch(/^note-.*\.txt$/);
+  });
+
+  it("are gone once saved", async () => {
+    mount();
+    type(content(), "a few words");
+    type(name(), "mine.txt");
+    await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+    cleanup();
+    mount();
+    expect(content().value).toBe("");
+    expect(name().value).not.toBe("mine.txt");
   });
 });

@@ -11,6 +11,7 @@ import { useConfirmOptional } from "../../../components/ConfirmProvider";
 import { useTermRail } from "../context";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { toast } from "../../../lib/toast";
+import { focusStayed } from "../../barFocus";
 import { refocusTermInput } from "../../commands/palette/CommandList";
 import { flattenToLine } from "../../commands/palette/flatten";
 import { focusTerminalPane } from "../../commands/palette/sendEntry";
@@ -108,6 +109,7 @@ export function useResend(args: {
         return;
       }
       if (!stateRef.current.ok) return;
+      const from = document.activeElement;
       const drive: Drive = { termId, harness, viewer: null, confirm };
       let declined = false;
       try {
@@ -123,7 +125,7 @@ export function useResend(args: {
       setNote({ id, text: more ? `${base} (${[...line].length} characters pasted)` : base });
       onPasted?.();
       if (phone) refocusTermInput();
-      else focusTerminalPane();
+      else if (focusStayed(from)) focusTerminalPane();
     },
     [termId, harness, confirm, phone, onPasted],
   );

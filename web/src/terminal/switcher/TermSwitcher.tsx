@@ -20,6 +20,11 @@
 // terminals or more, the sheet leads with an "Open" group: links in the order
 // they were opened, each with a control that disconnects its terminal. It sits
 // above the listbox, not in it: an option cannot hold a button.
+//
+// Two terminals on the page (`split/`): each pane has a switcher of its own, and what it opens takes that
+// pane's place. Shift+Enter, Shift with a click, or a row's mark for the mouse open the terminal BESIDE this
+// one; so does every way of choosing while the list asks for it (`askBeside`, the More menu's "Open beside").
+// The Alt chords are the active pane's, and a step skips the terminal that is on the page already.
 
 import {
   useCallback,
@@ -48,9 +53,13 @@ import { disconnectShown, rowBeside } from "../hub/useDisconnect";
 import { useHeldIds } from "../hub/useHeldIds";
 import { RunTally } from "../charts";
 import { usePeekTrigger } from "../peek";
+import { useIsActivePane } from "../split/paneContext";
+import { otherPane } from "../split/splitModel";
+import { openBeside, openTerminal, useSplitPage } from "../split/splitPage";
 import { closeOpenTerminal, prepareTerminal } from "../enginePool";
+import { askFocus, byTouch, dropFocusIntent, typesInTerminal } from "../focusIntent";
 import { focusTerminalPane } from "../commands/palette/sendEntry";
-import { focusBack } from "../barFocus";
+import { focusBack, inDialog } from "../barFocus";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { buildSwitcher, type SwitcherGroup, type SwitcherModel, type SwitcherRow } from "./switcherModel";
@@ -96,7 +105,18 @@ function sheetView(model: SwitcherModel): View {
 const stateOf = (r: SwitcherRow): SwitcherRow["run"] => (r.asks ? "needs" : r.run);
 
 /** What a row says, in the listbox and in the Open group alike. */
-function RowContent({ row: r, inProject, sheet }: { row: SwitcherRow; inProject: boolean; sheet: boolean }): ReactElement {
+function RowContent({
+  row: r,
+  inProject,
+  sheet,
+  onPage = false,
+}: {
+  row: SwitcherRow;
+  inProject: boolean;
+  sheet: boolean;
+  /** It is the other terminal of the page. */
+  onPage?: boolean;
+}): ReactElement {
   const mark = markOf(r);
   const state = stateOf(r);
   const word = RUN_LABEL[state];
@@ -122,7 +142,7 @@ function RowContent({ row: r, inProject, sheet }: { row: SwitcherRow; inProject:
       <span className="kb-term-switcher__meta">
         {r.harness}
         {inProject ? "" : ` · ${r.project}`}
-        {r.current ? " · this terminal" : ""}
+        {r.current ? " · this terminal" : onPage ? " · on this page" : ""}
       </span>
       {mark ? (
         sheet ? (
@@ -152,6 +172,8 @@ function SwitcherOption({
   inProject,
   sheet,
   active,
+  onPage,
+  canBeside,
   onGo,
 }: {
   row: SwitcherRow;
@@ -160,8 +182,14 @@ function SwitcherOption({
   inProject: boolean;
   sheet: boolean;
   active: boolean;
-  onGo: (id: string) => void;
+  /** It is the other terminal of the page. */
+  onPage: boolean;
+  /** The row has the pointer's own way to open its terminal beside this one. */
+  canBeside: boolean;
+  /** `keyboard`: the terminal gets the keyboard too (never after a finger's press). `beside`: next to this one. */
+  onGo: (id: string, keyboard: boolean, beside?: boolean) => void;
 }): ReactElement {
+  const besideMark = canBeside && !r.current && !onPage;
   const peek = usePeekTrigger(r.id, { disabled: r.current || sheet, side: "left" });
   return (
     <div
@@ -169,7 +197,7 @@ function SwitcherOption({
       role="option"
       aria-selected={r.current}
       aria-current={r.current ? "true" : undefined}
-      className="kb-term-switcher__row"
+      className={`kb-term-switcher__row${besideMark ? " kb-term-switcher__row--beside" : ""}`}
       data-testid="kb-term-switcher-row"
       data-term={r.id}
       data-run={stateOf(r)}
@@ -186,9 +214,24 @@ function SwitcherOption({
               if (e.pointerType !== "touch") prepareTerminal(r.id);
             }
       }
-      onClick={() => onGo(r.id)}
+      onClick={(e) => onGo(r.id, !byTouch(e), !sheet && e.shiftKey)}
     >
-      <RowContent row={r} inProject={inProject} sheet={sheet} />
+      <RowContent row={r} inProject={inProject} sheet={sheet} onPage={onPage} />
+      {/* For the pointer only: an option holds no button, and the keyboard has Shift+Enter (the line under the list). */}
+      {besideMark ? (
+        <span
+          className="kb-term-switcher__beside"
+          data-testid="kb-term-switcher-beside"
+          aria-hidden="true"
+          title="Open beside"
+          onClick={(e) => {
+            e.stopPropagation();
+            onGo(r.id, !byTouch(e), true);
+          }}
+        >
+          <Icon.SplitView />
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -203,7 +246,7 @@ function OpenRow({
   row: SwitcherRow;
   /** What its control is called: no two rows of the group share it. */
   disconnectName: string | undefined;
-  onGo: (id: string) => void;
+  onGo: (id: string, keyboard: boolean) => void;
   onDisconnect: (id: string) => void;
 }): ReactElement {
   return (
@@ -228,7 +271,7 @@ function OpenRow({
           if (!opensHere(e)) return;
           // The sheet closes first, then the page switches (`go`), so the link does not navigate by itself.
           e.preventDefault();
-          onGo(r.id);
+          onGo(r.id, false);
         }}
       >
         <RowContent row={r} inProject={false} sheet />
@@ -247,20 +290,22 @@ function OpenRow({
   );
 }
 
-export default function TermSwitcher({ currentId, iconOnly = false, sheet = false }: TermSwitcherProps): ReactElement | null {
+export default function TermSwitcher({ currentId, iconOnly = false, sheet = false, askBeside = 0 }: TermSwitcherProps): ReactElement | null {
   const identity = useIdentity();
   if (identity?.terminal_admitted !== true) return null;
-  return <Switcher currentId={currentId} iconOnly={iconOnly} sheet={sheet} />;
+  return <Switcher currentId={currentId} iconOnly={iconOnly} sheet={sheet} askBeside={askBeside} />;
 }
 
 function Switcher({
   currentId,
   iconOnly,
   sheet,
+  askBeside,
 }: {
   currentId: string;
   iconOnly: boolean;
   sheet: boolean;
+  askBeside: number;
 }): ReactElement {
   const navigate = useNavigate();
   const loc = useLocation();
@@ -274,7 +319,13 @@ function Switcher({
     () => buildSwitcher(terms, live, prefs, marks, currentId, held),
     [terms, live, prefs, marks, currentId, held],
   );
+  const page = useSplitPage();
+  /** The other terminal of the page. */
+  const otherId = page === null ? null : otherPane(page.ids, currentId);
+  const activePane = useIsActivePane();
   const [open, setOpen] = useState(false);
+  // The list is open to ask which terminal opens beside this one.
+  const [asking, setAsking] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -285,22 +336,29 @@ function Switcher({
   // The open sheet's way out (set while it renders): a switch closes it first, so the navigation
   // never lands on top of the sheet's own history entry.
   const dismissRef = useRef<HubSheetApi["dismiss"] | null>(null);
-  const latest = useRef<{ model: typeof model; currentId: string; go: (id: string) => void }>({
+  const latest = useRef<{ model: typeof model; currentId: string; otherId: string | null; go: (id: string, keyboard: boolean, beside?: boolean) => void }>({
     model,
     currentId,
+    otherId,
     go: () => {},
   });
   latest.current = {
     model,
     currentId,
-    go: (id) => {
+    otherId,
+    go: (id, keyboard, beside = false) => {
+      // The sheet is the phone layout's: no terminal is given the keyboard there.
+      if (keyboard && !sheet) askFocus(id);
+      else dropFocusIntent();
       // Every way of switching (a row, Enter or Space on the active row, an Alt chord) prepares the next
       // terminal just before it navigates; a press on a row did already (the call is idempotent).
       if (id !== currentId) prepareTerminal(id);
       // The terminal on screen: choosing it only closes the list. A second history entry for the same page
       // would make the next Back do nothing.
       const nav = (): void => {
-        if (id !== currentId) void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
+        if (id === currentId) return;
+        if (beside || asking) openBeside(navigate, currentId, id, switchNavOptions(loc.state));
+        else openTerminal(navigate, id, switchNavOptions(loc.state), currentId);
       };
       if (sheet && open && dismissRef.current) {
         dismissRef.current(nav);
@@ -312,26 +370,29 @@ function Switcher({
   };
 
   // Alt chords: capture phase on window so a focused xterm never sees a match.
-  // Registered only while this component is mounted.
+  // Registered only while this component is mounted, in the active pane.
   useEffect(() => {
+    if (!activePane) return;
     const onKey = (e: globalThis.KeyboardEvent): void => {
       const chord = chordOf(e);
-      if (chord === null) return;
-      const { model: m, currentId: cur, go } = latest.current;
+      if (chord === null || inDialog(e.target)) return;
+      const { model: m, currentId: cur, otherId: other, go } = latest.current;
+      const step = (rows: readonly SwitcherRow[], dir: 1 | -1): string | null => nextId(rows.filter((r) => r.id !== other), cur, dir);
       let to: string | null;
       if (chord === "needs") to = nextNeedsId(m.flat, cur);
-      else if (chord === "nextOpen" || chord === "prevOpen") to = nextId(m.held, cur, chord === "nextOpen" ? 1 : -1);
-      else to = nextId(m.flat, cur, chord === "next" ? 1 : -1);
+      else if (chord === "nextOpen" || chord === "prevOpen") to = step(m.held, chord === "nextOpen" ? 1 : -1);
+      else to = step(m.flat, chord === "next" ? 1 : -1);
       // No target: the chord is not ours to steal from the pane.
       if (to === null) return;
       e.preventDefault();
       e.stopPropagation();
       // Key-repeat must not navigate (and remount terminals) at repeat rate.
-      if (!e.repeat) go(to);
+      // Typed in a terminal, the chord keeps the keyboard in the terminal that opens; anywhere else the focus stays.
+      if (!e.repeat) go(to, typesInTerminal());
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [activePane]);
 
   const close = (refocus: boolean): void => {
     setOpen(false);
@@ -360,15 +421,20 @@ function Switcher({
     if (open) list.current?.focus({ preventScroll: true });
   }, [open]);
 
-  const view = useMemo(
-    (): View => (sheet ? sheetView(model) : { open: [], groups: model.groups, flat: model.flat }),
-    [sheet, model],
-  );
+  const view = useMemo((): View => {
+    if (sheet) return sheetView(model);
+    if (!asking) return { open: [], groups: model.groups, flat: model.flat };
+    // Asked for a second terminal: the ones on the page are no answer.
+    const groups = model.groups
+      .map((g) => ({ ...g, rows: g.rows.filter((r) => !r.current && r.id !== otherId) }))
+      .filter((g) => g.rows.length > 0);
+    return { open: [], groups, flat: groups.flatMap((g) => g.rows) };
+  }, [sheet, model, asking, otherId]);
   const closeNames = useMemo(() => disconnectNames(view.open.map((r) => r.hub)), [view]);
   const flat = view.flat;
   // The tally counts the live terminals by what they are doing (the list never holds an ended one).
   const tally = useMemo(() => countRuns(model.flat.map((r) => r.run)), [model]);
-  const go = useCallback((id: string): void => latest.current.go(id), []);
+  const go = useCallback((id: string, keyboard: boolean, beside?: boolean): void => latest.current.go(id, keyboard, beside), []);
   // The active row is keyed by terminal id and its index derived per render, so a
   // live re-sort (beats, marks) can never move Enter onto another terminal.
   const activeRow: SwitcherRow | undefined = flat.find((r) => r.id === activeId) ?? flat[0];
@@ -385,6 +451,18 @@ function Switcher({
     scrollAsked.current = false;
     if (activeDomId !== null) document.getElementById(activeDomId)?.scrollIntoView?.({ block: "nearest" });
   });
+  const askedLast = useRef(askBeside);
+  useEffect(() => {
+    if (askedLast.current === askBeside) return;
+    askedLast.current = askBeside;
+    setAsking(true);
+    setActiveId(null);
+    scrollAsked.current = true;
+    setOpen(true);
+  }, [askBeside]);
+  useEffect(() => {
+    if (!open) setAsking(false);
+  }, [open]);
   const toggle = (): void => {
     if (!open) {
       const first =
@@ -427,7 +505,7 @@ function Switcher({
       case "Enter":
       case " ":
         e.preventDefault();
-        if (activeRow) latest.current.go(activeRow.id);
+        if (activeRow) latest.current.go(activeRow.id, true, !sheet && e.shiftKey);
         break;
       case "Escape":
         e.preventDefault();
@@ -494,7 +572,7 @@ function Switcher({
       ) : null}
       {!loadingCaption && !errorCaption && flat.length === 0 && view.open.length === 0 ? (
         <p className="kb-term-switcher__cap" role="status">
-          No running terminals.
+          {asking ? "No other terminal to open beside this one." : "No running terminals."}
         </p>
       ) : null}
       {view.open.length > 0 ? (
@@ -521,7 +599,7 @@ function Switcher({
           role="listbox"
           // A tab stop only beside an Open group, so Tab can come back from it.
           tabIndex={view.open.length > 0 ? 0 : -1}
-          aria-label="Terminals"
+          aria-label={asking ? "Open beside this terminal" : "Terminals"}
           aria-activedescendant={activeRow ? optId(activeRow.id) : undefined}
           className="kb-term-switcher__list"
           data-testid="kb-term-switcher-list"
@@ -540,6 +618,8 @@ function Switcher({
                   inProject={g.key === "project"}
                   sheet={sheet}
                   active={activeRow?.id === r.id}
+                  onPage={r.id === otherId}
+                  canBeside={!sheet && !asking}
                   onGo={go}
                 />
               ))}
@@ -620,12 +700,20 @@ function Switcher({
       ) : null}
       {open && !sheet ? (
         <div className="kb-term-switcher__pop" data-testid="kb-term-switcher-pop" id={`${uid}-pop`}>
-          {flat.length > 0 ? (
+          {asking ? (
+            <p className="kb-term-switcher__cap" data-testid="kb-term-switcher-asking">
+              Which terminal opens beside this one?
+            </p>
+          ) : null}
+          {flat.length > 0 && !asking ? (
             <div className="kb-term-switcher__tally" data-testid="kb-term-switcher-tally">
               <RunTally counts={tally} label="Live terminals by state" />
             </div>
           ) : null}
           {body}
+          {!asking && flat.some((r) => !r.current && r.id !== otherId) ? (
+            <p className="kb-term-switcher__cap kb-term-switcher__keys">Shift+Enter opens it beside this one.</p>
+          ) : null}
         </div>
       ) : null}
     </div>

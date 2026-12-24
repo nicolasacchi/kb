@@ -45,6 +45,7 @@ vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: m.live, loading: false }),
 }));
 
+import { PaneContext, paneRole } from "../split/paneContext";
 import { closedIds, hold, resetOpen, setLastShown } from "../hub/openTestKit";
 import TermSwitcher, { switcherName } from "./TermSwitcher";
 
@@ -74,9 +75,10 @@ function term(id: string, o: Partial<TermRow> = {}): TermRow {
 
 function Where() {
   const nav = useNavigationType();
+  const at = useLocation();
   return (
-    <div data-testid="where" data-nav={nav}>
-      {useLocation().pathname}
+    <div data-testid="where" data-nav={nav} data-full={at.pathname + at.search}>
+      {at.pathname}
     </div>
   );
 }
@@ -602,6 +604,50 @@ describe("TermSwitcher active row", () => {
     fireEvent.click(btn());
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Tab" });
     expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+  });
+});
+
+describe("a second terminal beside this one", () => {
+  const full = (): string => screen.getByTestId("where").dataset.full!;
+
+  it("Shift+Enter, Shift with a click and the row's mark open it beside; Enter and a click open it here", () => {
+    const ways: Array<[() => void, string]> = [
+      [() => fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter", shiftKey: true }), "/terminals/a?beside=b"],
+      [() => fireEvent.click(rowOf("c"), { shiftKey: true }), "/terminals/a?beside=c"],
+      [() => fireEvent.click(rowOf("c").querySelector('[data-testid="kb-term-switcher-beside"]')!), "/terminals/a?beside=c"],
+      [() => fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" }), "/terminals/b"],
+      [() => fireEvent.click(rowOf("c")), "/terminals/c"],
+    ];
+    for (const [act_, to] of ways) {
+      mount("a");
+      fireEvent.click(btn());
+      act_();
+      expect(full()).toBe(to);
+      cleanup();
+    }
+  });
+
+  it("the phone's sheet offers nothing of it", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(screen.queryByTestId("kb-term-switcher-beside")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter", shiftKey: true });
+    expect(full()).not.toContain("beside");
+  });
+
+  it("the chords are the active pane's: a switcher in the other pane leaves them alone", () => {
+    render(
+      <MemoryRouter initialEntries={["/terminals/a"]}>
+        <PaneContext.Provider value={paneRole(false, false)}>
+          <TermSwitcher currentId="a" />
+        </PaneContext.Provider>
+        <Routes>
+          <Route path="*" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(chord("ArrowDown")).toBe(true);
+    expect(where()).toBe("/terminals/a");
   });
 });
 

@@ -52,7 +52,7 @@ export interface Rig {
 }
 
 /** Stub fetch: the commands route answers `commands` (or a 500), drive routes answer `{}`. */
-export function rigFetch(opts: { commandsStatus?: number } = {}): Rig {
+export function rigFetch(opts: { commandsStatus?: number; catalogue?: EffectiveCatalogue } = {}): Rig {
   const calls: Rig["calls"] = [];
   const queue: { status: number; body: unknown }[] = [];
   vi.stubGlobal(
@@ -62,7 +62,7 @@ export function rigFetch(opts: { commandsStatus?: number } = {}): Rig {
       calls.push({ url, body });
       if (url.endsWith("/api/terms/commands")) {
         const status = opts.commandsStatus ?? 200;
-        return new Response(JSON.stringify(status === 200 ? CATALOGUE : {}), { status, headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify(status === 200 ? (opts.catalogue ?? CATALOGUE) : {}), { status, headers: { "Content-Type": "application/json" } });
       }
       const q = queue.shift();
       return new Response(JSON.stringify(q?.body ?? {}), { status: q?.status ?? 200, headers: { "Content-Type": "application/json" } });

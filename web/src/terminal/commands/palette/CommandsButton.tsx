@@ -11,14 +11,17 @@
 // while the pref is not `off`. It matches `event.code` with Alt alone, and
 // stops the event so the pane never sees it. No bare key and no Ctrl chord is
 // bound. The chord reaches a pty as ESC-<key> (Meta-<key>): the one accepted
-// loss, named in the dialog footer and in Settings > Terminal.
+// loss, named in the dialog footer and in Settings > Terminal. With two terminals
+// on the page the chord is the active pane's.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { barTestId, barVerb } from "../../moreVerbs";
-import { focusBack, inTerminal } from "../../barFocus";
+import { focusBack } from "../../barFocus";
+import { typesInTerminal } from "../../focusIntent";
+import { useIsActivePane } from "../../split/paneContext";
 import { CommandPalette } from "./CommandPalette";
 import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
 import { focusTerminalPane } from "./sendEntry";
@@ -40,19 +43,20 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
   // dismissal then gives the keyboard back to the terminal, not to the button.
   const fromPane = useRef(false);
   const chord = usePaletteChord();
+  const activePane = useIsActivePane();
 
   useEffect(() => {
-    if (chord === "off") return;
+    if (chord === "off" || !activePane) return;
     const onKey = (e: KeyboardEvent): void => {
       if (!matchesChord(e, chord)) return;
       e.preventDefault();
       e.stopPropagation();
-      fromPane.current = inTerminal(document.activeElement);
+      fromPane.current = typesInTerminal();
       setOpen(true);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [chord]);
+  }, [chord, activePane]);
 
   // Focus moves only AFTER the modal dialog is gone (a modal dialog makes the rest inert).
   // A layout effect: it runs in the same synchronous commit that removes the

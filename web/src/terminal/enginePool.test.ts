@@ -165,6 +165,35 @@ describe("limits", () => {
     expect(ids()).toEqual(["a", "b", "c", "d", "f", "g"]);
   });
 
+  it("two on screen are never the ones to go: neither for the count, nor for the memory, nor with their rows", () => {
+    show("left", { size: D.bytes });
+    show("right", { size: D.bytes });
+    for (const id of ["1", "2", "3", "4", "5", "6", "7"]) visit(id);
+    expect(ids()).toEqual(["left", "right"]);
+    forgetMissing(new Set());
+    expect(ids()).toEqual(["left", "right"]);
+    expect(openTerminals().map((t) => t.shown)).toEqual([true, true]);
+  });
+
+  it("the parked sockets are counted without the two on screen", () => {
+    show("left");
+    show("right");
+    for (const id of ["1", "2", "3"]) visit(id);
+    expect(asleep()).toEqual([]);
+    visit("4");
+    expect(asleep()).toEqual(["1"]);
+  });
+
+  it("one of the two leaves: only that one is parked, and the other is the last one shown", () => {
+    const { engine: left, leave } = show("left");
+    const { engine: right } = show("right");
+    right.log.length = 0;
+    leave();
+    expect(left.log).toEqual(["park"]);
+    expect(right.log).toEqual([]);
+    expect(lastShownOther("left")).toBe("right");
+  });
+
   it("over the memory budget parked ones go, never the one on screen", () => {
     const a = visit("a", { size: D.bytes / 2 });
     const b = show("b", { size: D.bytes });
@@ -314,6 +343,18 @@ describe("the page", () => {
     turn("visible");
     expect(a.log).toEqual(["hidden", "sleep", "visible"]);
     expect(b.log.slice(3)).toEqual(["visible", "wake"]);
+  });
+
+  it("two side by side are both woken, both keep running in a hidden tab, and the ones parked behind them sleep", () => {
+    const parked = visit("parked");
+    const { engine: left } = show("left");
+    const { engine: right } = show("right");
+    for (const e of [parked, left, right]) e.log.length = 0;
+    window.dispatchEvent(new Event("online"));
+    expect([left.log, right.log, parked.log]).toEqual([["wake"], ["wake"], []]);
+    turn("hidden");
+    expect([left.log, right.log, parked.log]).toEqual([["wake", "hidden"], ["wake", "hidden"], ["hidden", "sleep"]]);
+    expect(asleep()).toEqual(["parked"]);
   });
 
   it("a theme change reaches the parked ones too", () => {

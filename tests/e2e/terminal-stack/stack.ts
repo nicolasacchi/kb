@@ -86,6 +86,8 @@ export interface TermRow {
   blocked?: boolean | null;
   cols?: number;
   rows?: number;
+  label?: string | null;
+  pinned?: boolean;
 }
 
 export async function listTerms(api: Api): Promise<TermRow[]> {

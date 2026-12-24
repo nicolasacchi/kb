@@ -10,6 +10,7 @@ vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info
 import { resetFlagStore } from "./flagStore";
 import { KnowledgeRail } from "./KnowledgeRail";
 import { TermRailContext } from "../context";
+import { clearDrafts } from "../../drafts";
 
 const EVIL = "<img src=x onerror=alert(1)>";
 
@@ -96,6 +97,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetFlagStore();
   vi.unstubAllGlobals();
   toastErr.mockReset();

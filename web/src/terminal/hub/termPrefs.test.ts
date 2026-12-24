@@ -597,6 +597,23 @@ describe("remembered facts", () => {
   const fact = (id: string, cwd = `/w/${id}`, harness = "claude", started = 100) => ({ id, cwd, harness, started });
   const none = (id: string) => ({ id, cwd: "", harness: "", started: 0 });
 
+  it("keeps the last label, pin and title a runner reported, cleaned on the way back", () => {
+    const s = mem();
+    const reported = { label: "release", pinned: true, title: "Fix login", titleSid: "s-1" };
+    rememberFacts([{ ...fact("a"), ...reported }], s);
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/a", harness: "claude", started: 100, ...reported });
+    const { writes } = s;
+    rememberFacts([{ ...fact("a"), ...reported }], s);
+    expect(s.writes).toBe(writes);
+    // A cleared label is known to be none; a row that does not say keeps the stored one.
+    rememberFacts([{ ...fact("a"), ...reported, label: null }], s);
+    rememberFacts([{ ...fact("a"), title: "Fix login", titleSid: "s-1" }], s);
+    expect(loadTermFacts(s).get("a")).toMatchObject({ label: null, pinned: true });
+    const bad = { cwd: "/w/a", harness: "claude", started: 1, label: 7, pinned: "yes", title: "\u0007", titleSid: "s-1" };
+    const corrupt = mem({ [NAMES_KEY]: JSON.stringify([["a", { name: "", source: "osc", at: 1, facts: bad }]]) });
+    expect(loadTermFacts(corrupt).get("a")).toEqual({ cwd: "/w/a", harness: "claude", started: 1 });
+  });
+
   it("stores the facts of every listed terminal in one write, beside nothing else", () => {
     const s = mem();
     vi.spyOn(Date, "now").mockReturnValue(1000);

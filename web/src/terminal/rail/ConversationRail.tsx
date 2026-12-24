@@ -17,6 +17,7 @@ import { normalizeFindQuery, useConvFind } from "../../hooks/useConvFind";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
+import { useDraft } from "../drafts";
 import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
 import { useResend, type ResendApi } from "./resend/useResend";
@@ -61,7 +62,7 @@ export function ConversationRail(): ReactElement {
   const paging = useConvPaging(sid, q.data);
   const [filter, setFilter] = useState<ConvFilter>("all");
   const [mine, setMine] = useState(false);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useDraft(termId, "conversation-find");
   const [searchOpen, setSearchOpen] = useState(false);
   const [hintOpen, setHintOpen] = useState(false);
   const [bmCursor, setBmCursor] = useState<string | null>(null);
@@ -404,6 +405,7 @@ export function ConversationRail(): ReactElement {
       ) : (
         <ConversationList
           ref={listRef}
+          termId={termId}
           rows={shown}
           hrefFor={hrefFor}
           resend={resend}

@@ -1473,6 +1473,13 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(screen.getByTestId("hub-prefs-note").textContent).toMatch(/this browser/);
   });
 
+  it("the note says that labels and pins are shared when the runner keeps them", () => {
+    m.terms = { isLoading: false, isError: false, terms: [term("a", { label: "release", pinned: false, title: null })] };
+    mount();
+    expect(rowOf("a").querySelector(".kb-hub__name")?.textContent).toBe("release");
+    expect(screen.getByTestId("hub-prefs-note").textContent).toBe("Labels and pins are the same on every device.");
+  });
+
   it("a prefs change made elsewhere in this tab renames the row at once (the prefs event)", () => {
     m.terms = {
       isLoading: false,

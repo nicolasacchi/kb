@@ -492,6 +492,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms", get(routes::terms::list))
         .route("/terms", post(routes::terms::launch))
         .route("/terms/media/{sha256}", get(terminal::media::serve))
+        .route("/terms/{id}", patch(routes::terms::set_meta))
         .route("/terms/{id}/ticket", post(routes::terms::ticket))
         .route("/terms/{id}/paste", post(routes::terms::paste))
         .route("/terms/{id}/enter", post(routes::terms::enter))
@@ -547,8 +548,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             delete(terminal::prompts::delete),
         )
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
-        // runs in each handler). A static path: no bare `/terms/{id}` route
-        // exists, so `commands` is never read as a terminal id.
+        // runs in each handler). A static path wins over the bare
+        // `/terms/{id}`, so `commands` is never read as a terminal id.
         .route("/terms/commands", get(terminal::command_store::get))
         .route("/terms/commands", put(terminal::command_store::put))
         .route("/terms/commands", delete(terminal::command_store::delete))

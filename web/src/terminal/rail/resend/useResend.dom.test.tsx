@@ -25,6 +25,7 @@ vi.mock("../../phone/driveApi", async (orig) => {
 
 import type { ConvRow } from "../../../api/generated/ConvRow";
 import { BLOCKED_CAPTION, LOADING_CAPTION, NOT_LIVE_CAPTION } from "./resendModel";
+import { focusTerminalPane } from "../../commands/palette/sendEntry";
 import { useResend } from "./useResend";
 
 const row: ConvRow = {
@@ -48,6 +49,22 @@ describe("useResend gate", () => {
     expect(result.current.state).toEqual({ ok: true });
     await act(() => result.current.pasteExcerpt(row));
     expect(h.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("the keyboard goes to the terminal after a paste, unless the operator has moved on meanwhile", async () => {
+    const focus = vi.mocked(focusTerminalPane).mockClear();
+    const { result } = run();
+    await act(() => result.current.pasteExcerpt(row));
+    expect(focus).toHaveBeenCalledTimes(1);
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    h.sendText.mockImplementation(async () => {
+      elsewhere.focus();
+      return { kind: "sent" };
+    });
+    await act(() => result.current.pasteExcerpt(row));
+    expect(h.sendText).toHaveBeenCalledTimes(2);
+    expect(focus).toHaveBeenCalledTimes(1);
+    elsewhere.remove();
   });
 
   it("a stale terminal is not running: the gate says so and nothing is sent", async () => {

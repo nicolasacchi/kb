@@ -16,6 +16,7 @@ import { ConversationRail } from "./ConversationRail";
 import { TermRailContext, type TermRailContextValue } from "./context";
 import { BM_KEY_PREFIX, MAX_BOOKMARKS_PER_SESSION, resetBookmarksForTests } from "./convBookmarks";
 import { mkRows, serverWindow } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -57,6 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();

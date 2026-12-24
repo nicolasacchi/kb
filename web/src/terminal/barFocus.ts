@@ -23,6 +23,21 @@ export function inTerminal(el: Element | null): boolean {
   return el !== null && el.closest(".xterm, .xterm-helper-textarea, [data-kb-term-input]") !== null;
 }
 
+/** Whether the focus is where a request sent from `from` left it, or nowhere: the operator has not moved on to something else. */
+export function focusStayed(from: Element | null): boolean {
+  const at = document.activeElement;
+  return at === from || at === null || at === document.body;
+}
+
+/**
+ * A key pressed in a dialog, or while a modal one is open and nothing in it has the focus: it is the
+ * dialog's, not a chord of the page behind it.
+ */
+export function inDialog(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('[role="dialog"], [aria-modal="true"]') !== null) return true;
+  return document.querySelector('dialog[open][aria-modal="true"]') !== null;
+}
+
 /** Give `el` the focus; false when it cannot take it (folded out of sight, disabled, gone). */
 function take(el: HTMLElement | null): boolean {
   if (el === null || !el.isConnected || (el as HTMLButtonElement).disabled === true) return false;
