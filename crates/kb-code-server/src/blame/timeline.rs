@@ -34,7 +34,7 @@ pub struct TimelineEntry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TimelineError {
-    #[error("failed to spawn git log: {0}")]
+    #[error("could not run git log: {0}")]
     Spawn(std::io::Error),
     #[error("git log -L failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },
@@ -48,7 +48,7 @@ pub type Result<T> = std::result::Result<T, TimelineError>;
 /// capped at `max_entries` via git's own `-n` — an old, heavily-churned
 /// line never walks its FULL history just to answer "what are the last N
 /// touches." Blocking: spawns a real subprocess; an async caller MUST wrap
-/// this in `spawn_blocking` (see `incremental::run_streaming`'s doc for the
+/// this in `spawn_blocking` (see `incremental::run_collect`'s doc for the
 /// same rationale, including `GitRepo`'s `!Send` note — this fn takes a
 /// bare `repo_root` rather than a `GitRepo` for exactly that reason, so
 /// there's nothing non-`Send` to smuggle across the boundary in the first

@@ -600,7 +600,7 @@ pub async fn review_context_route(
     // The change set (git), once.
     let files = {
         let (c, b, t) = (ctx.clone(), target.base_sha.clone(), target.tip_sha.clone());
-        tokio::task::spawn_blocking(move || files_changed(&c, &b, &t))
+        crate::exec::spawn_blocking(move || files_changed(&c, &b, &t))
             .await
             .map_err(join_err)??
     };
@@ -695,7 +695,7 @@ pub async fn review_context_route(
         (Some(_), None) => Some(Err("verdict-patchset-missing".to_string())),
         (Some(_), Some(from)) => {
             let (c, to) = (ctx.clone(), target.clone());
-            let computed = tokio::task::spawn_blocking(move || {
+            let computed = crate::exec::spawn_blocking(move || {
                 crate::review_since::compute_since(&c, id, &from, &to, "verdict")
             })
             .await
@@ -711,7 +711,7 @@ pub async fn review_context_route(
     let order = {
         let store = state.store.clone();
         let (files_c, name, ps_n) = (files.clone(), review.repo.clone(), target.ps_number);
-        tokio::task::spawn_blocking(move || {
+        crate::exec::spawn_blocking(move || {
             crate::review_map::build_order_sync(&store, repo_id, id, &name, ps_n, &files_c)
         })
         .await

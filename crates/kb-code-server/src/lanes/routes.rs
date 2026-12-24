@@ -189,7 +189,7 @@ pub async fn lanes_route(
         None => None,
     };
     let store = state.store.clone();
-    let stats = tokio::task::spawn_blocking(move || store.lane_stats(repo_id))
+    let stats = crate::exec::spawn_blocking(move || store.lane_stats(repo_id))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -291,7 +291,7 @@ pub async fn facts_route(
     let store = state.store.clone();
     let now = chrono::Utc::now().timestamp();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let mut notes: Vec<String> = Vec::new();
 
         // What every class in this response is computed against.
@@ -487,7 +487,7 @@ pub async fn summary_route(
     let lanes_cfg = state.lanes.clone();
     let repo_name = params.repo.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let (rows, scanned) = store
             .lane_summary(repo_id, cap)
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

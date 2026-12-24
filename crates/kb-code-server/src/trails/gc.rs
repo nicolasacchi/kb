@@ -92,7 +92,7 @@ pub async fn run_pass(store: &Arc<Store>, cfg: &TrailsSection) -> ((usize, usize
             break;
         };
         let s = store.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
+        let outcome = crate::exec::spawn_blocking(move || {
             s.sweep_trail_retention_page(cutoff, TRAIL_GC_PAGE)
         })
         .await;
