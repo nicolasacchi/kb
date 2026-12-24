@@ -78,6 +78,21 @@ const INVENTORY: &[(&str, Class)] = &[
              test:tool_evidence_never_changes_the_derived_state",
         ),
     ),
+    (
+        "EndReason",
+        Reviewed(
+            "kb-term wire: why a terminal ended; unknown reads as Unknown and gates nothing, \
+             a record is a fact never a permission",
+        ),
+    ),
+    (
+        "EndedBy",
+        Reviewed("kb-term wire: who ended a terminal; display fact, gates nothing"),
+    ),
+    (
+        "ExitState",
+        Reviewed("kb-term wire: exit record pausing/done marker; unknown reads as final"),
+    ),
 ];
 
 fn workspace_crates() -> PathBuf {

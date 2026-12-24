@@ -53,6 +53,8 @@ default `e2e` lane is unchanged.
   (`fixtures/alt_tui.py`, a byte-identical copy of `crates/kb-term/fixtures/alt_tui.py`) on the real
   stack: wheel, click, resize, paste, leaving alt and a seeded join. It paints every input event it
   decodes, so each case asserts what the program received.
+* `../spa-terminal-stack-holder.spec.ts` (BPH-B3): SIGKILLs a terminal's tmux holder and asserts the runner lists it
+  stale, the SPA still renders (no uncaught page error) and Remove reaps it.
 * `stack.ts`: addresses, REST helpers, scenario launching, beats, socket
   recording, scrollback read.
 * `fixtures/numbered_harness.py`: numbered lines, ED2+ED3 rebuild frames (each

@@ -72,6 +72,7 @@ main() {
       "${share_src}/systemd/kb-termd.service" \
       "${share_src}/systemd/kb-tap@.service" \
       "${share_src}/systemd/kb-term@.service" \
+      "${share_src}/systemd/kb-term-ended@.service" \
       "${share_src}/tmpfiles.d/kb-term.conf" \
       "${share_src}/omp/overlay.yml" \
       "${share_src}/kb-term.conf"; do
@@ -117,7 +118,8 @@ main() {
   # Source templates, copied verbatim.
   cp "${share_src}/systemd/kb-termd.service" \
      "${share_src}/systemd/kb-tap@.service" \
-     "${share_src}/systemd/kb-term@.service" "${pkg}/share/kb-term/systemd/"
+     "${share_src}/systemd/kb-term@.service" \
+     "${share_src}/systemd/kb-term-ended@.service" "${pkg}/share/kb-term/systemd/"
   cp "${share_src}/tmpfiles.d/kb-term.conf" "${pkg}/share/kb-term/tmpfiles.d/kb-term.conf"
   cp "${share_src}/omp/overlay.yml" "${pkg}/share/kb-term/omp/overlay.yml"
   cp "${share_src}/kb-term.conf" "${pkg}/share/kb-term/kb-term.conf"

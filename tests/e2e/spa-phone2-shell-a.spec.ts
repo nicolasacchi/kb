@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // PH2SHELLA (PHUI2 SHELL-A) - the phone frame. At 390x760 with touch: the Spine is menu, kb pill (no K

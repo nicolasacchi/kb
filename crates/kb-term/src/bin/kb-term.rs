@@ -1,4 +1,4 @@
-//! `kb-term` operator-local client binary: `attach|new|ls|label|kill` (the
+//! `kb-term` operator-local client binary: `attach|new|ls|label|kill|pause` (the
 //! local mirror — see [`kb_term::attach`]) and `doctor` (host-local
 //! diagnostics).
 
@@ -155,6 +155,48 @@ fn cli() -> Command {
                 .arg(runner_sock_arg()),
         )
         .subcommand(
+            Command::new("pause")
+                .about("pause a session through the runner (guarded; host-local)")
+                .long_about(
+                    "Guarded graceful pause: the runner re-checks its guards, stops the \
+                    holder and keeps the terminal's record so it can be resumed. Default is \
+                    a manual pause by the operator (the viewer and input guards are off, \
+                    the CPU, foreground and composer guards stay on); --policy records it \
+                    as the memory policy's, with every guard on. Host-local, same trust as \
+                    `kill`; it skips the daemon's warn window and keep pins. Prints the \
+                    runner's reply as one JSON line.\n\nExit codes: 0 paused; 1 failure \
+                    (including an unreachable runner); 2 usage (bad id); 3 a guard \
+                    refused it (aborted:*, nothing changed).",
+                )
+                .arg(
+                    Arg::new("id")
+                        .value_name("ID")
+                        .required(true)
+                        .help("session id"),
+                )
+                .arg(
+                    Arg::new("manual")
+                        .long("manual")
+                        .action(ArgAction::SetTrue)
+                        .help("a manual pause by the operator (the default)"),
+                )
+                .arg(
+                    Arg::new("policy")
+                        .long("policy")
+                        .action(ArgAction::SetTrue)
+                        .help("record it as the memory policy's pause, every guard on"),
+                )
+                .group(ArgGroup::new("pause_by").args(["manual", "policy"]))
+                .arg(
+                    Arg::new("grace")
+                        .long("grace")
+                        .value_name("SECS")
+                        .value_parser(clap::value_parser!(u64))
+                        .help("seconds to wait for a graceful exit (runner default; max 60)"),
+                )
+                .arg(runner_sock_arg()),
+        )
+        .subcommand(
             Command::new("label")
                 .about("set the label every device shows for a session")
                 .long_about(
@@ -180,8 +222,31 @@ fn cli() -> Command {
                 .arg(runner_sock_arg()),
         )
         .subcommand(
+            Command::new("record-exit")
+                .about("write the exit record of a holder that failed (run by systemd)")
+                .long_about(
+                    "Run by the per-instance OnFailure= unit. Reads $MONITOR_SERVICE_RESULT, \
+                    $MONITOR_EXIT_CODE and $MONITOR_EXIT_STATUS and writes one exit record \
+                    for the session, never over an existing one. Always exits 0.",
+                )
+                .arg(
+                    Arg::new("run-dir")
+                        .long("run-dir")
+                        .value_name("DIR")
+                        .default_value("/run/kb-term")
+                        .help("runtime directory"),
+                )
+                .arg(Arg::new("id").long("id").value_name("ID").required(true)),
+        )
+        .subcommand(
             Command::new("ls")
                 .about("list sessions")
+                .arg(
+                    Arg::new("memory")
+                        .long("memory")
+                        .action(ArgAction::SetTrue)
+                        .help("add a memory column and the host pressure line"),
+                )
                 .arg(
                     Arg::new("json")
                         .long("json")
@@ -249,6 +314,15 @@ fn main() {
             };
             block_on(kb_term::attach::run_kill(args))
         }
+        Some(("pause", sub)) => {
+            let args = kb_term::attach::PauseArgs {
+                id: sub.get_one::<String>("id").cloned().unwrap_or_default(),
+                policy: sub.get_flag("policy"),
+                grace_secs: sub.get_one::<u64>("grace").copied(),
+                runner_sock: sub.get_one::<String>("runner-sock").cloned(),
+            };
+            block_on(kb_term::attach::run_pause(args))
+        }
         Some(("label", sub)) => {
             let args = kb_term::attach::LabelArgs {
                 id: sub.get_one::<String>("id").cloned().unwrap_or_default(),
@@ -260,9 +334,18 @@ fn main() {
         Some(("ls", sub)) => {
             let args = kb_term::attach::LsArgs {
                 json: sub.get_flag("json"),
+                memory: sub.get_flag("memory"),
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };
             block_on(kb_term::attach::run_ls(args))
+        }
+        Some(("record-exit", sub)) => {
+            record_exit(
+                sub.get_one::<String>("run-dir")
+                    .map_or("/run/kb-term", |s| s.as_str()),
+                sub.get_one::<String>("id").map_or("", |s| s.as_str()),
+            );
+            0
         }
         _ => {
             eprintln!("kb-term: missing subcommand (see --help)");
@@ -270,6 +353,67 @@ fn main() {
         }
     };
     std::process::exit(i32::from(code));
+}
+
+/// The failure handler body. Best effort and silent on failure: it must never
+/// make a failed unit look worse, so the exit code is always 0.
+fn record_exit(run_dir: &str, id: &str) {
+    use kb_term::runner::records;
+    let env = records::MonitorEnv {
+        service_result: std::env::var("MONITOR_SERVICE_RESULT").ok(),
+        exit_code: std::env::var("MONITOR_EXIT_CODE").ok(),
+        exit_status: std::env::var("MONITOR_EXIT_STATUS").ok(),
+        oom_kills: None,
+        managed_oom_kills: None,
+    };
+    let unit = format!("kb-term@{id}.service");
+    let memory = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "MemoryPeak",
+            "-p",
+            "MemoryCurrent",
+            "-p",
+            "MemorySwapCurrent",
+            &unit,
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| records::parse_systemctl_memory(&String::from_utf8_lossy(&o.stdout)));
+    // The holder is still failed here, so its kill counters are readable. A
+    // failed `show` leaves them unknown and never stops the record.
+    let (oom_kills, managed_oom_kills) = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "OOMKills",
+            "-p",
+            "ManagedOOMKills",
+            &unit,
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or((None, None), |o| {
+            records::parse_systemctl_oom_kills(&String::from_utf8_lossy(&o.stdout))
+        });
+    let env = records::MonitorEnv {
+        oom_kills,
+        managed_oom_kills,
+        ..env
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let sessions = std::path::Path::new(run_dir).join("s");
+    match records::record_exit(&sessions, id, &env, memory, now) {
+        Ok(outcome) => eprintln!("kb-term: exit record for {id}: {outcome:?}"),
+        Err(e) => eprintln!("kb-term: exit record for {id} not written: {e}"),
+    }
 }
 
 /// Build a current-thread runtime and block on `fut`.
