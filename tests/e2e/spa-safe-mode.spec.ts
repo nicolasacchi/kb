@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // BPH-A1 (invariant #32): the page is never blank. Two pins:
