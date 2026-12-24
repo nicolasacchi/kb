@@ -1414,30 +1414,49 @@ before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
 **Restart: the runner re-attests an idle child.** The live registry and the
-binding are memory-only, so a daemon restart erases the binding of a dispatched
-child that is idle at its prompt (an idle session never beats). The next
-`send`, `interrupt`, `ask` (or an operator approve of one of them), or a read
-of the session's card, re-derives it lazily from the runner's own attestation,
-never from the ledger or the cwd hint, and nothing is persisted. The same
-attestation re-derives the CLAIMED SENDER of a dispatch request (claude only,
-the sender stays `claimed`, never verified; omp has no attestation) and a
+binding are memory-only, so a daemon restart erases the binding of a session
+that waits at its prompt (an idle session never beats). Two things bring it
+back, both from the runner's own attestation and never from the ledger or the
+cwd hint, and nothing is persisted. First, a sweep: about 3 seconds after boot
+(and again at 15 and 60 seconds if the runner did not answer, stopping at the
+first answer) the daemon asks the runner about every terminal once and binds
+each attested Claude or omp session that holds no terminal, so the sessions
+and the terminal's own page know it again without anyone typing; it runs only
+while `[terminal]` is enabled, and it says nothing but a count in the log.
+Second, the lazy path: the next `send`, `interrupt`, `ask` (or an operator
+approve of one of them), or a read of the session's card, re-derives the one
+session it was asked about. The same attestation re-derives the CLAIMED SENDER
+of a dispatch request (the sender stays `claimed`, never verified) and a
 reply's original sender, with one runner call for both parties when the runner
 answers (a runner failure is cached for the same second, so two unbound
 parties wait out one deadline, not two), and none for a request the pause or
 the rate cap refuses. The read-only
 runner op `term_sessions` answers, per terminal, the session id the runner can
-vouch for: only for a `claude` terminal, when the harness's own per-process
-record for the pane pid names that pid, an interactive kind and a plain session
-id, the pane process is alive and started when the record says it did, and the
-record's working directory is the terminal's launch directory. The daemon binds
-a session only when the attested id equals the session it was asked about, the
-terminal is listed by the runner and no other live session holds it; the row
-it creates is idle (waiting) until the session's next beat replaces it. A
-terminal that is gone, attests no session or a different one, a runner that
-predates the op (`bad-request`), or any other harness leaves the target
-`unknown-target` and the card's terminal lane "not running in kb-term", exactly
-as before. A row that already holds a terminal makes no runner call; concurrent
-callers share one call and its answer for one second.
+vouch for. For a `claude` terminal: the harness's own per-process record for
+the pane pid names that pid, an interactive kind and a plain session id, the
+pane process is alive and started when the record says it did, and the
+record's working directory is the terminal's launch directory. For an `omp`
+terminal: the pane process's controlling terminal is a pseudo-terminal and
+names omp's record for that device (`terminal-sessions/pts-<N>` in omp's agent
+folder, a regular file and never a symlink), the record's first line is the
+terminal's launch directory, its second line is a path beneath omp's
+`sessions` folder (no `..`) of an existing session file named
+`<stamp>_<session id>.jsonl` with a plain id, and the record is not older than
+the process, which rejects one left by an earlier process on the same device
+number. omp rewrites the record when the user switches session in that
+terminal; a session switched by a means that does not rewrite it is attested
+as the one written there, and its next beat corrects it. The daemon binds a
+session only when the runner attests it, the terminal is listed by the runner
+and no other live session holds it, and never replaces a binding or revives an
+ended session; the row it creates is idle (waiting) until the session's next
+beat replaces it, so a session that is really working reads as waiting for at
+most one tool heartbeat interval. The pages hear of each new row once, as the
+`session.state` a first beat would have sent. A terminal that is gone, attests
+no session or a different one, a runner that predates the op (`bad-request`),
+or any other harness leaves the target `unknown-target` and the card's
+terminal lane "not running in kb-term", exactly as before. A row that already
+holds a terminal makes no runner call; concurrent callers share one call and
+its answer for one second.
 
 **Conversation paging, search, bookmarks and notes.** Until a session is paged the tab
 shows the newest 100 turns. **Load earlier** pages backwards and a
