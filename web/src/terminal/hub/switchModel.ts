@@ -48,6 +48,23 @@ export function heldRows(rows: readonly HubRow[], held: readonly string[]): HubR
 }
 
 /**
+ * The accessible name of each Open row's Disconnect control, by terminal id. A title is not always one
+ * terminal's ("starting…" is every new one's), so where two rows share it the project is said too, and the
+ * terminal's id where the project is the same as well.
+ */
+export function disconnectNames(open: readonly HubRow[]): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const r of open) {
+    const twins = open.filter((o) => o !== r && o.title === r.title);
+    const words = [`Disconnect ${r.title}`];
+    if (twins.length > 0 && r.project !== "") words.push(r.project);
+    if (twins.some((o) => o.project === r.project)) words.push(r.term.id);
+    out.set(r.term.id, words.join(", "));
+  }
+  return out;
+}
+
+/**
  * Split ordered hub rows into the switcher's groups. A null `currentProject`
  * (hub page, unknown id) yields no "This project" group. The open terminal
  * stays in its group; the component flags it. `held` is the ids of the

@@ -1504,6 +1504,12 @@ test.describe("PHIN1 phone cursor-follow @phone", () => {
     await expect.poll(() => num(page, "sl")).toBeGreaterThan(300);
     const followed = await num(page, "sl");
     await drag(page, { x0: 100, y0: 300, x1: 300, y1: 300 });
+    // The attribute is written once per frame: wait until it holds the drag's last move.
+    await page.waitForFunction(() => {
+      const wrap = document.querySelector(".kb-term-phone__wrap");
+      const view = document.querySelector("[data-kb-term-viewport]");
+      return wrap !== null && view?.getAttribute("data-kb-term-sl") === String(Math.round(wrap.scrollLeft));
+    });
     const panned = await num(page, "sl");
     expect(panned).toBeLessThan(followed);
     // Right after the pan: a viewport event must not pull the grid back to the cursor.

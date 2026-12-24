@@ -190,27 +190,21 @@ interface SessionOpts {
 }
 let lastSession: SessionOpts | null = null;
 const sendInputMock = vi.fn();
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: SessionOpts) {
-      lastSession = o;
-    }
-    start(): void {}
-    dispose(): void {}
-    kick(): void {}
-    sendInput(d: string): boolean {
-      sendInputMock(d);
-      return true;
-    }
-    block(): void {}
-    setHidden(): void {}
-    setParked(): void {}
-    isPartial(): boolean {
-      return false;
-    }
-    rejoinFull(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: SessionOpts) {
+        super();
+        lastSession = o;
+      }
+      sendInput(d: string): boolean {
+        sendInputMock(d);
+        return true;
+      }
+    },
+  };
+});
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
@@ -346,6 +340,7 @@ function seedTurns(): void {
 }
 
 beforeEach(() => {
+  clearPool();
   window.localStorage.clear();
   resetPrefsSnapshotForTests();
   clearConvPlaces();
