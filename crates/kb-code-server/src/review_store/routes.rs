@@ -165,6 +165,9 @@ pub struct StoreRuntimeOut {
     seeding: bool,
     locked_elsewhere: bool,
     git_fallbacks: crate::git::roots::GitFallbackSnapshot,
+    // For an operator with `curl`; no page shows it.
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    git_runs: crate::exec::GitRuns,
 }
 
 // `GET /api/repos/{name}/store`'s body.
@@ -383,10 +386,13 @@ pub fn store_card(rs: &ReviewStores, store: &Store, name: &str) -> Result<StoreC
     // store (`unresolved`: no ready store; `odb_miss`: a ready store lacked
     // the object and the work tree served it). Acceptance gate 3 ("0 user-ODB
     // fallback hits once every store is ready") reads `odb_miss` here.
+    // Beside them, how often git ran on a configured repository, and how
+    // often a limit of `crate::exec` ended it.
     let runtime = StoreRuntimeOut {
         seeding: runtime_seeding,
         locked_elsewhere: runtime_locked,
         git_fallbacks: store.git_fallback_stats(),
+        git_runs: crate::exec::git_runs(),
     };
     Ok(StoreCard {
         schema: STORE_SCHEMA,
@@ -411,7 +417,7 @@ pub async fn store_show_route(
         return not_found(&name);
     }
     let st = state.clone();
-    match tokio::task::spawn_blocking(move || store_card(&st.review_stores, &st.store, &name)).await
+    match crate::exec::spawn_blocking(move || store_card(&st.review_stores, &st.store, &name)).await
     {
         Ok(Ok(card)) => Json(card).into_response(),
         Ok(Err(e)) => internal(e),
@@ -437,7 +443,7 @@ pub async fn credentials_route(
     let st = state.clone();
     let n = name.clone();
     let rs = state.review_stores.clone();
-    let (row, source) = match tokio::task::spawn_blocking(move || {
+    let (row, source) = match crate::exec::spawn_blocking(move || {
         let row = st.store.store_for_repo_name(&n);
         // Which member's `[[review.repos]]` entry the STORE resolves with —
         // not necessarily this repo's, and never silently (D12).
@@ -535,7 +541,7 @@ fn spawn_pending_import(state: &SharedState, name: &str) {
     let st = state.clone();
     let n = name.to_string();
     tokio::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::exec::spawn_blocking(move || {
             if let Ok(Some(row)) = st.store.store_for_repo_name(&n) {
                 // Both arms are visible: a store-level refusal is a code,
                 // and a PER-MEMBER failure now comes back in the Ok value's
@@ -627,7 +633,7 @@ async fn store_sync_route_inner(
     // 1. registration + current row (blocking).
     let st = state.clone();
     let n = name.clone();
-    let pre = tokio::task::spawn_blocking(move || {
+    let pre = crate::exec::spawn_blocking(move || {
         let reg = st.review_stores.register_repo(&st.store, &n, None);
         let row = st.store.store_for_repo_name(&n);
         (reg, row)
@@ -652,7 +658,7 @@ async fn store_sync_route_inner(
         let st = state.clone();
         let network = !q.offline;
         let id = row.id;
-        return match tokio::task::spawn_blocking(move || {
+        return match crate::exec::spawn_blocking(move || {
             st.review_stores.seed(&st.store, id, network)
         })
         .await
@@ -671,7 +677,7 @@ async fn store_sync_route_inner(
     // 2b. sync a ready store under its fetch locks.
     let st = state.clone();
     let handle =
-        match tokio::task::spawn_blocking(move || st.review_stores.open(&st.store, &row)).await {
+        match crate::exec::spawn_blocking(move || st.review_stores.open(&st.store, &row)).await {
             Ok(Ok(h)) => h,
             Ok(Err(u)) => return StoreRefusal(u).into_response(),
             Err(e) => return internal(e),
@@ -679,7 +685,7 @@ async fn store_sync_route_inner(
     let mut remotes = vec![RemoteName::base()];
     let st = state.clone();
     let hid = handle.id;
-    let member_ids = tokio::task::spawn_blocking(move || st.store.store_members(hid))
+    let member_ids = crate::exec::spawn_blocking(move || st.store.store_members(hid))
         .await
         .ok()
         .and_then(Result::ok)
@@ -732,7 +738,7 @@ pub(crate) async fn run_under_fetch_locks<T: Send + 'static>(
     locks: Vec<std::sync::Arc<tokio::sync::Mutex<()>>>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         let _guards: Vec<_> = locks.into_iter().map(|l| l.blocking_lock_owned()).collect();
         work()
     })
@@ -779,7 +785,7 @@ async fn store_base_url_route_inner(
     }
     let st = state.clone();
     let n = name.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::exec::spawn_blocking(move || {
         if let Ok(Some(row)) = st.store.store_for_repo_name(&n) {
             if row.state == "seeding" || st.review_stores.is_seeding(row.id) {
                 return Err(StoreRefusal(StoreUnavailable::Seeding));
@@ -824,7 +830,7 @@ async fn credential_test_route_inner(
     }
     let st = state.clone();
     let n = name.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::exec::spawn_blocking(move || {
         let rs = &st.review_stores;
         if let Registration::Member { .. } = rs.register_repo(&st.store, &n, None) {
         } else {
@@ -924,6 +930,7 @@ mod card_wire_tests {
                 unresolved: 2,
                 odb_miss: 3,
             },
+            git_runs: Default::default(),
         };
         let v = serde_json::to_value(rt).unwrap();
         assert_eq!(v["locked_elsewhere"], true);
@@ -948,7 +955,7 @@ mod card_wire_tests {
             release_rx.recv().unwrap();
             done_tx.send(()).unwrap();
         }));
-        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        crate::exec::spawn_blocking(move || started_rx.recv().unwrap())
             .await
             .unwrap();
         assert!(lock.try_lock().is_err(), "held while the work runs");

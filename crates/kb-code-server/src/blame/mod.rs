@@ -59,15 +59,13 @@
 //! (`incremental::BlameOptions::line_range`) — cheaper for a narrow view
 //! into a large, currently-dirty file, with no cache-pollution downside.
 //!
-//! # v1 scope note (streaming upgrade path)
+//! # No streaming
 //!
-//! `incremental::run_streaming` already supports a callback/channel form,
-//! but `GET /api/blame` (`routes::blame`) uses the collect-all
-//! `incremental::run_collect` for v1 — the SPA ladder this feeds consumes a
-//! materialized region list, and no file in this Wave's target repos is
-//! large enough for time-to-first-region to matter. A future SSE/chunked
-//! route can switch to `run_streaming` without touching `incremental.rs` or
-//! the cache/dirty-detection logic in this module at all.
+//! `GET /api/blame` (`routes::blame`) answers with the whole region list —
+//! the SPA ladder it feeds consumes a materialized one — so
+//! `incremental::run_collect` reads git's output to the end before it parses
+//! any of it. That is also what lets the runner refuse a blame over its
+//! output limit instead of handing over a part.
 //!
 //! # Why `BlameError` isn't shared with its siblings
 //!

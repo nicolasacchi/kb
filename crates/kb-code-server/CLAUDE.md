@@ -22,7 +22,7 @@ app over several sub-routers merged into one `/api` nest (`api` —
 routes — loopback-only; `review_remote` — the `[review] remote_mutations`
 gate). `src/security/` (below) is layered on the MERGED nest, so every
 sub-router inherits it with no per-route wiring. Config sections referenced
-below live in `config.rs`: `[server] hostnames`/`git_fanout`, `[security]
+below live in `config.rs`: `[server] hostnames`/`git_*`, `[security]
 secret_globs`/`strict_request_header`, `[doclens] origins`, `[review]
 remote_mutations`. `commands/registry.json` and `themes/registry.json` are
 this crate's two generated-registry sources (invariants 5–6); `migrations/`
@@ -55,7 +55,8 @@ itself as unstamped instead of passing for a release.
    `doclens` sub-routers all inherit them with zero per-route wiring, and a
    route added to any of them inherits them too. The Origin+Host allowlist
    runs before EVERY other gate (`auth_bearer`, loopback-only,
-   `review_gate`) — a rebound `Host` or a foreign `Origin` is refused
+   `review_gate`) — a rebound `Host`, a foreign `Origin` or a request that a
+   page of another site embeds (`Sec-Fetch-Site`, without an `Origin`) is refused
    regardless of what the route would otherwise permit; this is the fix for
    "loopback is not an authorization boundary, only 'same machine'" (any
    page in the operator's browser is a loopback peer too).
@@ -139,11 +140,10 @@ itself as unstamped instead of passing for a release.
    names programs (hooks, fsmonitor, external diff, textconv, signature
    check) and `user_git` turns them off; its module doc lists what stays:
    merge drivers, clean/smudge filters, `range-diff`'s inner textconv.
-   The lint asks for
-   a deadline on network-crossing git only; local git is out of its scope
-   (fan-out is bounded by the `git_fanout` permits, invariant 5). Migrate a
-   new call site onto `Revspec`/`RefRange`; do not grow any allowlist to
-   make a lint pass.
+   `user_git` returns a `GitCommand`, not a `Command`: it can only be run
+   through `exec`, which holds its limits (invariant 5); a sixth test keeps
+   every blocking hop on `exec::spawn_blocking`. Migrate a new call site onto
+   `Revspec`/`RefRange`; do not grow any allowlist to make a lint pass.
 
 4. **Working-tree reads canonicalise BOTH sides and assert containment; the
    secret denylist is enforced at the FLOOR, unconditionally**
@@ -205,12 +205,26 @@ itself as unstamped instead of passing for a release.
    keeps reads working. A `Drop` guard removes the scratch dir on the
    ordinary and the error path; a boot-time `sweep_orphans` (unconditional,
    never age-gated — this process has created none yet at boot) catches
-   whatever a `kill -9` left behind. Every git fan-out in this crate
-   (merge-tree, ahead/behind, blame) runs under ONE daemon-wide
-   `git_fanout` semaphore (`state::AppState::git_fanout`, default 4
-   permits, `[server] git_fanout`) — this is a measured IO-bound RAID5
-   host, and an unbounded N×M fan-out here is the same class of problem an
-   unbounded reindex burst is on the kb side.
+   whatever a `kill -9` left behind. Every git call on a configured
+   repository runs under ONE daemon-wide gate (`exec::Gate`,
+   `state::AppState::git_gate`): a time limit, an output limit, a place to
+   wait for (`[server] git_fanout`, default 4, for the expensive reads of
+   pages), and an end when the client leaves — this is a measured IO-bound
+   RAID5 host, and an unbounded N×M fan-out here is the same class of
+   problem an unbounded reindex burst is on the kb side. Four rules keep it
+   true; `exec`'s module doc has the reasons.
+   (a) A handler reaches the blocking pool through `exec::spawn_blocking`,
+   or `exec::fan_out` for a closure with many git calls in a row. git behind
+   tokio's own `spawn_blocking`, or in a `tokio::spawn`ed task, counts as
+   background work: other places, longer limits, and it outlives the client.
+   (b) A limit that was reached is never an empty answer. The runner notes it
+   on the request and `exec::request_scope` replaces the reply, so code that
+   reads "git failed" as "none" stays honest. Wrap a call in `exec::told`
+   only when the reply itself names the failure.
+   (c) A cache or a stored row fed by git that can fail silently asks
+   `exec::answer_is_cut` before it keeps anything.
+   (d) Only reads are killed when the client leaves. A subcommand that writes
+   must be `Cost::Write` in `git/spawn.rs`.
    *V75-M3 amendment (D15, `history::radar`):* the N×M fan-out this
    invariant anticipated now exists — the conflict radar merges up to
    `radar::MAX_PAIRS` (40) candidate branches against one target — and the

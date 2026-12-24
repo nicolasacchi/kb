@@ -1994,12 +1994,23 @@ matching provider instead of one.
 ### `[server]` — V70-A2 hardening keys
 
 `addr` is the pre-existing listen address. V70-A2 ("local-daemon
-hardening," the v7 security critique's SEC-02/SEC-15) adds two keys.
+hardening," the v7 security critique's SEC-02/SEC-15) adds `hostnames` and
+`git_fanout`; the other `git_` keys limit what one git command may take.
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `hostnames` | [string] | `[]` | Non-loopback `Host:` values this daemon answers to, beside the always-allowed loopback forms (`localhost`, `127.0.0.1`, `[::1]`, `::1`, any port). |
-| `git_fanout` | int | `4` | Permits on the daemon-wide git-subprocess semaphore (merge-check, the branches ahead/behind loop). `0` is coerced to `1`. |
+| `git_fanout` | int | `4` | Expensive git reads (blame, a log, a diff of many files, a merge check) that all pages together run at once. `0` is coerced to `1`. |
+| `git_timeout_secs` | int | `120` | Seconds one git read of a page may run, and may wait for its turn. After that the page answers `504` or `503`. At least `5`. |
+| `git_background_timeout_secs` | int | `1800` | Seconds one git command of background work (the index, the live mirror, the history walks, a review job) may run, and one that changes a clone. At least `60`, and never less than `git_timeout_secs`. |
+| `git_output_max_mib` | int | `32` | MiB one git read of a page may print. More is a `413`, never a shortened answer. Between `1` and `1024`. |
+
+**When to change the git limits.** Raise `git_timeout_secs` if pages of a very
+large repository answer `504` on a host that is only slow. Lower `git_fanout`
+if page loads make the disk busy; raise it on a fast disk with many readers.
+Every page may hold `git_output_max_mib` in memory a few times over, so keep
+it small in a container with little memory. What happens at a limit is in
+[kb-code.md](kb-code.md#limits-on-git).
 
 **`hostnames` and the DNS-rebinding gate.** kb-code's `Host` allowlist is
 enforced **unconditionally for a loopback peer** (the raw TCP peer - a
@@ -2024,6 +2035,9 @@ hostnames = ["kbc.example.com"]
 Origins are checked against the same allowlist (plus the request's own
 `Host`, plus every `[doclens] origins` entry) — an absent `Origin` passes,
 matching kb's own `origin_allowlist` rule for curl/CLI/in-process callers.
+The exception is a request that the browser marks as loaded by a page of
+another site (`Sec-Fetch-Site: cross-site`), such as an image: it is refused.
+A link from another site still opens.
 Full admission table: `crates/kb-code-server/src/security/origin.rs`.
 
 The kb reader's Code chip (hint-first, upgraded by kb-code's doc-lens reads) needs
