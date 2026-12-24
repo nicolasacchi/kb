@@ -1649,7 +1649,8 @@ column first.
   or the Conversation view over the window) nothing changes; leaving it decides
   for the window there is.
 - **The grid** follows once, however many panels moved, by the rules under [When
-  the grid is taken](#desktop-panel).
+  the grid is taken](#desktop-panel). A text-size step that makes a panel shrink is
+  its own take first, and that one after it.
 - **Focus and names.** If the focus was inside a panel that shrinks, it goes to
   the control that opens it again (Expand panels, Expand terminals); if it was in
   the mini strip when the rail comes back, to Shrink panels. Every control says

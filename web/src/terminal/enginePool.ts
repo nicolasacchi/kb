@@ -75,6 +75,8 @@ interface Entry {
 const pool = new Map<string, Entry>();
 /** Engines of a second panel for a terminal that is on screen already: never listed, never kept. */
 const privates = new Set<Entry>();
+/** The one `prepareTerminal` woke last, until a terminal is shown: it is about to be on screen. */
+let coming: Entry | null = null;
 let stamp = 0;
 let unbindPage: (() => void) | null = null;
 
@@ -153,6 +155,7 @@ function putToSleep(e: Entry): void {
 
 function drop(e: Entry): void {
   disarm(e);
+  if (coming === e) coming = null;
   privates.delete(e);
   if (pool.get(e.termId) === e) pool.delete(e.termId);
   e.engine.dispose();
@@ -174,8 +177,8 @@ function victim(): Entry | null {
   return worst;
 }
 
-/** Bring the pool back inside its limits. */
-function trim(kind: EngineKind): void {
+/** Bring the pool back inside its limits. `spare` keeps its socket and is not counted as parked. */
+function trim(kind: EngineKind, spare: Entry | null = null): void {
   const max = POOL_LIMITS[kind];
   const over = (): boolean => {
     if (pool.size > max.kept) return true;
@@ -188,7 +191,9 @@ function trim(kind: EngineKind): void {
     if (e === null) break;
     drop(e);
   }
-  const open = [...pool.values()].filter((e) => !e.shown && !e.asleep).sort((a, b) => b.usedAt - a.usedAt);
+  const open = [...pool.values()]
+    .filter((e) => !e.shown && !e.asleep && e !== spare)
+    .sort((a, b) => b.usedAt - a.usedAt);
   for (const e of open.slice(max.openSockets)) putToSleep(e);
 }
 
@@ -212,12 +217,15 @@ export function acquireEngine<E extends PooledEngine>(
 ): { engine: E; token: number; reused: boolean; listed: boolean } {
   const held = pool.get(termId);
   const token = ++stamp;
+  coming = null;
   if (held !== undefined && reusable(held, kind)) {
     disarm(held);
     held.token = token;
     held.shown = true;
     held.asleep = false;
     held.shownAt = token;
+    // One that was pressed but not opened counts as parked again.
+    trim(kind);
     changed();
     return { engine: held.engine as E, token, reused: true, listed: true };
   }
@@ -255,7 +263,8 @@ export function releaseEngine(termId: string, token: number): void {
   e.engine.setParked(true);
   if (pageHidden() || e.engine.ended()) putToSleep(e);
   else if (!e.asleep) armParked(e);
-  trim(e.engine.kind);
+  // The old terminal leaves before the new one is shown: the new one must not cost a third one its socket.
+  trim(e.engine.kind, coming);
   changed();
 }
 
@@ -292,6 +301,7 @@ export function prepareTerminal(termId: string): void {
   // Its socket is wanted now, and it is timed as if just parked: a press may not lead to a switch.
   e.asleep = false;
   e.usedAt = ++stamp;
+  coming = e;
   armParked(e);
   e.engine.wake();
   trim(e.engine.kind);

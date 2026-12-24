@@ -1,8 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { groupSwitcher, stepTerm, flattenSwitcher } from "./switchModel";
+import { disconnectNames, groupSwitcher, stepTerm, flattenSwitcher } from "./switchModel";
 import { fixtureTerms, mkTerm, ordered } from "./switchTestKit";
 
 const ids = (rows: { term: { id: string } }[]): string[] => rows.map((r) => r.term.id);
+
+describe("disconnectNames", () => {
+  const names = (...rows: Array<[id: string, title: string, project: string]>): string[] => [
+    ...disconnectNames(
+      rows.map(([id, title, project]) => ({ ...ordered([mkTerm(id, { cwd: `/w/${project}` })])[0], title })),
+    ).values(),
+  ];
+
+  it("is the title alone while no other open terminal has it", () => {
+    expect(names(["a", "Fix the build", "p1"], ["b", "Write the notes", "p1"])).toEqual([
+      "Disconnect Fix the build",
+      "Disconnect Write the notes",
+    ]);
+  });
+
+  it("adds the project where two share the title, and the id where they share both", () => {
+    expect(names(["a", "starting…", "p1"], ["b", "starting…", "p2"])).toEqual([
+      "Disconnect starting…, p1",
+      "Disconnect starting…, p2",
+    ]);
+    expect(names(["a", "starting…", "p1"], ["b", "starting…", "p1"], ["c", "starting…", "p2"])).toEqual([
+      "Disconnect starting…, p1, a",
+      "Disconnect starting…, p1, b",
+      "Disconnect starting…, p2",
+    ]);
+  });
+});
 
 describe("groupSwitcher", () => {
   const rows = ordered(fixtureTerms());

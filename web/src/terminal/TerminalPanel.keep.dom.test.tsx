@@ -206,6 +206,7 @@ let rig: FetchRig;
 const writeText = vi.fn(async () => {});
 
 beforeEach(() => {
+  clearPool();
   vi.useFakeTimers();
   terms.length = 0;
   FakeWs.all = [];
