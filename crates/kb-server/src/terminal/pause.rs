@@ -232,6 +232,17 @@ pub(crate) fn view(state: &KbHandles) -> Folded {
         .unwrap_or_default()
 }
 
+/// Whether the pause ledger holds a record of any terminal (false before it
+/// was ever opened).
+pub(crate) fn knows_a_terminal(state: &KbHandles) -> bool {
+    state
+        .terminals
+        .pause
+        .ledger
+        .get()
+        .is_some_and(|l| l.with_view(|f| f.records().next().is_some()))
+}
+
 // ---------------------------------------------------------------------------
 // Runner access
 // ---------------------------------------------------------------------------
