@@ -1230,6 +1230,43 @@ fn compact_backoff_skip(last_duration: Option<Duration>, elapsed: Duration) -> b
     }
 }
 
+/// How long a pass that merged nothing holds the next one back while the
+/// fragment count stays about the same.
+const COMPACT_FUTILE_RETRY: Duration = Duration::from_secs(3_600);
+
+/// The last pass of one kb's ticker, when it left no fewer fragments than it
+/// found.
+#[derive(Debug, Clone, Copy)]
+struct FutilePass {
+    ended: std::time::Instant,
+    /// Fragments the pass started from.
+    fragments: u64,
+}
+
+/// What a finished pass leaves behind for the next tick. The measure is the
+/// NET reduction: rewriting one fragment into one is as futile as doing
+/// nothing.
+fn futile_pass(before: u64, out: &kb_core::storage::lance::CompactStats) -> Option<FutilePass> {
+    (out.fragments_removed <= out.fragments_added).then(|| FutilePass {
+        ended: std::time::Instant::now(),
+        fragments: before,
+    })
+}
+
+/// Refuse to repeat a futile pass until the fragment count has moved by a
+/// whole [`COMPACT_EXCESS_FRAGMENTS`] or [`COMPACT_FUTILE_RETRY`] is over.
+///
+/// Lance merges only neighbouring fragments covered by the same indexes, so a
+/// corpus can sit well above the [`wants_compaction`] bar with nothing left to
+/// merge. The bar alone would then run a pass on every tick, for good, and
+/// 10x a sub-second pass ([`compact_backoff_skip`]) is shorter than a tick.
+/// The count is compared with slack because ordinary writes move it by one;
+/// the time limit is there because a pass also updates the indexes, which can
+/// make fragments mergeable at an unchanged count.
+fn futile_backoff_skip(last: &FutilePass, fragments: u64, elapsed: Duration) -> bool {
+    elapsed < COMPACT_FUTILE_RETRY && fragments.abs_diff(last.fragments) < COMPACT_EXCESS_FRAGMENTS
+}
+
 /// Inspect one kb's dataset and, if [`wants_compaction`] trips, run
 /// `compact_all` through the storage actor. Shared by the startup pass
 /// and the periodic ticker; `trigger` (`"startup"` | `"periodic"`)
@@ -1238,10 +1275,17 @@ fn compact_backoff_skip(last_duration: Option<Duration>, elapsed: Duration) -> b
 /// Reads route through the same per-kb actor, so a compaction pass
 /// briefly blocks search for this kb while it runs. Acceptable because
 /// the periodic trigger only fires when fragment count is well above
-/// `ceil(rows / target)`, and a pass merges the sub-target fragments so
-/// the excess drops. It does not self-resolve via lancedb's
+/// `ceil(rows / target)`, and a pass normally merges the sub-target
+/// fragments so the excess drops. It does not self-resolve via lancedb's
 /// `small_fragments` (100_000-row threshold): that count equals
 /// `fragments` on every kb corpus.
+///
+/// When a pass does not lower the count, [`futile_backoff_skip`] holds the
+/// next one back. `futile` is that memory: the ticker keeps it between ticks,
+/// the startup pass starts from `None`. What a held pass delays with it, by at
+/// most [`COMPACT_FUTILE_RETRY`]: pruning versions past the retention window,
+/// the chunk table's optimize and the orphan index sweep. Search freshness is
+/// not part of it; the storage actor updates the indexes on its own schedule.
 ///
 /// A pass that would otherwise run is skipped while
 /// [`compact_backoff_skip`] is inside 10× the last successful duration
@@ -1251,6 +1295,7 @@ async fn maybe_compact_kb(
     storage: &kb_core::storage::StorageHandle,
     bus: &kb_core::events::EventBus,
     periodic: bool,
+    futile: &mut Option<FutilePass>,
 ) {
     let trigger = if periodic { "periodic" } else { "startup" };
     let stats = match storage.dataset_stats().await {
@@ -1268,6 +1313,20 @@ async fn maybe_compact_kb(
             "auto-compact: dataset healthy, skipping"
         );
         return;
+    }
+    if let Some(last) = futile {
+        let elapsed = last.ended.elapsed();
+        if futile_backoff_skip(last, stats.fragments, elapsed) {
+            tracing::debug!(
+                kb = %kb,
+                trigger,
+                elapsed_ms = elapsed.as_millis() as u64,
+                fragments = stats.fragments,
+                last_fragments = last.fragments,
+                "auto-compact: skipping, the last pass merged nothing",
+            );
+            return;
+        }
     }
     if let Some(last) = storage.last_compact() {
         let elapsed = last.ended.elapsed();
@@ -1303,6 +1362,7 @@ async fn maybe_compact_kb(
     let started = std::time::Instant::now();
     match storage.compact_all().await {
         Ok(out) => {
+            *futile = futile_pass(stats.fragments, &out);
             let ms = started.elapsed().as_millis() as u64;
             tracing::info!(
                 kb = %kb, trigger, ms,
@@ -1352,7 +1412,7 @@ fn spawn_startup_compact(
         // background compaction holding a storage handle (lance compaction
         // is transactional; an abort just doesn't finish that pass).
         tasks.push(tokio::spawn(async move {
-            maybe_compact_kb(kb.as_str(), &storage, &bus, false).await;
+            maybe_compact_kb(kb.as_str(), &storage, &bus, false, &mut None).await;
         }));
     }
     tasks
@@ -2734,6 +2794,7 @@ async fn bring_up_kb(
             let mut ticker =
                 tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut futile = None;
             loop {
                 tokio::select! {
                     _ = cmp_shutdown.wait_for(|&d| d) => break,
@@ -2744,6 +2805,7 @@ async fn bring_up_kb(
                     &storage_for_compact,
                     &bus_for_compact,
                     true,
+                    &mut futile,
                 )
                 .await;
             }
@@ -3025,6 +3087,119 @@ mod tests {
             Some(Duration::from_secs(1)),
             Duration::from_secs(10)
         ));
+    }
+
+    /// A pass that merged nothing holds the next one until the count moves by
+    /// a whole slack or the hour is over; ordinary single writes do not.
+    #[test]
+    fn futile_backoff_holds_until_the_count_moves_or_an_hour_passes() {
+        let last = FutilePass {
+            ended: std::time::Instant::now(),
+            fragments: 200,
+        };
+        let tick = Duration::from_secs(60);
+        assert!(futile_backoff_skip(&last, 200, tick));
+        assert!(futile_backoff_skip(&last, 231, tick));
+        assert!(futile_backoff_skip(&last, 169, tick));
+        assert!(!futile_backoff_skip(&last, 232, tick));
+        assert!(!futile_backoff_skip(&last, 168, tick));
+        assert!(futile_backoff_skip(
+            &last,
+            200,
+            COMPACT_FUTILE_RETRY - Duration::from_secs(1)
+        ));
+        assert!(!futile_backoff_skip(&last, 200, COMPACT_FUTILE_RETRY));
+    }
+
+    /// Futile is "no net reduction": a one-for-one rewrite counts as futile.
+    #[test]
+    fn a_pass_is_futile_unless_it_lowers_the_fragment_count() {
+        let out = |removed, added| kb_core::storage::lance::CompactStats {
+            fragments_removed: removed,
+            fragments_added: added,
+            ..Default::default()
+        };
+        for (removed, added) in [(0, 0), (1, 1)] {
+            let pass = futile_pass(200, &out(removed, added)).expect("futile");
+            assert_eq!(pass.fragments, 200);
+        }
+        assert!(futile_pass(200, &out(3, 2)).is_none());
+    }
+
+    /// The ticker's own path: a fragmented dataset is left alone while the
+    /// last pass is on record as futile at this count, compacted once the
+    /// count has moved, and a pass that merged clears the record.
+    #[tokio::test]
+    async fn maybe_compact_honours_and_clears_the_futile_record() {
+        use kb_core::storage::{schema::Doc, StorageActor};
+        let tmp = tempfile::tempdir().unwrap();
+        let storage =
+            StorageActor::spawn(tmp.path().join("lance"), tmp.path().join("index.db"), None)
+                .await
+                .unwrap();
+        for i in 0..COMPACT_EXCESS_FRAGMENTS + 2 {
+            let mut doc = Doc::placeholder(format!("d{i}"), format!("/tmp/d{i}.html"));
+            doc.body = format!("body {i}");
+            storage.upsert_doc(doc).await.unwrap();
+        }
+        let stats = storage.dataset_stats().await.unwrap();
+        assert!(
+            wants_compaction(stats.rows, stats.fragments, stats.versions, true),
+            "{stats:?}"
+        );
+        let bus = kb_core::events::EventBus::default();
+        let mut rx = bus.subscribe();
+        let record = |fragments| {
+            Some(FutilePass {
+                ended: std::time::Instant::now(),
+                fragments,
+            })
+        };
+
+        let mut futile = record(stats.fragments);
+        maybe_compact_kb("t", &storage, &bus, true, &mut futile).await;
+        assert!(rx.try_recv().is_err(), "a futile pass was repeated");
+        assert!(futile.is_some());
+
+        let mut futile = record(stats.fragments + COMPACT_EXCESS_FRAGMENTS);
+        maybe_compact_kb("t", &storage, &bus, true, &mut futile).await;
+        assert_eq!(rx.try_recv().unwrap().type_, "maintenance.compact.started");
+        assert_eq!(rx.try_recv().unwrap().type_, "maintenance.compact.done");
+        assert!(futile.is_none(), "a pass that merged keeps no record");
+        assert!(storage.dataset_stats().await.unwrap().fragments < stats.fragments);
+    }
+
+    /// The line that sets the record: a real pass that merges nothing leaves
+    /// one. The startup version cap starts it, on a dataset that a pass has
+    /// just compacted.
+    #[tokio::test]
+    async fn a_pass_that_merges_nothing_leaves_a_futile_record() {
+        use kb_core::storage::{schema::Doc, StorageActor};
+        let tmp = tempfile::tempdir().unwrap();
+        let storage =
+            StorageActor::spawn(tmp.path().join("lance"), tmp.path().join("index.db"), None)
+                .await
+                .unwrap();
+        for i in 0..=COMPACT_MAX_VERSIONS {
+            let mut doc = Doc::placeholder("d", "/tmp/d.html");
+            doc.body = format!("body {i}");
+            storage.upsert_doc(doc).await.unwrap();
+        }
+        storage.compact_all().await.unwrap();
+        while storage
+            .last_compact()
+            .is_some_and(|l| compact_backoff_skip(Some(l.duration), l.ended.elapsed()))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let bus = kb_core::events::EventBus::default();
+        let mut futile = None;
+        maybe_compact_kb("t", &storage, &bus, false, &mut futile).await;
+        assert!(
+            futile.is_some(),
+            "a pass that merged nothing left no record"
+        );
     }
 
     /// Excess over `ceil(rows / target)` fires in both modes. lancedb's

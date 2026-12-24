@@ -39,7 +39,9 @@ release tarball), never the Cargo version. The CLI takes it from
 `kb-buildstamp`; this lib/bin pair cannot link that crate (PF-B1), so
 `main.rs` reads `KB_BUILD_VERSION`/`KB_BUILD_SHA` at compile time and installs
 them with `set_build_stamp` (`normalize_stamp_version` strips a leading `v` and
-refuses a non-version ref such as a branch name). An unstamped build reports
+refuses a non-version ref such as a branch name). `just redeploy-code` sets
+both on its cargo line, with the values `kb-buildstamp` computes; `just
+ci-selfcheck` fails when it stops doing so. An unstamped build reports
 `0.0.0-dev` / `dev` (`UNSTAMPED_VERSION`/`UNSTAMPED_BUILD_SHA`) so it names
 itself as unstamped instead of passing for a release.
 

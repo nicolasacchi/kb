@@ -269,6 +269,24 @@ class SelfCheck(unittest.TestCase):
             e = self.errs(selfcheck.check_ci_code_recipe, d)
             self.assertTrue(any(needle in x for x in e), (needle, e))
 
+    def test_redeploy_code_must_stamp_the_server_build(self):
+        good = 'redeploy-code:\n    #!/usr/bin/env bash\n    # cargo build --release -p kb-code-server\n    KB_BUILD_VERSION="$v" KB_BUILD_SHA="$s" {{prio}} cargo build --release -p kb-code-server -p kb-code-cli\n\nnext:\n    echo\n'
+        d = self.tree()
+        for text, needle in [
+            (good, None),
+            (good.replace('KB_BUILD_VERSION="$v" ', ""), "KB_BUILD_VERSION"),
+            (good.replace('KB_BUILD_SHA="$s" ', ""), "KB_BUILD_SHA"),
+            (good.replace('    KB_BUILD_VERSION="$v" KB_BUILD_SHA="$s" ', '    KB_BUILD_VERSION="$v"\n    KB_BUILD_SHA="$s"\n    '), "KB_BUILD_SHA"),
+            (good.replace(" -p kb-code-server -p kb-code-cli", " -p kb-code-cli"), "no `cargo build"),
+        ]:
+            with open(os.path.join(d, "justfile"), "w") as fh:
+                fh.write(text)
+            e = self.errs(selfcheck.check_redeploy_code_stamp, d)
+            if needle is None:
+                self.assertEqual(e, [])
+            else:
+                self.assertTrue(any(needle in x for x in e), (needle, e))
+
     def test_unquoted_name_with_colon_space_is_flagged(self):
         d = self.tree(GOOD_WF.replace("name: x", "name: cargo-mutants (label: mutants)"))
         self.assertTrue(any("invalid YAML" in x for x in self.errs(selfcheck.check_yaml_names, d)))

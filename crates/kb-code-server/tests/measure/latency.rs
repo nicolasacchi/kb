@@ -625,6 +625,107 @@ fn git_out(repo_root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+/// `GET /api/reviews` on a repository with hundreds of reviews, each with its
+/// OWN `(base, tip)` pair. The PR Room fixture below shares one pair across
+/// every review, so it cannot see a cost that grows with the number of
+/// distinct diffs or of changed paths; this one is built out of both. A few
+/// viewed marks and a few patchsets whose objects are gone (never remembered,
+/// so read again on every call) keep the slow paths in the measurement.
+///
+/// Prints the first call and the p50 of the repeats; only the repeats have a
+/// budget, because the first call is one git process per review.
+#[test]
+#[ignore = "measure lane — run with --ignored or KB_CODE_MEASURE=1"]
+fn review_list_repeats_within_budget_over_hundreds_of_distinct_diffs() {
+    const N_REVIEWS: usize = 400;
+    const N_UNREADABLE: usize = 5;
+    const FILES_PER_REVIEW: usize = 12;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    for d in 0..20 {
+        std::fs::create_dir_all(root.join(format!("d{d:02}"))).unwrap();
+        for f in 0..50 {
+            let path = root.join(format!("d{d:02}/f{f:02}.txt"));
+            std::fs::write(path, format!("{d} {f}\n").repeat(40)).unwrap();
+        }
+    }
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.email", "latency@example.com"]);
+    git(&root, &["config", "user.name", "Latency Harness"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "review-list fixture"]);
+
+    let store = Store::open(&tmp.path().join("index.db")).unwrap();
+    let repo_id = store.upsert_repo("r", root.to_str().unwrap()).unwrap();
+    let now = 1_700_000_000i64;
+    let mut base = git_out(&root, &["rev-parse", "HEAD"]);
+    for i in 0..N_REVIEWS {
+        let title = format!("review {i}");
+        let id = store
+            .create_review("r", Some(title.as_str()), "main", "main", None, now)
+            .unwrap();
+        if i < N_UNREADABLE {
+            let gone = format!("{:040x}", i + 1);
+            store.insert_patchset(id, 1, &gone, &base, now).unwrap();
+            continue;
+        }
+        let paths: Vec<String> = (0..FILES_PER_REVIEW)
+            .map(|k| format!("d{:02}/f{:02}.txt", (i + k) % 20, (i * 7 + k) % 50))
+            .collect();
+        for path in &paths {
+            std::fs::write(root.join(path), format!("{i} {path}\n").repeat(40)).unwrap();
+        }
+        git(&root, &["commit", "-q", "-a", "-m", "touch"]);
+        let tip = git_out(&root, &["rev-parse", "HEAD"]);
+        store.insert_patchset(id, 1, &tip, &base, now).unwrap();
+        if i % 50 == 0 {
+            let blob = git_out(&root, &["rev-parse", &format!("{tip}:{}", paths[0])]);
+            store.upsert_viewed(id, &paths[0], &blob, now).unwrap();
+        }
+        base = tip;
+    }
+
+    let git_ctx = kb_code_server::git::roots::GitCtx::for_repo(
+        &store,
+        "r",
+        kb_code_server::git::roots::WorkTreeRoot::user_clone(&root),
+    );
+    let list = || {
+        let start = Instant::now();
+        let rows = store.list_reviews("r", None).unwrap();
+        let out =
+            kb_code_server::reviews::compose_review_list_rows(&store, &git_ctx, repo_id, rows)
+                .unwrap();
+        (start.elapsed(), out)
+    };
+    let (first, rows) = list();
+    let total = |key: &str| rows.iter().map(|r| r[key].as_u64().unwrap()).sum::<u64>();
+    assert_eq!(rows.len(), N_REVIEWS);
+    assert_eq!(
+        total("files_count"),
+        ((N_REVIEWS - N_UNREADABLE) * FILES_PER_REVIEW) as u64
+    );
+    assert_eq!(total("viewed_count"), (N_REVIEWS / 50 - 1) as u64);
+
+    let samples: Vec<Duration> = (0..5)
+        .map(|_| {
+            let (elapsed, again) = list();
+            assert_eq!(again, rows, "a repeat must answer the same rows");
+            elapsed
+        })
+        .collect();
+    let p50v = p50(samples);
+    eprintln!(
+        "[latency] GET /api/reviews store path over {N_REVIEWS} distinct diffs: first {first:?}, repeat p50 {p50v:?}"
+    );
+    assert!(
+        p50v <= budget_ms(300),
+        "repeated review list p50 {p50v:?} exceeds 300ms budget (mult={})",
+        lat_mult()
+    );
+}
+
 /// PF-K1 — PR Room read budgets on a multi-review fixture: the FIX 1/3/4
 /// batch-composition functions ([`kb_code_server::reviews::
 /// compose_review_list_rows`], [`kb_code_server::review_findings::
