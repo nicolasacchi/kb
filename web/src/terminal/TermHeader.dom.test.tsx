@@ -35,7 +35,7 @@ import { statusChips } from "./statusChips";
 import type { TermRow } from "../api/terms";
 import { mkTerm } from "./hub/switchTestKit";
 import { editsOf } from "./termEdits";
-import { PhoneTitleBar, markFor } from "./phone/PhoneTitleBar";
+import { LISTED, PhoneTitleBar, markFor } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
 import { FindNote } from "./FindNote";
 
@@ -235,6 +235,14 @@ describe("TERMUI: the automatic name leads the bar", () => {
     expect(pill("needs", { phase: "reconnecting" })).toEqual(["idle", "reconnecting"]);
     // A page opened after the program ended: the screen still streams, the list knows the program is gone.
     expect(pill("ended", { working: true })).toEqual(["ended", "ended"]);
+  });
+
+  it("a terminal that is not connected here says what the row says, and with no row nothing", () => {
+    expect(pill("working", { phase: LISTED })).toEqual(["working", "working"]);
+    expect(pill("idle", { phase: LISTED })).toEqual(["idle", "idle"]);
+    expect(pill(null, { phase: LISTED, needsYou: true })).toEqual(["needs", "needs you"]);
+    const { container } = inRail(<TermHeader compact={false} harness="omp" phase={LISTED} chips={[]} />);
+    expect(q(container, "kb-term-state")).toBeNull();
   });
 
   it("markFor is that rule as a pure function", () => {

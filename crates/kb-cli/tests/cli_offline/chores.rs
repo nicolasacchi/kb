@@ -259,7 +259,9 @@ fn failing_lanes_are_never_taken_for_nothing_due() {
         text.contains("0 due; not checked: memory-triage, resurface — run"),
         "{text}"
     );
-    assert!(!cache.path().join("kb/chores-line-quiet").exists());
+    // Said once, and asked again after an hour, not on the next day.
+    assert!(cache.path().join("kb/chores-line-quiet").exists());
+    assert!(!cache.path().join("kb/chores-line-day").exists());
 }
 
 /// What fails for good would be named every day: a route or a permission the

@@ -497,6 +497,7 @@
   line-height: var(--lh-tight);
 }
 
+.kb-term__schip--save,
 .kb-term__schip--mode {
   color: var(--warn);
 }

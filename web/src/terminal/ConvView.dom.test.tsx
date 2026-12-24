@@ -276,6 +276,7 @@ import { clearConvPlaces } from "./convview/ConvView";
 import { resetPrefsSnapshotForTests } from "./convview/convViewPrefs";
 import { CONV_HINT_TEXT, CONV_READ_FAILED_TEXT, READER_ALT_SCREEN_TEXT, READER_NO_ROOM_TEXT } from "./convview/useConvViewPanel";
 import { rememberReader } from "./convview/readerMemory";
+import { findScreenNote } from "./harnessCaps";
 import { onLayout } from "./layoutSignal";
 import { rigFetch, settle } from "./phone/driveTestkit";
 import { __resetTermFont, writeTermFont } from "./termFont";
@@ -1183,6 +1184,32 @@ describe("wheel and geometry", () => {
     term.type = "normal";
     await written(term);
     expect(tid("convview-collapsed")).toBeNull();
+  });
+
+  describe("a full-screen omp, on the alternate screen itself", () => {
+    beforeEach(() => {
+      harness = "omp";
+      rail = { ...rail, harness: "omp" };
+      termRows = [{ id: "abcd1234", harness: "omp", cwd: "/w", cols: PROFILE.cols, rows: ROWS, grid_owner: null, renderer: "fullscreen" }];
+    });
+
+    it("the view opens whole over its prompt, and gives way to a tall one as on the normal screen", async () => {
+      const term = await mountPanel();
+      term.type = "alternate";
+      await openManual();
+      expect(tid("convview-collapsed")).toBeNull();
+      expect(parseFloat(view()!.style.height)).toBe((ROWS - 11) * CELL);
+      tallPrompt(term);
+      await written(term);
+      expect(tid("convview-collapsed")!.textContent).toBe(READER_NO_ROOM_TEXT);
+    });
+
+    it("Find says as it opens that it sees only the screen, and where the rest is", async () => {
+      const term = await mountPanel();
+      term.type = "alternate";
+      await act(async () => tid("kb-term-find-toggle")!.click());
+      expect(tid("kb-term-status")!.textContent).toBe(findScreenNote("omp"));
+    });
   });
 
   it("no grid is fitted while it is collapsed in the pane, and the grid follows once when it comes back", async () => {

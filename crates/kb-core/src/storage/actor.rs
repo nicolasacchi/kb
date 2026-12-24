@@ -9833,14 +9833,13 @@ mod tests {
     }
 
     /// SC4 (1) — a foreground read must not park behind a bulk-ingest write
-    /// backlog on the same actor. We stage a synthetic 500-deep write backlog
-    /// (each write occupies the actor 1ms, standing in for slow ingest), then
-    /// fire two probes against it: the priority read (read lane) and a baseline
-    /// write enqueued AFTER the 500 (position 501 — the latency a read would
-    /// suffer under the old single FIFO queue). The read must beat that
-    /// baseline by at least an order of magnitude. Both are measured in-test.
+    /// backlog on the same actor. A synthetic 500-deep write backlog (each write
+    /// occupies the actor for 1 ms, standing in for slow ingest) is staged before
+    /// the read; under one FIFO queue the read would be answered with none of it
+    /// left. What is counted is the backlog, not time: a slow machine slows the
+    /// read and the writes alike, and once failed a limit in milliseconds.
     #[tokio::test]
-    async fn read_jumps_ingest_backlog_by_an_order_of_magnitude() {
+    async fn read_jumps_ingest_backlog() {
         let (h, _tmp) = handle().await;
         h.upsert_doc(Doc::placeholder("seed", "/tmp/seed.html"))
             .await
@@ -9859,27 +9858,12 @@ mod tests {
             "the 500 writes are staged in the write lane, undrained"
         );
 
-        let hp = h.clone();
-        let prio = async move {
-            let t = Instant::now();
-            hp.list_docs(10).await.unwrap();
-            t.elapsed()
-        };
-        let hb = h.clone();
-        let base = async move {
-            let t = Instant::now();
-            // A write enqueued AFTER the 500 → drains at position 501, the
-            // latency a read would suffer under the old single FIFO queue.
-            hb.send_and_await(|reply| StorageMsg::SlowWriteForTest { ms: 1, reply })
-                .await
-                .unwrap();
-            t.elapsed()
-        };
-        let (prio_lat, base_lat) = tokio::join!(prio, base);
+        h.list_docs(10).await.unwrap();
+        // The writes go on while the read runs, so some are gone by now.
+        let left = h.queue_depth();
         assert!(
-            prio_lat.as_micros() * 10 < base_lat.as_micros(),
-            "read jumped the backlog: read {prio_lat:?} must be <10% of the \
-             backlog-drain baseline {base_lat:?}"
+            left > BACKLOG / 2,
+            "the read jumped the backlog: {left} of {BACKLOG} writes still wait"
         );
         // Keep the staged receivers alive until here so the actor's replies
         // aren't dropped mid-drain (handlers still run regardless).

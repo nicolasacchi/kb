@@ -43,6 +43,7 @@ import {
 import { replayUrl } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
+import { unsavedNote } from "../lib/unsaved";
 
 // T21 — the Images strip rides its own lazy chunk (it pulls the picture cache + lightbox).
 const ImagesStrip = lazy(() => import("../terminal/ImagesStrip"));
@@ -258,6 +259,17 @@ export function ChildrenSection({
   );
 }
 
+/// The agent no longer saves this session to its own file: since when, and
+/// whether kb has a copy. Nothing while it does.
+function UnsavedLine({ live }: { live: LiveLane }) {
+  const note = unsavedNote(live.available ? live.save : null);
+  return note ? (
+    <p className="kb-sp__caption" data-testid="session-unsaved">
+      {note.text}
+    </p>
+  ) : null;
+}
+
 /// FUWEBOPEN — the page of a session the live registry knows but that has no
 /// capture yet (`card.capture_pending`). Header + live state, one caption
 /// saying when the rest arrives, the Terminal section (the same `<details
@@ -325,6 +337,7 @@ function LiveOnlyPage({
             </span>
           )}
         </p>
+        <UnsavedLine live={live} />
         <p className="kb-sp__caption" data-testid="session-capture-pending">
           No transcript yet. This session was heard from live; its transcript,
           files, commits and the rest land at the end of its first turn, and
@@ -549,6 +562,7 @@ export default function SessionPage() {
           </span>
         )}
       </p>
+      <UnsavedLine live={card.live} />
       {lead && <p className="kb-sp__lead">{lead.text}</p>}
     </>
   );

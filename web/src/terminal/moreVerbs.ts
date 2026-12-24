@@ -12,6 +12,7 @@ import type { IconName } from "@kb/ui/iconVerbs";
 
 export type MoreVerbId =
   | "conversation"
+  | "conversationOnly"
   | "fit"
   | "release"
   | "fontDown"
@@ -23,6 +24,7 @@ export type MoreVerbId =
   | "fullscreen"
   | "beside"
   | "swapSides"
+  | "openAs"
   | "screenReader"
   | "readouts"
   | "guide"
@@ -157,8 +159,15 @@ export const SPLIT_GROUP: readonly MoreVerb[] = [
   { id: "swapSides", label: "Swap sides", icon: "Swap" },
 ];
 
+/**
+ * Menu only, right after Conversation, and only where the terminal has a verified session to show: the same
+ * conversation over the whole pane, with the terminal left (it stays open like any terminal one leaves).
+ */
+export const CONVERSATION_ONLY_VERB: MoreVerb = { id: "conversationOnly", label: "Conversation without the terminal", icon: "Comment" };
+
 /** Under the "View" heading. Menu only: settings and help, not actions. */
 export const VIEW_GROUP: readonly MoreVerb[] = [
+  { id: "openAs", label: "Open agents as a conversation", icon: "Comment" },
   { id: "screenReader", label: "Screen reader mode", icon: "Eye" },
   { id: "readouts", label: "Readouts", icon: "Info" },
   { id: "guide", label: "Icon guide", icon: "Info" },
@@ -177,7 +186,7 @@ export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text
 
 /** Every verb in menu order. */
 export const MORE_VERBS: readonly MoreVerb[] = [
-  ...VERBS_GROUP.flatMap((v) => (v.id === "fontUp" ? [v, FONT_RESET_VERB] : [v])),
+  ...VERBS_GROUP.flatMap((v) => (v.id === "fontUp" ? [v, FONT_RESET_VERB] : v.id === "conversation" ? [v, CONVERSATION_ONLY_VERB] : [v])),
   ...SPLIT_GROUP,
   ...VIEW_GROUP,
   END_VERB,
