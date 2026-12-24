@@ -55,6 +55,10 @@ reqwest = { workspace = true }
 # 16 random bytes from `getrandom::fill`. Already in the workspace
 # graph via kb-core, so no retained version moves.
 getrandom = { workspace = true }
+# terminal/push — message encryption and signatures for push messages. Already
+# in the graph as the TLS provider of reqwest's rustls; only a direct edge.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+base64 = { workspace = true }
 # TS bindings for the route wire types — see the workspace dep comment
 # + `just types`.
 ts-rs = { workspace = true, optional = true }

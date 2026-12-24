@@ -1,10 +1,9 @@
 // NOTIFYWIRE - an honest answer to "can this page raise a system notification".
 // Pure and side-effect free: it never constructs a Notification (on desktop a
 // probe with permission granted would pop a real one) and never asks for
-// permission. No service worker is registered anywhere in the app and no Web
-// Push exists (recorded scope: no new background infrastructure); a
-// registration, if some future unit adds one, is the only thing that makes the
-// "needs-sw" class usable.
+// permission. The app has one service worker, and registers it only for push
+// messages (`terminal/push/`); that registration is what makes the "needs-sw"
+// class usable.
 
 export type NotifySupport = "unsupported" | "needs-sw" | "ok";
 
@@ -37,7 +36,7 @@ export function markNotifyConstructorBroken(): void {
   broken = true;
 }
 
-/** A service worker registration, when one exists (the app registers none). */
+/** The service worker registration, when this browser has push messages on. */
 export async function findSwRegistration(): Promise<ServiceWorkerRegistration | null> {
   try {
     if (typeof navigator === "undefined" || navigator.serviceWorker === undefined) return null;

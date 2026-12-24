@@ -3407,6 +3407,170 @@ async fn term_launches_emit_exactly_one_text_free_event_per_durable_mutation() {
 }
 
 // ---------------------------------------------------------------------------
+// The devices that get push messages — `/api/term-push[/{id}[/test]]`. Same
+// gate; registering one dials neither the runner nor a push service.
+// ---------------------------------------------------------------------------
+
+const TP_ITEM: &str = "d_0123456789ab";
+const TP_ENDPOINT: &str = "https://push.example.net/synthetic-capability-51aa";
+
+fn tp_body(endpoint: &str, finished: bool) -> String {
+    serde_json::json!({
+        "name": "Synthetic phone",
+        "endpoint": endpoint,
+        "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+        "finished": finished,
+    })
+    .to_string()
+}
+
+fn tp_req(
+    c: &reqwest::Client,
+    method: reqwest::Method,
+    addr: std::net::SocketAddr,
+    suffix: &str,
+) -> reqwest::RequestBuilder {
+    c.request(method, format!("{}/api/term-push{suffix}", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+}
+
+/// The four routes as `(method, suffix, body)`, each otherwise acceptable.
+fn tp_routes() -> Vec<(reqwest::Method, String, String)> {
+    vec![
+        (reqwest::Method::GET, String::new(), String::new()),
+        (
+            reqwest::Method::POST,
+            String::new(),
+            tp_body(TP_ENDPOINT, false),
+        ),
+        (
+            reqwest::Method::DELETE,
+            format!("/{TP_ITEM}"),
+            String::new(),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/{TP_ITEM}/test"),
+            "{}".into(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn term_push_routes_are_terminal_tier_and_a_refused_one_writes_nothing() {
+    let c = client();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+
+    let (off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for (m, suffix, body) in tp_routes() {
+        let resp = tp_req(&c, m.clone(), addr, &suffix)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        let (status, text) = body_text(resp).await;
+        assert_eq!((status, text.as_str()), (404, ""), "{m} {suffix} while off");
+    }
+    assert!(find_file(off.path(), "term-push.json").is_none());
+
+    let (on, addr) = boot(enabled_terminal(), &fake, true).await;
+    for (m, suffix, body) in tp_routes() {
+        let url = format!("{}/api/term-push{suffix}", base_url(addr));
+        let bare = c
+            .request(m.clone(), &url)
+            .header("Origin", origin_header(addr));
+        let resp = bare.body(body.clone()).send().await.unwrap();
+        let (status, text) = body_text(resp).await;
+        assert_eq!(status, 403, "{m} {suffix} without the intent");
+        assert_problem(&text, "terminal-intent-required");
+
+        let token = tp_req(&c, m.clone(), addr, &suffix)
+            .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"));
+        let (status, text) = body_text(token.body(body).send().await.unwrap()).await;
+        assert_eq!(status, 403, "{m} {suffix} via bearer");
+        assert_problem(&text, "terminal-token-refused");
+    }
+    assert!(find_file(on.path(), "term-push.json").is_none());
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn term_push_registers_a_browser_once_and_never_tells_its_address() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let list = || async {
+        let resp = tp_req(&c, reqwest::Method::GET, addr, "")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        resp.text().await.unwrap()
+    };
+    let add = |endpoint: &str, finished: bool| {
+        tp_req(&c, reqwest::Method::POST, addr, "")
+            .body(tp_body(endpoint, finished))
+            .send()
+    };
+    let before: serde_json::Value = serde_json::from_str(&list().await).unwrap();
+    assert_eq!(before["devices"], serde_json::json!([]));
+    assert_eq!(before["public_key"].as_str().unwrap().len(), 87);
+
+    let mut ids = Vec::new();
+    for finished in [false, true] {
+        let (status, text) = body_text(add(TP_ENDPOINT, finished).await.unwrap()).await;
+        assert_eq!(status, 200, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        ids.push(v["id"].as_str().unwrap().to_string());
+    }
+    assert_eq!(ids[0], ids[1], "the same browser");
+
+    let text = list().await;
+    let after: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(after["public_key"], before["public_key"]);
+    assert_eq!(after["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(after["devices"][0]["name"], "Synthetic phone");
+    assert_eq!(after["devices"][0]["finished"], true);
+    for secret in [
+        "synthetic-capability",
+        "push.example.net",
+        "BTBZMqHH6r4Tts7J_aSIgg",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+
+    let (status, text) = body_text(add("https://127.0.0.1/x", false).await.unwrap()).await;
+    assert_eq!(status, 400);
+    assert_problem(&text, "bad-push-device");
+
+    for (suffix, want) in [
+        (format!("/{}", ids[0]), 204),
+        (format!("/{}", ids[0]), 404),
+        ("/nope".into(), 400),
+    ] {
+        let resp = tp_req(&c, reqwest::Method::DELETE, addr, &suffix)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), want, "{suffix}");
+    }
+    let resp = tp_req(&c, reqwest::Method::POST, addr, &format!("/{TP_ITEM}/test"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 404);
+    assert_problem(&text, "push-device-not-found");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------
 // kbt2 CMDSTORE — `/api/terms/commands`, the daemon-owned command-catalogue
 // overlay. Same gate as every terminal route; the fake runner is only here so
 // `boot` has a socket, and no catalogue route may ever dial it.

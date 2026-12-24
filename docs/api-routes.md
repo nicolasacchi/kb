@@ -295,6 +295,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/term-prompts/{project}` | `terminal::prompts::add` |
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
 | PATCH | `/api/term-prompts/{project}/{item}` | `terminal::prompts::patch` |
+| GET | `/api/term-push` | `terminal::push::list` |
+| POST | `/api/term-push` | `terminal::push::add` |
+| DELETE | `/api/term-push/{id}` | `terminal::push::delete` |
+| POST | `/api/term-push/{id}/test` | `terminal::push::test` |
 | GET | `/api/terms` | `routes::terms::list` |
 | POST | `/api/terms` | `routes::terms::launch` |
 | DELETE | `/api/terms/commands` | `terminal::command_store::delete` |
@@ -330,4 +334,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_320 routes._
+_324 routes._

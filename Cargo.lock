@@ -4708,7 +4708,9 @@ name = "kb-server"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum 0.8.9",
+ "base64 0.23.1",
  "chrono",
  "flate2",
  "form_urlencoded",

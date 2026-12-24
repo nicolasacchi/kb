@@ -14,9 +14,10 @@ import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
-import { NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
+import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
-import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
+import { contextLabel, contextTag, contextText, eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
+import { contextStep, getContextLimit } from "./contextFull";
 import { getNotifyPref } from "./notifyPref";
 import { setExtraAttention } from "../../hooks/useDocumentTitle";
 import { finishedUnseenCount } from "./attentionCount";
@@ -43,6 +44,8 @@ export default function NotifyHost(): null {
   }, []);
   const prevRef = useRef<readonly AttnRow[] | null>(null);
   const finishedRef = useRef<Set<string>>(new Set());
+  // The sessions whose context was named as almost full (contextFull.ts).
+  const fullRef = useRef<ReadonlySet<string> | null>(null);
   const navRef = useRef(navigate);
   navRef.current = navigate;
 
@@ -60,6 +63,7 @@ export default function NotifyHost(): null {
     if (!admitted) {
       prevRef.current = null;
       finishedRef.current = new Set();
+      fullRef.current = null;
       __resetMarks();
       setExtraAttention(0);
       return;
@@ -70,7 +74,8 @@ export default function NotifyHost(): null {
     // `holdStale`). Only a dead pane ends a terminal here.
     const stale = new Set<string>();
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
-    const read: AttnRow[] = joinHub(terms, live, prefs).map((h) => {
+    const joined = joinHub(terms, live, prefs);
+    const read: AttnRow[] = joined.map((h) => {
       if (h.term.stale && !h.term.pane_dead) stale.add(h.term.id);
       return {
         termId: h.term.id,
@@ -123,7 +128,30 @@ export default function NotifyHost(): null {
         openTerminal(navRef.current, e.termId);
       };
       toast.info(text, { label: eventLabel(e), onClick: go });
-      if (wantOs) osNotify(e, text, go);
+      if (wantOs) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
+    }
+
+    const context = contextStep(
+      fullRef.current,
+      joined.flatMap((h) => {
+        const sid = h.term.session_id;
+        if (!sid || h.term.pane_dead) return [];
+        return [{ sid, termId: h.term.id, title: h.title, project: h.project, pct: h.activity.contextPct }];
+      }),
+      getContextLimit(),
+    );
+    fullRef.current = context.told;
+    // The terminal on screen is named too: its bar only changes colour.
+    for (const group of context.full.length > MAX_INDIVIDUAL ? [context.full] : context.full.map((r) => [r])) {
+      const text = contextText(group);
+      const one = group.length === 1 ? group[0].termId : null;
+      const go = (): void => {
+        if (one === null) return void navRef.current(eventUrl({ kind: "summary", count: group.length, asks: 0, finished: 0 }));
+        askFocus(one);
+        openTerminal(navRef.current, one);
+      };
+      toast.info(text, one !== null && viewed.has(one) ? undefined : { label: contextLabel(group), onClick: go });
+      if (wantOs) osNotify(contextTag(group), text, one, go);
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
@@ -140,11 +168,12 @@ function osGranted(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 
-function osNotify(e: AttnEvent, body: string, go: () => void): void {
+/** `term`: what a tap opens where only the service worker can show it (`push-sw.js`); `go` elsewhere. */
+function osNotify(tag: string, body: string, term: string | null, go: () => void): void {
   const support = notifySupport();
   if (support === "ok") {
     try {
-      const n = new Notification("kb terminal", { body, tag: eventTag(e) });
+      const n = new Notification("kb terminal", { body, tag });
       n.onclick = () => {
         try {
           window.focus();
@@ -162,11 +191,11 @@ function osNotify(e: AttnEvent, body: string, go: () => void): void {
     return;
   }
   if (support === "needs-sw") {
-    // Only a registration the app does not make today could show it; best effort.
+    // Best effort: there is a registration only while push messages are on here.
     void findSwRegistration().then(
       (reg) => {
         try {
-          void reg?.showNotification("kb terminal", { body, tag: eventTag(e) });
+          void reg?.showNotification("kb terminal", { body, tag, data: { term } });
         } catch {
           // ignore
         }
