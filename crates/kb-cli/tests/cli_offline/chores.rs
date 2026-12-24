@@ -37,12 +37,15 @@ fn plain_chores_still_reports_an_unreachable_daemon() {
 
 /// A daemon stand-in: answers every GET from `body(path)` after `delay(path)`,
 /// one thread per connection, and records the paths plus the highest number of
-/// requests it held open at once.
+/// requests it held open at once. The bodies "500", "429" and "404" are sent as
+/// that status, [`HANG_UP`] closes the connection without an answer.
 struct FakeDaemon {
     url: String,
     seen: Arc<Mutex<Vec<String>>>,
     peak: Arc<AtomicUsize>,
 }
+
+const HANG_UP: &str = "hang up";
 
 /// Two undistilled sessions and eight memories to triage.
 fn work_due(path: &str) -> &'static str {
@@ -107,9 +110,14 @@ fn answer(
     std::thread::sleep(delay(&path));
     open.fetch_sub(1, SeqCst);
     let body = body(&path);
+    let status = match body {
+        HANG_UP => return,
+        "500" | "429" | "404" => body,
+        _ => "200",
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -192,8 +200,106 @@ fn a_lane_slower_than_the_hook_allows_does_not_cost_the_line() {
     let took = started.elapsed();
     assert!(took < Duration::from_secs(8), "waited {took:?}");
     assert!(
-        text.contains("1 due (distill); not checked in time: memory-triage"),
+        text.contains("1 due (distill); not checked: memory-triage"),
         "{text}"
     );
     assert!(cache.path().join("kb/chores-line-day").is_file());
+}
+
+/// `body` has work in the triage queue and a distill queue that cannot be read.
+fn distill_is_named(body: fn(&str) -> &'static str) {
+    let daemon = fake_daemon(body, |_| Duration::ZERO);
+    let cache = tempfile::tempdir().unwrap();
+    let text = line(&daemon.url, cache.path());
+    assert!(
+        text.contains("1 due (memory-triage); not checked: distill — run"),
+        "{text}"
+    );
+    assert!(cache.path().join("kb/chores-line-day").is_file());
+}
+
+#[test]
+fn a_lane_that_answers_with_an_error_is_named() {
+    distill_is_named(|path| match path {
+        p if p.starts_with("/api/sessions") => "500",
+        p => work_due(p),
+    });
+}
+
+#[test]
+fn a_lane_whose_connection_is_cut_is_named() {
+    distill_is_named(|path| match path {
+        p if p.starts_with("/api/sessions") => HANG_UP,
+        p => work_due(p),
+    });
+}
+
+#[test]
+fn a_lane_that_answers_nonsense_is_named() {
+    distill_is_named(|path| match path {
+        p if p.starts_with("/api/sessions") => "{}",
+        p => work_due(p),
+    });
+}
+
+#[test]
+fn failing_lanes_are_never_taken_for_nothing_due() {
+    let daemon = fake_daemon(
+        |path| match path {
+            "/api/memory/triage" => "429",
+            p if p.starts_with("/api/kbs") => "500",
+            p => nothing_due(p),
+        },
+        |_| Duration::ZERO,
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let text = line(&daemon.url, cache.path());
+    // `resurface` reads twice and is named once.
+    assert!(
+        text.contains("0 due; not checked: memory-triage, resurface — run"),
+        "{text}"
+    );
+    assert!(!cache.path().join("kb/chores-line-quiet").exists());
+}
+
+/// What fails for good would be named every day: a route or a permission the
+/// daemon does not have, `resurface` without one kb to ask, and the weekly note,
+/// which `--line` skips on purpose.
+#[test]
+fn a_lane_off_by_configuration_is_not_named() {
+    let daemon = fake_daemon(
+        |path| match path {
+            "/api/slates" => "404",
+            p if p.starts_with("/api/kbs") => r#"[{"name":"a"},{"name":"b"}]"#,
+            // A daemon that does not say which build it is.
+            "/api/identity" => "{}",
+            p => work_due(p),
+        },
+        |_| Duration::ZERO,
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let text = line(&daemon.url, cache.path());
+    assert!(
+        text.contains("2 due (distill, memory-triage) — run"),
+        "{text}"
+    );
+}
+
+/// It answered the first probe and nothing after it: as silent as a daemon that
+/// was down, and asked again by the next session start.
+#[test]
+fn a_daemon_that_goes_away_during_the_reads_is_silent() {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let daemon = fake_daemon(
+        |path| match ASKED.fetch_add(1, SeqCst) {
+            0 => nothing_due(path),
+            _ => HANG_UP,
+        },
+        |_| Duration::ZERO,
+    );
+    let cache = tempfile::tempdir().unwrap();
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    assert!(ASKED.load(SeqCst) > 1, "no lane was read");
+    assert!(!cache.path().join("kb/chores-line-day").exists());
+    assert!(!cache.path().join("kb/chores-line-quiet").exists());
 }

@@ -3304,7 +3304,7 @@ function TourBar({
             {currentEntry && !currentEntry.is_session && (
               <span
                 className={`atlas-tour__read is-${currentEntry.read_state}`}
-                title={`read state: ${currentEntry.read_state} (derived — override, section dwell, or scroll completion)`}
+                title={`read state: ${currentEntry.read_state} (from your mark, the time per section, or the furthest point you reached)`}
               >
                 {currentEntry.read_state.replace("_", " ")}
               </span>

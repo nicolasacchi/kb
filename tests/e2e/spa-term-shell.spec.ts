@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { strayStops, tabStops, takesFocus } from "./fixtures/tab-walk";
 import { awaitFitSettled } from "./fixtures/term-fit";
@@ -395,13 +396,14 @@ test.describe("BHEAD terminal header", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("ctx 42%", { timeout: 25_000 });
     await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("opus-synth");
-    const after = (await bar.boundingBox())!;
-    expect(after.height).toBe(before.height);
-    const close = (await page.locator('[data-testid="kb-term-close"]').boundingBox())!;
-    expect(close.x).toBeGreaterThanOrEqual(after.x);
-    expect(close.x + close.width).toBeLessThanOrEqual(after.x + after.width + 1);
-    expect(close.y).toBeGreaterThanOrEqual(after.y - 1);
-    expect(close.y + close.height).toBeLessThanOrEqual(after.y + after.height + 1);
+    await expect(async () => {
+      const { bar: after, close } = await boxesOf(page, { bar: '[data-testid="kb-term-bar"]', close: '[data-testid="kb-term-close"]' });
+      expect(after.height).toBe(before.height);
+      expect(close.x).toBeGreaterThanOrEqual(after.x);
+      expect(close.x + close.width).toBeLessThanOrEqual(after.x + after.width + 1);
+      expect(close.y).toBeGreaterThanOrEqual(after.y - 1);
+      expect(close.y + close.height).toBeLessThanOrEqual(after.y + after.height + 1);
+    }).toPass(SETTLE);
   });
 
   // TERMUI: the narrowest desktop pane is the one between the terminals list (left) and the panels (right).
@@ -522,17 +524,22 @@ test.describe("BHEAD terminal header", () => {
     const harness = bar.locator('[data-testid="kb-term-harness"]');
     await expect(harness).toHaveText("omp");
     await expect(bar.locator('[data-testid="kb-term-project"]')).toHaveText("synthetic");
-    const nb = (await name.boundingBox())!;
-    const hb = (await harness.boundingBox())!;
-    const sb = (await state.boundingBox())!;
-    const bb = (await bar.boundingBox())!;
-    expect(nb.x + nb.width, "the name leads, the harness/project heading follows").toBeLessThanOrEqual(hb.x + 0.5);
-    expect(hb.x + hb.width, "the state pill follows the heading").toBeLessThanOrEqual(sb.x + 0.5);
-    // Still ONE row of control height: name, heading and pill share the bar's line.
-    for (const [what, b] of [["name", nb], ["harness", hb], ["state", sb]] as const) {
-      expect(b.y, `${what} top inside the bar`).toBeGreaterThanOrEqual(bb.y - 0.5);
-      expect(b.y + b.height, `${what} bottom inside the bar`).toBeLessThanOrEqual(bb.y + bb.height + 0.5);
-    }
+    await expect(async () => {
+      const box = await boxesOf(page, {
+        bar: '[data-testid="kb-term-bar"]',
+        name: '[data-testid="kb-term-bar"] [data-testid="kb-term-name"]',
+        harness: '[data-testid="kb-term-bar"] [data-testid="kb-term-harness"]',
+        state: '[data-testid="kb-term-bar"] [data-testid="kb-term-state"]',
+      });
+      expect(box.name.x + box.name.width, "the name leads, the harness/project heading follows").toBeLessThanOrEqual(box.harness.x + 0.5);
+      expect(box.harness.x + box.harness.width, "the state pill follows the heading").toBeLessThanOrEqual(box.state.x + 0.5);
+      // Still ONE row of control height: name, heading and pill share the bar's line.
+      for (const what of ["name", "harness", "state"] as const) {
+        const b = box[what];
+        expect(b.y, `${what} top inside the bar`).toBeGreaterThanOrEqual(box.bar.y - 0.5);
+        expect(b.y + b.height, `${what} bottom inside the bar`).toBeLessThanOrEqual(box.bar.y + box.bar.height + 0.5);
+      }
+    }).toPass(SETTLE);
     await expect(page).toHaveTitle(`${NAME} · omp — terminal`);
   });
 

@@ -14,8 +14,9 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::docs_query::DocRow;
 use kb_core::memory::{rerank_with_policy_scored, DecayPolicy, RecallHit, DEFAULT_SALIENCE};
-use kb_core::storage::lance::RowFilter;
+use kb_core::storage::lance::{DocSummary, RowFilter};
 use kb_core::storage::sqlite::{CodeRefRow, ServedRecallRow};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -222,7 +223,7 @@ pub struct RecallResult {
     #[serde(default)]
     pub linked_kbs: Vec<String>,
     /// RP-track — best-effort reading state for this artifact: the human's
-    /// furthest scroll % (`read_pct`), when they last read it
+    /// furthest point in % (`read_pct`), when they last read it
     /// (`last_read_at`, unix seconds), and the section they stopped in
     /// (`stopped_at`). Absent when there's no recorded visit or the kb has
     /// reading capture off — so the agent learns what the user has actually
@@ -1922,8 +1923,8 @@ pub async fn census(
         .unwrap_or(CENSUS_DEFAULT_LIMIT)
         .min(CENSUS_MAX_LIMIT);
 
-    let docs = match ctx.storage.list_docs(u32::MAX).await {
-        Ok(d) => d,
+    let docs = match super::docs::gallery_snapshot(ctx).await {
+        Ok((rows, _edge_counts)) => rows,
         Err(e) => return error_to_problem_json(&e),
     };
     // Memory artifacts only, excluding `memory-session` transcripts — R0
@@ -1935,11 +1936,8 @@ pub async fn census(
     // docs recall serves are not all tagged with a `"memory-"`-prefixed
     // category (e.g. a live "project"-categoried row), and a census that
     // hides them under-reports the very population it exists to report.
-    let mut memories: Vec<_> = docs
-        .into_iter()
-        .filter(|d| kb_core::memory::is_recallable_memory_category(d.kb_category.as_deref()))
-        .collect();
-    // Deterministic paging order — `list_docs` makes no ordering promise.
+    let mut memories: Vec<&DocSummary> = recallable(&docs).collect();
+    // Deterministic paging order: by id, not the gallery's newest-first.
     memories.sort_by(|a, b| a.id.cmp(&b.id));
 
     // Reverse `kb_supersedes` map, built over the FULL corpus (before
@@ -2052,19 +2050,16 @@ pub async fn census(
                 recall_stats.get(&d.id).cloned().unwrap_or((0, None, 0));
             let created = d.created_unix.or(d.mtime_unix);
             let age_days = created.map(|c| (now_unix - c).max(0) as f32 / 86400.0);
-            // MI-W2.3 — the tombstone flag. Read before `d.kb_category` etc
-            // move their fields out below (a different field, so this is
-            // just an ordinary borrow, not fighting the partial move).
+            // MI-W2.3 — the tombstone flag.
             let forgotten = d.kb_status.as_deref() == Some("forgotten");
-            // CT-C3 — same borrow-before-move treatment as `forgotten`:
-            // read the tag off `d.tags` before it moves into the row below.
+            // CT-C3 — a memory that records a failed approach.
             let failed = kb_core::memory::has_failed_outcome_tag(&d.tags);
             CensusRow {
                 id: d.id.clone(),
-                title: d.title,
-                category: d.kb_category,
+                title: d.title.clone(),
+                category: d.kb_category.clone(),
                 salience: d.kb_salience,
-                decay_bucket: d.kb_decay,
+                decay_bucket: d.kb_decay.clone(),
                 created_unix: created,
                 age_days,
                 pinned: pinned.contains(&d.id),
@@ -2072,19 +2067,19 @@ pub async fn census(
                 linked_kbs,
                 forgotten,
                 failed,
-                supersedes: d.kb_supersedes,
+                supersedes: d.kb_supersedes.clone(),
                 superseded_by: superseded_by.get(&d.id).cloned(),
-                tags: d.tags,
-                session_id: d.kb_session,
+                tags: d.tags.clone(),
+                session_id: d.kb_session.clone(),
                 recall_count,
                 last_recalled_at,
                 recall_used_count,
-                memory_type: d.kb_memory_type,
-                source: d.kb_source,
-                author: d.kb_author,
-                source_kb: d.kb_source_kb,
+                memory_type: d.kb_memory_type.clone(),
+                source: d.kb_source.clone(),
+                author: d.kb_author.clone(),
+                source_kb: d.kb_source_kb.clone(),
                 source_anchor: parse_source_anchor(d.kb_source_anchor.as_deref()),
-                source_artifact: d.kb_source_artifact,
+                source_artifact: d.kb_source_artifact.clone(),
             }
         })
         .collect();
@@ -3180,6 +3175,72 @@ pub struct DupesResponse {
     pub scanned: u32,
 }
 
+/// The rows of a gallery snapshot that are memories: everything but session
+/// transcripts. The one predicate census, dupes and triage share with recall
+/// (MI-W4.0, `is_recallable_memory_category`).
+fn recallable(rows: &[DocRow]) -> impl Iterator<Item = &DocSummary> {
+    rows.iter()
+        .map(|r| &r.doc)
+        .filter(|d| kb_core::memory::is_recallable_memory_category(d.kb_category.as_deref()))
+}
+
+/// One memory corpus as dupes and triage compare it: its shared gallery rows,
+/// and the stored vector of each memory in them. A failed listing counts as an
+/// empty corpus, a failed vector read as memories without vectors (#28).
+struct MemoryVectors {
+    rows: Arc<Vec<DocRow>>,
+    vectors: HashMap<String, Vec<f32>>,
+}
+
+/// Asks for the vectors of the memories only: a corpus that also holds
+/// transcripts has a vector for each of those too, and neither report uses it.
+async fn memory_vectors(ctx: &KbContext) -> MemoryVectors {
+    let rows = match super::docs::gallery_snapshot(ctx).await {
+        Ok((rows, _edge_counts)) => rows,
+        Err(_) => Arc::default(),
+    };
+    let ids: Vec<String> = recallable(&rows).map(|d| d.id.clone()).collect();
+    let vectors = if ids.is_empty() {
+        Vec::new()
+    } else {
+        ctx.storage.embeddings_by_ids(ids).await.unwrap_or_default()
+    };
+    MemoryVectors {
+        rows,
+        vectors: vectors.into_iter().collect(),
+    }
+}
+
+/// Every memory of `corpus` as [`kb_core::memory::find_duplicate_pairs`]
+/// takes it. Moves the vectors out.
+fn dupe_candidates(kb: &str, corpus: MemoryVectors) -> Vec<kb_core::memory::DupeCandidate> {
+    let MemoryVectors { rows, mut vectors } = corpus;
+    recallable(&rows)
+        .map(|d| kb_core::memory::DupeCandidate {
+            kb: kb.to_string(),
+            id: d.id.clone(),
+            title: d.title.clone(),
+            forgotten: d.kb_status.as_deref() == Some("forgotten"),
+            supersedes: d.kb_supersedes.clone(),
+            embedding: vectors.remove(&d.id),
+        })
+        .collect()
+}
+
+/// `find_duplicate_pairs` off the async worker: it compares every pair, so the
+/// work grows with the square of the number of memories.
+async fn duplicate_pairs(
+    candidates: Vec<kb_core::memory::DupeCandidate>,
+    threshold: f32,
+    limit: usize,
+) -> kb_core::Result<Vec<kb_core::memory::DupePair>> {
+    tokio::task::spawn_blocking(move || {
+        kb_core::memory::find_duplicate_pairs(candidates, threshold, limit)
+    })
+    .await
+    .map_err(|e| kb_core::Error::Internal(anyhow::anyhow!("duplicate scan join failed: {e}")))
+}
+
 /// `GET /api/memory/dupes[?threshold=][&limit=][&kb=]` — MI-W3.1: an
 /// ON-DEMAND report of likely-redundant memory PAIRS (high embedding
 /// similarity, not already linked by `kb-supersedes` in either direction,
@@ -3199,13 +3260,11 @@ pub struct DupesResponse {
 /// build an all-pairs cross-corpus report would be O(n) round-trips per
 /// corpus instead of one. Both memory corpora combined hold a few hundred
 /// artifacts (confirmed against the live corpora — see the milestone
-/// report), so a plain O(n^2) in-process comparison over each corpus's
-/// FULL embedding set is cheap and exact. That full set is already a
-/// standing read-lane call — `Storage::list_embeddings` (id, embedding)
-/// pairs, corpus-wide, existing since W2.3a's true-neighbors work — joined
-/// against a `list_docs` scan for title/forgotten/supersedes (the same two
-/// calls `census` already makes). No new storage message, no new lance
-/// projection: the cheapest correct path.
+/// report), so a plain O(n^2) in-process comparison over every memory's
+/// embedding is cheap and exact. The vectors come from one
+/// `embeddings_by_ids` read per corpus over the memories alone, joined
+/// against the shared gallery rows for title/forgotten/supersedes (the rows
+/// `census` reads). A corpus that holds only transcripts is not asked.
 pub async fn dupes(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<DupesParams>,
@@ -3246,25 +3305,15 @@ pub async fn dupes(
             ctx.memory_scope.is_some() && restrict.as_ref().is_none_or(|r| r == *name)
         })
         .collect();
+    let corpora = state
+        .corpora_holding(corpora, RowFilter::Documents, None)
+        .await;
 
-    struct DupesArm {
-        docs: Vec<kb_core::storage::lance::DocSummary>,
-        embeds: Vec<(String, Vec<f32>)>,
-    }
-    let mut futs: Vec<super::CorpusFut<'_, (&KbName, DupesArm)>> = Vec::new();
-    for &(name, ctx) in &corpora {
+    let mut futs: Vec<super::CorpusFut<'_, (&KbName, MemoryVectors)>> = Vec::new();
+    for (name, ctx, _) in corpora {
         futs.push(Box::pin(async move {
-            let (docs, embeds) = tokio::join!(
-                ctx.storage.list_docs(u32::MAX),
-                ctx.storage.list_embeddings(),
-            );
-            (
-                name,
-                DupesArm {
-                    docs: docs.unwrap_or_default(),
-                    embeds: embeds.unwrap_or_default(),
-                },
-            )
+            let memories = memory_vectors(ctx).await;
+            (name, memories)
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
@@ -3273,29 +3322,16 @@ pub async fn dupes(
 
     let mut candidates: Vec<kb_core::memory::DupeCandidate> = Vec::new();
     for (name, arm) in arms {
-        let embed_by_id: HashMap<String, Vec<f32>> = arm.embeds.into_iter().collect();
-        for d in arm.docs {
-            // MI-W4.0 — same predicate as census/recall; see
-            // `is_recallable_memory_category`'s doc comment.
-            if !kb_core::memory::is_recallable_memory_category(d.kb_category.as_deref()) {
-                continue;
-            }
-            let embedding = embed_by_id.get(&d.id).cloned();
-            candidates.push(kb_core::memory::DupeCandidate {
-                kb: name.as_str().to_string(),
-                id: d.id,
-                title: d.title,
-                forgotten: d.kb_status.as_deref() == Some("forgotten"),
-                supersedes: d.kb_supersedes,
-                embedding,
-            });
-        }
+        candidates.extend(dupe_candidates(name.as_str(), arm));
     }
     let scanned = candidates
         .iter()
         .filter(|c| !c.forgotten && c.embedding.is_some())
         .count() as u32;
-    let pairs = kb_core::memory::find_duplicate_pairs(candidates, threshold, limit);
+    let pairs = match duplicate_pairs(candidates, threshold, limit).await {
+        Ok(p) => p,
+        Err(e) => return error_to_problem_json(&e),
+    };
 
     Json(DupesResponse {
         pairs: pairs.into_iter().map(DupePairOut::from).collect(),
@@ -3522,8 +3558,9 @@ async fn scan_flagged_reasons(dir: std::path::PathBuf) -> HashMap<String, String
 /// `GET /api/memory/triage[?kb=][&limit=]` — MI-W4.4: the bounded, DERIVED
 /// hygiene queue (`kb memory triage`'s data source, and the SPA's matching
 /// panel). Gathers candidates from the SAME reads census/dupes/lineage
-/// already use (never a new store): `list_docs` + `pinned_memories_set`
-/// per corpus (invariant #28 fan-out), the corpus-local reverse
+/// already use (never a new store): the shared gallery rows +
+/// `pinned_memories_set` per corpus (invariant #28 fan-out, corpora that hold
+/// only transcripts left out), the corpus-local reverse
 /// `kb-supersedes` map (census's own technique), the MI-W3.1 duplicate scan
 /// (`find_duplicate_pairs` at its own default 0.90 threshold — this route
 /// doesn't expose `--threshold`; `kb memory dupes` is the tool for tuning
@@ -3561,12 +3598,14 @@ pub async fn triage(
             ctx.memory_scope.is_some() && restrict.as_ref().is_none_or(|r| r == *name)
         })
         .collect();
+    let corpora = state
+        .corpora_holding(corpora, RowFilter::Documents, None)
+        .await;
 
     let daemon_policy = *state.memory_policy.read().await;
 
     struct TriageArm {
-        docs: Vec<kb_core::storage::lance::DocSummary>,
-        embeds: Vec<(String, Vec<f32>)>,
+        memories: MemoryVectors,
         pinned: HashSet<String>,
         floor: Option<f32>,
         source_path: std::path::PathBuf,
@@ -3577,12 +3616,11 @@ pub async fn triage(
     }
     let paths = state.paths.clone();
     let mut futs: Vec<super::CorpusFut<'_, (&KbName, TriageArm)>> = Vec::new();
-    for &(name, ctx) in &corpora {
+    for (name, ctx, _) in corpora {
         let review_dir = paths.kb_review_dir(name);
         futs.push(Box::pin(async move {
-            let (docs, embeds, pinned, flagged) = tokio::join!(
-                ctx.storage.list_docs(u32::MAX),
-                ctx.storage.list_embeddings(),
+            let (memories, pinned, flagged) = tokio::join!(
+                memory_vectors(ctx),
                 ctx.storage.pinned_memories_set(),
                 scan_flagged_reasons(review_dir),
             );
@@ -3591,8 +3629,7 @@ pub async fn triage(
             (
                 name,
                 TriageArm {
-                    docs: docs.unwrap_or_default(),
-                    embeds: embeds.unwrap_or_default(),
+                    memories,
                     pinned: pinned.unwrap_or_default(),
                     floor: threshold.is_finite().then_some(threshold),
                     source_path: ctx.source_path.clone(),
@@ -3610,47 +3647,31 @@ pub async fn triage(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    // Fold — per-kb filtered memory rows (MI-W4.0 predicate), pinned sets,
-    // per-corpus floors, and the dupe-candidate list (unfiltered docs feed
-    // it; `find_duplicate_pairs` applies its own forgotten/embedding gate).
+    // Fold — per-kb rows (read through `recallable`, the MI-W4.0 predicate),
+    // pinned sets, per-corpus floors, and the dupe-candidate list
+    // (`find_duplicate_pairs` applies its own forgotten/embedding gate).
     let mut floor_by_kb: HashMap<String, Option<f32>> = HashMap::new();
     let mut pinned_by_kb: HashMap<String, HashSet<String>> = HashMap::new();
     let mut source_path_by_kb: HashMap<String, std::path::PathBuf> = HashMap::new();
-    let mut memories_by_kb: HashMap<String, Vec<kb_core::storage::lance::DocSummary>> =
-        HashMap::new();
+    let mut rows_by_kb: HashMap<String, Arc<Vec<DocRow>>> = HashMap::new();
     let mut flagged_by_kb: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut dupe_candidates: Vec<kb_core::memory::DupeCandidate> = Vec::new();
+    let mut to_compare: Vec<kb_core::memory::DupeCandidate> = Vec::new();
     for (name, arm) in arms {
         let kb_str = name.as_str().to_string();
         floor_by_kb.insert(kb_str.clone(), arm.floor);
         pinned_by_kb.insert(kb_str.clone(), arm.pinned);
         source_path_by_kb.insert(kb_str.clone(), arm.source_path);
         flagged_by_kb.insert(kb_str.clone(), arm.flagged);
-        let embed_by_id: HashMap<String, Vec<f32>> = arm.embeds.into_iter().collect();
-        let mut kept = Vec::new();
-        for d in arm.docs {
-            if !kb_core::memory::is_recallable_memory_category(d.kb_category.as_deref()) {
-                continue;
-            }
-            let embedding = embed_by_id.get(&d.id).cloned();
-            dupe_candidates.push(kb_core::memory::DupeCandidate {
-                kb: kb_str.clone(),
-                id: d.id.clone(),
-                title: d.title.clone(),
-                forgotten: d.kb_status.as_deref() == Some("forgotten"),
-                supersedes: d.kb_supersedes.clone(),
-                embedding,
-            });
-            kept.push(d);
-        }
-        memories_by_kb.insert(kb_str, kept);
+        let rows = Arc::clone(&arm.memories.rows);
+        to_compare.extend(dupe_candidates(&kb_str, arm.memories));
+        rows_by_kb.insert(kb_str, rows);
     }
 
     // Reverse `kb-supersedes` map, corpus-local (mirrors `census`'s own
     // `superseded_by` computation) — keyed by (kb, target-id).
     let mut superseded_by: HashMap<(String, String), String> = HashMap::new();
-    for (kb_str, docs) in &memories_by_kb {
-        for d in docs {
+    for (kb_str, rows) in &rows_by_kb {
+        for d in recallable(rows) {
             if let Some(target) = &d.kb_supersedes {
                 superseded_by
                     .entry((kb_str.clone(), target.clone()))
@@ -3662,11 +3683,11 @@ pub async fn triage(
     // Duplicate pairs at the report's own default threshold — one flagged
     // partner per candidate (the pair's OTHER member + cosine), keeping the
     // HIGHEST-cosine pairing when a memory shows up in more than one pair.
-    let pairs = kb_core::memory::find_duplicate_pairs(
-        dupe_candidates,
-        kb_core::memory::DEFAULT_DUPES_THRESHOLD,
-        usize::MAX,
-    );
+    let threshold = kb_core::memory::DEFAULT_DUPES_THRESHOLD;
+    let pairs = match duplicate_pairs(to_compare, threshold, usize::MAX).await {
+        Ok(p) => p,
+        Err(e) => return error_to_problem_json(&e),
+    };
     let mut dupe_of: HashMap<(String, String), (String, f32)> = HashMap::new();
     for p in &pairs {
         dupe_of
@@ -3690,16 +3711,19 @@ pub async fn triage(
     // Recall-usage stats fan-out — same helper `recall`/`census` use.
     let mut ids_by_kb: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
-    for (kb_str, docs) in &memories_by_kb {
-        ids_by_kb.insert(kb_str.clone(), docs.iter().map(|d| d.id.clone()).collect());
+    for (kb_str, rows) in &rows_by_kb {
+        ids_by_kb.insert(
+            kb_str.clone(),
+            recallable(rows).map(|d| d.id.clone()).collect(),
+        );
     }
     let recall_stats = fetch_recall_stats(&state, &ids_by_kb).await;
 
     let mut candidates: Vec<kb_core::triage::TriageCandidate> = Vec::new();
     let mut source_relative_by_id: HashMap<(String, String), String> = HashMap::new();
-    for (kb_str, docs) in &memories_by_kb {
+    for (kb_str, rows) in &rows_by_kb {
         let pinned = pinned_by_kb.get(kb_str);
-        for d in docs {
+        for d in recallable(rows) {
             if let Some(sp) = source_path_by_kb.get(kb_str) {
                 source_relative_by_id.insert(
                     (kb_str.clone(), d.id.clone()),

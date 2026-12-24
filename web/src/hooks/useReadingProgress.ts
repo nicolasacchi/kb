@@ -3,24 +3,24 @@ import { fetchHistory, type HistoryEntry } from "../api/history";
 
 export type Progress = { pct: number; isDone: boolean };
 
-const DONE_THRESHOLD = 95;
 const FETCH_LIMIT = 200;
 const EMPTY_MAP = new Map<string, Progress>();
 
-// Latest-visit reading progress per artifact (G5). Built from a single
-// fetchHistory({kind:"open"}) call; client-side dedup by artifact_id
-// (newest-first wins) yields the per-artifact "most recent" scroll
-// position. The SSE bridge invalidates ["readingProgress", kb] on
-// `history.recorded` (and gap resync) so newly-opened artifacts show
-// their progress as soon as a visit lands.
+// Reading progress per artifact (G5): how far the person has got, whatever
+// the last visit was and on whichever device. The daemon decides both numbers
+// (`read_pct`, `read_state` on the person's own open rows; one rule for the
+// website and the reader surface), so opening a document again never puts it
+// back to 0%. The SSE bridge invalidates ["readingProgress", kb] on
+// `history.recorded` (and gap resync).
 //
 // Returns an empty Map until the first fetch resolves, so callers treat
 // `progress.get(id) === undefined` identically to "no progress
 // recorded" — the chip doesn't render either way. No "0%" noise.
 //
-// Per H6: scroll-only updates do NOT emit `history.recorded` (visit
-// INSERTs do), so within a session the chip lags behind active scroll
-// until a new visit fires. Glanceable signal, not a live readout.
+// Per H6: the website's scroll and dwell beacons do NOT emit
+// `history.recorded` (a visit, a page turn on the reader surface and a mark
+// do), so within a session the chip lags behind active scroll until the next
+// such event. Glanceable signal, not a live readout.
 //
 // K12 (re-render stability, formerly a hand-rolled store): the gallery
 // + detail mounts share ONE cache entry; the queryFn returns the raw
@@ -30,19 +30,13 @@ const EMPTY_MAP = new Map<string, Progress>();
 // identity only changes when the progress actually changed, and Cards
 // don't re-render on no-op refetches.
 
-function recompute(entries: HistoryEntry[]): Map<string, Progress> {
+export function progressOf(entries: HistoryEntry[]): Map<string, Progress> {
   const next = new Map<string, Progress>();
   for (const e of entries) {
-    if (!e.artifact_id) continue;
-    if (next.has(e.artifact_id)) continue;
-    if (e.scroll_max <= 0) continue;
-    // Use the per-visit high-water mark (V0007) so a fully-read ✓
-    // stays sticky when the reader scrolls back up to revisit an
-    // earlier section. scroll_y itself is still authoritative for
-    // resume — see useReview/iframe runtime.
-    const raw = (e.scroll_y_max / e.scroll_max) * 100;
-    const pct = Math.max(0, Math.min(100, Math.round(raw)));
-    next.set(e.artifact_id, { pct, isDone: pct >= DONE_THRESHOLD });
+    if (!e.artifact_id || !e.read_state || e.read_state === "unread") continue;
+    const isDone = e.read_state === "read";
+    const pct = e.read_pct ?? 0;
+    if (isDone || pct > 0) next.set(e.artifact_id, { pct, isDone });
   }
   return next;
 }
@@ -55,7 +49,7 @@ export function useReadingProgress(
     enabled: !!kb,
     queryFn: ({ signal }) =>
       fetchHistory(kb as string, { kind: "open", limit: FETCH_LIMIT, signal }),
-    select: recompute,
+    select: progressOf,
   });
   return q.data ?? EMPTY_MAP;
 }

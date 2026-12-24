@@ -3,6 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./ports";
 
 // HK1 - the kb -> kb-code -> Cited by -> kb round trip against BOTH real
 // daemons. Every other crossing spec mocks one side (tests/e2e/spa-coderef-
@@ -28,8 +29,8 @@ const KB_DIST = resolve(REPO_ROOT, "web", "dist");
 const KBC_DIST = resolve(REPO_ROOT, "web-code", "dist");
 
 // Distinct from 4737 (kb e2e), 4747/4748 (dev), 4757 (kb-code e2e), 4758 (mock).
-const KB_PORT = 4771;
-const KBC_PORT = 4772;
+const KB_PORT = e2ePort(4771);
+const KBC_PORT = e2ePort(4772);
 const KB_ORIGIN = `http://127.0.0.1:${KB_PORT}`;
 const KBC_ORIGIN = `http://127.0.0.1:${KBC_PORT}`;
 

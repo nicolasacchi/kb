@@ -489,11 +489,23 @@ HOOK_CAPTURE_CAP_BYTES=50331648
 # hook_spool_put <transcript> <raw-session-id> [cwd] [stamp] [harness]
 # `stamp` (compact UTC, the session's true start time) and `harness` ride the
 # .meta so a replayed capture keeps its start-time filename (v0.45 N4); the
-# replay ignores keys it does not know. Dir 0700, files 0600, one item per
-# session (latest snapshot wins, as the corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
+# replay ignores keys it does not know. KB_SESSIONS_DIR rides it too, as
+# `sessions_dir`, so the item lands in its own corpus and not in the one of
+# whoever replays it. That line is always written, and last, because the replay
+# takes the last one: a newline in another value cannot forge it. Empty = no
+# corpus known (unset, or a path with a line break): the replay's --out.
+# `session_id` stays the first line (hook_spool_count_group reads it there).
+# Dir 0700, files 0600, one item per session (latest snapshot wins, as the
+# corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
 # non-zero when nothing was spooled; never writes anywhere but the spool.
 hook_spool_put() {
   local tpath="$1" raw_sid="$2" cwd="${3:-}" stamp="${4:-}" harness="${5:-}" dir key tmp size
+  local sdir="${KB_SESSIONS_DIR:-}"
+  case "$sdir" in
+    *[$'\n\r']*) sdir="" ;;
+    '' | /* | '~' | '~/'*) ;;
+    *) sdir="$PWD/$sdir" ;;
+  esac
   dir="$(hook_spool_dir)" || return 1
   size="$(stat -c %s "$tpath" 2>/dev/null || wc -c <"$tpath" 2>/dev/null)"
   if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
@@ -511,7 +523,7 @@ hook_spool_put() {
       [ -n "$cwd" ] && printf 'cwd=%s\n' "$cwd"
       [ -n "$stamp" ] && printf 'stamp=%s\n' "$stamp"
       [ -n "$harness" ] && printf 'harness=%s\n' "$harness"
-      true
+      printf 'sessions_dir=%s\n' "$sdir"
     } >"$dir/$key.meta" || { rm -f "$tmp"; exit 1; }
     mv -f "$tmp" "$dir/$key.jsonl"
   )
@@ -858,14 +870,57 @@ hook_detach_run() {
   return 0
 }
 
+# _hook_mtime <path> - epoch seconds, 0 when it is gone. GNU stat has an -f of
+# its own (the file system, as text): only a number counts.
+_hook_mtime() {
+  local m
+  m="$(stat -c %Y "$1" 2>/dev/null)" || m="$(stat -f %m "$1" 2>/dev/null)"
+  case "$m" in '' | *[!0-9]*) m=0 ;; esac
+  printf '%s' "$m"
+}
+
+# _hook_create <file> <text> - rc 0 only for the one caller that made the file:
+# noclobber opens it with O_EXCL. `mkdir` cannot decide that everywhere: the one
+# of uutils (Ubuntu since 25.10) looks first, and of two at once both succeed.
+_hook_create() { (set -C && printf '%s' "$2" >"$1") 2>/dev/null; }
+
+# _hook_lock_drop <lockdir> <pid> - remove the mkdir lock this pid holds.
+_hook_lock_drop() {
+  [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] || return 0
+  rm -f "$1/pid"
+  rmdir "$1" 2>/dev/null
+}
+
+# _hook_lock_break <lockdir> <pid> <mtime> - remove a left-behind mkdir lock.
+# <pid> and <mtime> are what the caller read BEFORE it judged the lock dead: a
+# holder that finished in between has removed it, and the directory there now is
+# the next holder's. So one waiter at a time looks again and removes only what
+# was judged. rc 1 = nothing removed.
+_hook_lock_break() {
+  local brk="$1.break" rc=1 mt
+  if ! _hook_create "$brk" "$$"; then
+    # A waiter killed half way leaves it behind; it lasts milliseconds.
+    mt="$(_hook_mtime "$brk")"
+    [ "$mt" = 0 ] || [ $(( $(date +%s) - mt )) -le 60 ] || rm -f "$brk"
+    return 1
+  fi
+  if [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] && [ "$(_hook_mtime "$1")" = "$3" ]; then
+    rm -f "$1/pid"
+    rmdir "$1" 2>/dev/null && rc=0
+  fi
+  rm -f "$brk"
+  return "$rc"
+}
+
 # hook_capture_lock_run <transcript> <wait_ms> <cmd...> - run cmd while holding
 # the transcript's capture lock (the SAME key as hook_capture_key, so every
 # capture of one transcript serializes: the read AND the publish sit inside the
 # lock, so a slow capture can never publish older bytes after a newer one).
 # rc 126 = the lock stayed busy for <wait_ms> (0 = try once); otherwise cmd's
-# own rc. No lock dir / key = cmd runs unlocked. flock when present; else an
-# mkdir lock reclaimed when its owner is dead or it is older than 2x the
-# detached budget (KB_CAPTURE_NO_FLOCK=1 forces that path for tests).
+# own rc. No lock dir / key = cmd runs unlocked. flock when present; else a lock
+# directory, held by whoever creates its pid file and reclaimed when that owner
+# is dead or it is older than 2x the detached budget (KB_CAPTURE_NO_FLOCK=1
+# forces that path for tests).
 hook_capture_lock_run() {
   local tpath="$1" wait_ms="$2" ldir key base rc t0 stale lockd pid mt
   shift 2
@@ -895,20 +950,19 @@ hook_capture_lock_run() {
   lockd="$base.cap.lockd"
   t0="$(hook_now_ms)"
   while :; do
-    if mkdir "$lockd" 2>/dev/null; then
+    if mkdir "$lockd" 2>/dev/null && _hook_create "$lockd/pid" "$$"; then
       (
-        trap 'rm -rf "$lockd"' EXIT
+        trap '_hook_lock_drop "$lockd" "$$"' EXIT
         trap 'exit 143' TERM HUP INT
-        printf '%s' "$$" >"$lockd/pid" 2>/dev/null
         "$@"
       )
       return $?
     fi
     pid="$(cat "$lockd/pid" 2>/dev/null)"
-    mt="$(stat -c %Y "$lockd" 2>/dev/null || stat -f %m "$lockd" 2>/dev/null || echo 0)"
-    if { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; then
-      rm -rf "$lockd"
-      continue
+    mt="$(_hook_mtime "$lockd")"
+    # mt 0: released a moment ago, so there is no lock to judge.
+    if [ "$mt" != 0 ] && { { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; }; then
+      _hook_lock_break "$lockd" "$pid" "$mt" && continue
     fi
     [ $(( $(hook_now_ms) - t0 )) -lt "$wait_ms" ] || return 126
     sleep 0.2 2>/dev/null || sleep 1
@@ -930,6 +984,8 @@ hook_capture_lock_run() {
 #     spool. A worker that was killed leaves its claimed file behind.
 #   * hook_intent_sweep restarts what was left behind, from the next landed
 #     capture of any session on this host and from the next session start.
+#   * After HOOK_INTENT_MAX_TRIES killed workers the next one does not capture:
+#     it records a failed capture and spools the transcript, like any failure.
 HOOK_INTENT_MAX_TRIES=3
 
 hook_intent_base() { # <transcript>
@@ -968,9 +1024,11 @@ hook_intent_put() {
 # hook_intent_claim <transcript> <raw-session-id> <cwd> - call it holding the
 # capture lock, before reading the transcript. rc 1 = nothing to claim. A file
 # another pid claimed belongs to a worker that died or already failed: whoever
-# holds the lock now captures for it too.
+# holds the lock now captures for it too. Sets hook_intent_tries: which try of
+# the claimed intent this is (0 = nothing claimed).
 hook_intent_claim() {
   local base run f n found=1
+  hook_intent_tries=0
   base="$(hook_intent_base "$1")" || return 1
   run="$base.intent-run.$$"
   for f in "$base".intent-run.* "$base.intent"; do
@@ -981,7 +1039,8 @@ hook_intent_claim() {
   [ "$found" = 0 ] || return 1
   n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
   case "$n" in '' | *[!0-9]*) n=0 ;; esac
-  _hook_intent_write "$run" "$(_hook_intent_json "$1" "$2" "$3" "$((n + 1))")"
+  hook_intent_tries=$((n + 1))
+  _hook_intent_write "$run" "$(_hook_intent_json "$1" "$2" "$3" "$hook_intent_tries")"
   return 0
 }
 
@@ -1021,8 +1080,10 @@ hook_intent_forget() {
 # detached worker that sweeps again when it has landed: one at a time, never a
 # burst. "Left behind" = older than the time an intent's own worker may still be
 # waiting for the lock; taking one too early is harmless (the lock and the claim
-# decide). Files of a gone transcript, unreadable ones and ones that used up
-# their tries (their worker was killed each time) are dropped.
+# decide). Files of a gone transcript and unreadable ones are dropped. One that
+# used up its tries is restarted too: its worker gives it up under the lock, with
+# a failed record (kb-capture.sh capture_locked), so a last try that is still
+# running keeps its file.
 hook_intent_sweep() {
   local script="$1" dir f m n t now min best="" best_m=0
   dir="$(hook_capture_lock_dir 2>/dev/null)" || return 0
@@ -1037,9 +1098,7 @@ hook_intent_sweep() {
     m="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)" || continue
     [ $((now - m)) -ge "$min" ] || continue
     t="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
-    n="$(jq -r '.tries // 0' "$f" 2>/dev/null)"
-    case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
-    if [ -z "$t" ] || [ ! -f "$t" ] || [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ]; then
+    if [ -z "$t" ] || [ ! -f "$t" ]; then
       rm -f "$f" 2>/dev/null
       continue
     fi

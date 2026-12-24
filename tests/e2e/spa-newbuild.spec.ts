@@ -29,16 +29,17 @@ async function restore(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
 }
 
-/// The notice's box must not intersect the target's box (when the target is laid out).
+/// The notice's box must not intersect the target's box (when the target is laid out). All boxes are read at
+/// once, so a layout between two reads cannot fake an overlap.
 async function expectClear(page: Page, sel: string): Promise<void> {
-  const n = (await page.locator('[data-testid="new-build-notice"]').boundingBox())!;
-  const els = page.locator(sel);
-  for (let i = 0; i < (await els.count()); i++) {
-    const b = await els.nth(i).boundingBox();
-    if (!b || b.width === 0 || b.height === 0) continue;
-    const overlap = n.x < b.x + b.width && b.x < n.x + n.width && n.y < b.y + b.height && b.y < n.y + n.height;
-    expect(overlap, `notice overlaps ${sel}`).toBe(false);
-  }
+  const overlaps = () =>
+    page.evaluate((s) => {
+      const n = document.querySelector('[data-testid="new-build-notice"]')!.getBoundingClientRect();
+      return [...document.querySelectorAll(s)]
+        .map((el) => el.getBoundingClientRect())
+        .filter((b) => b.width > 0 && b.height > 0 && n.left < b.right && b.left < n.right && n.top < b.bottom && b.top < n.bottom).length;
+    }, sel);
+  await expect.poll(overlaps, { message: `notice overlaps ${sel}` }).toBe(0);
 }
 
 const typed = (stats: Stats): string =>

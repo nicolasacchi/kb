@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, TERM_ID, SID } from "./fixtures/fake-tap.mjs";
 
 // TOUCHUP1 - geometry of two small fixes. (1) The SELECTED rail tab's pending badge sits after
@@ -75,15 +76,12 @@ test.describe("TOUCHUP1 geometry", () => {
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await expect(tab).toHaveAccessibleName("Board, 1 pending");
-    const label = await tab.locator(".kb-termshell__tab-label").boundingBox();
-    const badge = await tab.locator(".kb-termshell__badge").boundingBox();
-    expect(label, "label has a box").not.toBeNull();
-    expect(badge, "badge has a box").not.toBeNull();
-    const l = label!;
-    const b = badge!;
-    const apart = b.x >= l.x + l.width - 0.5 || b.x + b.width <= l.x + 0.5 || b.y >= l.y + l.height - 0.5 || b.y + b.height <= l.y + 0.5;
-    expect(apart, `badge ${JSON.stringify(b)} must not intersect label ${JSON.stringify(l)}`).toBe(true);
-    expect(b.x, "badge follows the label").toBeGreaterThanOrEqual(l.x + l.width - 0.5);
+    await expect(async () => {
+      const { label: l, badge: b } = await boxesOf(tab, { label: ".kb-termshell__tab-label", badge: ".kb-termshell__badge" });
+      const apart = b.x >= l.x + l.width - 0.5 || b.x + b.width <= l.x + 0.5 || b.y >= l.y + l.height - 0.5 || b.y + b.height <= l.y + 0.5;
+      expect(apart, `badge ${JSON.stringify(b)} must not intersect label ${JSON.stringify(l)}`).toBe(true);
+      expect(b.x, "badge follows the label").toBeGreaterThanOrEqual(l.x + l.width - 0.5);
+    }).toPass(SETTLE);
   });
 
   test("the hub Pin glyph is drawn at 18 px inside its 36 px button", async ({ page }) => {

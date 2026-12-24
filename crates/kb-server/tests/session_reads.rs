@@ -1,0 +1,292 @@
+//! How much storage work the session reads do, and that doing less of it does
+//! not change what they answer.
+//!
+//! A daemon over two corpora records every storage message each of them receives
+//! (`MessageTap`). Session rows and page opens are seeded straight into each
+//! corpus's database, the way the enrichment hook and the history route write
+//! them. The periodic reconcile is off, so nothing else moves while a test counts.
+
+mod common;
+
+use kb_core::config::{DaemonSection, DefaultsSection, KbConfig, KbSection, UiSection};
+use kb_core::paths::KbPaths;
+use kb_core::storage::actor::{MessageClass, MessageTap};
+use kb_core::storage::sqlite::{Db, SessionRow};
+use kb_core::types::KbName;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const KBS: [&str; 2] = ["alpha", "beta"];
+const PAGES: usize = 15;
+
+struct Daemon {
+    tmp: tempfile::TempDir,
+    addr: SocketAddr,
+    paths: KbPaths,
+    taps: BTreeMap<&'static str, Arc<MessageTap>>,
+}
+
+fn section(path: PathBuf) -> KbSection {
+    KbSection {
+        path,
+        skip_patterns: Vec::new(),
+        ui: UiSection::default(),
+        embedding_model: None,
+        reranker_model: None,
+        chunked_embeddings: false,
+        graph_boost: None,
+        outbound: None,
+        atlas: None,
+        templates: BTreeMap::new(),
+        memory_scope: None,
+        project_slugs: Vec::new(),
+        default_search_category: None,
+        code_url: None,
+        code_repos: Default::default(),
+        decay_policy: None,
+        versions: None,
+        git_dir: None,
+        git_prefix: None,
+        reading_progress: None,
+        search: Default::default(),
+        indexable_extensions: None,
+        reconcile_secs: Some(0),
+        capture_dir: None,
+        resurface: None,
+        slo: None,
+        id_patterns: Vec::new(),
+    }
+}
+
+fn page_file(i: usize) -> String {
+    format!("page-{i:02}.html")
+}
+
+fn page_title(kb: &str, i: usize) -> String {
+    format!("{kb} page {i:02}")
+}
+
+/// A daemon whose corpora each hold `PAGES` indexed pages.
+async fn boot() -> Daemon {
+    let tmp = tempfile::tempdir().unwrap();
+    let daemon_name = format!(
+        "reads-{}",
+        tmp.path().file_name().unwrap().to_string_lossy()
+    );
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name.clone());
+    let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
+    let mut taps = BTreeMap::new();
+    for kb in KBS {
+        let dir = tmp.path().join(kb);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..PAGES {
+            let title = page_title(kb, i);
+            let html = format!(
+                "<!DOCTYPE html><html><head><title>{title}</title></head>\
+                 <body><h1>{title}</h1><p>a page</p></body></html>"
+            );
+            std::fs::write(dir.join(page_file(i)), html).unwrap();
+        }
+        let name = KbName::new(kb).unwrap();
+        taps.insert(kb, MessageTap::attach(&paths.kb_sqlite(&name)));
+        kb_map.insert(name, section(dir));
+    }
+    let cfg = KbConfig {
+        daemon: DaemonSection {
+            name: Some(daemon_name),
+        },
+        defaults: DefaultsSection {
+            embedding_model: None,
+            disable_embedder_fallback: true,
+        },
+        kb: kb_map,
+        ..Default::default()
+    };
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
+        .await
+        .expect("serve");
+    common::wait_http_up(addr).await;
+    for kb in KBS {
+        common::wait_docs_listed(addr, kb, PAGES).await;
+    }
+    Daemon {
+        tmp,
+        addr,
+        paths,
+        taps,
+    }
+}
+
+impl Daemon {
+    async fn get(&self, path: &str) -> Value {
+        let resp = reqwest::get(format!("http://{}{path}", self.addr))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap();
+        assert!(status.is_success(), "GET {path}: {status} {body}");
+        body
+    }
+
+    fn db(&self, kb: &str) -> Db {
+        Db::open(&self.paths.kb_sqlite(&KbName::new(kb).unwrap())).unwrap()
+    }
+
+    /// A captured session of the first corpus that ran from `from` to `to`.
+    fn seed_session(&self, sid: &str, from: i64, to: i64) {
+        self.db(KBS[0])
+            .sessions_upsert(&SessionRow {
+                artifact_id: format!("capture-{sid}"),
+                session_id: sid.to_string(),
+                started_at: from,
+                ended_at: to,
+                source_relative: format!("{sid}.html"),
+                harness: "claude".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    /// Open the first `n` pages of both corpora in turn, from `from` on, and
+    /// answer the reading rows owed for them, newest first.
+    async fn open_pages(&self, n: usize, from: i64) -> Vec<Value> {
+        let mut owed = Vec::new();
+        for (k, kb) in KBS.into_iter().enumerate() {
+            let docs = self.get(&format!("/api/kb/{kb}/docs?limit=200")).await;
+            let docs = docs.as_array().unwrap();
+            let mut db = self.db(kb);
+            for i in 0..n {
+                let title = page_title(kb, i);
+                let doc = docs.iter().find(|d| d["title"] == title.as_str());
+                let id = doc.unwrap()["id"].as_str().unwrap();
+                let at = from + (i * KBS.len() + k) as i64;
+                let visit = db.history_record_open(id, at, None, "operator").unwrap();
+                db.history_update_scroll(visit.id, 40, 100, at).unwrap();
+                db.reading_set_active(visit.id, 1, Some("risks"), at)
+                    .unwrap();
+                owed.push(json!({
+                    "kb": kb,
+                    "artifact_id": id,
+                    "title": title,
+                    "source_relative": page_file(i),
+                    "opened_at": at,
+                    "read_pct": 40,
+                    "last_section": "risks",
+                }));
+            }
+        }
+        owed.sort_by_key(|r| std::cmp::Reverse(r["opened_at"].as_i64()));
+        owed
+    }
+
+    fn drain(&self) {
+        for tap in self.taps.values() {
+            tap.take();
+        }
+    }
+
+    /// Per corpus, the messages since the last count that are neither session
+    /// table reads nor a check of what the corpus holds.
+    fn lookups(&self) -> Vec<usize> {
+        let count = |tap: &Arc<MessageTap>| {
+            let seen = tap.take();
+            seen.iter().filter(|c| **c == MessageClass::Other).count()
+        };
+        self.taps.values().map(count).collect()
+    }
+
+    async fn memory_count(&self, sid: &str) -> u64 {
+        let list = self.get("/api/sessions").await;
+        let rows = list["sessions"].as_array().unwrap();
+        let row = rows.iter().find(|r| r["session_id"] == sid);
+        row.unwrap()["memory_count"].as_u64().unwrap()
+    }
+
+    fn write_memory(&self, kb: &str, file: &str, sid: &str) {
+        let html = format!(
+            "<!DOCTYPE html><html><head><title>{file}</title>\
+             <meta name=\"kb-category\" content=\"memory-user\">\
+             <meta name=\"kb-session\" content=\"{sid}\"></head>\
+             <body><h1>{file}</h1><p>a fact</p></body></html>"
+        );
+        std::fs::write(self.tmp.path().join(kb).join(file), html).unwrap();
+    }
+}
+
+/// However many pages were open during a session, each corpus is asked for its
+/// titles once and for its reading progress once, and every row is still there.
+#[tokio::test]
+async fn readings_cost_one_lookup_pair_per_corpus() {
+    let d = boot().await;
+    let mut owed = d.open_pages(PAGES, 10_000).await;
+    // An artifact that was deleted since keeps its row, without a title.
+    let gone = "gone";
+    d.db(KBS[0])
+        .history_record_open(gone, 10_500, None, "operator")
+        .unwrap();
+    owed.insert(
+        0,
+        json!({"kb": KBS[0], "artifact_id": gone, "opened_at": 10_500, "read_pct": 0}),
+    );
+    d.seed_session("s-many", 10_000, 20_000);
+    d.open_pages(1, 110_000).await;
+    d.seed_session("s-few", 110_000, 120_000);
+
+    // The opens of the window, the titles, the progress.
+    let body = common::poll_until("three lookups per corpus for /readings", || async {
+        d.drain();
+        let body = d.get("/api/sessions/s-many/readings").await;
+        (d.lookups() == [3, 3]).then_some(body)
+    })
+    .await;
+    assert_eq!(body["readings"], Value::Array(owed.clone()));
+
+    // A card has other lanes, so it is compared with a card of two readings.
+    let card = common::poll_until("a card cost that ignores the readings", || async {
+        d.drain();
+        d.get("/api/sessions/s-few/card").await;
+        let few = d.lookups();
+        let card = d.get("/api/sessions/s-many/card").await;
+        (d.lookups() == few).then_some(card)
+    })
+    .await;
+    assert_eq!(card["readings"]["total"], owed.len());
+    let mut shown = owed[..20].to_vec();
+    for row in &mut shown {
+        row["read_pct"] = json!(row["read_pct"].as_f64());
+    }
+    assert_eq!(card["readings"]["items"], Value::Array(shown));
+}
+
+/// Listing sessions again scans no corpus for their memories, and a memory
+/// written in between is counted by the next list.
+#[tokio::test]
+async fn memory_counts_are_read_once_per_change() {
+    let d = boot().await;
+    d.seed_session("s-mem", 10_000, 20_000);
+    for kb in KBS {
+        d.write_memory(kb, "memory-a.html", "s-mem");
+    }
+    common::poll_until("a memory of each corpus counted", || async {
+        (d.memory_count("s-mem").await == 2).then_some(())
+    })
+    .await;
+    let again = common::poll_until("a list that reads only session tables", || async {
+        d.drain();
+        let count = d.memory_count("s-mem").await;
+        let seen: Vec<MessageClass> = d.taps.values().flat_map(|t| t.take()).collect();
+        let quiet = seen.iter().all(|c| *c == MessageClass::SessionTables);
+        quiet.then_some(count)
+    })
+    .await;
+    assert_eq!(again, 2);
+
+    d.write_memory(KBS[1], "memory-b.html", "s-mem");
+    common::poll_until("the new memory counted", || async {
+        (d.memory_count("s-mem").await == 3).then_some(())
+    })
+    .await;
+}

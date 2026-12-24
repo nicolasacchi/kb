@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./helpers";
 
 // GSPA2 - the drops on the Guests board, end to end. A daemon of its own (port 4744) with `[guest] drops = true`, a
 // REAL key minted by `kb guest issue --drop` (the config and KB_HOME are the daemon's), and a REAL drop filed through
@@ -18,7 +19,7 @@ const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const KB_BIN = resolve(REPO_ROOT, "target", "fast", "kb");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4744;
+const PORT = e2ePort(4744);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "guests-drops-e2e";
 const GUEST_HOST = "guest.example.com";

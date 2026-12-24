@@ -16,7 +16,7 @@
 # Node (Playwright e2e + future SPA)
 /node_modules
 /tests/e2e/node_modules
-/tests/e2e/test-results
+/tests/e2e/test-results*
 /tests/e2e/playwright-report
 # tests/e2e/package-lock.json IS tracked — `npm ci` (CI + `just ci-e2e`)
 # requires a committed lockfile; a clean clone otherwise fails to install.

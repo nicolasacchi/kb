@@ -13,7 +13,7 @@ web-code/e2e/__snapshots__ and web-code/e2e/visual, and `code-e2e-snapshots`
 replaces `e2e-snapshots` in the names below.
 
   collect --shard K --out DIR [--suite NAME] [--root DIR]
-      (in a shard, after the Playwright run) copy every file under
+      (after a shard's Playwright run; e2e-pair.py calls it) copy every file under
       tests/e2e/__snapshots__ that differs from the checkout to
       DIR/e2e-snapshots-shard-<K>/<repo-relative path>. Untracked and
       git-ignored files count: the reviewer previews under
@@ -97,6 +97,13 @@ def collect(root, out, shard, suite="e2e"):
         print(f"changed ({xy.strip()}): {path}")
     print(f"{copied} changed file(s) under {' and '.join(trees)} copied to {out}")
     return copied
+
+
+def restore(root, suite="e2e"):
+    """Back to the committed trees, for the next shard that runs in this checkout."""
+    trees = SUITES[suite][1]
+    subprocess.run(["git", "-C", root, "checkout", "-q", "--", *trees], check=True)
+    subprocess.run(["git", "-C", root, "clean", "-fdxq", "--", *trees], check=True)
 
 
 def shard_files(shards_dir, parts, suite):
@@ -281,6 +288,10 @@ def self_test():
         code_out = os.path.join(tmp, "code-out")
         assert collect(repo, code_out, 2, "code-e2e") == 2
         assert os.listdir(code_out) == [f"{artifact}-shard-2"]
+        # After `restore` the next shard in this checkout has nothing to hand over.
+        restore(repo)
+        assert get(os.path.join(repo, SNAPSHOTS, "a.spec.ts", "front.png")) == b"committed"
+        assert collect(repo, os.path.join(tmp, "next"), 6) == 0
         changed = merge(code_out, verdict, 2, "code-e2e")
         assert changed == [(f"{aria}/regions.spec.ts/home.aria.yml", 2, "new"), (f"{visual}/home-chromium.png", 2, "new")], changed
         log, md = report(changed, 2, "code-e2e")

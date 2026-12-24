@@ -1,5 +1,6 @@
 import { test, expect } from "./test";
 import { PORT } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 
 // A4 — the per-session page at /sessions/:sid and the collapsed list.
 //
@@ -109,10 +110,11 @@ test.describe("A4 — session page + collapsed list", () => {
     const outcome = page.locator('[data-testid="session-sec-outcome"]');
     await expect(outcome).toHaveAttribute("open", "");
     const transcript = page.locator('[data-testid="session-sec-transcript"]');
-    const outcomeBox = await outcome.boundingBox();
-    const transcriptBox = await transcript.boundingBox();
-    expect(outcomeBox && transcriptBox).toBeTruthy();
-    expect(transcriptBox!.y).toBeGreaterThan(outcomeBox!.y);
+    await expect(transcript).toBeVisible();
+    await expect(async () => {
+      const box = await boxesOf(page, { outcome: '[data-testid="session-sec-outcome"]', transcript: '[data-testid="session-sec-transcript"]' });
+      expect(box.transcript.y).toBeGreaterThan(box.outcome.y);
+    }).toPass(SETTLE);
 
     // The back link returns to the originating list URL (?focus= from).
     await page.locator('[data-testid="session-back"]').click();
@@ -131,21 +133,23 @@ test.describe("A4 — session page + collapsed list", () => {
     await page.goto(`${base}/sessions/${sid}`);
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
     const side = page.locator('[data-testid="session-side-card"]');
-    const outcome = page.locator('[data-testid="session-sec-outcome"]');
+    const parts = { side: '[data-testid="session-side-card"]', outcome: '[data-testid="session-sec-outcome"]' };
     await expect(side).toBeVisible();
-    const wide = { side: await side.boundingBox(), outcome: await outcome.boundingBox() };
-    expect(wide.side && wide.outcome).toBeTruthy();
     // Beside, not above: the card starts to the right of the section column and its top is not below the first section's.
-    expect(wide.side!.x).toBeGreaterThan(wide.outcome!.x + wide.outcome!.width - 1);
-    expect(wide.side!.y).toBeLessThanOrEqual(wide.outcome!.y + 1);
+    await expect(async () => {
+      const wide = await boxesOf(page, parts);
+      expect(wide.side.x).toBeGreaterThan(wide.outcome.x + wide.outcome.width - 1);
+      expect(wide.side.y).toBeLessThanOrEqual(wide.outcome.y + 1);
+    }).toPass(SETTLE);
 
     await page.setViewportSize({ width: 1100, height: 720 });
     await expect(side).toBeVisible();
-    const narrow = { side: await side.boundingBox(), outcome: await outcome.boundingBox() };
-    expect(narrow.side && narrow.outcome).toBeTruthy();
     // One column: the card sits above the sections, on the same left edge.
-    expect(Math.abs(narrow.side!.x - narrow.outcome!.x)).toBeLessThan(2);
-    expect(narrow.side!.y).toBeLessThan(narrow.outcome!.y);
+    await expect(async () => {
+      const narrow = await boxesOf(page, parts);
+      expect(Math.abs(narrow.side.x - narrow.outcome.x)).toBeLessThan(2);
+      expect(narrow.side.y).toBeLessThan(narrow.outcome.y);
+    }).toPass(SETTLE);
   });
 
   test("session page at 390: Outcome open, other sections collapsed, no horizontal overflow", async ({
