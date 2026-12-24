@@ -640,6 +640,11 @@ fn drain_loop(
             }
         }
     }
+    if watches.0.strong_count() == 0 {
+        // Its owner dropped the debouncer: a normal stop.
+        tracing::info!("mirror watcher stopped");
+        return;
+    }
     tracing::error!(
         "mirror watcher drain thread exiting (debouncer channel disconnected); no more live \
          events will be observed for any configured repo",
@@ -1797,6 +1802,34 @@ mod tests {
 
         let reconciles = sink.reconciles.lock().unwrap().len();
         assert_eq!(reconciles, 2, "one at startup and one for both overflows");
+    }
+
+    /// The channel closes when the owner drops the debouncer, which is a
+    /// normal stop, or under a debouncer that is still held, which is not.
+    #[test]
+    fn only_a_channel_that_closes_under_a_live_watcher_is_an_error() {
+        let config = MirrorConfig::new(Vec::new());
+        let (held, _events) = new_held_debouncer(&config).unwrap();
+        let held = Arc::new(Mutex::new(held));
+        let logged = |watches| {
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(Arc::new(log.reopen().unwrap()))
+                .with_ansi(false)
+                .finish();
+            let (_, rx) = std::sync::mpsc::channel();
+            let sink = Arc::new(RecordingSink::default());
+            tracing::subscriber::with_default(subscriber, || {
+                drain_loop(rx, Vec::new(), sink, WatchHandle(watches), Duration::ZERO);
+            });
+            std::fs::read_to_string(log.path()).unwrap()
+        };
+
+        assert!(logged(Arc::downgrade(&held)).contains(" ERROR "));
+        drop(held);
+        let stopped = logged(Weak::new());
+        assert!(stopped.contains("mirror watcher stopped"), "{stopped}");
+        assert!(!stopped.contains(" ERROR "), "{stopped}");
     }
 
     #[test]
