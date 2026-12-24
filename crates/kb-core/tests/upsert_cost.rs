@@ -481,7 +481,9 @@ fn compare(want: &[Hits], got: &[Hits]) -> Compared {
     };
     for (want, got) in want.iter().zip(got) {
         for ((_, a), (_, b)) in want.iter().zip(got) {
-            out.moved = out.moved.max((a - b).abs() / a.abs().max(f32::MIN_POSITIVE));
+            out.moved = out
+                .moved
+                .max((a - b).abs() / a.abs().max(f32::MIN_POSITIVE));
         }
         let last = want.last().map_or(0.0, |hit| hit.1);
         if same_answers(std::slice::from_ref(want), std::slice::from_ref(got)) {
