@@ -151,7 +151,7 @@ subtly at runtime.
    share host's enum does (see root invariant on `ShareBackend`).
 
 6. **Storing a document and finishing it are two steps, and
-   `index_follow_ups` (V0050) ties them together.** The lance row carries the
+   `index_follow_ups` (V0051) ties them together.** The lance row carries the
    content hash that makes the next pass skip the file, while links, code
    refs, session rows, recall rows, snapshots and anchors are written after it,
    in another store. So `commit_prepared_batch` keeps this order:
@@ -174,7 +174,7 @@ subtly at runtime.
    - *Lifecycle:* registered in all three artifact-id registries. The sweep
      takes `waiting = 1` rows only: between the note and the commit a document
      has no lance row yet.
-   - *Older damage:* the first start on V0050 looks once for documents an
+   - *Older damage:* the first start on V0051 looks once for documents an
      older binary left half done (`follow_ups_add_unfinished`) and leaves them
      to the reconcile pass.
    - *Two limits:* a review file that cannot be read, or a stale-anchor sidecar

@@ -2539,7 +2539,7 @@ is preserved, so a create-then-delete-same-path pair still deletes last.
 **A stop in the middle of a batch.** The daemon may stop, crash or restart its
 config at any point, and the commit above already stores the content hash that
 makes the next pass skip the file. So the batch first writes one row per document
-to `index_follow_ups` (sqlite, V0050), and a document's row is removed only when
+to `index_follow_ups` (sqlite, V0051), and a document's row is removed only when
 its links, code refs, session rows, recall rows, snapshots and anchors are
 written too. The next start runs the documents that still have a row, before it
 drains the channel, and copies their stored vectors instead of embedding again.

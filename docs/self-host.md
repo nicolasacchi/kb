@@ -1143,9 +1143,27 @@ binary's V48 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
 
-## Rolling back across V0050 (unfinished index work)
+## Rolling back across V0050 (recall ledger index)
 
-V0050 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
+V0050 replaces one index on `memory_recalls`, the ledger of recalled memories.
+It changes no row and rewrites no table. It runs once per kb, on the first
+start of the new daemon, and reads that table once to build the index.
+
+Like every schema migration, V0050 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0050 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V50 on disk at <path> is NEWER than this
+binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0051 (unfinished index work)
+
+V0051 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
 changes no existing row. The first table names the files the daemon has stored
 but not finished: their links, code references, session data or snapshots are
 still to be written. It is empty when nothing is being indexed. If the daemon
@@ -1164,10 +1182,10 @@ A file that fails three times in a row is no longer tried. It shows up as an ope
 error that starts with `follow-up:` and in the quarantine list. Fix the cause,
 then restore the file from quarantine or run `kb reindex <kb>`.
 
-Like every schema migration, V0050 raises the volume's **refinery epoch**, so a
-daemon built BEFORE V0050 **refuses to boot** on a migrated `index.db`
-(`refusing to boot: schema epoch V50 on disk at <path> is NEWER than this
-binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+Like every schema migration, V0051 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0051 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V51 on disk at <path> is NEWER than this
+binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 
 1. Stop the daemon.
 2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade

@@ -505,7 +505,7 @@ impl Db {
         Ok(())
     }
 
-    // --- Follow-up work of the indexer (V0050) ------------------------------
+    // --- Follow-up work of the indexer (V0051) ------------------------------
     //
     // The document row lives in lance, everything derived from the document
     // lives here, and no transaction spans both. A row in `index_follow_ups`
@@ -7928,7 +7928,7 @@ pub struct MoveRow {
     pub completed_at: Option<i64>,
 }
 
-/// One document the indexer owes follow-up work (`index_follow_ups`, V0050).
+/// One document the indexer owes follow-up work (`index_follow_ups`, V0051).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowUpRow {
     pub artifact_id: String,
@@ -13686,6 +13686,94 @@ mod tests {
             plan.contains("idx_memory_recalls_artifact_id"),
             "plan: {plan}"
         );
+    }
+
+    /// A served row's coverage check runs once per served row of every ledger
+    /// read, so it must seek on the memory AND the session: a seek on the
+    /// memory alone walks every recall of a popular memory each time.
+    #[test]
+    fn served_coverage_seeks_the_ledger_by_memory_and_session() {
+        let db = db();
+        let plan = query_plan(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM memory_recalls WHERE memory_id IN (?, ?) AND ({} OR {})",
+                newest_capture_pred("artifact_id", "memory_recalls.session_id"),
+                served_uncovered_pred("memory_recalls"),
+            ),
+        );
+        assert!(
+            plan.contains(
+                "SEARCH cap USING INDEX idx_memory_recalls_memory_session \
+                 (memory_id=? AND session_id=?)"
+            ),
+            "{plan}"
+        );
+        // The lookup by memory alone uses the same index.
+        assert!(
+            plan.contains(
+                "SEARCH memory_recalls USING INDEX idx_memory_recalls_memory_session (memory_id=?)"
+            ),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN memory_recalls"), "{plan}");
+    }
+
+    /// V0050 on a ledger that already holds rows: the index changes, the rows
+    /// and the counts read from them do not.
+    #[test]
+    fn v0050_reindexes_a_populated_ledger_without_changing_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(49))
+                .run(&mut conn)
+                .unwrap();
+            // One capture, the serve it covers and a serve it does not.
+            conn.execute_batch(
+                "INSERT INTO sessions (artifact_id, session_id, started_at, ended_at,
+                                       message_count, source_relative, is_newest)
+                 VALUES ('cap-1', 'sid-1', 100, 200, 1, 'a.html', 1);
+                 INSERT INTO memory_recalls (memory_kb, memory_id, session_id, recalled_at,
+                                             artifact_id, pos)
+                 VALUES ('notes', 'aaaaaaaaaaaa', 'sid-1', 150, 'cap-1', 1),
+                        ('notes', 'aaaaaaaaaaaa', 'sid-1', 151, 'served-1', 1),
+                        ('notes', 'aaaaaaaaaaaa', 'sid-1', 9000, 'served-2', 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let mut stmt = db
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'memory_recalls' ORDER BY name",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                "idx_memory_recalls_artifact_id",
+                "idx_memory_recalls_memory_session",
+                "idx_memory_recalls_session_id",
+            ]
+        );
+        let rows: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM memory_recalls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+        let counts = db
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .unwrap();
+        assert_eq!(counts[0].count, 2, "the covered serve is not counted twice");
     }
 
     /// CT-C5 (V0037) — `used` round-trips through `memory_recalls_replace` +

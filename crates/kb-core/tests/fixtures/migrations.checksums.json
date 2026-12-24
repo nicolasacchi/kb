@@ -246,7 +246,12 @@
   },
   {
     "version": 50,
+    "name": "recalls_memory_session_index",
+    "checksum": "10444306178597550822"
+  },
+  {
+    "version": 51,
     "name": "index_follow_ups",
-    "checksum": "16173731766550258003"
+    "checksum": "17520977956062617850"
   }
 ]
