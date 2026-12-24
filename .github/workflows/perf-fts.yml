@@ -11,6 +11,10 @@
 # what is left on disk, the compaction that follows, and whether rows and search
 # results are the same.
 #
+# measure: old-table (the same file) builds a table as an older build left it,
+# with a fragment and a vector index part per write, and shows upserts, searches
+# and the manifest before and after the repair, and what the repair costs.
+#
 # workflow_dispatch only: it measures, it gates nothing, and no pull request
 # waits for it. Compare the lines of one run with each other, not two runs:
 # hosted runners differ.
@@ -31,6 +35,7 @@ on:
         options:
           - full-text
           - upserts
+          - old-table
         default: full-text
       docs:
         description: "Documents in the corpus"
@@ -40,6 +45,10 @@ on:
         description: "Captures of existing rows to replay"
         required: false
         default: "200"
+      parts:
+        description: "Vector index parts of the old table"
+        required: false
+        default: "1400"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -88,7 +97,11 @@ jobs:
         # features the cached dependencies were built with. `--test` builds
         # that one test and what it links, nothing of the other packages.
         env:
-          TEST: ${{ inputs.measure == 'upserts' && 'upsert_cost' || 'fts_upkeep' }}
+          TEST: ${{ inputs.measure == 'full-text' && 'fts_upkeep' || 'upsert_cost' }}
+          # One measurement at a time: two would disturb each other.
+          ONLY: ${{ inputs.measure == 'full-text' && 'full_text_index_upkeep' || inputs.measure == 'upserts' && 'storing_a_document_again' || 'a_table_full_of_vector_segments' }}
+          KB_OLD_TABLE_DOCS: ${{ inputs.docs }}
+          KB_OLD_TABLE_PARTS: ${{ inputs.parts }}
           KB_FTS_DOCS: ${{ inputs.docs }}
           KB_FTS_RECAPTURES: ${{ inputs.recaptures }}
           KB_UPSERT_DOCS: ${{ inputs.docs }}
@@ -96,4 +109,4 @@ jobs:
         run: |
           cargo test --locked --profile fast \
             -p kb-server -p kb-cli -p kb-term -p kb-code-server -p kb-core \
-            --test "$TEST" -- --ignored --nocapture
+            --test "$TEST" -- --exact "$ONLY" --ignored --nocapture

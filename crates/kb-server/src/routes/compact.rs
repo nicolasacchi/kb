@@ -1,9 +1,8 @@
 //! `POST /api/kb/{kb}/compact` — operator-triggered lance maintenance.
-//! Runs `Table::optimize(OptimizeAction::All)` through the storage
-//! actor: merges small data fragments, rebuilds indices over rows
-//! added since the last optimize, and prunes manifest versions
-//! eligible for cleanup. Returns 200 + `CompactStats` JSON when the
-//! actor completes the pass.
+//! Runs `Storage::compact_all` through the storage actor: merges small
+//! data fragments and prunes manifest versions eligible for cleanup.
+//! The actor updates the indexes on its own schedule. Returns 200 +
+//! `CompactStats` JSON when the actor completes the pass.
 //!
 //! Why an explicit endpoint instead of folding this into reindex: the
 //! indexer pipeline upserts one document per file, so each reindex
