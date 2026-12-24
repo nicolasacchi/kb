@@ -1107,6 +1107,8 @@ pub enum Request {
     /// marker sequence it applied; both are optional and only meaningful
     /// with `from`. Absent `epoch` is the empty epoch, which the tap
     /// never matches (a full join), exactly the pre-FXEPOCH behaviour.
+    /// `profile` says how many history lines the viewer keeps, and
+    /// `history` how many of those it wants now.
     Stream {
         /// Session id.
         id: String,
@@ -1119,10 +1121,14 @@ pub enum Request {
         /// Newest marker sequence the client applied (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
-        /// Most history lines a full join sends; absent = all of them. It
-        /// counts with `from` too: a resume may still end in a full join.
+        /// Most history lines a full join sends; absent = all the profile
+        /// holds. It counts with `from` too: a resume may still end in a
+        /// full join.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history: Option<u32>,
+        /// The viewer's profile (`None` = desktop).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<Profile>,
     },
 }
 
