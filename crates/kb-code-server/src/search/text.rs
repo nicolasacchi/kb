@@ -54,7 +54,7 @@
 //! path` — alphabetical, i.e. not a relevance signal, and on a large repo
 //! (6,553 files measured) the tail of the alphabet routinely never got
 //! opened before [`DEFAULT_TIME_BUDGET`] tripped: a query whose answer was
-//! one exact line in `app/models/fiscal_entry.rb` returned
+//! one exact line in `app/models/ledger_entry.rb` returned
 //! `time_budget_exceeded: true` with ZERO results, because `search_text`
 //! never got past `app/`. Ranking cannot fix this — it runs AFTER the scan
 //! (`rank_by_rarity`, below, only reorders what was actually found).
@@ -1089,19 +1089,19 @@ mod tests {
     #[test]
     fn reorder_candidates_first_uses_a_hinted_path_the_query_text_never_names() {
         // The real defect's exact shape: the bench query `/def
-        // total_quantity/` expects `app/models/fiscal_entry.rb`, whose PATH
+        // total_quantity/` expects `app/models/ledger_entry.rb`, whose PATH
         // contains neither "total" nor "quantity" — only a SYMBOL defined
         // there does. `reorder_candidates_first` never sees a symbol table;
         // it trusts whatever `candidate_paths` the caller computed from one.
         let mut files = vec![
             file_row("aaa.rs"),
-            file_row("app/models/fiscal_entry.rb"),
+            file_row("app/models/ledger_entry.rb"),
             file_row("bbb.rs"),
         ];
         let mut hinted = std::collections::HashSet::new();
-        hinted.insert("app/models/fiscal_entry.rb".to_string());
+        hinted.insert("app/models/ledger_entry.rb".to_string());
         reorder_candidates_first(&mut files, "def total_quantity", Some(&hinted));
-        assert_eq!(files[0].path, "app/models/fiscal_entry.rb", "got {files:?}");
+        assert_eq!(files[0].path, "app/models/ledger_entry.rb", "got {files:?}");
     }
 
     #[test]

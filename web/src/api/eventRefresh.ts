@@ -63,7 +63,7 @@ function deferredFor(client: QueryClient): Deferred {
     if (!focused) return;
     off();
     deferredByClient.delete(client);
-    void client.invalidateQueries({
+    invalidateNow(client, {
       predicate: (q) => {
         const raced = deferred.get(q.queryHash);
         return raced !== undefined && (raced || q.state.isInvalidated);
@@ -73,8 +73,43 @@ function deferredFor(client: QueryClient): Deferred {
   return deferred;
 }
 
+/// Queries whose FIRST fetch was running when an event arrived, and whether one
+/// of those events asked for a refetch (true) or only for the stale mark.
+const rereadPending = new WeakMap<Query, { refetch: boolean }>();
+
+/// `invalidateQueries`, plus one more read for a query whose first fetch is
+/// still running. The library restarts a running fetch only when the query
+/// already holds data; without data it joins the fetch. That answer can be from
+/// before the event, and its success clears `isInvalidated`. Also for a write of
+/// the operator that no daemon event follows.
+export function invalidateNow(client: QueryClient, filters: InvalidateQueryFilters): void {
+  const cache = client.getQueryCache();
+  const refetch = filters.refetchType !== "none";
+  for (const q of cache.findAll(filters)) {
+    if (q.state.data !== undefined || q.state.fetchStatus === "idle") continue;
+    const held = rereadPending.get(q);
+    if (held) {
+      held.refetch ||= refetch;
+      continue;
+    }
+    const pending = { refetch };
+    rereadPending.set(q, pending);
+    const off = cache.subscribe((event) => {
+      if (event.query !== q || (event.type !== "removed" && q.state.fetchStatus !== "idle")) return;
+      off();
+      rereadPending.delete(q);
+      // Cancelled or removed: the next fetch is newer than the event. A failure
+      // is an answer too: a 404 from before the document was indexed.
+      if (q.state.status === "pending") return;
+      const again = { queryKey: q.queryKey, exact: true };
+      invalidateFromEvent(client, pending.refetch ? again : { ...again, refetchType: "none" });
+    });
+  }
+  void client.invalidateQueries(filters);
+}
+
 /// Invalidate because the DAEMON said something changed (never because the
-/// operator did something). In a visible tab this is `invalidateQueries`. In a
+/// operator did something). In a visible tab this is `invalidateNow`. In a
 /// hidden tab the matching queries are marked stale and nothing is fetched;
 /// what is mounted when the tab becomes visible again is refetched once, however
 /// many events arrived. `refetchType: "none"` marks only, in both cases.
@@ -83,7 +118,7 @@ export function invalidateFromEvent(
   filters: InvalidateQueryFilters = {},
 ): void {
   if (filters.refetchType === "none" || focusManager.isFocused()) {
-    void client.invalidateQueries(filters);
+    invalidateNow(client, filters);
     return;
   }
   let shown = false;
@@ -100,7 +135,7 @@ export function invalidateFromEvent(
   }
   void client.invalidateQueries({ ...filters, refetchType: "none" });
   if (shown) {
-    void client.invalidateQueries({
+    invalidateNow(client, {
       ...filters,
       predicate: (q) => shownWhileHidden(q) && (filters.predicate?.(q) ?? true),
     });

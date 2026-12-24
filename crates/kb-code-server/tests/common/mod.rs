@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 pub fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -28,6 +29,78 @@ pub fn init_repo(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["config", "user.email", "test@example.com"]);
     git(dir, &["config", "user.name", "Test"]);
+}
+
+// --- server-sent events ---------------------------------------------------------
+//
+// Reads of `GET /api/events` that end on an event, not on a timeout. The
+// daemon emits a request's events before it answers the request, so events
+// arrive in the order of the test's requests.
+//
+// Free functions only: `scripts/ci/nextest-legs.py` stops bundling test files
+// that share a helper module with types or statics.
+
+/// How long a read waits for an event that does not come. A passing test
+/// never waits this long.
+const SSE_STALL: Duration = Duration::from_secs(10);
+
+/// Subscribe to the daemon's events and skip what it replays to a new
+/// connection, so later reads see only what the test causes from here on.
+pub async fn sse_open(client: &reqwest::Client, base: &str, repo: &str) -> reqwest::Response {
+    let mut events = client
+        .get(format!("{base}/api/events"))
+        .send()
+        .await
+        .expect("GET /api/events");
+    assert_eq!(events.status(), 200, "GET /api/events");
+    sse_fence(client, base, repo, &mut events).await;
+    events
+}
+
+/// Everything up to the first complete frame that contains `needle`. If that
+/// frame never comes, everything that did, for the caller's assertion to
+/// report.
+pub async fn sse_until(events: &mut reqwest::Response, needle: &str) -> String {
+    let mut text = String::new();
+    let _ = tokio::time::timeout(SSE_STALL, async {
+        while let Ok(Some(chunk)) = events.chunk().await {
+            text.push_str(&String::from_utf8_lossy(&chunk));
+            if text
+                .find(needle)
+                .is_some_and(|at| text[at..].contains("\n\n"))
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    text
+}
+
+/// Everything emitted before this call: creates a bookmark in `repo` and reads
+/// up to its `bookmark.changed`. An event that an already answered request
+/// emits itself and that is missing from the result was not emitted, so counts
+/// and absences need no waiting period. This proves nothing about events from
+/// background tasks (`mirror.updated`, `repo.head_moved`, auto-captured
+/// patchsets): they can still follow the bookmark.
+pub async fn sse_fence(
+    client: &reqwest::Client,
+    base: &str,
+    repo: &str,
+    events: &mut reqwest::Response,
+) -> String {
+    let resp = client
+        .post(format!("{base}/api/bookmarks"))
+        .json(&serde_json::json!({ "repo": repo, "path": "sse-fence", "line": 1 }))
+        .send()
+        .await
+        .expect("POST /api/bookmarks");
+    assert_eq!(resp.status(), 201, "POST /api/bookmarks");
+    let text = sse_until(events, "bookmark.changed").await;
+    match text.split_once("bookmark.changed") {
+        Some((before, _)) => before.to_string(),
+        None => panic!("the fence event never arrived; the stream gave {text:?}"),
+    }
 }
 
 // --- protocol registry drift helpers (v0.45 N8) --------------------------------

@@ -589,7 +589,7 @@ function RefRow({
   // path_state, silently assuming every non-issue/non-external ref carries
   // a path_hint. A `symbol_method`/`symbol_const` ref with NO path_hint at
   // all (D5 — `path_state: null`) is a real, common case in the motivating
-  // corpus (e.g. "Algolia::SearchService#listable_results"): doc-lens still
+  // corpus (e.g. "Algolia::SearchService#readable_results"): doc-lens still
   // resolves it against the repo's symbol table via `symbol_state`/
   // `symbol_hits`, just never against a path. A repo-unique (or
   // container-disambiguated) symbol hit is exactly as actionable as a

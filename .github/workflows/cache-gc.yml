@@ -1,0 +1,53 @@
+# Keeps the Actions cache at one generation of Rust caches, so that GitHub's
+# 10 GB eviction never drops an entry the next pull request needs. The rule and
+# the reason are in scripts/ci/cache-gc.py; its self-test runs in ci-selfcheck.
+#
+# It runs after each `ci` run of main, the only writer of those caches. A
+# separate workflow because deleting needs `actions: write`, which no job of
+# ci.yml has. `workflow_run` always checks out and runs the default branch's
+# code, never a pull request's.
+name: cache-gc
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be deleted and delete nothing"
+        type: boolean
+        default: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: cache-gc
+  cancel-in-progress: false
+
+jobs:
+  gc:
+    name: delete superseded Rust caches
+    # `branches: [main]` also matches a pull request from a fork whose branch
+    # is called main; only a push to main writes these caches.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Delete the superseded entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = true ]; then args=(--dry-run); fi
+          python3 scripts/ci/cache-gc.py "${args[@]}"

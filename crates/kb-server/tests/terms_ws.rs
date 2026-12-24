@@ -27,6 +27,8 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 
 const TERM_ID: &str = "abcd1234";
 const OTHER_ID: &str = "efgh5678";
+/// The pane pid [`list_reply`] gives every terminal: a beat binds with it.
+const PANE_PID: i64 = 4242;
 const ENV_TEXT: u8 = 0;
 const ENV_BINARY: u8 = 1;
 
@@ -101,7 +103,7 @@ fn list_reply(ids: &[&str]) -> String {
                 "cwd": "/work/proj",
                 "started_unix": 1234567890,
                 "resume_sid": null,
-                "pane_pid": 4242,
+                "pane_pid": PANE_PID,
                 "cols": 120,
                 "rows": 40,
                 "bracket_paste_flag": true,
@@ -628,11 +630,13 @@ struct SseTerm {
 }
 
 async fn sse_term_events(addr: std::net::SocketAddr, wait: Duration) -> Vec<SseTerm> {
+    sse_events(addr, "term.created,term.ended,term.state", wait).await
+}
+
+/// Every event of `types` (csv) since the daemon started, read for `wait`.
+async fn sse_events(addr: std::net::SocketAddr, types: &str, wait: Duration) -> Vec<SseTerm> {
     let mut resp = client()
-        .get(format!(
-            "{}/api/events?types=term.created,term.ended,term.state",
-            base_url(addr)
-        ))
+        .get(format!("{}/api/events?types={types}", base_url(addr)))
         .header("last-event-id", "0")
         .send()
         .await
@@ -1887,6 +1891,207 @@ async fn kill_out_of_range_exit_code_is_skipped_not_wrapped() {
         ended[0].payload
     );
     assert_eq!(state.len(), 1, "one ended term.state: {events:?}");
+}
+
+// --------------------------------------------------------------------------
+// A terminal that ended ends the live row of the session bound to it.
+// --------------------------------------------------------------------------
+
+/// `GET /api/terms`, which also tells the daemon the terminals' pane pids.
+async fn list_terms(addr: std::net::SocketAddr) -> serde_json::Value {
+    let resp = client()
+        .get(format!("{}/api/terms", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn kill_term(addr: std::net::SocketAddr, id: &str) {
+    let resp = client()
+        .post(format!("{}/api/terms/{id}/kill", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+}
+
+/// One lifecycle beat; `claim` is the terminal the harness says it runs in.
+async fn beat(addr: std::net::SocketAddr, sid: &str, event: &str, claim: Option<&str>, pid: i64) {
+    let mut body = serde_json::json!({
+        "v": 1,
+        "session_id": sid,
+        "harness": "omp",
+        "event": event,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "pid": pid,
+    });
+    if let Some(term) = claim {
+        body["term"] = serde_json::json!(term);
+    }
+    let resp = client()
+        .post(format!("{}/api/sessions/beat", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "beat {event}: {text}");
+}
+
+/// The `live-status` rows by session id (`query` starts with `?` or is empty).
+async fn live_rows(addr: std::net::SocketAddr, query: &str) -> HashMap<String, serde_json::Value> {
+    let url = format!("{}/api/sessions/live-status{query}", base_url(addr));
+    let resp = client().get(url).send().await.unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["session_id"].as_str().unwrap().to_string(), r.clone()))
+        .collect()
+}
+
+/// Two terminals in the list and a runner that confirms every kill.
+fn two_terms_that_can_be_killed() -> HashMap<String, String> {
+    HashMap::from([
+        ("list".to_string(), list_reply(&[TERM_ID, OTHER_ID])),
+        (
+            "kill".to_string(),
+            r#"{"status":"ok","data":{"exit_code":null,"forced":true}}"#.to_string(),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn a_blocked_session_stops_asking_when_its_terminal_is_killed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), two_terms_that_can_be_killed(), vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "asks", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "asks", "blocked", Some(TERM_ID), PANE_PID).await;
+    // The same prompt in another terminal, and in no terminal kb knows.
+    beat(addr, "other", "start", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "other", "blocked", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "loose", "blocked", None, PANE_PID).await;
+    let before = live_rows(addr, "?blocked=1").await;
+    assert_eq!(before.len(), 3, "the premise: {before:?}");
+    assert_eq!(before["asks"]["term"], TERM_ID);
+
+    kill_term(addr, TERM_ID).await;
+
+    let asking = live_rows(addr, "?blocked=1").await;
+    assert!(!asking.contains_key("asks"), "{asking:?}");
+    assert!(asking.contains_key("other"), "{asking:?}");
+    assert!(asking.contains_key("loose"), "{asking:?}");
+    let row = live_rows(addr, "").await.remove("asks").unwrap();
+    assert_eq!(row["state"], "finished", "{row}");
+    assert_eq!(row["holder"], "none", "{row}");
+    assert_eq!(row["blocked"], false, "{row}");
+
+    // A later beat (the session resumed outside) makes it live again.
+    beat(addr, "asks", "start", None, 77).await;
+    let row = live_rows(addr, "").await.remove("asks").unwrap();
+    assert_eq!(row["state"], "working", "{row}");
+
+    // The pages heard of it on the kind they already follow.
+    let told: Vec<String> = sse_events(addr, "session.state", Duration::from_millis(1500))
+        .await
+        .iter()
+        .filter(|e| e.payload["session_id"] == "asks")
+        .map(|e| format!("{} {}", e.payload["state"], e.payload["blocked"]))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            r#""working" false"#,
+            r#""working" true"#,
+            r#""finished" false"#,
+            r#""working" false"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_working_session_ends_with_its_terminals_exit_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let exit = br#"{"t":"exit","seq":1,"code":null,"offset":0}"#;
+    let script = vec![s2c_envelope(ENV_TEXT, exit)];
+    let fake = spawn_stream_fake(tmp.path(), replies, script, true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "runs", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "other", "start", Some(OTHER_ID), PANE_PID).await;
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let mut ws = match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
+        WsConnect::Ok(w) => w,
+        other => panic!("connect must succeed, got {other:?}"),
+    };
+    let (_, close) = ws_read_n(&mut ws, 1).await;
+    assert_eq!(close, Some((1000, "normal".to_string())), "exit relayed");
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["runs"]["state"], "finished", "{rows:?}");
+    assert_eq!(rows["other"]["state"], "working", "{rows:?}");
+}
+
+/// tmux keeps the pane of a program that exited, so no `exit` frame comes: the
+/// runner's list is what says it. An entry that did not answer says nothing.
+#[tokio::test]
+async fn a_working_session_ends_when_the_list_shows_its_pane_dead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let fake = spawn_stream_fake(tmp.path(), replies, vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "runs", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "slow", "start", Some(OTHER_ID), PANE_PID).await;
+    let after = serde_json::json!({"status": "ok", "data": [
+        {"id": TERM_ID, "pane_pid": null, "pane_dead": true, "stale": false},
+        {"id": OTHER_ID, "pane_pid": null, "pane_dead": false, "stale": true},
+    ]});
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("list".to_string(), after.to_string());
+
+    let listed = list_terms(addr).await;
+    assert_eq!(listed["terms"][0]["session_id"], serde_json::Value::Null);
+    assert_eq!(listed["terms"][1]["session_id"], "slow", "{listed}");
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["runs"]["state"], "finished", "{rows:?}");
+    assert_eq!(rows["slow"]["state"], "working", "{rows:?}");
+}
+
+#[tokio::test]
+async fn killing_the_old_terminal_spares_a_session_resumed_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), two_terms_that_can_be_killed(), vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    // One moved to another terminal, one to a shell outside kb.
+    beat(addr, "moved", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "moved", "start", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "outside", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "outside", "start", None, 77).await;
+    kill_term(addr, TERM_ID).await;
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["moved"]["state"], "working", "{rows:?}");
+    assert_eq!(rows["moved"]["term"], OTHER_ID, "{rows:?}");
+    assert_eq!(rows["outside"]["state"], "working", "{rows:?}");
 }
 
 // --------------------------------------------------------------------------

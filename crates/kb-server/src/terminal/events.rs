@@ -110,15 +110,47 @@ pub(crate) fn emit_created(state: &KbHandles, id: &str, harness: &str, cols: u16
 /// an SPA waiting for the ended state never hangs on an `ended` it
 /// already saw. The state follows the ended event so a listener that
 /// reconciles on `ended` still finds the state next, in order.
+/// The sessions bound to the terminal end with it, on a duplicate too: a
+/// late beat may have made one live again since.
 pub(crate) fn emit_ended(state: &KbHandles, id: &str, exit_code: Option<i32>) -> bool {
-    if !ended_claim(state, id) {
-        return false;
+    let first = ended_claim(state, id);
+    if first {
+        state
+            .bus
+            .emit("term.ended", term_ended_payload(id, exit_code));
+        emit_state(state, id, false, None, None, None);
     }
-    state
-        .bus
-        .emit("term.ended", term_ended_payload(id, exit_code));
-    emit_state(state, id, false, None, None, None);
-    true
+    end_bound_sessions(state, id, chrono::Utc::now().timestamp());
+    first
+}
+
+/// End the live rows bound to a terminal that has ended, and do for each what
+/// an `end` beat does: `session.state`, and the dispatch service forgets it.
+fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
+    for outcome in state.live_registry.end_for_term(id, now_unix) {
+        tracing::debug!(
+            session = %outcome.row.session_id,
+            term = %id,
+            "the session's terminal ended"
+        );
+        if let Some(payload) = crate::routes::sessions::session_state_payload(&outcome) {
+            state.bus.emit("session.state", payload);
+        }
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.forget_session(&outcome.row.session_id);
+        }
+    }
+}
+
+/// End the sessions of every bound terminal the runner `list` reply `data`
+/// proves ended. A program that exits leaves its pane in the list and sends no
+/// `exit` frame, so the list is the only place its end shows. `term.ended`
+/// stays with [`emit_ended`]: the dead pane is still there to be removed.
+pub(crate) fn end_sessions_from_list(state: &KbHandles, data: &serde_json::Value, now_unix: i64) {
+    let bound = state.live_registry.bound_terms();
+    for id in crate::terminal::binding::ended_in_list(data, &bound, now_unix) {
+        end_bound_sessions(state, &id, now_unix);
+    }
 }
 
 /// Emit `term.state` (live on `sizechanged`, ended on `term.ended`).
