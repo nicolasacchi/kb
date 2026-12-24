@@ -20,6 +20,7 @@
 // `terminal/session.ts` and is deliberately NOT routed through
 // `api/sse.ts` or the SharedWorker (invariant #24 carve-out).
 
+import { BROWSER_HEADER, browserId } from "../terminal/browserId";
 import { currentDaemonBase } from "./base";
 import type { LiveState } from "./generated/LiveState";
 
@@ -73,6 +74,8 @@ export interface TermRow {
   pane_dead: boolean;
   exit_code: number | null;
   grid_owner: string | null;
+  /** The browser that took the size last, and whether it still has the terminal open; absent when none is known. */
+  grid_browser?: { id: string; here: boolean } | null;
   conf_version: number;
   anchor_pid: number | null;
   stale: boolean;
@@ -147,6 +150,7 @@ export async function mintTicket(termId: string, signal?: AbortSignal): Promise<
       Accept: "application/json",
       "Content-Type": "application/json",
       [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+      [BROWSER_HEADER]: browserId(),
     },
     body: "{}",
     signal,

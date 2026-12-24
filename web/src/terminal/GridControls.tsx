@@ -26,7 +26,10 @@
 //
 // Two windows that show one terminal never fight: every cause above is this
 // window's own (a gesture, a first live), and a grid that another window set
-// reaches this one as a stream resize, which is not a cause.
+// reaches this one as a stream resize, which is not a cause. A size that another
+// BROWSER chose (a phone, another computer) is not followed away from it either
+// while that browser has the terminal open (`gridOwner.ts`, "elsewhere"); once
+// it is gone, this window follows its own size again, once, if it is on screen.
 //
 // An UNKNOWN owner is not a free grid (`takeGrid.ts`). The owner is known when
 // the caller's list row vouches for the live grid, or when the stream shows
@@ -72,7 +75,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { useConfirm } from "../components/ConfirmProvider";
 import { fitWindowDims, type WindowMeasure } from "./fitWindow";
-import { ownerClass, trustedOwner } from "./gridOwner";
+import { ownerClass, trustedOwner, webOwns } from "./gridOwner";
 import { announceLayout, onLayout } from "./layoutSignal";
 import { keyboardOpen, sampleKeyboardBaseline } from "./phone/keyboardOpen";
 import { releaseGrid, takeGrid, type AutoTake, type GridCtx } from "./takeGrid";
@@ -605,6 +608,18 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     };
   }, [follows, cancelPending, hostBox, runFit, stopReading]);
 
+  // The other browser that held the size is gone (the list says so): what this window did not follow
+  // meanwhile, it follows now. The row that said it is the one the take acts on.
+  const elsewhere = useRef({ termId, was: false });
+  useEffect(() => {
+    if (owner === undefined) return;
+    const was = elsewhere.current.termId === termId && elsewhere.current.was;
+    elsewhere.current = { termId, was: ownerClass(owner) === "elsewhere" };
+    if (was && ownerClass(owner) === "web" && follows && live === true && latest.current.props.fullscreen !== true) {
+      fitWhenSettledRef.current("follow");
+    }
+  }, [termId, owner, follows, live]);
+
   // Entering or leaving full screen fits the grid to the new box. Not the first
   // render, and not a terminal id change (that one cancels what was pending).
   const seen = useRef({ termId, fullscreen });
@@ -796,5 +811,5 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
   };
 
-  return { fit, release, busy, canRelease: ownerClass(owner) === "web", leaveThen, font };
+  return { fit, release, busy, canRelease: webOwns(owner), leaveThen, font };
 }

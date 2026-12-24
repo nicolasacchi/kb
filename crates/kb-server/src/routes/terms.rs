@@ -43,6 +43,7 @@ use crate::terminal::gate::{
     ERR_TERMINAL_REFUSED, ERR_TERMINAL_RUNNER_UNAVAILABLE, ERR_TERMINAL_TICKET_FULL,
     ERR_TERMINAL_TICKET_UNAVAILABLE,
 };
+use crate::terminal::grid_browser::{browser_of, GridBrowser};
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
@@ -70,6 +71,9 @@ const HINT_SCAN_LIMIT: u32 = 500;
 
 /// The maximum request body the relay parses before a 413.
 const MAX_BODY_BYTES: usize = 256 * 1024;
+
+/// The grid owner the runner knows every web client by.
+const WEB_GRID_OWNER: &str = "kb-term";
 
 /// The maximum decoded `paste.text` (a terminal injection beyond this is
 /// refused, never truncated).
@@ -134,6 +138,10 @@ pub(crate) struct TermItem {
     // never read by any gate.
     #[serde(default)]
     session_hint: Option<SessionHint>,
+    // Which browser took the size last (`terminal::grid_browser`); absent when
+    // no browser is known to have, never carried over from the runner's reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid_browser: Option<GridBrowser>,
 }
 
 /// CONVBIND — the label on a guessed session link.
@@ -549,13 +557,18 @@ fn refresh_directory(state: &KbHandles, data: &serde_json::Value, now_unix: i64)
 /// `state` and `blocked` from the live registry, on the typed fields (never
 /// an opaque `obj.insert`). `bound: None` means "state unknown".
 fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
+    let now = Instant::now();
     for item in items.iter_mut() {
         let gate = state.live_registry.term_gate(&item.id, now_unix);
         item.session_id = gate.bound;
         item.state = gate.state;
         item.blocked = gate.blocked;
-        // The hint is never carried over from the runner's reply.
+        // Neither is ever carried over from the runner's reply.
         item.session_hint = None;
+        item.grid_browser = (item.extra.get("grid_owner").and_then(|o| o.as_str())
+            == Some(WEB_GRID_OWNER))
+        .then(|| state.terminals.grid_browsers.holder(&item.id, now))
+        .flatten();
     }
 }
 
@@ -1046,14 +1059,18 @@ pub async fn ticket(
                 Duration::from_secs(ttl_secs),
                 Instant::now(),
             ) {
-                Ok(token) => no_store(
-                    axum::Json(TicketResponse {
-                        ticket: token,
-                        expires_in: ttl_secs,
-                        term: id.clone(),
-                    })
-                    .into_response(),
-                ),
+                Ok(token) => {
+                    let browser = browser_of(&headers);
+                    state.terminals.tickets.name_browser(&token, browser);
+                    no_store(
+                        axum::Json(TicketResponse {
+                            ticket: token,
+                            expires_in: ttl_secs,
+                            term: id.clone(),
+                        })
+                        .into_response(),
+                    )
+                }
                 Err(crate::terminal::ticket::TicketError::Full) => no_store(Problem::response(
                     ERR_TERMINAL_TICKET_FULL,
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1672,7 +1689,7 @@ pub async fn take_size(
         id: id.clone(),
         cols: parsed.cols,
         rows: parsed.rows,
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
         // Not forced: the runner's precedence (`grid::decide_take`) lets the
         // web owner take over a local attach WITHOUT force, while a foreign
         // non-local owner still surfaces grid-owned (409).
@@ -1682,6 +1699,15 @@ pub async fn take_size(
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
+            if matches!(reply, RunnerReply::Ok { .. })
+                && state
+                    .terminals
+                    .grid_browsers
+                    .took(&id, browser_of(&headers))
+            {
+                // The new size reaches the pages with the stream; whose it is does not.
+                crate::terminal::events::emit_row_changed(&state, &id);
+            }
             relay(reply)
         }
     }
@@ -1782,14 +1808,19 @@ pub async fn release_size(
         return bad_request("malformed release-size body");
     }
     // The relay's single grid owner: the SPA can always release the
-    // grid it took through `take-size` (same `"kb-term"` owner).
+    // grid it took through `take-size`.
     let req = RunnerRequest::ReleaseSize {
         id: id.clone(),
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
     };
     match call(&state, &req).await {
         Err(e) => e,
-        Ok(reply) => relay(reply),
+        Ok(reply) => {
+            if matches!(reply, RunnerReply::Ok { .. }) {
+                state.terminals.grid_browsers.forget_holder(&id);
+            }
+            relay(reply)
+        }
     }
 }
 

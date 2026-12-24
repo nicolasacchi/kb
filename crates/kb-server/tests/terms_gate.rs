@@ -1618,6 +1618,87 @@ async fn paste_with_enter_keeps_pasted_not_sent_distinct_from_a_failed_paste() {
     assert!(v["enter_error"]["detail"].as_str().is_some());
 }
 
+/// The list says which browser took the size, never one that did not name
+/// itself, and nobody once the size was given back or is another owner's.
+#[tokio::test]
+async fn the_list_names_the_browser_that_took_the_size() {
+    let row = |owner: &str| {
+        ok_reply(
+            &serde_json::json!([{
+                "id": TERM_ID, "harness": "omp", "cwd": "/work/proj", "pane_pid": 1,
+                "cols": 80, "rows": 24, "pane_dead": false, "grid_owner": owner,
+                "grid_browser": {"id": "from-the-runner", "here": true},
+            }])
+            .to_string(),
+        )
+    };
+    let c = client();
+    for (owner, named) in [("kb-term", true), ("local:7", false)] {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert("list".to_string(), row(owner));
+        replies.insert(
+            "take_size".to_string(),
+            ok_reply("{\"cols\":80,\"rows\":24,\"owner\":\"kb-term\"}"),
+        );
+        replies.insert("release_size".to_string(), ok_reply("{}"));
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let post = |op: &str, body: &'static str, browser: Option<&'static str>| {
+            let mut req = c
+                .post(format!("{}/api/terms/{TERM_ID}/{op}", base_url(addr)))
+                .header("Origin", origin_header(addr))
+                .header("x-kb-intent", "terminal")
+                .header("Content-Type", "application/json")
+                .body(body);
+            if let Some(b) = browser {
+                req = req.header("x-kb-browser", b);
+            }
+            req.send()
+        };
+        let holder = || async {
+            let resp = c
+                .get(format!("{}/api/terms", base_url(addr)))
+                .header("Origin", origin_header(addr))
+                .header("x-kb-intent", "terminal")
+                .send()
+                .await
+                .unwrap();
+            let v: serde_json::Value = resp.json().await.unwrap();
+            v["terms"][0]["grid_browser"].clone()
+        };
+        const SIZE: &str = "{\"cols\":80,\"rows\":24}";
+        assert!(holder().await.is_null(), "nobody took it yet");
+
+        let resp = post("take-size", SIZE, Some("phone000phone000"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let want = serde_json::json!({"id": "phone000phone000", "here": false});
+        let got = holder().await;
+        assert_eq!(
+            got,
+            if named { want } else { serde_json::Value::Null },
+            "{owner}"
+        );
+
+        for (op, body, browser) in [
+            ("take-size", SIZE, None),
+            ("take-size", SIZE, Some("Not A Token")),
+            ("release-size", "{}", Some("phone000phone000")),
+        ] {
+            post("take-size", SIZE, Some("desk0000desk0000"))
+                .await
+                .unwrap();
+            assert_eq!(
+                post(op, body, browser).await.unwrap().status().as_u16(),
+                200
+            );
+            assert!(holder().await.is_null(), "{op} {browser:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn relay_payloads_carry_the_requested_fields() {
     let mut replies = std::collections::HashMap::new();

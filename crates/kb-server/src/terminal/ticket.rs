@@ -40,6 +40,8 @@ struct TicketEntry {
     term_id: String,
     user: String,
     expires: Instant,
+    /// The browser that asked for it (`super::grid_browser`): no part of any check.
+    browser: Option<String>,
 }
 
 /// The ticket table. The `Mutex` guard is never held across an await —
@@ -86,9 +88,24 @@ impl TicketStore {
                 term_id: term_id.to_string(),
                 user: user.to_string(),
                 expires,
+                browser: None,
             },
         );
         Ok(token)
+    }
+
+    /// Remember which browser a ticket is for.
+    pub(crate) fn name_browser(&self, token: &str, browser: Option<String>) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(token) {
+            entry.browser = browser;
+        }
+    }
+
+    /// The browser of a ticket that is not used up yet.
+    pub(crate) fn browser(&self, token: &str) -> Option<String> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(token)?.browser.clone()
     }
 
     /// Take the entry out FIRST (single use even when a later check

@@ -61,7 +61,7 @@ import { useTermEngine } from "./useTermEngine";
 import { byTouch, useFocusIntent } from "./focusIntent";
 import { takeFind } from "./findOffer";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
-import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
+import { GRID_FOLLOW_MS, fitAttention, mismatchSentence, mismatchWhy, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { readTermFont, useTermFont } from "./termFont";
@@ -74,7 +74,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
-import { chipText, trustedOwner } from "./gridOwner";
+import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
 import type { OpenPicture } from "./gfx";
@@ -342,6 +342,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     if (ownerStale) setOwnerHint(null);
   }, [ownerStale]);
   const chipOwner: string | null | undefined = ownerStale ? undefined : gridOwner;
+  const sizedElsewhere = ownerClass(chipOwner) === "elsewhere";
 
   // BSTATE — the ONE polite region: a short sentence per state change.
   const [announce, setAnnounce] = useState("");
@@ -821,7 +822,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       disabled: gridActs.busy,
       attrs: {
         "data-testid": "kb-term-more-fit",
-        ...(fitAttn ? { "data-attn": "mismatch", title: mismatchSentence(fitAttn) } : {}),
+        ...(fitAttn ? { "data-attn": "mismatch", title: mismatchSentence(fitAttn, sizedElsewhere) } : {}),
       },
     }),
     ...(gridActs.canRelease
@@ -924,7 +925,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       id: "fit",
       onClick: () => void gridActs.fit(),
       disabled: gridActs.busy,
-      ...(fitAttn ? { attn: "mismatch", hint: MISMATCH_WHY[fitAttn] } : {}),
+      ...(fitAttn ? { attn: "mismatch", hint: mismatchWhy(fitAttn, sizedElsewhere) } : {}),
     },
     ...(gridActs.canRelease ? [{ id: "release" as const, onClick: () => void gridActs.release(), disabled: gridActs.busy }] : []),
     { id: "fontDown", onClick: () => font.step(-1), disabled: !font.canSmaller, tip: fontTip("Smaller text") },

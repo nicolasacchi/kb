@@ -603,7 +603,8 @@ to 20..=500 columns and 5..=200 rows.
     place where the operator sizes the session;
   - a local attach can **never** take the grid from the web, even forced: the
     take is refused `grid-owned` with a message naming the web panel;
-  - between web viewers the owner string is the same, so the latest take wins;
+  - between web viewers the owner string is the same, so the latest take wins
+    (what a window does by itself is narrower: see "Two browsers" below);
   - any other owner pair keeps the old rule: refused `grid-owned` unless forced
     (HTTP 409 over the relay).
 - **A stale local owner no longer blocks the web.** A crashed or killed attach
@@ -679,6 +680,19 @@ to 20..=500 columns and 5..=200 rows.
   disagree on how many rows of such a pane are history (tmux keeps one more row
   above the visible area), which shows as a top row the session's own screen
   does not have. The outer rows equal the twin's.
+- **Two browsers.** The daemon remembers which browser took a terminal's size last
+  and whether it still has the terminal open: a browser names itself with a random
+  id (`X-Kb-Browser`, kept as `kb-term-browser`) on a ticket and on a take, and the
+  list says it as `grid_browser: {id, here}`. While another browser holds the size,
+  say the phone after **Fit to phone**, a window that only follows its own size
+  (it was resized, a side panel moved, the terminal was opened) leaves it alone. The
+  size label then says "another browser", and Fit says why it is marked. A press on
+  Fit, a text-size step, a launch and full screen take it, without asking. A browser
+  counts as gone 60 seconds after its last connection to the terminal closed, so a
+  phone whose screen went dark for a moment keeps its size. Then a window that shows
+  the terminal follows its own size again by itself. Kept in memory: after a restart
+  of the daemon the size is nobody's in particular until the next take. All tabs and
+  windows of one browser are one.
 - **Release.** `release-size` clears the owner only when it matches the web
   owner; a local owner is not cleared by it.
 - **The tap follows the grid.** A take-size is a tmux `resize-window`, and tmux
@@ -4044,11 +4058,11 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   sequences are unverified (the cgroup kill is the backstop). Claude's
   classic-renderer reprint behaviour is not characterised.
 - **Binding.** See [Binding a terminal to a session](#binding-a-terminal-to-a-session).
-- **Multi-viewer grid contention.** Every web client shares the one owner
-  `kb-term`, so two browsers cannot be told apart: the latest take wins
-  (a Fit, a text-size step, a full-screen change, a launch, or the grid
-  following a resized window or a toggled panel in either browser)
-  and the other keeps a grid it did not choose until it fits again. Two local
+- **Multi-viewer grid contention.** There is one grid, so between two browsers the
+  latest take wins (a Fit, a text-size step, a full-screen change or a launch in
+  either), and the other keeps a grid it did not choose until it fits again or
+  the first one is gone. Two windows of one browser are not told apart: each
+  follows its own size when it is resized. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
 - **Web terminal 2 (kbt2).** Direct typing on a phone is on by default with an
