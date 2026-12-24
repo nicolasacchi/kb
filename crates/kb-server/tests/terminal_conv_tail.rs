@@ -404,6 +404,21 @@ async fn past_the_read_interval() {
     tokio::time::sleep(Duration::from_millis(1150)).await;
 }
 
+/// What a client holds after the answer `v`, given what it held before.
+fn accumulate(held: &mut Vec<serde_json::Value>, v: &serde_json::Value) {
+    let turns = v["turns"].as_array().unwrap();
+    if v["unchanged"] == true {
+        assert!(turns.is_empty(), "nothing is sent twice: {v}");
+        return;
+    }
+    if v["delta"] == true {
+        held.retain(|t| t["provisional"] == false);
+    } else {
+        held.clear();
+    }
+    held.extend(turns.iter().cloned());
+}
+
 // ---- the gate ----------------------------------------------------------------
 
 #[tokio::test]
@@ -901,6 +916,69 @@ async fn an_idle_poll_is_a_delta_read_from_the_last_offset_answered_from_the_cac
     assert!(reqs[1].get("max_bytes").is_none());
     assert_eq!(b["turns"], a["turns"], "no new bytes, same turns");
     assert_eq!(b["next_from"], a["next_from"]);
+}
+
+#[tokio::test]
+async fn a_cursor_is_answered_with_what_follows_it_and_a_lost_window_with_everything() {
+    let (fake, _tmp, addr) = bound_stack().await;
+    fake.write(&format!("{}{}", user(1, "q"), asst(2, "m1", "so far")));
+    let a = get_json(addr, "").await;
+    assert!(a.get("unchanged").is_none() && a.get("delta").is_none());
+    let mut held = Vec::new();
+    accumulate(&mut held, &a);
+    let first = a["cursor"].as_str().unwrap().to_string();
+
+    // No new bytes: no turn is sent.
+    let b = get_json(addr, &format!("?cursor={first}")).await;
+    assert_eq!(b["unchanged"], true, "{b}");
+    assert_eq!(b["turns"], serde_json::json!([]));
+    assert_eq!(b["cursor"], a["cursor"]);
+    assert_eq!(b["next_from"], a["next_from"]);
+
+    // The open turn closes and two more follow: only those three are sent.
+    past_the_read_interval().await;
+    fake.append(&format!("{}{}", user(3, "q2"), asst(4, "m2", "a2 so far")));
+    let c = get_json(addr, &format!("?cursor={first}")).await;
+    assert_eq!(c["delta"], true, "{c}");
+    assert_eq!(
+        turn_ids(&c),
+        vec![
+            (tid(2), false, true),
+            (tid(3), false, true),
+            (tid(4), true, true)
+        ],
+        "{c}"
+    );
+    accumulate(&mut held, &c);
+    // A caller without a cursor gets the whole answer, and it is what the
+    // first one put together.
+    let whole = get_json(addr, "").await;
+    assert_eq!(serde_json::Value::Array(held), whole["turns"]);
+    assert_eq!(whole["cursor"], c["cursor"]);
+    let second = c["cursor"].as_str().unwrap().to_string();
+
+    // A capture landed: another `after` starts over whatever the cursor says.
+    let d = get_json(addr, &format!("?after={}&cursor={second}", tid(3))).await;
+    assert!(d.get("delta").is_none() && d.get("unchanged").is_none());
+    assert_eq!(turn_ids(&d), vec![(tid(4), true, true)], "{d}");
+
+    // Another daemon process over the same transcript.
+    let (_tmp2, addr2) = boot(&fake.socket, true).await;
+    bind(addr2, SID, "claude", 4242, true).await;
+    let e = get_json(addr2, &format!("?cursor={second}")).await;
+    assert!(e.get("delta").is_none() && e.get("unchanged").is_none());
+    assert_eq!(e["turns"], whole["turns"]);
+
+    // The transcript is rewritten.
+    past_the_read_interval().await;
+    fake.write(&user(7, "after compaction"));
+    let f = get_json(addr, &format!("?cursor={second}")).await;
+    assert!(f.get("delta").is_none() && f.get("unchanged").is_none());
+    assert_eq!(turn_ids(&f), vec![(tid(7), false, true)], "{f}");
+
+    // A cursor nobody wrote is not an error.
+    let g = get_json(addr, "?cursor=nonsense").await;
+    assert_eq!(g["turns"], f["turns"]);
 }
 
 #[tokio::test]

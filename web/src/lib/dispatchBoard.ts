@@ -438,6 +438,19 @@ export function controlledSessions(acts: readonly DispatchAct[]): Set<string> {
   return out;
 }
 
+/**
+ * Whether the board is where session `sid` gets its answer now: an open act is addressed to it, or its own
+ * permission request waits there for the operator.
+ */
+export function boardHolds(acts: readonly DispatchAct[], sid: string): boolean {
+  return (
+    controlledSessions(acts).has(sid) ||
+    acts.some(
+      (a) => isPermission(a) && !isPermProposal(a) && a.state === "pending-operator" && a.actor.id === sid,
+    )
+  );
+}
+
 /** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */
 export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchAct[] {
   return acts

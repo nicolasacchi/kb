@@ -39,6 +39,17 @@ describe("buildSwitcher", () => {
     term("d", { cwd: "/work/p", started_unix: 40, pane_dead: true }),
   ];
 
+  it("names and orders rows by the server's label and pin", () => {
+    const shared = terms.map((t) => ({ ...t, label: t.id === "a" ? "release" : null, pinned: t.id === "a", title: null }));
+    const m = buildSwitcher(shared, live, { labels: { a: "local" }, pins: new Set() }, {}, "c");
+    expect(m.flat.map((r) => [r.id, r.title === "local", r.hub.pinned])).toEqual([
+      ["c", false, false],
+      ["a", false, true],
+      ["b", false, false],
+    ]);
+    expect(m.flat[1].title).toBe("release");
+  });
+
   it("groups by the current row's project and excludes ended rows", () => {
     const m = buildSwitcher(terms, live, NO_PREFS, {}, "a");
     expect(m.groups.map((g) => g.key)).toEqual(["project", "everywhere"]);
@@ -152,6 +163,20 @@ describe("buildSwitcher", () => {
     const m = buildSwitcher(shuffled, live, NO_PREFS, {}, "e");
     expect(m.flat.map((r) => r.id)).toEqual(want);
     expect(m.flat[0].id).toBe("f");
+  });
+
+  it("held rows come in opening order, ended ones included, and change neither the groups nor the counts", () => {
+    const plain = buildSwitcher(terms, live, NO_PREFS, {}, "a");
+    expect(plain.held).toEqual([]);
+    const m = buildSwitcher(terms, live, NO_PREFS, {}, "a", ["c", "d", "gone", "a"]);
+    expect(m.held.map((r) => [r.id, r.current, r.run === "ended"])).toEqual([
+      ["c", false, false],
+      ["d", false, true],
+      ["a", true, false],
+    ]);
+    expect(m.groups).toEqual(plain.groups);
+    expect(m.flat).toEqual(plain.flat);
+    expect(m.count).toBe(plain.count);
   });
 
   it("empty input yields no groups and zero counts", () => {

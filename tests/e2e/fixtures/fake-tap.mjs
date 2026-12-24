@@ -20,7 +20,9 @@
 export const TERM_ID = "t-e2e";
 export const SID = "spec-t14-terminal";
 
-const LINE_LEN = 8; // "L000001\r\n"
+/** Bytes `seedLines` counts per line: one less than a line has, so a seed usually ends inside one. */
+const LINE_LEN = 8;
+const LINE_BYTES = 9; // "L000001\r\n"
 
 function numberedStream(total) {
   const lines = [];
@@ -133,6 +135,123 @@ export function fixtureCard() {
 }
 
 /**
+ * The page's event stream (`/api/events`), answered in the page itself so that a test can push one frame
+ * into the OPEN stream: `page.route` can only answer a whole response, which ends the stream. Direct
+ * transport, because the shared worker's own fetch is out of a page's reach.
+ */
+async function fakeEvents(page) {
+  await page.addInitScript(() => {
+    localStorage.setItem("kb:sse:transport", "direct");
+    const text = new TextEncoder();
+    const open = new Set();
+    // Pushed before the app opened its stream: the first frames it reads.
+    let early = "";
+    window.__kbPushEvent = (frame) => {
+      if (open.size === 0) early += frame;
+      for (const c of open) c.enqueue(text.encode(frame));
+    };
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname !== "/api/events") return real.call(window, input, init);
+      let mine;
+      const body = new ReadableStream({
+        start(c) {
+          mine = c;
+          open.add(c);
+          c.enqueue(text.encode(`: open\n\n${early}`));
+          early = "";
+        },
+        cancel: () => void open.delete(mine),
+      });
+      init?.signal?.addEventListener("abort", () => {
+        if (open.delete(mine)) mine.error(new DOMException("aborted", "AbortError"));
+      });
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    };
+  });
+}
+
+/**
+ * Labels, pins and program titles as the runner keeps them, with the daemon's `PATCH /api/terms/{id}` and
+ * its `term.state` event in front: ONE store for every page of a test, whichever browser context it is in.
+ * Pass it to each page's install (`installFakeTerminal(page, { meta })`):
+ *   - `fields(id)`: the three list fields of a row (none with `old: true`, a runner that predates them).
+ *     The fake's own row has them already; a spec that answers the list itself spreads them into its rows;
+ *   - `set(id, patch)`: change them on the host. No event: a page knows at its next list read;
+ *   - `changed(id)`: the `term.state` event, to every page: they read the list again;
+ *   - `patches`: every PATCH received, `{ id, body }`, refused ones included;
+ *   - `refuse(status | null)`: answer PATCH with this status (nothing is kept) until called with null;
+ *   - `hold()`: keep PATCH answers back until the returned function is called.
+ */
+export function fakeTermMeta(opts = {}) {
+  const kept = new Map();
+  const pages = new Set();
+  const patches = [];
+  let refused = opts.old ? 409 : null;
+  let gate = Promise.resolve();
+  const of = (id) => kept.get(id) ?? { label: null, pinned: false, title: null };
+  const set = (id, patch) => void kept.set(id, { ...of(id), ...patch });
+  const changed = async (id) => {
+    const frame = `event: term.state\ndata: ${JSON.stringify({ v: 1, payload: { id, state: "live" } })}\n\n`;
+    await Promise.all(
+      // A page that is loading a document has nobody to tell: it reads the list when it is there.
+      [...pages].map((page) => page.evaluate((f) => window.__kbPushEvent?.(f), frame).catch(() => undefined)),
+    );
+  };
+  const problem = (status, type, title, detail) => ({
+    status,
+    contentType: "application/problem+json",
+    body: JSON.stringify({ type: `urn:kb:errors:${type}`, title, detail }),
+  });
+  const install = async (page) => {
+    pages.add(page);
+    page.once("close", () => pages.delete(page));
+    await fakeEvents(page);
+    await page.route(/\/api\/terms\/[^/?]+$/, async (route) => {
+      const req = route.request();
+      if (req.method() !== "PATCH") return route.fallback();
+      const id = new URL(req.url()).pathname.split("/").pop();
+      const body = req.postDataJSON();
+      patches.push({ id, body });
+      await gate;
+      if (req.headers()["x-kb-intent"] !== "terminal") {
+        return route.fulfill(problem(403, "terminal-intent-required", "Forbidden", "intent required"));
+      }
+      if (refused === 409) return route.fulfill(problem(409, "terminal-runner-too-old", "Conflict", "update kb-termd"));
+      if (refused !== null) {
+        return route.fulfill(problem(refused, "terminal-bad-reply", "Bad Gateway", "the terminal runner gave no answer"));
+      }
+      const patch = {};
+      if ("label" in body) patch.label = [...(body.label ?? "").trim()].slice(0, 40).join("").trim() || null;
+      if ("pinned" in body) patch.pinned = body.pinned;
+      set(id, patch);
+      // As the daemon does it: the event goes out before the answer.
+      await changed(id);
+      const { label, pinned } = of(id);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ label, pinned }) });
+    });
+  };
+  return {
+    patches,
+    fields: (id) => (opts.old ? {} : of(id)),
+    set,
+    changed,
+    refuse: (status) => {
+      refused = status;
+    },
+    hold: () => {
+      let release;
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
+    install,
+  };
+}
+
+/**
  * Install the fake terminal. Returns a stats object:
  * `{ tickets, ticketRequests, sockets, froms, inputs, closes }`, plus the
  * T17 controls (all additive, inert unless used):
@@ -142,6 +261,10 @@ export function fixtureCard() {
  *     still counted in `tickets`.
  *   - `holdAt` option + `release()`: the stream pauses at that absolute
  *     byte offset until released, so a test can act while it is "live".
+ *   - `shortHistory` option: a full join answers the `history` of its URL
+ *     like a current tap, with that many lines and `partial: true` when the
+ *     seed holds more. Without it the fake is an older tap: always the whole
+ *     seed. `stats.histories` lists what each socket asked for.
  *
  * T18 (all additive, inert unless `opts.drive` is true): the phone Drive
  * controls. `drive: true` also fakes `POST /api/terms/*\/{paste,enter,keys,
@@ -158,12 +281,16 @@ export function fixtureCard() {
  * socket gets a `resize`, a later socket's profile carries it; `release-size` frees the owner.
  * Without it the fake answers the take and keeps its 120x40 grid), `viewer` (the
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
- * answer for the next request of that op; `setBlocked(on, tool?)` flips the
- * live-status row's `blocked` (the SPA picks it up on its next poll).
+ * answer for the next request of that op; `setBlocked(on, tool?, request?)` flips the
+ * live-status row's `blocked` (the SPA picks it up on its next poll); `prompt` is what the
+ * daemon's read of the screen finds while it is (`{lines, token}`, or null for none).
  *
  * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
  * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
  * another `grid_owner` or `stale: true`; the grid and the stream do not change), `listRow(null)` ends it.
+ *
+ * `meta` option (a `fakeTermMeta()`): the runner that keeps labels, pins and program titles. Without it the
+ * row has none of the three fields, as from an older runner, and the app keeps labels in the browser.
  */
 export async function installFakeTerminal(page, opts = {}) {
   const total = opts.total ?? 2000;
@@ -205,7 +332,7 @@ export async function installFakeTerminal(page, opts = {}) {
   const liveSockets = new Set();
   const harness = opts.harness ?? "omp";
   const driveReplies = {};
-  const live = { blocked: false, tool: null };
+  const live = { blocked: false, tool: null, request: null, since: 0 };
   // The grid as the runner would report it; it moves only with `followTakes`.
   const grid = { cols: 120, rows: 40, owner: opts.gridOwner === undefined ? "local:1" : opts.gridOwner };
   let resizeSeq = 1;
@@ -216,17 +343,21 @@ export async function installFakeTerminal(page, opts = {}) {
       listPatch = patch;
     },
     drive: [],
+    prompt: { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"], token: "e2e0000000000001" },
     replyDrive: (op, status, body) => {
       (driveReplies[op] ??= []).push({ status, body: body ?? {} });
     },
-    setBlocked: (on, tool) => {
+    setBlocked: (on, tool, request) => {
       live.blocked = on;
       live.tool = tool ?? null;
+      live.request = request ?? null;
+      live.since = Math.floor(Date.now() / 1000);
     },
     tickets: 0,
     ticketRequests: [],
     sockets: 0,
     froms: [],
+    histories: [],
     inputs: [],
     closes: [],
     dropNow: (code = 1001) => {
@@ -254,6 +385,7 @@ export async function installFakeTerminal(page, opts = {}) {
   // session row's own slug) and loads the detail only when the card cannot name one. A spec whose
   // mocked detail names a project passes the same slug here, as one real session row would.
   if (opts.project) card.summary.project_slug = opts.project;
+  if (opts.meta) await opts.meta.install(page);
   // BSHELL: the terminal page (/term/:id) gates on the identity's terminal
   // admission, which the card lane alone no longer stands in for.
   await page.route("**/api/identity", async (route) => {
@@ -295,6 +427,7 @@ export async function installFakeTerminal(page, opts = {}) {
               session_id: SID,
               state: "working",
               blocked: false,
+              ...opts.meta?.fields(TERM_ID),
               ...listPatch,
             },
           ],
@@ -361,6 +494,9 @@ export async function installFakeTerminal(page, opts = {}) {
       if (opts.followTakes && op === "release-size") grid.owner = null;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ok) });
     });
+    await page.route("**/api/terms/*/read", (route) =>
+      route.fulfill({ json: { text: stats.prompt?.lines.join("\n") ?? "", truncated: false, prompt: live.blocked ? stats.prompt : null } }),
+    );
     await page.route("**/api/sessions/live-status", (route) =>
       route.fulfill({
         status: 200,
@@ -378,7 +514,9 @@ export async function installFakeTerminal(page, opts = {}) {
               since_secs: 10,
               resume: "",
               blocked: live.blocked,
+              ...(live.blocked ? { blocked_since_unix: live.since } : {}),
               ...(live.blocked && live.tool ? { blocked_tool: live.tool } : {}),
+              ...(live.blocked && live.request ? { request: live.request } : {}),
               term: TERM_ID,
             },
           ],
@@ -393,6 +531,8 @@ export async function installFakeTerminal(page, opts = {}) {
     const fromParam = url.searchParams.get("from");
     const from = fromParam === null ? 0 : Number(fromParam);
     stats.froms.push(fromParam === null ? null : from);
+    const history = url.searchParams.get("history");
+    stats.histories.push(history === null ? null : Number(history));
     let closed = false;
     let cursor = 0;
     const entry = {
@@ -432,16 +572,17 @@ export async function installFakeTerminal(page, opts = {}) {
     );
     const full = from === 0;
     if (full) {
-      const seed = stream.subarray(0, seedByteLen);
       // Like the tap: the seed is captured at X = the stream position
       // (here the seed byte length) and every seed chunk carries X;
       // live bytes continue from exactly X.
-      const X = seed.length;
-      sendText(JSON.stringify({ t: "seed", offset: X, len: seed.length }));
+      const X = Math.min(seedByteLen, stream.length);
+      const cut = opts.shortHistory && history !== null ? Math.max(0, X - Number(history) * LINE_BYTES) : 0;
+      const seed = stream.subarray(cut, X);
+      sendText(JSON.stringify({ t: "seed", offset: X, len: seed.length, ...(cut > 0 ? { partial: true } : {}) }));
       for (let i = 0; i < seed.length; i += 4096) {
         sendBinary(X, seed.subarray(i, Math.min(seed.length, i + 4096)));
       }
-      cursor = seed.length;
+      cursor = X;
     } else {
       cursor = Math.max(0, from - rewind);
     }

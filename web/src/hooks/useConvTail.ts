@@ -7,10 +7,14 @@
 // per open view, paused when the view is closed, the tab is hidden, the session is not working or the
 // tail said it is unavailable (an old runner, a harness other than Claude and omp, no verified
 // binding: no request for 60 s). Nothing is persisted; no localStorage.
+//
+// A daemon that offers a cursor is sent it back and answers only what changed; the turns are put
+// together here, so everything after the hook sees a complete answer either way.
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { keepPreviousData, QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import { fetchConvTail, type TailResult } from "../api/convTail";
+import { currentDaemonBase } from "../api/base";
+import { fetchConvTail, type TailAnswer, type TailResult } from "../api/convTail";
 
 export const TAIL_POLL_MS = 3_000;
 export const TAIL_STALE_MS = 3_000;
@@ -39,6 +43,20 @@ function subscribeVisibility(cb: () => void): () => void {
   return () => document.removeEventListener("visibilitychange", cb);
 }
 const isVisible = (): boolean => document.visibilityState !== "hidden";
+
+/** The last answer in hand, and the cursor that names it to the daemon that gave it. */
+interface Held {
+  key: string;
+  cursor: string;
+  result: TailResult;
+}
+
+/** The complete answer `r` makes of what was held: closed turns stay, the open ones are replaced. */
+function complete(held: TailResult | undefined, r: TailAnswer): TailAnswer {
+  if (held === undefined || r.part === undefined) return r;
+  const turns = r.part === "unchanged" ? held.turns : [...held.turns.filter((t) => !t.provisional), ...r.turns];
+  return { ...r, turns, part: undefined };
+}
 
 export interface ConvTailState {
   /** ok = the last answer was a usable tail; off = capture-only behaviour (the default). */
@@ -72,6 +90,7 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
   const base = provider !== undefined && o.open && o.ready && visible && !backedOff;
   const on = base && (o.working || o.catchUp === true);
   const fromRef = useRef<number | undefined>(undefined);
+  const heldRef = useRef<Held | null>(null);
   const after = o.after;
 
   const q = useQuery<TailResult>(
@@ -82,12 +101,20 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
       refetchInterval: base && o.working ? TAIL_POLL_MS : false,
       placeholderData: keepPreviousData,
       retry: false,
+      // The held turns keep their identity here already; comparing every body again finds nothing.
+      structuralSharing: false,
       queryFn: async ({ signal }) => {
-        const r = await fetchConvTail(termId, after, fromRef.current, signal);
+        const key = [currentDaemonBase(), bk, after ?? ""].join("\n");
+        const held = heldRef.current?.key === key ? heldRef.current : null;
+        const r = await fetchConvTail(termId, after, fromRef.current, signal, held?.cursor);
+        // A poll the final read overtook says nothing about the daemon and must not replace what is held.
+        if (signal.aborted) return r;
+        const result = complete(held?.result, r);
+        heldRef.current = r.available && r.cursor !== undefined ? { key, cursor: r.cursor, result } : null;
         if (r.available) fromRef.current = r.nextFrom;
         // The quiet minute starts here, before any render can schedule another tick.
         else if (r.reason && BACKOFF_REASONS.has(r.reason)) offUntil.set(bk, Date.now() + TAIL_BACKOFF_MS);
-        return r;
+        return result;
       },
     },
     provider ?? inertClient(),

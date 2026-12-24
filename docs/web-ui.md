@@ -20,7 +20,7 @@ For the component/hook reference, see
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/guests` | The Guests board (only when `[guest]` is on; linked from the Worklog head and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, the two doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
-| `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). `/term/<id>` and `/sessions?term=<id>` redirect here. |
+| `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
@@ -532,8 +532,10 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 #11, KT amendment. For a caller the tier admits it has one door, the
 **Terminals** hub at `/terminals`: a tally of every terminal by state, then the
 terminals grouped by project, each project's completed terminals folded inside
-its group; a launcher (New session, with resume search and a mandatory
-confirm); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+its group; a launcher (New session, with resume search, a mandatory
+confirm, and the launches you saved, which start with one click and are the same
+on every device); a search for one text in all terminals (on Enter; each line found
+opens its terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
 Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).
@@ -547,27 +549,50 @@ still comes only from the harness beats plus the pane's own facts; nothing is
 inferred from screen text, and a pin is not a state. A terminal whose holder
 does not answer is ended on every surface and reads "Not answering". A terminal is named
 automatically, by the first of: your label (a manual label always wins), the
-harness's session title, the program's own terminal title as a panel open in
-this browser last saw it (for the session it was seen under only), the daemon's
+harness's session title, the program's own terminal title (for the session it
+was seen under only), the daemon's
 derived name (the first prompt), the
 name this browser remembered, then "starting…" or the project with the harness
-and the start time. The remembered
-names live only in this browser (`kb-term-names`, bounded and pruned like
-labels and pins) and do not roam.
+and the start time. Labels and pins are kept with the terminal on the host, so
+every device shows the same ones, and they are gone when the terminal is (with a
+host runner too old to keep them they stay in this browser). The remembered
+names live only in this browser (`kb-term-names`, bounded, and pruned to the
+listed terminals) and do not roam.
 
 A terminal's own page, `/terminals/<id>`, has on desktop a **terminals column**
 on the left that is either a list or a 44 px mini rail of state marks (it is
 never hidden; a mark is a link that switches terminal, the arrow keys, Home and
 End move between marks or rows, and two foot links open the launcher and the
-hub); the pane; a one-row header (the name, the state as a pill with its word,
+hub; the terminals this tab keeps open lead it as an **Open** group once there
+are two, in the order you opened them, and in the list each has a Disconnect
+control that never ends the terminal); the pane; a one-row header (the name, the state as a pill with its word,
 status chips and an icon toolbar that holds every action, the switcher and Commands included, and folds into More when narrow); a needs-you banner (a one-line, per-ask
 dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
 Commands**. The rail is open, shrunk to a 44 px mini strip (run state, context
 ring, cost, background tasks, one icon per tab with its badge) or hidden; the
 modes are remembered in this browser (`kb-term-rail-open`, `kb-term-rail-mini`,
-and `kb-term-switch-open` for the column). On a phone the same tabs live in one bottom sheet, with a key bar,
+and `kb-term-switch-open` for the column). In a window too narrow for an 80-column terminal the open
+panels are shown shrunk, the right rail first, and come back when there is room; what you chose stays stored,
+and a panel you open by hand stays open (see [kb-term.md](kb-term.md#room-for-the-terminal)). On a phone the same tabs live in one bottom sheet, with a key bar,
 a Cmds sheet and the Drive dock above the keyboard.
+
+**Two terminals side by side**: `/terminals/<left>?beside=<right>`, opened with
+**Open beside** (a row's menu in the hub, a control on a row of the column, the
+header's More menu, Shift+Enter in the switcher). Each has its own header,
+banner and Close; the right rail, the browser tab's title and the shortcuts
+follow the one that has or last had the focus, Shift+F6 goes to the other one,
+and the divider between them is dragged or moved with the arrow keys
+(`kb-term-split` remembers it in this browser). A window too narrow for two
+shows one under a switch; a phone shows the left one. See
+[kb-term.md](kb-term.md#two-terminals-side-by-side).
+
+A terminal that asks (a permission, a question) is **answered from the list**:
+its row on `/terminals`, on desktop and phone, and its hover card show what is
+asked, the prompt on its screen and the answer keys, without opening it. An answer
+goes only while that whole prompt is on the screen, and once; a command of which the
+program shows only a part can be refused there, not approved (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
 
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
@@ -589,12 +614,14 @@ Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
-full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
+full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
-the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
-step through them from the page. The full description, the limits and the
+the command palette, Alt+Down/Alt+Up/Alt+N switch terminals,
+Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
+step through them from the page. A terminal you open with the mouse, from the Terminals list or by
+launching it has the keyboard at once; one you open from the keyboard in the column leaves the focus there. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
 The panel goes full screen from its bar on desktop (native where Esc can stay
 with the terminal, a maximised overlay elsewhere; entering and leaving it fit
@@ -616,18 +643,28 @@ options as text with "Answer this in the terminal".
 
 | Harness and prompt | Buttons (one press = one request) |
 |---|---|
-| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
-| omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
-| omp, ask form | Up, Down, Enter only; the options are listed as text |
+| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
+| omp, tool approval | Deny (Esc), Up, Down, and Enter with the words of the option the terminal marks ("Approve", or the answer for the session once Down has marked it) |
+| omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text |
 | omp plan review | none in the bar: read-only text and the hint. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
 | no request on the beat, any other harness | none: read-only text and the hint |
 
 omp ignores digits and `y` on its prompts, so none are offered. Under omp's
 `approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
 not one of the relayable key names), and the bar cannot see that setting, so
-Approve may have no effect there. A press first re-reads the live session row and
-sends only if the request the bar was rendered from is still the current one;
-otherwise nothing is sent, the bar refreshes and a toast says the prompt changed.
+Enter may have no effect there.
+
+Enter takes whatever the program has marked, so it carries the words of the option
+the prompt on the screen marks: with a draft in omp's composer the mark is on Deny,
+and Enter says so. Every key but Up and Down names the prompt it answers, and the
+daemon looks at the screen again in the request that writes the key (`prompt` on
+`POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
+nothing is sent and a toast says so. When no prompt is found on the screen, or not all
+of it fits there, there are no keys, and the bar says to answer in the terminal; of a
+command that the program itself shortens only the refusal is there. A digit that the
+prompt has no option for is not shown. A prompt with several questions is answered here
+one question after the other; its last step, which sends the answers, is a question
+like the others.
 
 ## Stale-anchors dashboard
 

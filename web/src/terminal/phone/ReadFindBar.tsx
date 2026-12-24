@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type RefObject } from "react";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
+import type { HistoryState } from "../shortHistory";
 import { findNote } from "./phoneFind";
 
 /** The placeholder line of a picture (ReadView renders it as `[image]`); never a match. */
@@ -20,6 +21,8 @@ export interface ReadFindBarProps {
   getText: () => string;
   /** Changes when the snapshot is re-taken (Refresh): the count is recomputed, the stale match dropped. */
   rev: unknown;
+  /** How much of the history the snapshot holds (default: all of it). */
+  history?: HistoryState;
   scroller: RefObject<HTMLElement | null>;
   pre: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -72,7 +75,7 @@ function reveal(scroller: HTMLElement, range: Range): void {
   scroller.scrollTop += r.top - s.top - (s.height - r.height) / 2;
 }
 
-export function ReadFindBar({ getText, rev, scroller, pre, onClose }: ReadFindBarProps): ReactElement {
+export function ReadFindBar({ getText, rev, history = "whole", scroller, pre, onClose }: ReadFindBarProps): ReactElement {
   const [query, setQuery] = useState("");
   const [note, setNote] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
@@ -105,9 +108,9 @@ export function ReadFindBar({ getText, rev, scroller, pre, onClose }: ReadFindBa
   useEffect(() => {
     hit.current = FIND_START;
     made.current = null;
-    setNote(findNote(linesOf(getText()).src, query, null));
+    setNote(findNote(linesOf(getText()).src, query, null, history));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rev]);
+  }, [rev, history]);
 
   const close = (): void => {
     clearMine();
@@ -123,11 +126,11 @@ export function ReadFindBar({ getText, rev, scroller, pre, onClose }: ReadFindBa
     const { src, starts } = linesOf(getText());
     const next = findNext(src, query, hit.current, dir);
     if (!next) {
-      setNote(findNote(src, query, null));
+      setNote(findNote(src, query, null, history));
       return;
     }
     hit.current = next;
-    setNote(findNote(src, query, next));
+    setNote(findNote(src, query, next, history));
     const root = pre.current;
     const at = starts[next.line];
     if (!root || at === undefined) return;
@@ -145,7 +148,7 @@ export function ReadFindBar({ getText, rev, scroller, pre, onClose }: ReadFindBa
     setQuery(value);
     hit.current = FIND_START;
     clearMine();
-    setNote(findNote(linesOf(getText()).src, value, null));
+    setNote(findNote(linesOf(getText()).src, value, null, history));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
@@ -175,7 +178,7 @@ export function ReadFindBar({ getText, rev, scroller, pre, onClose }: ReadFindBa
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
       />
-      <span className="kb-term-phone__find-note" role="status" aria-live="polite" data-testid="kb-term-read-find-note">
+      <span className="kb-term-phone__find-note" data-short={note !== "" && history !== "whole" ? "" : undefined} role="status" aria-live="polite" data-testid="kb-term-read-find-note">
         {note}
       </span>
       <button type="button" className="kb-term-phone__btn" data-testid="kb-term-read-find-prev" aria-label="Previous match" onClick={() => step(-1)}>

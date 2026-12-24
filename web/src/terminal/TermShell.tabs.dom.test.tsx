@@ -2,7 +2,7 @@
 //
 // TOUCHUP1: the rail tab strip's accessible names carry the pending count on every
 // tab that has one, and the selected tab's badge sits in flow after its label.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TermShell } from "./TermShell";
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: vi.fn() }));
@@ -12,9 +12,14 @@ vi.mock("./needs/NeedsYouBanner", () => ({ NeedsYouBanner: () => null }));
 vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => [] }));
 import { registerRailTab, resetRailTabs } from "./rail/registry";
 
+// Wide enough that the rail is shown open.
+beforeEach(() => {
+  vi.stubGlobal("innerWidth", 1920);
+});
 afterEach(() => {
   cleanup();
   resetRailTabs();
+  vi.unstubAllGlobals();
   window.localStorage.clear();
 });
 

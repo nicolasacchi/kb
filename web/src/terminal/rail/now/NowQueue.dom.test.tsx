@@ -19,6 +19,7 @@ vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => confir
 import { NowQueueSeam, STALE_CAPTION } from "./NowQueueSeam";
 import { TermRailContext } from "../context";
 import { termPromptsKey } from "../../prompts/promptsApi";
+import { clearDrafts } from "../../drafts";
 
 interface Item {
   id: string;
@@ -113,6 +114,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.unstubAllGlobals();
 });
 
@@ -129,6 +131,35 @@ describe("NowQueueSeam", () => {
     expect(sec.getAttribute("data-seam")).toBe("pqui");
     expect(sec.hidden).toBe(false);
     expect(screen.getByTestId("now-fresh-queue").textContent).toBe("synced by the daemon");
+  });
+
+  it("a prompt being added cannot be added again by a tab that comes back before the answer", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => {
+      answer = r;
+    });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const reply = await real(url, init);
+        await held;
+        return reply;
+      }
+      return real(url, init);
+    });
+    const adds = () => srv.calls.filter((c) => c.method === "POST");
+    const one = render(mount());
+    fireEvent.change(await screen.findByTestId("queue-input"), { target: { value: "once only" } });
+    fireEvent.click(screen.getByTestId("queue-add"));
+    await waitFor(() => expect(adds()).toHaveLength(1));
+    one.unmount();
+    render(mount());
+    expect(((await screen.findByTestId("queue-input")) as HTMLTextAreaElement).value).toBe("once only");
+    expect((screen.getByTestId("queue-add") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId("queue-add").closest("form")!);
+    answer();
+    await waitFor(() => expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe(""));
+    expect(adds()).toHaveLength(1);
   });
 
   it("lists open items in stored order, done items in a collapsed Done group", async () => {
@@ -381,5 +412,28 @@ describe("NowQueueSeam", () => {
   it("shows the empty state for a project with no prompts", async () => {
     render(mount());
     expect(await screen.findByText("No saved prompts")).toBeTruthy();
+  });
+});
+
+describe("unsent text (drafts.ts)", () => {
+  it("a new prompt and an edit wait while the tab is off the page, and end when they are saved or cancelled", async () => {
+    seed("a");
+    const one = render(mount());
+    await waitFor(() => expect(texts()).toEqual(["a"]));
+    fireEvent.change(screen.getByTestId("queue-input"), { target: { value: "half a prompt" } });
+    fireEvent.click(screen.getByTestId("queue-edit"));
+    fireEvent.change(screen.getByTestId("queue-edit-input"), { target: { value: "a, but better" } });
+    one.unmount();
+    const two = render(mount());
+    expect(((await screen.findByTestId("queue-edit-input")) as HTMLTextAreaElement).value).toBe("a, but better");
+    expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe("half a prompt");
+    fireEvent.click(screen.getByTestId("queue-cancel"));
+    fireEvent.click(screen.getByTestId("queue-add"));
+    await waitFor(() => expect(texts()).toEqual(["a", "half a prompt"]));
+    two.unmount();
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["a", "half a prompt"]));
+    expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByTestId("queue-edit-input")).toBeNull();
   });
 });

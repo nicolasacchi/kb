@@ -91,6 +91,20 @@ export interface TermRow {
    * means the classic main-screen renderer (and every older runner).
    */
   renderer?: "fullscreen";
+  /**
+   * The operator's label, whether the terminal is pinned, and the program's own
+   * terminal title as tmux knows it. ABSENT: this runner does not know (an older
+   * one, or a stale row that did not answer). `null` / `false`: known, not set.
+   */
+  label?: string | null;
+  pinned?: boolean;
+  title?: string | null;
+}
+
+/** The `PATCH /api/terms/{id}` body: only the fields to change; a null label clears it. */
+export interface TermPrefsPatch {
+  label?: string | null;
+  pinned?: boolean;
 }
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */
@@ -102,7 +116,8 @@ export interface TermSessionHint {
   via: "cwd";
 }
 
-async function termsError(res: Response): Promise<TermsApiError> {
+/** The refusal in a non-2xx answer of a terminal route. */
+export async function termsError(res: Response): Promise<TermsApiError> {
   let type: string | null = null;
   let message = `${res.status} ${res.statusText}`;
   try {
@@ -354,25 +369,76 @@ export async function killTerm(
 }
 
 /**
+ * Save a terminal's label and/or pin: `PATCH /api/terms/{id}`, same gate as
+ * `killTerm`. Answers what the runner now holds. Non-2xx throws
+ * `TermsApiError` (409: the runner is too old to keep them; 404: gone); a reply
+ * without both fields is a 502.
+ */
+export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<{ label: string | null; pinned: boolean }> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}`, {
+    method: "PATCH",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await termsError(res);
+  const body = (await res.json().catch(() => null)) as { label?: unknown; pinned?: unknown } | null;
+  const label = body?.label;
+  if ((label !== null && typeof label !== "string") || typeof body?.pinned !== "boolean") {
+    throw new TermsApiError(502, null, "bad label and pin reply");
+  }
+  return { label, pinned: body.pinned };
+}
+
+/**
+ * A prompt on the screen of a terminal whose session reports that it asks: its own lines, from the question to
+ * the last option, and the token that names them (`Prompt` in `crates/kb-server/src/terminal/ask.rs`). A key
+ * that answers sends the token back, and goes only while the daemon still sees the same prompt.
+ */
+export interface TermPrompt {
+  lines: string[];
+  token: string;
+  /** The program itself left out a part of what it asks about: the daemon takes only a refusal. */
+  abridged: boolean;
+}
+
+/**
  * TERMUI: the pane's visible screen as plain text, `GET /api/terms/{id}/read`.
  * One runner call per request, no viewer slot, never cached (`no-store`).
  * The text is terminal bytes: the caller keeps it out of TanStack Query (the
- * peek card's module store holds it). Non-2xx throws `TermsApiError`; a reply
- * without a string `text` is a 502.
+ * peek card's module store holds it). `prompt` is there only when the daemon
+ * found a whole one; `promptCut`: one that is not whole is on the screen.
+ * Non-2xx throws `TermsApiError`; a reply without a string `text` is
+ * a 502.
  */
 export async function readTermScreen(
   termId: string,
   signal?: AbortSignal,
-): Promise<{ text: string; truncated: boolean }> {
+): Promise<{ text: string; truncated: boolean; prompt?: TermPrompt; promptCut?: true }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/read`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     cache: "no-store",
     signal,
   });
   if (!res.ok) throw await termsError(res);
-  const body = (await res.json().catch(() => null)) as { text?: unknown; truncated?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as {
+    text?: unknown;
+    truncated?: unknown;
+    prompt?: { lines?: unknown; token?: unknown; abridged?: unknown } | null;
+    prompt_cut?: unknown;
+  } | null;
   if (typeof body?.text !== "string") throw new TermsApiError(502, null, "bad read reply");
-  return { text: body.text, truncated: body.truncated === true };
+  const { lines, token, abridged } = body.prompt ?? {};
+  const known = typeof token === "string" && Array.isArray(lines) && lines.every((l) => typeof l === "string");
+  return {
+    text: body.text,
+    truncated: body.truncated === true,
+    ...(known ? { prompt: { lines: lines as string[], token: token as string, abridged: abridged === true } } : {}),
+    ...(body.prompt_cut === true ? { promptCut: true as const } : {}),
+  };
 }
 
 /**
@@ -381,7 +447,11 @@ export async function readTermScreen(
  * `from` is the resume offset, included only when `from > 0`; `epoch`
  * (the tap stream epoch `from` belongs to) and `mseq` (newest marker
  * sequence applied, only when > 0) ride along with it and are dropped
- * without it.
+ * without it. `profile` is a phone's request for the shorter history; it goes
+ * on a resume too, which may still end in a full join. A desktop leaves it out,
+ * and a daemon that does not know it ignores it. So it is with `deflate`: this
+ * browser reads compressed frames (see `terminal/inflate.ts`), and with
+ * `history`: a full join sends at most this many lines (left out: all of them).
  * Same-origin daemons only (the server demands exact Origin equality).
  */
 export function wsUrl(
@@ -390,6 +460,9 @@ export function wsUrl(
   from?: number,
   epoch?: string,
   mseq?: number,
+  profile?: "phone",
+  deflate = false,
+  history?: number,
 ): string {
   const base = currentDaemonBase();
   let scheme: string;
@@ -416,5 +489,8 @@ export function wsUrl(
     if (epoch !== undefined && epoch !== "") q.set("epoch", epoch);
     if (mseq !== undefined && Number.isSafeInteger(mseq) && mseq > 0) q.set("mseq", String(mseq));
   }
+  if (profile !== undefined) q.set("profile", profile);
+  if (history !== undefined) q.set("history", String(history));
+  if (deflate) q.set("deflate", "1");
   return `${scheme}://${host}/api/terms/${encodeURIComponent(termId)}/ws?${q.toString()}`;
 }

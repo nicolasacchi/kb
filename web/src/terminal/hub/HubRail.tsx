@@ -1,8 +1,10 @@
 // HUBSWITCH — the collapsed switcher column: a 44 px rail with one state mark
-// per terminal, in the list's order (this project, everywhere, then the ended
-// ones). A mark IS the switch: a link to its terminal, so nothing needs the
-// list expanded first. The name is the hover preview's (the peek card), never
-// a native tooltip. Fetches nothing of its own.
+// per terminal, in the list's order (the ones this tab holds, this project,
+// everywhere, then the ended ones). A mark IS the switch: a link to its
+// terminal, so nothing needs the list expanded first. The name is the hover
+// preview's (the peek card), never a native tooltip. Fetches nothing of its own.
+// 44 px have no room for a second control beside a mark: a held terminal is
+// disconnected from the open list or from its own title bar.
 //
 // An ended terminal is quieter by SIZE, not by ink: its mark is the 12 px
 // drawing in the same 32 px button, after a divider, where a live one is
@@ -13,10 +15,12 @@ import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, t
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
+import { prepareTerminal } from "../enginePool";
+import { focusOnOpen } from "../focusIntent";
 import { needWord } from "../needs/needsYou";
 import { useTermAttention } from "../notify/attention";
 import { usePeekTrigger } from "../peek";
-import { premintTicket } from "../ticketStash";
+import { useBesideId } from "../split/splitPage";
 import { opensHere, railMarkName, rovingIndex, rovingStop } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
@@ -32,6 +36,8 @@ interface RailMarkProps {
   asks: boolean;
   finished: boolean;
   current: boolean;
+  /** The other terminal of the page, beside the current one. */
+  beside: boolean;
   tabbable: boolean;
   /**
    * Router state the link navigates with, stable per location: the from-hub marker one deeper for a switch;
@@ -50,6 +56,7 @@ const RailMark = memo(function RailMark({
   asks,
   finished,
   current,
+  beside,
   tabbable,
   navState,
   onFocusMark,
@@ -65,7 +72,8 @@ const RailMark = memo(function RailMark({
       data-term={id}
       data-run={run}
       aria-current={current ? "page" : undefined}
-      aria-label={railMarkName({ title, run, project, asks, finished })}
+      data-beside={beside ? "" : undefined}
+      aria-label={railMarkName({ title, run, project, asks, finished, onPage: beside })}
       tabIndex={tabbable ? 0 : -1}
       {...peek}
       onFocus={(e: FocusEvent<HTMLAnchorElement>) => {
@@ -76,16 +84,17 @@ const RailMark = memo(function RailMark({
         current
           ? undefined
           : (e) => {
-              if (opensHere(e)) premintTicket(id);
+              if (opensHere(e)) prepareTerminal(id);
             }
       }
       onKeyDown={
         current
           ? undefined
           : (e) => {
-              if (e.key === "Enter") premintTicket(id);
+              if (e.key === "Enter") prepareTerminal(id);
             }
       }
+      onClick={(e) => focusOnOpen(e, id)}
     >
       <StateMark state={run} size={run === "ended" ? "sm" : "md"} />
       {asks || finished ? (
@@ -103,6 +112,7 @@ const RailMark = memo(function RailMark({
 export function HubRail({ currentId }: { currentId: string | null }): ReactElement {
   const { rows, groups } = useSwitchGroups(currentId);
   const attention = useTermAttention();
+  const besideId = useBesideId();
   const location = useLocation();
   const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   const needs = useMemo(() => rows.reduce((n, r) => n + (r.run === "needs" ? 1 : 0), 0), [rows]);
@@ -112,7 +122,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   const stop = useMemo(
     () =>
       rovingStop(
-        [...groups.thisProject, ...groups.everywhere, ...groups.ended].map((r) => r.term.id),
+        [...groups.open, ...groups.thisProject, ...groups.everywhere, ...groups.ended].map((r) => r.term.id),
         focusId,
         currentId,
       ),
@@ -123,7 +133,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   // terminal's mark is kept in sight until the reader scrolls the rail themselves.
   const marksRef = useRef<HTMLDivElement | null>(null);
   const { edges, release } = useRailScroll(marksRef, currentId, groups);
-  useFocusAfterSwitch(marksRef, currentId);
+  useFocusAfterSwitch(marksRef, currentId, groups);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -154,6 +164,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         asks={att?.asks === true}
         finished={att?.finishedUnseen === true}
         current={id === currentId}
+        beside={id === besideId && id !== currentId}
         tabbable={id === stop}
         navState={id === currentId ? (location.state as unknown) : navState}
         onFocusMark={setFocusId}
@@ -161,6 +172,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
     );
   };
   const live = groups.thisProject.length + groups.everywhere.length;
+  const separator = <span className="kb-hubrail__sep" role="separator" data-testid="hub-rail-sep" />;
 
   return (
     <div className="kb-hubrail" data-testid="hub-rail" role="group" aria-label="Terminals">
@@ -181,14 +193,16 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         onWheel={release}
         onTouchMove={release}
       >
+        {groups.open.length > 0 ? (
+          <div className="kb-hubrail__open" role="group" aria-label="Open" data-testid="hub-rail-open">
+            {groups.open.map(mark)}
+          </div>
+        ) : null}
+        {groups.open.length > 0 && live + groups.ended.length > 0 ? separator : null}
         {groups.thisProject.map(mark)}
-        {groups.thisProject.length > 0 && groups.everywhere.length > 0 ? (
-          <span className="kb-hubrail__sep" role="separator" data-testid="hub-rail-sep" />
-        ) : null}
+        {groups.thisProject.length > 0 && groups.everywhere.length > 0 ? separator : null}
         {groups.everywhere.map(mark)}
-        {live > 0 && groups.ended.length > 0 ? (
-          <span className="kb-hubrail__sep" role="separator" data-testid="hub-rail-sep" />
-        ) : null}
+        {live > 0 && groups.ended.length > 0 ? separator : null}
         {groups.ended.map(mark)}
       </div>
       <div className="kb-hubrail__foot">

@@ -7,6 +7,7 @@
 // A = expected, B = got throughout. xterm has two encodings of the default
 // underline colour (0 and the all-ones sentinel after SGR 59); the port
 // treats them as equal.
+import type { Twin } from '../../src/twin.ts';
 
 type TermLike = {
   cols: number;
@@ -56,7 +57,7 @@ const ulc = (v: number | undefined | null): number => ((v ?? 0) === 0x3ffffff ? 
 
 function attrSig(a: AttrLike | null): unknown {
   if (!a) return null;
-  return safe(
+  return safe<unknown>(
     () => ({
       fg: a.fg >>> 0,
       bg: a.bg >>> 0,
@@ -390,7 +391,8 @@ export function dumpRows(t: TermLike, which: 'normal' | 'alt', n: number): strin
   return out;
 }
 
-/** A twin's active buffer view as expected by the compare helpers. */
-export function termOf(twin: { term: TermLike }): TermLike {
-  return twin.term;
+/** A twin's terminal as the compare helpers read it. The twin types its
+ * internals as unknown; their shape is asserted here, not at each caller. */
+export function termOf(twin: Twin): TermLike {
+  return twin.term as unknown as TermLike;
 }

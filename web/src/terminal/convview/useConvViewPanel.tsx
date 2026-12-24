@@ -30,6 +30,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { coverPage } from "../coverPage";
 import { announceLayout } from "../layoutSignal";
 import { useTermRail } from "../rail/context";
+import { useIsActivePane } from "../split/paneContext";
 import { useTermFont } from "../termFont";
 import type { ConvTerm } from "./convTerm";
 import { convRunState, useConvRunHost } from "./ConvRun";
@@ -127,7 +128,14 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // "asked": the reader pressed the icon and the conversation read has not answered yet.
   const [state, setState] = useState<"closed" | "asked" | "open">(() => (!isMobile && readerWasOpen(termId) ? "open" : "closed"));
-  const [full, setFull] = useState(getFull);
+  // Full screen is for one terminal: beside another one, only the active pane covers the page. A pane that is
+  // not the active one any more (or comes back as the other one) shows its conversation in the pane, and goes
+  // on doing so; what the reader chose stays stored.
+  const inActivePane = useIsActivePane();
+  const activeRef = useRef(inActivePane);
+  activeRef.current = inActivePane;
+  const [full, setFull] = useState(() => inActivePane && getFull());
+  if (full && !inActivePane) setFull(false);
   // The phone layout takes the terminal over: the desktop reader is over, and does not come back with it.
   if (isMobile && state !== "closed") {
     setState("closed");
@@ -262,9 +270,12 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   useEffect(
     () => () => {
       if (emptied.current) window.clearTimeout(emptied.current.timer);
+      emptied.current = null;
     },
     [],
   );
+  // The terminal outlives this panel: it is given back where it was found.
+  useLayoutEffect(() => () => shiftToRef.current(0), []);
 
   const collapsed = geo?.collapsed ?? null;
   const covers = open && geo !== null && collapsed === null;
@@ -275,9 +286,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   // The grid may follow the window again: nothing else tells it that the box it has now is the page's.
   const fitWasHeld = useRef(false);
   useLayoutEffect(() => {
-    if (fitWasHeld.current && !fitHeld) announceLayout("reader");
+    if (fitWasHeld.current && !fitHeld) announceLayout("reader", termId);
     fitWasHeld.current = fitHeld;
-  }, [fitHeld]);
+  }, [fitHeld, termId]);
 
   // Measured before the first paint, and again once the panel wears its new box (`shown`: the first
   // measure is what renders the view, and with it the attribute that maximises the panel).
@@ -358,7 +369,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       setState("open");
       rememberReader(termId, true);
       onOpened();
-      termRef.current?.focus();
+      // The answer may be late: a reader who is in the other pane by now keeps the keyboard there.
+      if (activeRef.current) termRef.current?.focus();
     };
     const { data, refetch } = queryRef.current;
     if (data?.kind === "ok") show();

@@ -60,7 +60,7 @@ html[data-kb-scrollpin] body {
 
 /* The panel fills the pane; its view takes what the bar and status leave (the
  * same rule the maximised panel uses), and the existing fit refits the font. */
-.view[data-kb-scrollpin] .kb-termshell__pane > .kb-term {
+.view[data-kb-scrollpin] .kb-split__pane > .kb-term {
   flex: 1 1 auto;
   min-height: 0;
 }
