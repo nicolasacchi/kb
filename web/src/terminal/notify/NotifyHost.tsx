@@ -128,7 +128,7 @@ export default function NotifyHost(): null {
         openTerminal(navRef.current, e.termId);
       };
       toast.info(text, { label: eventLabel(e), onClick: go });
-      if (wantOs) osNotify(eventTag(e), text, go);
+      if (wantOs) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
     }
 
     const context = contextStep(
@@ -151,7 +151,7 @@ export default function NotifyHost(): null {
         openTerminal(navRef.current, one);
       };
       toast.info(text, one !== null && viewed.has(one) ? undefined : { label: contextLabel(group), onClick: go });
-      if (wantOs) osNotify(contextTag(group), text, go);
+      if (wantOs) osNotify(contextTag(group), text, one, go);
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
@@ -168,7 +168,8 @@ function osGranted(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 
-function osNotify(tag: string, body: string, go: () => void): void {
+/** `term`: what a tap opens where only the service worker can show it (`push-sw.js`); `go` elsewhere. */
+function osNotify(tag: string, body: string, term: string | null, go: () => void): void {
   const support = notifySupport();
   if (support === "ok") {
     try {
@@ -190,11 +191,11 @@ function osNotify(tag: string, body: string, go: () => void): void {
     return;
   }
   if (support === "needs-sw") {
-    // Only a registration the app does not make today could show it; best effort.
+    // Best effort: there is a registration only while push messages are on here.
     void findSwRegistration().then(
       (reg) => {
         try {
-          void reg?.showNotification("kb terminal", { body, tag });
+          void reg?.showNotification("kb terminal", { body, tag, data: { term } });
         } catch {
           // ignore
         }

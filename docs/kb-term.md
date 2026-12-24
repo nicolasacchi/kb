@@ -2524,8 +2524,9 @@ or switched off.
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
   when another terminal needs me** switch in Settings > Terminal. System
   notifications use the `Notification` constructor only where it works: with no
-  `Notification` API, or on Android Chrome (constructor throws, and the app
-  registers no service worker), the switch is disabled with the sentence "System
+  `Notification` API, or on Android Chrome (constructor throws) while
+  [push messages](#push-messages) are off and there is no service worker, the
+  switch is disabled with the sentence "System
   notifications are not available in this browser; you will still get the in-app
   banner and tab title". The tab-title count and the installed-app badge are
   blocked sessions plus terminals that finished a turn and were not opened since
@@ -3392,9 +3393,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   or the slot gets focus, or the tab turns visible. The tab title carries the
   number of sessions blocked on you as `(n) ` and the installed app's badge
   follows where the browser supports it; both read the existing live-status
-  query (no new stream, no poll) and clear when the session is answered. There
-  is a closed or frozen page not notified this way: see
-  [Push messages](#push-messages).
+  query (no new stream, no poll) and clear when the session is answered. A
+  closed or frozen page does none of this: see [Push messages](#push-messages).
 
 ## Phone
 
