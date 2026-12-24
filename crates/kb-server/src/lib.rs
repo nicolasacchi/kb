@@ -2549,6 +2549,42 @@ async fn bring_up_kb(
         ))
         .with_delete_hold(paths.kb_deletes_held_file(kb_name));
 
+    // v0.6 R1 — per-kb run + query history rings. One background task
+    // subscribes to the firehose and routes the three relevant event
+    // kinds (`index.start`, `index.complete`, `query`) into the rings.
+    // The task dies naturally when the bus is dropped on daemon shutdown.
+    // Subscribed before the indexer starts: a small corpus is indexed within
+    // milliseconds, and its first runs would be missing from the list.
+    let runs = Arc::new(kb_core::history::RunsRing::default());
+    let queries = Arc::new(kb_core::history::QueriesRing::default());
+    let runs_for_task = runs.clone();
+    let queries_for_task = queries.clone();
+    let kb_for_history = kb_name.clone();
+    let mut history_rx = bus.subscribe();
+    let mut hist_shutdown = shutdown_rx.clone();
+    tasks.push(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                // CE — also exit on shutdown (not only on bus-close, which
+                // can't fire while other tasks still hold bus senders).
+                _ = hist_shutdown.wait_for(|&d| d) => break,
+                r = history_rx.recv() => match r {
+                    Ok(env) => {
+                        // v0.7.1 H5 — the bus is daemon-wide now, so filter
+                        // to this kb's events before feeding its rings
+                        // (mirrors the indexer's own kb filter).
+                        if env.payload["kb"].as_str() != Some(kb_for_history.as_str()) {
+                            continue;
+                        }
+                        kb_core::history::apply_envelope(&runs_for_task, &queries_for_task, &env);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }));
+
     let kb_for_indexer = kb_name.clone();
     let slug_for_indexer = source_slug.clone();
     let storage_for_indexer = storage.clone();
@@ -2823,40 +2859,6 @@ async fn bring_up_kb(
     // v0.5 P2 — resolve [kb.foo.atlas] overrides at boot. `None` k
     // = √n default; layout = Umap unless explicitly "pca".
     let atlas = crate::state::AtlasOverrides::from_section(kb_section.atlas.as_ref());
-
-    // v0.6 R1 — per-kb run + query history rings. One background task
-    // subscribes to the firehose and routes the three relevant event
-    // kinds (`index.start`, `index.complete`, `query`) into the rings.
-    // The task dies naturally when the bus is dropped on daemon shutdown.
-    let runs = Arc::new(kb_core::history::RunsRing::default());
-    let queries = Arc::new(kb_core::history::QueriesRing::default());
-    let runs_for_task = runs.clone();
-    let queries_for_task = queries.clone();
-    let kb_for_history = kb_name.clone();
-    let mut history_rx = bus.subscribe();
-    let mut hist_shutdown = shutdown_rx.clone();
-    tasks.push(tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                // CE — also exit on shutdown (not only on bus-close, which
-                // can't fire while other tasks still hold bus senders).
-                _ = hist_shutdown.wait_for(|&d| d) => break,
-                r = history_rx.recv() => match r {
-                    Ok(env) => {
-                        // v0.7.1 H5 — the bus is daemon-wide now, so filter
-                        // to this kb's events before feeding its rings
-                        // (mirrors the indexer's own kb filter).
-                        if env.payload["kb"].as_str() != Some(kb_for_history.as_str()) {
-                            continue;
-                        }
-                        kb_core::history::apply_envelope(&runs_for_task, &queries_for_task, &env);
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        }
-    }));
 
     // L4 — one-shot backfill seeder. For every memory artifact in
     // this memory-scoped kb that has no V0011 `memory_links_seeded`
