@@ -1326,7 +1326,8 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
 `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
-`memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
+`memory-policy.json`, `tombstone-era.json`; not `term-push.json`, the devices that
+get push messages, which is a secret) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
 

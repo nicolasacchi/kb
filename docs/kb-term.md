@@ -2565,6 +2565,41 @@ or switched off.
   Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this project, then everywhere). The `?` sheet lists all of them.
 
+### Push messages
+
+A device can be told that a terminal needs the operator while no page of kb is
+open on it: Settings > Terminal, **Send this device a message when a terminal needs
+me**, off by default and set on each device.
+
+- **When.** A session bound to a terminal asks something (a permission, a
+  question, a plan review); with **Also when an agent finished its turn**, at the
+  end of a turn as well. The message goes out 8 seconds after that, and only if it
+  still holds: a question answered meanwhile at the desk sends nothing. After a
+  restart of the daemon the questions that were waiting already are not sent
+  again. A snooze is of one browser, so it does not stop a message.
+- **What it says.** That it needs you or finished its turn, the terminal's name
+  (your label, else the session's title, else the agent) and the project. Never the
+  question, a command or an answer. It is encrypted for that one browser. The push
+  service of the browser's maker (Google, Apple, Mozilla, Microsoft) delivers it:
+  it cannot read it, but sees that something was sent to the device, and when.
+- **On the device.** One notification per terminal, a newer one in the place of the
+  older. A tap opens the terminal, in the page that is open if there is one. While a
+  page of kb has the focus the device shows no notification, because the page says it
+  itself; Safari shows it all the same, or it would take the permission away.
+  A message waits four hours for a device that is off (the end of a turn one hour).
+- **What it needs.** A page opened over https and a browser with push. On an iPhone
+  or iPad only an app on the Home Screen has it. **Send a test** says whether the
+  push service took a message; whether the device shows it is up to its own
+  notification settings.
+- **The devices** are listed there, and each can be removed from any of them, at
+  most 20. A subscription the push service calls over is forgotten at the next
+  message. A browser that renewed its own registers it again the next time kb is
+  open.
+- **Service worker.** `/push-sw.js`, registered only when this is turned on. It
+  shows messages and has no fetch handler: no page and no request goes through it.
+- **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
+  key: a secret, not in a backup. After a restore every device turns it on again.
+
 ### Files and Keep in kb
 
 The Files tab (desktop rail and phone sheet) has six parts: **Upload** (one file
@@ -2918,6 +2953,8 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   page and an agent that was never told to type; it is not a hard boundary
   against a local process that sets headers. The deployment assumption is one
   machine, one operator.
+- **Push messages leave the host**, for the devices the operator registered and
+  only then: see [Push messages](#push-messages) for what they say.
 - **Terminal bytes are not scrubbed**, so they and the pictures never leave this
   gate. `/api/sessions/presence` and `/api/sessions/{id}/live` stay loopback-only.
 - **Restarts:** a config edit restarts the daemon in process and closes every
@@ -3348,7 +3385,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   number of sessions blocked on you as `(n) ` and the installed app's badge
   follows where the browser supports it; both read the existing live-status
   query (no new stream, no poll) and clear when the session is answered. There
-  is no service worker and no push: a closed or frozen page is not notified.
+  is a closed or frozen page not notified this way: see
+  [Push messages](#push-messages).
 
 ## Phone
 
