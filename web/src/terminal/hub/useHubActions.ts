@@ -22,7 +22,7 @@ export interface HubRowController {
   canEnd: boolean;
   restart: () => Promise<void>;
   duplicate: () => Promise<void>;
-  /** End (a row that runs or may run) or Remove (a dead pane): confirm first, then ONE kill. */
+  /** End (live row) or Remove (ended/stale row, stale reap-only): confirm first, then ONE kill. */
   end: () => Promise<void>;
   copyAttach: () => Promise<void>;
   /** Save a label (empty clears). */
@@ -123,7 +123,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         if (row.pinned) togglePin(newId);
         land(newId, row.term.harness);
         try {
-          await killTerm(oldId);
+          await killTerm(oldId, undefined, { reapOnly: row.term.stale === true });
           // Only once the old row is really gone does it give up its prefs.
           if (row.label !== null) setLabel(oldId, null);
           if (row.pinned) togglePin(oldId);

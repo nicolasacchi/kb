@@ -182,6 +182,15 @@ pub enum RunnerRequest {
         #[serde(default)]
         grace_secs: Option<u64>,
     },
+    /// Remove a stale entry's leftovers and nothing else (BPH-A4): the
+    /// runner reaps only when no holder answers, and refuses `not-stale`
+    /// when one does. A runner that predates the op answers `bad-request`
+    /// (unknown variant `reap`); the kill route turns that into a typed
+    /// refusal and never falls back to `kill`.
+    Reap {
+        /// Session id.
+        id: String,
+    },
     /// Paste text into a session.
     Paste {
         /// Session id.

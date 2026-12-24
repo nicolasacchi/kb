@@ -106,6 +106,7 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
     let floor = match req {
         RunnerRequest::Launch { .. }
         | RunnerRequest::Kill { .. }
+        | RunnerRequest::Reap { .. }
         | RunnerRequest::Read { .. }
         | RunnerRequest::History { .. } => Duration::from_secs(60),
         RunnerRequest::Enter { .. } => Duration::from_secs(15),

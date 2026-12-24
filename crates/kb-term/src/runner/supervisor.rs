@@ -38,6 +38,11 @@ pub trait Supervisor: Send + Sync {
         id: &str,
         ctx: StopCtx,
     ) -> impl Future<Output = Result<bool, RunnerError>> + Send;
+    /// Drop everything the supervisor still holds for a holder that is
+    /// already dead (a stale entry's reap, BPH-A4): stop the tap WITHOUT
+    /// blocking and clear the failed state of both units. Best effort: it
+    /// never fails the reap, and it never touches a holder.
+    fn forget(&self, id: &str) -> impl Future<Output = ()> + Send;
 }
 
 /// The systemd supervisor: one `kb-term@<id>` unit per holder.
@@ -63,6 +68,20 @@ impl Supervisor for SystemdSupervisor {
         // `SendSIGKILL=yes`); there is no runner-side SIGKILL path to
         // report, so the answer is always "not needed".
         Ok(false)
+    }
+
+    async fn forget(&self, id: &str) {
+        let tap = format!("kb-tap@{id}.service");
+        let holder = format!("kb-term@{id}.service");
+        // `--no-block`: the call must never wait on a unit's own stop job
+        // (the per-id lock is held across it). The tap is stopped first so
+        // the failed-state reset below does not race a restart.
+        if let Err(e) = systemctl(&["stop", "--no-block", &tap]).await {
+            tracing::debug!(id, error = %e, "forget: tap stop");
+        }
+        if let Err(e) = systemctl(&["reset-failed", &holder, &tap]).await {
+            tracing::debug!(id, error = %e, "forget: reset-failed");
+        }
     }
 }
 
@@ -334,6 +353,19 @@ impl Supervisor for DirectSupervisor {
         }
         Ok(sigkill)
     }
+
+    async fn forget(&self, id: &str) {
+        // The holder is dead: drop its handle (reaping the zombie) and
+        // stop the tap, if the runner started either itself.
+        let tap = self.taps.lock().unwrap().remove(id);
+        if let Some(mut held) = tap {
+            kill_held(&mut held).await;
+        }
+        let holder = self.holders.lock().unwrap().remove(id);
+        if let Some(mut held) = holder {
+            let _ = held.child.try_wait();
+        }
+    }
 }
 
 /// Poll (up to 2 s, 50 ms apart) until every given process group is
@@ -461,6 +493,13 @@ pub mod fake {
                 .unwrap()
                 .push((id.to_string(), ctx.pane_pid, ctx.server_pid));
             Ok(*self.stop_sigkill.lock().unwrap())
+        }
+
+        async fn forget(&self, id: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(("forget".to_string(), id.to_string()));
         }
     }
 }
@@ -591,6 +630,11 @@ mod tests {
             "KillMode=control-group",
             "SendSIGKILL=yes",
             "TimeoutStopSec=10",
+            // BPH-A4: a holder that dies on its own (OOM kill, crash) takes
+            // its tap with it. `--no-block` so the hook never waits on a
+            // job queued behind itself; a runner-initiated stop already
+            // stops the tap, so this merges into that job.
+            "ExecStopPost=-/usr/bin/env systemctl --user stop --no-block kb-tap@%i.service",
             // `tmux -D` runs the server in the foreground, so the unit's
             // main process IS the tmux server (exec'd by the shell): stop
             // terminates it and a server exit ends the unit. The systemd

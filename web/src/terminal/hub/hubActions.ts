@@ -19,13 +19,12 @@ export type RestartPlan = { ok: true; sid: string } | { ok: false; why: string }
 export interface RowActions {
   restart: RestartPlan;
   duplicate: boolean;
-  /** The row's kill is called End: it runs, or it is not answering and may run. */
+  /** The row's action is called End: the terminal is live. */
   end: boolean;
-  /** The row's kill is called Remove: the runner reported its pane dead. */
+  /** The row's action is called Remove: its pane died or its holder is gone (stale, reap-only). */
   remove: boolean;
   /**
-   * The row is only not answering. Every action that kills it (End, Restart)
-   * asks first and says that it may still be running.
+   * The row is only not answering. Restart asks first and says that it may still be running.
    */
   unanswering: boolean;
   /**
@@ -42,35 +41,30 @@ export function isEndedRow(row: HubRow): boolean {
 }
 
 export interface ClearCompletedPlan {
-  /** The ids one "Clear completed" removes, in row order; empty means there is nothing to offer. */
-  targets: string[];
-  /** The confirm's title and body: what goes, and what stays although it is filed under Completed. */
+  /**
+   * What one "Clear completed" removes, in row order; empty means there is nothing to offer. A stale
+   * target is removed reap-only (BPH-A4): a holder that answers after all is left running.
+   */
+  targets: { id: string; stale: boolean }[];
+  /** The confirm's title and body. */
   title: string;
   body: string;
 }
 
 /**
- * What a BULK removal ("Clear completed") acts on: the rows the runner itself
- * reported as ended (a dead pane). Never a row that is only stale. "Not
- * answering" is one missed probe as far as this browser knows: the holder may
- * be alive, and the kill that clears an entry would end it. Such a row is
- * ended one at a time, by its own End, or not at all, and the confirm
- * says that it stays.
+ * What a BULK removal ("Clear completed") acts on: every ended row, a dead pane or a stale holder.
+ * A stale row only means one missed probe, so it is removed reap-only (the runner refuses when a
+ * holder answers) and the page names any row that turned out to be alive. A live row is never a target.
  */
 export function clearCompletedPlan(rows: readonly HubRow[]): ClearCompletedPlan {
-  const targets = rows.filter((r) => r.term.pane_dead).map((r) => r.term.id);
-  const left = rows.filter((r) => r.term.stale && !r.term.pane_dead).length;
+  const targets = rows
+    .filter(isEndedRow)
+    .map((r) => ({ id: r.term.id, stale: r.term.stale === true && !r.term.pane_dead }));
   const n = targets.length;
-  const stays =
-    left === 0
-      ? ""
-      : left === 1
-        ? " 1 terminal that is not answering stays: end it with its own End."
-        : ` ${left} terminals that are not answering stay: end each with its own End.`;
   return {
     targets,
     title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,
-    body: `This clears the ended entries and their exit statuses from the list. Running terminals are not touched.${stays}`,
+    body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.",
   };
 }
 
@@ -89,15 +83,15 @@ function restartPlan(row: HubRow): RestartPlan {
 }
 
 export function rowActions(row: HubRow): RowActions {
-  // "Remove" is for a pane the runner reported dead. A row that is only not answering is filed
-  // under Completed, but nobody knows it stopped: its action is End, and its confirm says why.
-  const dead = row.term.pane_dead;
+  // "Remove" is for a row that is over: a dead pane, or a stale holder (removed reap-only, so one
+  // that answers after all is left alone, BPH-A4). A live row only ever offers End.
+  const over = isEndedRow(row);
   return {
     restart: restartPlan(row),
     duplicate: isLaunchHarness(row.term.harness) && validateCwd(row.term.cwd) === null,
-    end: !dead,
-    remove: dead,
-    unanswering: row.term.stale && !dead,
+    end: !over,
+    remove: over,
+    unanswering: row.term.stale && !row.term.pane_dead,
     attachText: openTermParam(row.term.id) === null ? null : `kb-term attach ${row.term.id}`,
   };
 }
