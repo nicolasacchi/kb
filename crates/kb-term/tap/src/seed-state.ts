@@ -20,11 +20,10 @@
 //
 // Charset note: designation characters are not retained by xterm's
 // CharsetService (only the built character maps), so designations cannot
-// be re-emitted from captured state. glevel is captured for state
-// comparison only; not re-emitted (xterm 6.0.0 buffers carry no
-// savedGlevel; the synthetic streams never set a nonzero glevel). The
-// matrix is the arbiter. buildSeed fails closed on a non-default charset
-// or nonzero glevel instead of silently dropping them.
+// be read from captured state, only recognised by their map. xterm 6.0.0
+// buffers carry no savedGlevel. The
+// matrix is the arbiter. buildSeed knows the DEC line drawing map again and
+// restores it; it fails closed on any other saved or shifted-in map.
 import type { Twin } from './twin.ts';
 import type { AttrCopy } from './sgr.ts';
 
@@ -66,6 +65,8 @@ export interface TwinState {
   isCursorHidden: boolean;
   glevel: number;
   charsetSets: number[];
+  /** The map of each designated set G0..G3 as JSON (null: ASCII). */
+  charsetMaps: (string | null)[];
   charsetActiveLen: number | null;
   charsetJson: string | null;
 }
@@ -261,6 +262,7 @@ export function captureTwinState(twin: Twin): TwinState {
     isCursorHidden: need<boolean>(coreService, 'isCursorHidden', '._core.coreService'),
     glevel: num(charsetService, 'glevel', '._core._charsetService'),
     charsetSets: charsets.map((c) => (c && typeof c === 'object' ? Object.keys(c).length : 0)),
+    charsetMaps: charsets.map((c) => (c && typeof c === 'object' ? JSON.stringify(c) : null)),
     charsetActiveLen: charset && typeof charset === 'object' ? Object.keys(charset).length : null,
     charsetJson: charset === undefined ? null : JSON.stringify(charset),
   };

@@ -67,7 +67,7 @@ use crate::state::SharedState;
 use axum::{
     body::Body,
     extract::State,
-    http::{header, HeaderValue, Response, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode, Uri},
     response::IntoResponse,
 };
 use std::path::{Path, PathBuf};
@@ -164,13 +164,17 @@ pub(crate) fn resolve_spa_dist_from(
 
 /// The fallback handler itself — resolved SPA dist (or a friendly 404 JSON
 /// body when the daemon booted without one) → asset-or-shell.
-pub async fn serve(State(state): State<SharedState>, uri: Uri) -> Response<Body> {
-    with_security_headers(serve_inner(state, uri))
+pub async fn serve(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
+    with_security_headers(serve_inner(state, &headers, uri))
 }
 
 /// The pre-V70-A2 body of [`serve`], unchanged — split out so the header
 /// set is applied at ONE point and cannot miss a branch.
-fn serve_inner(state: SharedState, uri: Uri) -> Response<Body> {
+fn serve_inner(state: SharedState, request: &HeaderMap, uri: Uri) -> Response<Body> {
     let Some(spa_dist) = state.spa_dist.as_ref() else {
         return spa_unavailable();
     };
@@ -188,7 +192,7 @@ fn serve_inner(state: SharedState, uri: Uri) -> Response<Body> {
     let trimmed = raw_path.trim_start_matches('/');
     let candidate = spa_dist.join(trimmed);
     if has_extension(trimmed) {
-        match read_asset(spa_dist, &candidate) {
+        match read_asset(spa_dist, &candidate, request) {
             Some(resp) => resp,
             // A dotted path under `/r/{repo}/*` is a real repo source-file
             // segment the reader is displaying (e.g. `.../src/app.tsx`),
@@ -238,26 +242,29 @@ fn is_lens_by_path_route(trimmed: &str) -> bool {
     tail.starts_with("by-path/")
 }
 
-fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
+fn read_asset(root: &Path, candidate: &Path, request: &HeaderMap) -> Option<Response<Body>> {
     let resolved = candidate.canonicalize().ok()?;
     let root_canonical = root.canonicalize().ok()?;
     if !resolved.starts_with(&root_canonical) {
         return None;
     }
-    let bytes = std::fs::read(&resolved).ok()?;
+    let hashed = resolved
+        .strip_prefix(&root_canonical)
+        .is_ok_and(|p| p.starts_with("assets"));
+    // The same ready-compressed copies kb's own web app has, picked the same way.
+    let mut resp = if hashed {
+        kb_server::precompressed::respond(&resolved, request)?
+    } else {
+        std::fs::read(&resolved).ok()?.into_response()
+    };
     let ct = guess_content_type(&resolved);
-    let mut resp = (StatusCode::OK, bytes).into_response();
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     // Vite hashes every `/assets/...` filename, so those are safe to cache
     // forever; everything else (an unhashed top-level file) gets a shorter
     // window. Mirrors kb-server's `routes::spa::read_asset` cache split,
     // minus the `.webmanifest` special case (kb-code ships no PWA manifest).
-    let cache = if resolved
-        .strip_prefix(&root_canonical)
-        .map(|p| p.starts_with("assets"))
-        .unwrap_or(false)
-    {
+    let cache = if hashed {
         "public, max-age=31536000, immutable"
     } else {
         "public, max-age=3600"
@@ -522,6 +529,6 @@ mod tests {
         // real `..`-based traversal is already rejected earlier, in
         // `serve`, before `read_asset` is ever called — this exercises the
         // guard directly).
-        assert!(read_asset(tmp.path(), &secret).is_none());
+        assert!(read_asset(tmp.path(), &secret, &HeaderMap::new()).is_none());
     }
 }
