@@ -9,8 +9,11 @@
 
 mod common;
 
+use common::fake_runner::{spawn_fake_with, term_entry, Fake};
+
 use kb_core::config::{
-    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, ServerSection, UiSection,
+    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, ServerSection,
+    TerminalSection, UiSection,
 };
 use kb_core::guest::acts::{ActKind, ActsLedger, NewAct, Via};
 use kb_core::paths::KbPaths;
@@ -72,6 +75,10 @@ fn kb_section(path: PathBuf) -> KbSection {
 }
 
 async fn boot(roots: &[&str], docs_per_day: u32) -> Fx {
+    boot_with(roots, docs_per_day, TerminalSection::default()).await
+}
+
+async fn boot_with(roots: &[&str], docs_per_day: u32, terminal: TerminalSection) -> Fx {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let corpus = root.join("corpus");
@@ -109,6 +116,7 @@ async fn boot(roots: &[&str], docs_per_day: u32) -> Fx {
             disable_embedder_fallback: true,
         },
         guest,
+        terminal,
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(&root, daemon_name);
@@ -937,4 +945,434 @@ async fn a_pause_stops_the_list_and_the_read() {
         }
         assert_eq!(status, 403, "{path}");
     }
+}
+
+// ----------------------------------------------------- the live terminal ----
+//
+// GTAIL. A session's text is the landed capture joined with what the live
+// terminal holds beyond it. The terminal side is the fake runner the terminal
+// tail tests use: it serves `fs_tail` by running the runner's real reader on a
+// synthetic transcript, so the daemon's binding, scrub, interpretation and
+// cache run for real. Sessions are bound the way a harness hook binds them: a
+// `start` beat whose pid is the pane's pid.
+
+/// The cwd of the sessions below: under the `alpha` root.
+const WORK: &str = "/home/op/alpha/app";
+
+/// A daemon with the terminal tier on, pointed at `fake`, whose runner
+/// directory is primed (the daemon only verifies a claim against a directory
+/// it has read).
+async fn term_fx(fake: &Fake) -> Fx {
+    let fx = boot_with(
+        &ROOTS,
+        100_000,
+        TerminalSection {
+            enabled: Some(true),
+            runner_socket: Some(fake.socket.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let list = reqwest::Client::new()
+        .get(format!("http://{}/api/terms", fx.addr))
+        .header("Origin", format!("http://{}", fx.addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status().as_u16(), 200);
+    fx
+}
+
+/// `sid` runs in `cwd` inside terminal `term` (whose pane pid is `pid`).
+async fn in_terminal(fx: &Fx, sid: &str, cwd: &str, term: &str, pid: i64, harness: &str) {
+    beat(
+        fx,
+        sid,
+        "start",
+        cwd,
+        json!({"pid": pid, "term": term, "harness": harness}),
+    )
+    .await;
+}
+
+/// One terminal of the default shape: `term0001`, pane pid 5001, a claude
+/// session `sid` bound to it, `work` as its directory.
+async fn one_terminal(sid: &str) -> (Fake, Fx) {
+    let fake = spawn_fake_with(vec![term_entry("term0001", WORK, 5001, "claude")]);
+    let fx = term_fx(&fake).await;
+    in_terminal(&fx, sid, WORK, "term0001", 5001, "claude").await;
+    (fake, fx)
+}
+
+/// An assistant record that continues the message of record `of` (the turn
+/// grows; same request id).
+fn more(n: u32, of: u32, text: &str) -> String {
+    rec(
+        "assistant",
+        n,
+        json!({"requestId": format!("req-{of}"),
+               "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}),
+    )
+}
+
+/// What the memory hook injects before a prompt.
+fn injection(n: u32, text: &str) -> String {
+    rec(
+        "attachment",
+        n,
+        json!({"attachment": {"type": "hook_additional_context",
+            "content": [format!("Relevant memories from kb (recall - these persist across sessions):\n- {text}  [notes]  (id 4c1d9a77bb21)")],
+            "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}}),
+    )
+}
+
+fn once(body: &str, what: &str) {
+    assert_eq!(body.matches(what).count(), 1, "{what} once: {body}");
+}
+
+fn in_order(body: &str, parts: &[&str]) {
+    let mut at = 0;
+    for p in parts {
+        let i = body[at..]
+            .find(p)
+            .unwrap_or_else(|| panic!("{p} missing or out of order: {body}"));
+        at += i + p.len();
+    }
+}
+
+const GAP: &str = "[some turns between the capture and the live terminal are not available]";
+
+// invariant:11 with nothing captured the answer comes from the terminal alone
+#[tokio::test]
+async fn with_nothing_captured_the_answer_is_the_live_terminal_and_says_so() {
+    let (fake, fx) = one_terminal("s-live").await;
+    fake.write_of(
+        WORK,
+        "s-live",
+        &(user(1, "TERMINAL-PROMPT here") + &answer(2, "TERMINAL-ANSWER here")),
+    );
+    let r = g(&fx, "/g/v1/sessions/s-live", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    in_order(&r.body, &["TERMINAL-PROMPT", "TERMINAL-ANSWER"]);
+    assert!(
+        r.body
+            .contains("source: the live terminal (nothing captured yet)."),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("in a terminal"), "{}", r.body);
+    assert!(!fake.tail_requests().is_empty());
+}
+
+// invariant:11 capture and terminal are one transcript: each turn once, in order
+#[tokio::test]
+async fn a_capture_and_newer_turns_in_the_terminal_read_as_one_transcript_each_turn_once() {
+    let (fake, fx) = one_terminal("s-join").await;
+    let captured = user(1, "FIRST-PROMPT") + &answer(2, "FIRST-ANSWER");
+    capture(&fx, "s-join", &captured);
+    // The terminal holds everything the capture does and what came after,
+    // the last turn still being written.
+    fake.write_of(
+        WORK,
+        "s-join",
+        &(captured + &user(3, "SECOND-PROMPT") + &answer(4, "ANSWER-UNDER-WAY")),
+    );
+    let r = g(&fx, "/g/v1/sessions/s-join", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    for t in [
+        "FIRST-PROMPT",
+        "FIRST-ANSWER",
+        "SECOND-PROMPT",
+        "ANSWER-UNDER-WAY",
+    ] {
+        once(&r.body, t);
+    }
+    in_order(
+        &r.body,
+        &[
+            "FIRST-PROMPT",
+            "FIRST-ANSWER",
+            "SECOND-PROMPT",
+            "ANSWER-UNDER-WAY",
+        ],
+    );
+    assert!(
+        r.body.contains("plus the live terminal."),
+        "source names both: {}",
+        r.body
+    );
+    assert!(r.body.contains("captured "), "{}", r.body);
+    assert!(!r.body.contains(GAP), "{}", r.body);
+}
+
+// invariant:11 a turn that grew since the capture is the terminal's, not both
+#[tokio::test]
+async fn a_captured_turn_that_has_grown_in_the_terminal_is_replaced_not_repeated() {
+    let (fake, fx) = one_terminal("s-grow").await;
+    let captured = user(1, "GROW-PROMPT") + &answer(2, "BLOCK-ONE");
+    capture(&fx, "s-grow", &captured);
+    fake.write_of(WORK, "s-grow", &(captured + &more(3, 2, "BLOCK-TWO")));
+    let r = g(&fx, "/g/v1/sessions/s-grow", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    for t in ["GROW-PROMPT", "BLOCK-ONE", "BLOCK-TWO"] {
+        once(&r.body, t);
+    }
+    in_order(&r.body, &["GROW-PROMPT", "BLOCK-ONE", "BLOCK-TWO"]);
+}
+
+// invariant:11 turns the terminal no longer holds are a stated gap, never papered over
+#[tokio::test]
+async fn when_the_terminal_window_starts_after_the_capture_ends_the_gap_is_printed() {
+    let (fake, fx) = one_terminal("s-gap").await;
+    capture(
+        &fx,
+        "s-gap",
+        &(user(1, "BEFORE-GAP-PROMPT") + &answer(2, "BEFORE-GAP-ANSWER")),
+    );
+    // The terminal's transcript never contained the captured turns.
+    fake.write_of(
+        WORK,
+        "s-gap",
+        &(user(5, "AFTER-GAP-PROMPT") + &answer(6, "AFTER-GAP-ANSWER")),
+    );
+    let r = g(&fx, "/g/v1/sessions/s-gap", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    once(&r.body, GAP);
+    in_order(
+        &r.body,
+        &[
+            "BEFORE-GAP-PROMPT",
+            "BEFORE-GAP-ANSWER",
+            GAP,
+            "AFTER-GAP-PROMPT",
+            "AFTER-GAP-ANSWER",
+        ],
+    );
+}
+
+// invariant:4 a runner that does not answer costs the live part, never the call
+#[tokio::test]
+async fn when_the_runner_does_not_answer_the_capture_is_served_and_the_text_says_what_is_missing() {
+    let (fake, fx) = one_terminal("s-dead").await;
+    capture(
+        &fx,
+        "s-dead",
+        &(user(1, "CAPTURED-PROMPT") + &answer(2, "CAPTURED-ANSWER")),
+    );
+    fake.write_of(WORK, "s-dead", &user(9, "TERMINAL-ONLY-WORDS"));
+    std::fs::remove_file(&fake.socket).unwrap();
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        g(&fx, "/g/v1/sessions/s-dead", &fx.with),
+    )
+    .await
+    .expect("must answer, not hang");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("CAPTURED-ANSWER"), "{}", r.body);
+    assert!(!r.body.contains("TERMINAL-ONLY-WORDS"), "{}", r.body);
+    assert!(
+        r.body.contains("the live terminal cannot be read now"),
+        "{}",
+        r.body
+    );
+}
+
+/// The reader polls with the last cursor while a call runs, then again.
+#[tokio::test]
+async fn a_poll_with_the_last_cursor_shows_the_result_of_a_call_that_was_still_running() {
+    let (fake, fx) = one_terminal("s-run").await;
+    let asked = user(1, "build it")
+        + &rec(
+            "assistant",
+            2,
+            json!({"message": {"role": "assistant", "content": [
+                {"type": "text", "text": "building"},
+                {"type": "tool_use", "id": "tu-2", "name": "Bash", "input": {"command": "make"}}]}}),
+        );
+    fake.write_of(WORK, "s-run", &asked);
+    let r = g(&fx, "/g/v1/sessions/s-run", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("$ make"), "{}", r.body);
+    assert!(!r.body.contains("BUILD-FINISHED"), "{}", r.body);
+    let last = r
+        .header("x-kb-last")
+        .expect("a cursor to poll from")
+        .to_string();
+
+    // The call returns; the terminal's next read is past its one-second floor.
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    fake.append_of(
+        WORK,
+        "s-run",
+        &rec(
+            "user",
+            3,
+            json!({"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu-2", "content": "BUILD-FINISHED"}]}}),
+        ),
+    );
+    let r = g(&fx, &format!("/g/v1/sessions/s-run?after={last}"), &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("BUILD-FINISHED"), "{}", r.body);
+    once(&r.body, "$ make");
+}
+
+// invariant:11 what only the terminal holds is scrubbed with every layer and
+// the memory floor holds there too
+#[tokio::test]
+async fn a_secret_a_home_path_a_memory_injection_and_a_kb_result_only_in_the_terminal_are_in_no_answer(
+) {
+    let (fake, fx) = one_terminal("s-floor").await;
+    capture(
+        &fx,
+        "s-floor",
+        &(user(1, "CAPTURED-PROMPT") + &answer(2, "CAPTURED-ANSWER")),
+    );
+    let live = user(1, "CAPTURED-PROMPT")
+        + &answer(2, "CAPTURED-ANSWER")
+        + &user(3, &format!("please use {SECRET} for the push"))
+        + &injection(5, "MEMORY-INJECT-XYZ")
+        + &call(
+            6,
+            "Bash",
+            json!({"command": "kb recall deploy"}),
+            "KBRECALL-RESULT-XYZ",
+        )
+        + &call(
+            8,
+            "Bash",
+            json!({"command": "env"}),
+            &format!("API_KEY={SECRET}\nHOME=/home/mallory/x\nVISIBLE-ENV-LINE"),
+        )
+        + &answer(10, "LIVE-ANSWER-DONE");
+    fake.write_of(WORK, "s-floor", &live);
+    let r = g(&fx, "/g/v1/sessions/s-floor", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The terminal part is there ...
+    for shown in ["please use", "VISIBLE-ENV-LINE", "LIVE-ANSWER-DONE"] {
+        assert!(r.body.contains(shown), "{shown} missing: {}", r.body);
+    }
+    // ... and none of what must not leave.
+    for hidden in [
+        "EXAMPLEEXAMPLE",
+        "mallory",
+        "MEMORY-INJECT-XYZ",
+        "KBRECALL-RESULT-XYZ",
+    ] {
+        assert!(!r.body.contains(hidden), "{hidden} leaked: {}", r.body);
+    }
+    assert!(r.body.contains("[kb output: not shown]"), "{}", r.body);
+    assert!(
+        r.body
+            .contains("[notes from kb's memory were given to the agent here: not shown]"),
+        "{}",
+        r.body
+    );
+}
+
+// invariant:4 a terminal bound to a session outside the roots is never read
+#[tokio::test]
+async fn a_bound_terminal_whose_session_is_outside_the_roots_is_the_one_not_found_and_never_read() {
+    let fake = spawn_fake_with(vec![term_entry("term0001", WORK, 5001, "claude")]);
+    let fx = term_fx(&fake).await;
+    let elsewhere = "/home/op/gamma";
+    in_terminal(&fx, "s-out", elsewhere, "term0001", 5001, "claude").await;
+    fake.write_of(elsewhere, "s-out", &user(1, "OUTSIDE-TEXT"));
+    fake.write_of(WORK, "s-out", &user(1, "OUTSIDE-TEXT"));
+    let unknown = g(&fx, "/g/v1/sessions/never-seen", &fx.with).await;
+    assert_eq!(
+        (unknown.status, unknown.code().as_str()),
+        (404, "not-found")
+    );
+    let r = g(&fx, "/g/v1/sessions/s-out", &fx.with).await;
+    assert_eq!(r, unknown, "must answer exactly like an unknown id");
+    assert!(!r.body.contains("OUTSIDE-TEXT"));
+    assert!(
+        fake.tail_requests().is_empty(),
+        "the runner was asked for a transcript: {:?}",
+        fake.tail_requests()
+    );
+}
+
+// invariant:4 the terminals of the list are those under a root that no session holds
+#[tokio::test]
+async fn the_list_names_a_terminal_without_a_session_only_under_a_root_and_never_one_a_hidden_session_holds(
+) {
+    let fake = spawn_fake_with(vec![
+        // held by a session the key sees
+        term_entry("term0001", "/home/op/alpha/a", 5001, "claude"),
+        // under a root, no session
+        term_entry("term0002", "/home/op/beta/b", 5002, "claude"),
+        // outside the roots, no session
+        term_entry("term0003", "/home/op/gamma", 5003, "claude"),
+        // under a root, held by a session that is outside them
+        term_entry("term0004", "/home/op/alpha/c", 5004, "claude"),
+    ]);
+    let fx = term_fx(&fake).await;
+    in_terminal(
+        &fx,
+        "s-seen",
+        "/home/op/alpha/a",
+        "term0001",
+        5001,
+        "claude",
+    )
+    .await;
+    in_terminal(
+        &fx,
+        "s-hidden",
+        "/home/op/gamma",
+        "term0004",
+        5004,
+        "claude",
+    )
+    .await;
+    let r = g(&fx, "/g/v1/sessions", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["terminals_known"], true, "{v}");
+    assert_eq!(
+        ids_of(&v),
+        ["s-seen"].iter().map(|s| s.to_string()).collect(),
+        "{v}"
+    );
+    let terms = v["terminals"].as_array().unwrap();
+    assert_eq!(terms.len(), 1, "{v}");
+    assert_eq!(terms[0]["project"], "beta", "{v}");
+    assert!(
+        terms[0].get("id").is_none() && terms[0].get("session").is_none(),
+        "{v}"
+    );
+    for hidden in ["term000", "s-hidden", "/home/op", "gamma"] {
+        assert!(!r.body.contains(hidden), "{hidden}: {}", r.body);
+    }
+}
+
+// invariant:11 a harness the tail does not read is served from its capture
+#[tokio::test]
+async fn a_session_of_a_harness_the_tail_does_not_support_reads_its_capture_only() {
+    let fake = spawn_fake_with(vec![term_entry("term0001", WORK, 5001, "codex")]);
+    let fx = term_fx(&fake).await;
+    in_terminal(&fx, "s-codex", WORK, "term0001", 5001, "codex").await;
+    capture(
+        &fx,
+        "s-codex",
+        &(user(1, "CAPTURED-CODEX-PROMPT") + &answer(2, "CAPTURED-CODEX-ANSWER")),
+    );
+    fake.write_of(WORK, "s-codex", &user(7, "TERMINAL-CODEX-TEXT"));
+    let r = g(&fx, "/g/v1/sessions/s-codex", &fx.with).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("CAPTURED-CODEX-ANSWER"), "{}", r.body);
+    assert!(!r.body.contains("TERMINAL-CODEX-TEXT"), "{}", r.body);
+    assert!(
+        r.body.contains("the live terminal cannot be read now"),
+        "{}",
+        r.body
+    );
+    assert!(
+        fake.tail_requests().is_empty(),
+        "{:?}",
+        fake.tail_requests()
+    );
 }
