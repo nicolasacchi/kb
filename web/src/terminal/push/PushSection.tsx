@@ -62,7 +62,7 @@ export default function PushSection(): ReactElement {
   const others = (devices ?? []).filter((d) => d.id !== mine?.id);
   return (
     <section aria-labelledby={headingId} data-testid="settings-push">
-      <h3 id={headingId}>With kb closed</h3>
+      <h3 id={headingId} className="settings__h3">With kb closed</h3>
       <label>
         <input
           type="checkbox"
