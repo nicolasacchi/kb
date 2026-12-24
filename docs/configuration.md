@@ -526,6 +526,58 @@ from the working area copies a file only on the operator's explicit click;
 its content is indexed only when "index content" is ticked, and then it is
 HTML-escaped and secrets-scrubbed first.
 
+### `[terminal.pause]`
+
+Pause to free memory (BPH-S2). Under memory pressure the daemon can pause
+idle harness terminals: it stops the harness through its own exit steps,
+records why, and later resumes the SAME terminal id by hand from the hub
+(`POST /api/terms/{id}/resume`). Nothing is ever resumed automatically,
+including after a reboot, and nothing limits how many terminals you may open
+or gates a launch. `[terminal.pause]` is a sub-table of `[terminal]` (the
+`pause` key of `TerminalSection`) and only takes effect when
+`[terminal] enabled = true` and the runner is new enough to answer the
+`memory`, `pause` and `ended` ops (an old runner answers `runner-too-old`;
+nothing else changes).
+
+`mode` is read on EVERY tick, so flipping it is a kill switch with no restart.
+Every figure is clamped into the range shown; out of range reads as the
+nearest bound.
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `mode` | `"off"` | `off` \| `dry_run` \| `on` | `off` decides nothing and announces nothing; `dry_run` records and announces what it WOULD pause and never stops a terminal; `on` pauses. Anything else reads as `off`. |
+| `idle_secs` | 1800 | 300-86400 | A terminal must have been quiet this long to be eligible. |
+| `idle_floor_secs` | 600 | 300-`idle_secs` | The floor the idle requirement escalates down to after `escalate_secs` of unrelieved pressure. |
+| `escalate_secs` | 300 | 30-3600 | How long pressure must stay tight before the idle requirement drops to the floor. |
+| `arm_psi` | 30 | 10-75 | Memory-stall level (PSI `full avg10`, percent) that arms the policy. |
+| `arm_hold_secs` | 15 | 5-300 | How long an arm condition must hold. |
+| `arm_swap_pct` | 70 | 40-75 | Swap-used percent that arms the policy together with low available memory. |
+| `arm_avail_mib` | 6144 | 512-65536 | Available memory below which high swap arms. |
+| `release_psi` | 10 | 1-`arm_psi` | PSI below which the policy calms. |
+| `release_swap_pct` | 60 | 20-`arm_swap_pct` | Swap-used percent below which the policy calms. |
+| `release_hold_secs` | 60 | 10-1800 | How long calm must hold before the state returns to calm. |
+| `settle_secs` | 45 | 10-3600 | The gap after one act before the next (so the effect of a pause is seen first). |
+| `max_per_hour` | 6 | 1-60 | The policy's acts per hour (dry-run acts count). |
+| `boot_grace_secs` | 600 | 60-3600 | After a daemon start the policy waits this long before acting. |
+| `warn_secs` | 20 | 0-120 | The warning window between "planned" and the stop; Keep, input or activity cancels it. 0 pauses at once. |
+| `stop_grace_secs` | 20 | 5-60 | Time the harness gets to exit on its own before a forced stop. |
+| `min_gain_mib` | 512 | 64-65536 | A pause must free at least this much to be worth doing. |
+| `viewer_quiet_secs` | 300 | 30-3600 | Reserved: the runner's viewer guard is now "any viewer attached", so this key no longer changes a pause. |
+| `input_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause (and a draft counts) while input arrived this recently. |
+| `resume_immunity_secs` | 3600 | 300-86400 | A resumed terminal is not paused again for this long. |
+| `retention_days` | 14 | 1-365 | How long a paused or ended record stays before it is swept. |
+| `notify` | `true` | bool | Announce on the event stream when a pause is planned. |
+| `reclaim_cache` | `false` | bool | Reserved; no effect. |
+| `prekill_hook` | `false` | bool | Reserved; no effect. |
+
+The policy only ever pauses a terminal whose harness session is VERIFIED
+bound and observed, whose human is the holder (waiting or cold), that has no
+blocked question, no draft, no dispatch act in flight, no background work
+(Claude reports a count today; a harness that reports none is never paused),
+that is not pinned with Keep and can be resumed. The ledger lives in the
+daemon-wide state member `term-pauses` (`<state>/term-pauses/ledger.jsonl`),
+included in `kb backup` and `kb restore`.
+
 ### Plugin environment for the terminal (not `kb.toml` keys)
 
 These are read by the kb-memory plugin's hooks on the machine that runs the

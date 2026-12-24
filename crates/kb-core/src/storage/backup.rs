@@ -1439,6 +1439,10 @@ mod tests {
             b"{\"seq\":1,\"id\":\"d-1\",\"at\":1,\"kind\":\"send\",\"from\":{\"kind\":\"operator\",\"strength\":\"operator\"}}\n",
         );
         write(
+            paths.term_pauses_ledger_file(),
+            b"{\"seq\":1,\"at\":1,\"kind\":\"keep\",\"term\":\"abc12345\"}\n",
+        );
+        write(
             paths.guest_acts_dir().join("acts.jsonl"),
             b"{\"seq\":1,\"schema\":\"kb-guest-acts/1\"}\n",
         );
@@ -1484,6 +1488,7 @@ mod tests {
             "term-commands.json",
             "term-launches.json",
             "dispatch/ledger.jsonl",
+            "term-pauses/ledger.jsonl",
             "saved-queries.json",
             "memory-policy.json",
             "tombstone-era.json",

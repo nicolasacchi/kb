@@ -56,6 +56,7 @@ use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRe
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
+use kb_core::terminal_pause::wire::{TermEnded, TermMemoryFacts, TermPausing};
 
 // R6: ONE kb-side term-id grammar (`^[a-z0-9]{1,32}$`), the validator in
 // `binding.rs`. Only the runner mints/validates 8..=12; an id inside this
@@ -178,6 +179,37 @@ pub(crate) struct TermItem {
     // never read by any gate.
     #[serde(default)]
     pub(crate) session_hint: Option<SessionHint>,
+    // BPH-S2 — the pause facts, typed and named so they never ride `extra`.
+    // `keep_running` always serializes; the rest are absent when not
+    // applicable. They are filled by the daemon's merge (the ledger plus the
+    // runner's row), never taken from the runner's own keys of the same name
+    // (a runner shape that does not parse as these reads as absent).
+    #[serde(default)]
+    pub(crate) keep_running: bool,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) ended: Option<TermEnded>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) pausing: Option<TermPausing>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) memory: Option<TermMemoryFacts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) unresponsive: Option<bool>,
     // Which browser took the size last (`terminal::grid_browser`); absent when
     // no browser is known to have, never carried over from the runner's reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +220,18 @@ pub(crate) struct TermItem {
     #[serde(flatten)]
     #[cfg_attr(feature = "ts-export", ts(skip))]
     pub(crate) extra: serde_json::Map<String, serde_json::Value>,
+}
+
+// A fact this daemon types itself: whatever the wire carries under its name
+// that does not parse as the typed shape reads as absent, never as a dropped
+// row (the runner uses the same names for its own, differently shaped, facts).
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 // CONVBIND — the label on a guessed session link.
@@ -803,8 +847,12 @@ pub async fn list(
     }
     match call(&state, &RunnerRequest::List {}).await {
         Err(e) => e,
-        Ok(RunnerReply::Ok { data }) => {
+        Ok(RunnerReply::Ok { mut data }) => {
             let now_unix = chrono::Utc::now().timestamp();
+            // BPH-S2: the runner's own `ended`/`memory`/`unresponsive` keys
+            // come off the rows first; the daemon's typed facts of the same
+            // names are merged back below from the ledger plus these.
+            let row_facts = crate::terminal::pause::split_pause_facts(&mut data);
             // Typed boundary: a parseable list refreshes the directory and
             // is enriched on its typed fields; a malformed one relays
             // verbatim — never a directory wipe, never an enrichment pass.
@@ -821,6 +869,12 @@ pub async fn list(
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
                     attach_session_hints(&state, &mut items, now_unix).await;
+                    // The ledger opens lazily (the tick usually has); a list
+                    // read must not depend on that for the reload requirement.
+                    let _ = crate::terminal::pause::ledger(&state).await;
+                    let items = crate::terminal::pause_rows::merge_for_list(
+                        &state, items, &row_facts, now_unix,
+                    );
                     serialize_items(&items, &data)
                 }
                 None => data,
@@ -973,6 +1027,7 @@ async fn launch_admitted(
         resume_sid: parsed.resume_sid.clone(),
         handoff_from: parsed.handoff_from.clone(),
         renderer: renderer_fwd,
+        id: None,
         cwd: parsed.cwd.clone().unwrap_or_else(|| "/".to_string()),
         cols: parsed.cols,
         rows: parsed.rows,
@@ -1695,6 +1750,13 @@ pub async fn kill(
             grace_secs: None,
         }
     };
+    // BPH-S2: an ended or paused id the pause ledger knows is removed from it
+    // once the runner no longer holds it, or the ledger would bring the row
+    // back (and a ledger-only row after a reboot has nothing to reap, so the
+    // runner answers `not-found` and the ledger is still the thing to clear).
+    let had_ended_record = crate::terminal::pause::view(&state)
+        .get(&id)
+        .is_some_and(|r| r.is_ended());
     let reply = match call(&state, &req).await {
         Err(e) => return e,
         Ok(reply) => reply,
@@ -1713,6 +1775,23 @@ pub async fn kill(
                 ));
             }
         }
+    }
+    let runner_has_none = match &reply {
+        RunnerReply::Ok { .. } => true,
+        RunnerReply::Err { code, .. } => matches!(code.as_str(), "not-found" | "no-session"),
+    };
+    if had_ended_record && runner_has_none {
+        let mut row = kb_core::terminal_pause::ledger::Row::new(
+            kb_core::terminal_pause::ledger::Kind::Remove,
+            &id,
+            chrono::Utc::now().timestamp(),
+        );
+        row.by = Some(kb_core::terminal_pause::wire::TermEndedBy::Operator);
+        if let Err(e) = crate::terminal::pause::append(&state, row).await {
+            tracing::warn!(error = %e, term = %id, "pause ledger remove row not written");
+        }
+    }
+    if reap_only {
         if matches!(reply, RunnerReply::Ok { .. }) {
             // The leftovers are gone: the same `term.ended` a stale kill
             // emits. No viewer exists for a holder that did not answer.
@@ -2395,6 +2474,7 @@ mod tests {
             tool_update: ToolUpdate::Keep,
             last_tool: None,
             background: None,
+            background_known: false,
             term: Some("abcd1234".to_string()),
             term_bound_unix: None,
             status: None,
@@ -2784,7 +2864,15 @@ mod tests {
         for (name, row) in fixture_rows() {
             let item: TermItem = serde_json::from_value(row.clone())
                 .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
-            assert_eq!(serde_json::to_value(&item).unwrap(), row, "{name}");
+            // BPH-S2: `keep_running` is the one key that always serializes
+            // (false here, the goldens predate it); everything else is the row.
+            let mut out = serde_json::to_value(&item).unwrap();
+            assert_eq!(
+                out.as_object_mut().unwrap().remove("keep_running"),
+                Some(serde_json::json!(false)),
+                "{name}"
+            );
+            assert_eq!(out, row, "{name}");
             let named_by_the_struct = name != "unknown_harness";
             assert_eq!(
                 item.extra.is_empty(),

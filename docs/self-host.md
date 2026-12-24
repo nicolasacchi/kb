@@ -1422,7 +1422,7 @@ the restore is clean (no stale leftovers), which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
-members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `guest/`, the
+members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `term-pauses/`, `guest/`, the
 daemon JSON files) are restored only when the destination does not already have
 them; `--force` never replaces them. Not in a backup: `guest-access/` (the guest
 access log), `guest-tokens/` and `reader-tokens/`. After a restore onto a new

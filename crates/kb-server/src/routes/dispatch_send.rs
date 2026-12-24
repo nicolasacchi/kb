@@ -385,6 +385,9 @@ fn urn_for(reason: &str) -> Option<&'static str> {
         "target-stopped" => "urn:kb:errors:target-stopped",
         "target-finished" => "urn:kb:errors:target-finished",
         "target-live" => "urn:kb:errors:target-live",
+        "target-paused" => "urn:kb:errors:target-paused",
+        "target-pausing" => "urn:kb:errors:target-pausing",
+        "target-resuming" => "urn:kb:errors:target-resuming",
         "resume-over-cap" => "urn:kb:errors:resume-over-cap",
         "resume-unsupported" => "urn:kb:errors:resume-unsupported",
         "no-reply-target" => "urn:kb:errors:no-reply-target",
@@ -515,6 +518,11 @@ impl Resolved {
 /// A session id: it must be live in the registry and bound to a kb-term
 /// terminal.
 fn resolve_session(cx: &Cx<'_>, sid: &str) -> Resolved {
+    // BPH-S2: a paused (or pausing, or resuming) terminal is not a dead
+    // session: say so, with its own words, before anything else.
+    if let Some(reason) = crate::terminal::pause::dispatch_refusal(cx.state, sid, cx.now) {
+        return Resolved::bad(Some(sid.to_string()), reason, StatusCode::CONFLICT);
+    }
     if !cx.state.live_registry.known_session_ids().contains(sid) {
         return Resolved::bad(
             Some(sid.to_string()),

@@ -279,6 +279,9 @@ pub(crate) struct Problem {
     pub status: StatusCode,
     pub title: &'static str,
     pub detail: String,
+    /// BPH-S2: a closed machine word naming why (the SPA branches on it, never
+    /// on the sentence). Absent on every problem that has none.
+    pub reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -287,6 +290,8 @@ struct ProblemBody {
     title: &'static str,
     status: u16,
     detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl Problem {
@@ -296,6 +301,7 @@ impl Problem {
             status: StatusCode::FORBIDDEN,
             title: "Forbidden",
             detail: refusal.detail().to_string(),
+            reason: None,
         })
         .into_response()
     }
@@ -311,6 +317,25 @@ impl Problem {
             status,
             title,
             detail,
+            reason: None,
+        }
+        .into_response()
+    }
+
+    /// [`Problem::response`] with a closed machine `reason` word.
+    pub(crate) fn response_with_reason(
+        urn: &'static str,
+        status: StatusCode,
+        title: &'static str,
+        detail: String,
+        reason: &'static str,
+    ) -> Response<Body> {
+        Self {
+            urn,
+            status,
+            title,
+            detail,
+            reason: Some(reason),
         }
         .into_response()
     }
@@ -323,6 +348,7 @@ impl IntoResponse for Problem {
             title: self.title,
             status: self.status.as_u16(),
             detail: self.detail,
+            reason: self.reason,
         };
         let payload = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
         let mut resp = (

@@ -781,6 +781,246 @@ pub struct TerminalSection {
     /// opts in. Read live per request.
     #[serde(default)]
     pub exec: Option<bool>,
+
+    /// BPH-S2 — `[terminal.pause]`: pausing idle terminals to free memory.
+    /// Absent = every key at its default, and the default `mode` is `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<TerminalPauseSection>,
+}
+
+/// BPH-S2 — `[terminal.pause]`: pause an idle terminal to free memory when
+/// the host is short of it (docs/configuration.md `[terminal.pause]`,
+/// docs/architecture-invariants.md #4 PAUSE amendment). Every key uses the
+/// `Option` + accessor pattern ([`TerminalSection`] explains why) and every
+/// accessor clamps, so a typo cannot make the policy act sooner than the
+/// design allows. Read per tick, so `mode = "off"` is a kill switch that
+/// needs no restart (#13). No key limits the number of terminals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalPauseSection {
+    /// `"off"` (the default), `"dry_run"` (decide, record and announce, never
+    /// pause) or `"on"`. Anything else means `off`.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// How long a human-held session must have been quiet before the policy
+    /// may pause it, in seconds. Default 1800; clamped to 300..=86400.
+    #[serde(default)]
+    pub idle_secs: Option<u64>,
+    /// The lowest idle floor the escalation may reach, in seconds. Default
+    /// 600; clamped to 300..=`idle_secs`.
+    #[serde(default)]
+    pub idle_floor_secs: Option<u64>,
+    /// How long pressure may stay unrelieved before the idle floor applies,
+    /// in seconds. Default 300; clamped to 30..=3600.
+    #[serde(default)]
+    pub escalate_secs: Option<u64>,
+    /// The user.slice memory pressure (PSI `full avg10`, percent) that arms
+    /// the policy. Default 30; clamped to 10..=75 (systemd-oomd acts at 80).
+    #[serde(default)]
+    pub arm_psi: Option<u64>,
+    /// How long an arm condition must hold continuously, in seconds. Default
+    /// 15; clamped to 5..=300.
+    #[serde(default)]
+    pub arm_hold_secs: Option<u64>,
+    /// Swap use (percent) that arms the policy together with low available
+    /// memory. Default 70; clamped to 40..=75.
+    #[serde(default)]
+    pub arm_swap_pct: Option<u64>,
+    /// Available memory (MiB) below which the swap arm applies. Default
+    /// 6144; clamped to 512..=65536.
+    #[serde(default)]
+    pub arm_avail_mib: Option<u64>,
+    /// Pressure (PSI `full avg10`, percent) below which the host counts as
+    /// calm again. Default 10; clamped to 1..=`arm_psi`.
+    #[serde(default)]
+    pub release_psi: Option<u64>,
+    /// Swap use (percent) below which the host counts as calm again.
+    /// Default 60; clamped to 20..=`arm_swap_pct`.
+    #[serde(default)]
+    pub release_swap_pct: Option<u64>,
+    /// How long the calm conditions must hold, in seconds. Default 60;
+    /// clamped to 10..=1800.
+    #[serde(default)]
+    pub release_hold_secs: Option<u64>,
+    /// The least time between two automatic pauses, in seconds. Default 45;
+    /// clamped to 10..=3600.
+    #[serde(default)]
+    pub settle_secs: Option<u64>,
+    /// Automatic pauses allowed per hour. Default 6; clamped to 1..=60.
+    #[serde(default)]
+    pub max_per_hour: Option<u64>,
+    /// No automatic act this long after the daemon started, in seconds.
+    /// Default 600; clamped to 60..=3600.
+    #[serde(default)]
+    pub boot_grace_secs: Option<u64>,
+    /// The warning before an automatic pause, in seconds, during which Keep
+    /// cancels it. Default 20; clamped to 0..=120 (0 = no warning).
+    #[serde(default)]
+    pub warn_secs: Option<u64>,
+    /// How long the runner waits for a graceful exit before it forces the
+    /// stop, in seconds. Default 20; clamped to 5..=60.
+    #[serde(default)]
+    pub stop_grace_secs: Option<u64>,
+    /// The least memory (MiB, anonymous) a pause must free to be worth it.
+    /// Default 512; clamped to 64..=65536.
+    #[serde(default)]
+    pub min_gain_mib: Option<u64>,
+    /// No viewer attached for this long before a pause, in seconds. Default
+    /// 300; clamped to 30..=3600.
+    #[serde(default)]
+    pub viewer_quiet_secs: Option<u64>,
+    /// No operator input for this long before a pause, in seconds. Default
+    /// 300; clamped to 30..=3600.
+    #[serde(default)]
+    pub input_quiet_secs: Option<u64>,
+    /// A terminal that was resumed is not paused again by the policy for this
+    /// long, in seconds. Default 3600; clamped to 300..=86400.
+    #[serde(default)]
+    pub resume_immunity_secs: Option<u64>,
+    /// How long an ended or paused row is kept, in days. Default 14; clamped
+    /// to 1..=365.
+    #[serde(default)]
+    pub retention_days: Option<u64>,
+    /// Whether a pause or an out-of-memory stop raises a notification.
+    /// Default true.
+    #[serde(default)]
+    pub notify: Option<bool>,
+    /// Reserved: reclaim page cache of idle terminals. Default false; no
+    /// code path reads it in this release.
+    #[serde(default)]
+    pub reclaim_cache: Option<bool>,
+    /// Reserved: the systemd-oomd pre-kill hook listener in the runner.
+    /// Default false; the daemon does not read it.
+    #[serde(default)]
+    pub prekill_hook: Option<bool>,
+}
+
+/// The `[terminal.pause] mode` vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseMode {
+    /// Nothing is decided and nothing is announced. The default.
+    #[default]
+    Off,
+    /// Decisions are made, recorded and announced; no terminal is stopped.
+    DryRun,
+    /// The policy pauses idle terminals under memory pressure.
+    On,
+}
+
+impl PauseMode {
+    /// The wire / config spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PauseMode::Off => "off",
+            PauseMode::DryRun => "dry_run",
+            PauseMode::On => "on",
+        }
+    }
+}
+
+impl TerminalPauseSection {
+    /// `mode`; anything but `on` / `dry_run` means [`PauseMode::Off`].
+    pub fn mode(&self) -> PauseMode {
+        match self.mode.as_deref().map(str::trim) {
+            Some("on") => PauseMode::On,
+            Some("dry_run") => PauseMode::DryRun,
+            _ => PauseMode::Off,
+        }
+    }
+
+    pub fn idle_secs(&self) -> u64 {
+        self.idle_secs.unwrap_or(1800).clamp(300, 86_400)
+    }
+
+    pub fn idle_floor_secs(&self) -> u64 {
+        let hi = self.idle_secs().max(300);
+        self.idle_floor_secs.unwrap_or(600).clamp(300, hi)
+    }
+
+    pub fn escalate_secs(&self) -> u64 {
+        self.escalate_secs.unwrap_or(300).clamp(30, 3600)
+    }
+
+    pub fn arm_psi(&self) -> u64 {
+        self.arm_psi.unwrap_or(30).clamp(10, 75)
+    }
+
+    pub fn arm_hold_secs(&self) -> u64 {
+        self.arm_hold_secs.unwrap_or(15).clamp(5, 300)
+    }
+
+    pub fn arm_swap_pct(&self) -> u64 {
+        self.arm_swap_pct.unwrap_or(70).clamp(40, 75)
+    }
+
+    pub fn arm_avail_mib(&self) -> u64 {
+        self.arm_avail_mib.unwrap_or(6144).clamp(512, 65_536)
+    }
+
+    pub fn release_psi(&self) -> u64 {
+        self.release_psi.unwrap_or(10).clamp(1, self.arm_psi())
+    }
+
+    pub fn release_swap_pct(&self) -> u64 {
+        self.release_swap_pct
+            .unwrap_or(60)
+            .clamp(20, self.arm_swap_pct())
+    }
+
+    pub fn release_hold_secs(&self) -> u64 {
+        self.release_hold_secs.unwrap_or(60).clamp(10, 1800)
+    }
+
+    pub fn settle_secs(&self) -> u64 {
+        self.settle_secs.unwrap_or(45).clamp(10, 3600)
+    }
+
+    pub fn max_per_hour(&self) -> u64 {
+        self.max_per_hour.unwrap_or(6).clamp(1, 60)
+    }
+
+    pub fn boot_grace_secs(&self) -> u64 {
+        self.boot_grace_secs.unwrap_or(600).clamp(60, 3600)
+    }
+
+    pub fn warn_secs(&self) -> u64 {
+        self.warn_secs.unwrap_or(20).min(120)
+    }
+
+    pub fn stop_grace_secs(&self) -> u64 {
+        self.stop_grace_secs.unwrap_or(20).clamp(5, 60)
+    }
+
+    pub fn min_gain_mib(&self) -> u64 {
+        self.min_gain_mib.unwrap_or(512).clamp(64, 65_536)
+    }
+
+    pub fn viewer_quiet_secs(&self) -> u64 {
+        self.viewer_quiet_secs.unwrap_or(300).clamp(30, 3600)
+    }
+
+    pub fn input_quiet_secs(&self) -> u64 {
+        self.input_quiet_secs.unwrap_or(300).clamp(30, 3600)
+    }
+
+    pub fn resume_immunity_secs(&self) -> u64 {
+        self.resume_immunity_secs.unwrap_or(3600).clamp(300, 86_400)
+    }
+
+    pub fn retention_days(&self) -> u64 {
+        self.retention_days.unwrap_or(14).clamp(1, 365)
+    }
+
+    pub fn notify(&self) -> bool {
+        self.notify.unwrap_or(true)
+    }
+
+    pub fn reclaim_cache(&self) -> bool {
+        self.reclaim_cache.unwrap_or(false)
+    }
+
+    pub fn prekill_hook(&self) -> bool {
+        self.prekill_hook.unwrap_or(false)
+    }
 }
 
 /// `[terminal.files]` — the Files feature's corpus binding.
@@ -942,6 +1182,12 @@ impl TerminalSection {
     /// terminal tier exists only when the operator opts in.
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
+    }
+
+    /// `[terminal.pause]` with every absent key at its default. The default
+    /// `mode` is `off`.
+    pub fn pause(&self) -> TerminalPauseSection {
+        self.pause.clone().unwrap_or_default()
     }
 
     /// `exec`, with `None` meaning off. On its own it opens nothing: the
@@ -7173,6 +7419,47 @@ mod docs_coverage_tests {
         let low: crate::config::KbConfig =
             toml::from_str("[dispatch]\nask_wait_secs = 0\n").unwrap();
         assert_eq!(low.dispatch.ask_wait_secs(), 1);
+    }
+
+    #[test]
+    fn every_terminal_pause_key_is_documented() {
+        assert_documented("terminal.pause", &["TerminalPauseSection"]);
+    }
+
+    #[test]
+    fn terminal_pause_defaults_off_and_clamps() {
+        let d = crate::config::TerminalSection::default().pause();
+        assert_eq!(d.mode(), crate::config::PauseMode::Off);
+        assert_eq!(d.idle_secs(), 1800);
+        assert_eq!(d.idle_floor_secs(), 600);
+        assert_eq!(d.arm_psi(), 30);
+        assert_eq!(d.warn_secs(), 20);
+        assert_eq!(d.max_per_hour(), 6);
+        assert!(d.notify());
+        assert!(!d.reclaim_cache());
+        for (v, want) in [
+            ("on", crate::config::PauseMode::On),
+            ("dry_run", crate::config::PauseMode::DryRun),
+            ("off", crate::config::PauseMode::Off),
+            ("sometimes", crate::config::PauseMode::Off),
+        ] {
+            let c: crate::config::KbConfig =
+                toml::from_str(&format!("[terminal.pause]\nmode = \"{v}\"\n")).unwrap();
+            assert_eq!(c.terminal.pause().mode(), want, "{v}");
+        }
+        let wild: crate::config::KbConfig = toml::from_str(
+            "[terminal.pause]\narm_psi = 99\nrelease_psi = 50\nidle_secs = 1\nwarn_secs = 9999\nmax_per_hour = 0\n",
+        )
+        .unwrap();
+        let p = wild.terminal.pause();
+        assert_eq!(p.arm_psi(), 75, "never above oomd's own 80");
+        assert_eq!(p.release_psi(), 50);
+        assert_eq!(p.idle_secs(), 300);
+        assert_eq!(p.warn_secs(), 120);
+        assert_eq!(p.max_per_hour(), 1);
+        let back: crate::config::KbConfig =
+            toml::from_str(&wild.to_string_pretty().unwrap()).unwrap();
+        assert_eq!(back.terminal.pause(), p);
     }
 
     #[test]

@@ -278,6 +278,11 @@ why. These are rulings, not backlog.
   fatigue config cannot fix; a harness regression removing the transcript
   hooks. If triggered: a read-only stdio facade in the CLI over the existing
   API, never in-daemon, writes still CLI-only.
+- **No auto-resume, no launch gate, no terminal-count limit.** Pausing
+  an idle terminal under memory pressure (`[terminal.pause]`, off by default)
+  is the only automatic act, and only the operator brings a paused terminal
+  back, by hand, even after a reboot. kb never refuses or delays a launch
+  for memory, and never caps how many terminals you may open.
 - **No memory-benchmark arms race.** kb competes on inspectability and
   provenance, not leaderboard scores. The recall bench (`kb bench recall`) is
   internal policy validation over a private, labelled fixture, not a

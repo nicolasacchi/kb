@@ -222,6 +222,7 @@ pub mod spa;
 pub mod stats;
 pub mod tags;
 pub mod terms;
+pub mod terms_pause;
 pub mod timeline;
 pub mod turn;
 pub mod users;

@@ -306,6 +306,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
+| GET | `/api/terms/memory` | `routes::terms_pause::memory` |
 | POST | `/api/terms/search` | `terminal::search::search` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
@@ -317,14 +318,18 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
 | GET | `/api/terms/{id}/grid` | `routes::terms::grid` |
 | GET | `/api/terms/{id}/history` | `routes::terms::history` |
+| DELETE | `/api/terms/{id}/keep` | `routes::terms_pause::keep_off` |
+| PUT | `/api/terms/{id}/keep` | `routes::terms_pause::keep_on` |
 | GET | `/api/terms/{id}/kept/{artifact_id}` | `terminal::files_read::kept_blob` |
 | POST | `/api/terms/{id}/keys` | `routes::terms::keys` |
 | POST | `/api/terms/{id}/kill` | `routes::terms::kill` |
 | GET | `/api/terms/{id}/ls` | `terminal::files_read::ls` |
 | POST | `/api/terms/{id}/paste` | `routes::terms::paste` |
+| POST | `/api/terms/{id}/pause` | `routes::terms_pause::pause_term` |
 | GET | `/api/terms/{id}/read` | `routes::terms::read` |
 | POST | `/api/terms/{id}/release-size` | `routes::terms::release_size` |
 | POST | `/api/terms/{id}/resize` | `routes::terms::resize` |
+| POST | `/api/terms/{id}/resume` | `routes::terms_pause::resume_term` |
 | POST | `/api/terms/{id}/take-size` | `routes::terms::take_size` |
 | POST | `/api/terms/{id}/ticket` | `routes::terms::ticket` |
 | POST | `/api/terms/{id}/upload` | `terminal::upload::terms_upload` |
@@ -334,4 +339,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_324 routes._
+_329 routes._
