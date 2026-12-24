@@ -8,12 +8,23 @@
 // Runs only in the opt-in `terminal-stack` project (KB_E2E_TERMINAL=1, the `term-e2e` CI job).
 // All content is synthetic. Waits are bounded polls, never a fixed sleep.
 
-import { test, expect } from "./test";
+import { test, expect, type Page } from "./test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { Api, MAIN, collectPageErrors, holderDir, idleHarness, killLaunched, launch, listTerms, tmuxBin } from "./terminal-stack/stack";
 
 const id = (t: string) => `[data-testid="${t}"]`;
+
+/** Open the Completed group that holds `termId`. There is one per project, and it starts OPEN when
+ * its project has nothing running, so a blind click on its summary could close it. */
+async function openCompletedOf(page: Page, termId: string): Promise<void> {
+  const group = page
+    .locator(`details${id("hub-group-ended")}`)
+    .filter({ has: page.locator(`${id("hub-item")}[data-term="${termId}"]`) });
+  await expect(group).toHaveCount(1, { timeout: 30_000 });
+  if (!(await group.evaluate((d) => (d as HTMLDetailsElement).open))) await group.locator("summary").click();
+  await expect(group).toHaveJSProperty("open", true);
+}
 
 test.afterEach(async ({ request }) => {
   await killLaunched(new Api(request));
@@ -53,9 +64,7 @@ test("holder SIGKILLed: the runner lists it stale, every page still renders, Rem
   await page.goto(`${MAIN}/terminals`);
   await expect(page.locator("[data-kb-spine]")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(id("hub-page"))).toBeVisible();
-  const ended = page.locator(id("hub-ended"));
-  await expect(ended).toHaveCount(1, { timeout: 30_000 });
-  await ended.locator("summary").click();
+  await openCompletedOf(page, term.id);
   const row = page.locator(`${id("hub-item")}[data-term="${term.id}"]`);
   await expect(row).toBeVisible();
   await expect(row.locator(id("kb-term-end"))).toHaveText("Remove");
@@ -66,7 +75,7 @@ test("holder SIGKILLed: the runner lists it stale, every page still renders, Rem
 
   // (c) Remove reaps it: the kill route clears the leftover and the row disappears.
   await page.goto(`${MAIN}/terminals`);
-  await page.locator(id("hub-ended")).locator("summary").click();
+  await openCompletedOf(page, term.id);
   await page.locator(`${id("hub-item")}[data-term="${term.id}"] ${id("kb-term-end")}`).click();
   await page.locator("dialog.confirm .confirm__go").click();
   await expect(page.locator(`${id("hub-item")}[data-term="${term.id}"]`)).toHaveCount(0, { timeout: 30_000 });

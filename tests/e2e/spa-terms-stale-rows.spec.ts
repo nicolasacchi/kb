@@ -12,6 +12,17 @@ import { BASE } from "./helpers";
 const T0 = 1_760_000_000;
 const id = (t: string) => `[data-testid="${t}"]`;
 
+/** Open the Completed group that holds `termId`. There is one per project, and it starts OPEN when
+ * its project has nothing running, so a blind click on its summary could close it. */
+async function openCompletedOf(page: Page, termId: string): Promise<void> {
+  const group = page
+    .locator(`details${id("hub-group-ended")}`)
+    .filter({ has: page.locator(`${id("hub-item")}[data-term="${termId}"]`) });
+  await expect(group).toHaveCount(1, { timeout: 30_000 });
+  if (!(await group.evaluate((d) => (d as HTMLDetailsElement).open))) await group.locator("summary").click();
+  await expect(group).toHaveJSProperty("open", true);
+}
+
 function live(termId: string, o: Record<string, unknown> = {}) {
   return {
     id: termId,
@@ -89,16 +100,15 @@ test.describe("BPH-B3 stale / dead / unknown-harness terminal rows never blank t
     await page.goto(`${BASE}/terminals`);
     await expect(page.locator("[data-kb-spine]")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(id("hub-page"))).toBeVisible();
-    // The stale rows sort into the Ended group (closed by default), with the dead pane.
-    const ended = page.locator(id("hub-ended"));
-    await expect(ended).toHaveCount(1, { timeout: 20_000 });
-    await ended.locator("summary").click();
+    // The stale rows sort into their project's Completed group, as the dead pane does.
     for (const stale of ["x", "x2"]) {
+      await openCompletedOf(page, stale);
       const row = page.locator(`${id("hub-item")}[data-term="${stale}"]`);
       await expect(row).toBeVisible();
       // A stale row offers Remove (never End): the leftover entry is cleared by a kill.
       await expect(row.locator(id("kb-term-end"))).toHaveText("Remove");
     }
+    await openCompletedOf(page, "t-dead");
     await expect(page.locator(`${id("hub-item")}[data-term="t-dead"]`)).toBeVisible();
     // The live row and the unknown-harness row are listed as live, End offered.
     await expect(page.locator(`${id("hub-item")}[data-term="t-live"]`)).toBeVisible();
