@@ -71,7 +71,7 @@ pub async fn review_distill_route(
     // this EXISTING spawn_blocking (already the sanctioned off-worker
     // path per store/mod.rs's doc) rather than a second `run_blocking` trip —
     // it's a plain `&Store` call, safe on the blocking pool either way.
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let latest_ps = resolve_ps(&state.store, id, None)?;
         compose_distill(&state, &review, &root, &latest_ps)
     })

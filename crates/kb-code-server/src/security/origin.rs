@@ -70,6 +70,20 @@
 //!   kb's own SPA on a different origin; refusing them here would break
 //!   DCB W1.C/W2.A while `CorsLayer` still advertised them.
 //!
+//! ## `Sec-Fetch-Site` ([`embedded_by_another_site`])
+//!
+//! An image, a script or a no-cors `fetch` on any page is a GET without an
+//! `Origin`. The page cannot read the reply, but the request still runs: a
+//! page full of `<img src="http://127.0.0.1:4747/api/range-diff?…">` keeps
+//! git busy. Every current browser labels such a request `Sec-Fetch-Site:
+//! cross-site`, and it is refused. Three callers are not:
+//!
+//! * one without the header (curl, `kb-code`, an old browser, a browser on a
+//!   plain-http name that is not loopback);
+//! * a person who follows a link: a navigation of the whole tab;
+//! * a request with an `Origin`, which the allowlist above has judged. The
+//!   doc-lens reads of kb's own page are of this kind.
+//!
 //! ## `X-Kbc-Request: 1` ([`mutation_header_guard`])
 //!
 //! Required on `POST`/`PUT`/`PATCH`/`DELETE` under `/api`. This is the
@@ -125,7 +139,7 @@ use crate::config::{KbCodeConfig, SecuritySection};
 use crate::state::SharedState;
 use axum::{
     body::Body,
-    http::{header, HeaderValue, Method, Request, Response, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode},
     middleware::Next,
     response::IntoResponse,
 };
@@ -139,7 +153,8 @@ pub const REQUEST_HEADER: &str = "x-kbc-request";
 /// a free-form marker so a future value can mean a new protocol revision.
 pub const REQUEST_HEADER_VALUE: &str = "1";
 
-/// `urn:kb:errors:origin-refused` — the `Origin`/`Host` refusal.
+/// `urn:kb:errors:origin-refused` — the `Origin`/`Host`/`Sec-Fetch-Site`
+/// refusal.
 pub const ERR_ORIGIN_REFUSED: &str = "urn:kb:errors:origin-refused";
 /// `urn:kb:errors:missing-request-header` — the mutation-header refusal.
 pub const ERR_MISSING_REQUEST_HEADER: &str = "urn:kb:errors:missing-request-header";
@@ -319,6 +334,15 @@ pub fn origin_allowed(origin: &str, host: Option<&str>, policy: &HostPolicy) -> 
     is_loopback_host_label(&label) || policy.hostnames.contains(&label)
 }
 
+/// Did a page of another site put this request into itself, as an image, a
+/// frame or a blind `fetch`? See the module doc.
+pub fn embedded_by_another_site(headers: &HeaderMap) -> bool {
+    let is = |name: &str, value: &str| headers.get(name).is_some_and(|v| v == value);
+    is("sec-fetch-site", "cross-site")
+        && !headers.contains_key(header::ORIGIN)
+        && !(is("sec-fetch-mode", "navigate") && is("sec-fetch-dest", "document"))
+}
+
 /// Layer 1 (outermost) — the Origin + Host allowlist, on EVERY `/api`
 /// route including the loopback-only and `review_remote` sub-routers.
 pub async fn origin_host_guard(
@@ -366,6 +390,14 @@ pub async fn origin_host_guard(
                 format!("Origin {origin:?} is not in this daemon's allowlist."),
             );
         }
+    }
+
+    if embedded_by_another_site(req.headers()) {
+        return refuse(
+            ERR_ORIGIN_REFUSED,
+            "Cross-site request refused",
+            "A page of another site may link to this address but not load it.".to_string(),
+        );
     }
 
     next.run(req).await
@@ -477,6 +509,40 @@ mod tests {
         }
         // Absent Host passes — see `host_allowed`'s doc.
         assert!(host_allowed(None, &p));
+    }
+
+    #[test]
+    fn only_what_another_site_embeds_is_refused_by_its_fetch_metadata() {
+        let embedded = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_static(value));
+            }
+            embedded_by_another_site(&headers)
+        };
+        let cross = ("sec-fetch-site", "cross-site");
+        let image = [
+            cross,
+            ("sec-fetch-mode", "no-cors"),
+            ("sec-fetch-dest", "image"),
+        ];
+        let frame = [
+            cross,
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "iframe"),
+        ];
+        let link = [
+            cross,
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+        ];
+        assert!(embedded(&image));
+        assert!(embedded(&frame));
+        assert!(!embedded(&link), "a link from another site to a page");
+        assert!(!embedded(&[]), "the command line sends none of these");
+        assert!(!embedded(&[("sec-fetch-site", "same-origin")]));
+        // kb's own page on another site: judged by the Origin allowlist.
+        assert!(!embedded(&[cross, ("origin", "https://kb.example.com")]));
     }
 
     #[test]

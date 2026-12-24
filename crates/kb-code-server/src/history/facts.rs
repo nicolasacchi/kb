@@ -84,9 +84,9 @@
 //!
 //! Every git call here is blocking (`history::run_git_raw`), so route
 //! handlers MUST run them inside `spawn_blocking` under the daemon-wide
-//! `git_fanout` semaphore, exactly like the rest of `history`.
+//! `git_fanout` places, exactly like the rest of `history`.
 
-use super::{merge_base, run_git_raw, Result};
+use super::{merge_base, run_git_raw, HistoryError, Result};
 use crate::git::roots::GitRoot;
 use crate::git::Revspec;
 use std::collections::{BTreeMap, HashSet};
@@ -368,6 +368,8 @@ pub fn enumerate(
                     AheadBehindSource::ForEachRef,
                 ))
             }
+            // Git gave no answer at all, so it did not refuse the atom.
+            Err(e @ HistoryError::Spawn(_)) => return Err(e),
             Err(e) => {
                 tracing::debug!(
                     error = %e,

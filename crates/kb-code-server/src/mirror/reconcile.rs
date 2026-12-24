@@ -118,7 +118,10 @@ fn walk_tree(repo: &GitRepo, rev: &str, prefix: &str, out: &mut Vec<PathBuf>) {
 /// `--name-only`) is the one addition, needed to separate `removed` from
 /// `changed` since the sink's contract keeps them as two lists.
 fn run_git_diff(root: &Path, old: &str, new: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let output = user_git(root, ["diff", "--name-status", "--no-renames", old, new]).output();
+    // Names only, from two trees: no file is read.
+    let output = user_git(root, ["diff", "--name-status", "--no-renames", old, new])
+        .cheap()
+        .output();
     let out = match output {
         Ok(o) => o,
         Err(e) => {
@@ -163,7 +166,8 @@ pub fn working_tree_files(root: &Path) -> Vec<PathBuf> {
         "--others",
         "--exclude-standard",
     ];
-    let stdout = match user_git(root, args).output() {
+    // Cheap so that the watcher never waits behind a review's diffs.
+    let stdout = match user_git(root, args).cheap().output() {
         Ok(out) if out.status.success() => out.stdout,
         Ok(out) => {
             tracing::warn!(
