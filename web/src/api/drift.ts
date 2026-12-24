@@ -65,13 +65,12 @@ export type _NoteSummary = Assert<Satisfies<NoteSummary, NoteSummaryWire>>;
 // are the ones `terms.ts` documents: the enrichment fields are optional and
 // `renderer` is narrowed to the value the SPA acts on.
 type TermRowLoosened = "renderer" | "session_id" | "state" | "blocked" | "session_hint";
-// TERMUI3's label, pin and title pass through outside the generated type (see terms.ts).
+// TERMUI3's label, pin and title pass through outside the generated type (see terms.ts);
+// a key the generated type gains must leave this list.
 type TermRowPassThrough = "label" | "pinned" | "title";
-export type _TermRowFacts = Assert<
-  Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened | TermRowPassThrough>>
->;
-// A pass-through key that the generated type gains must leave this list.
-export type _TermRowPassThroughNotInWire = Assert<[Extract<keyof TermItem, TermRowPassThrough>] extends [never] ? true : false>;
+type PassThroughNotInWire = [Extract<keyof TermItem, TermRowPassThrough>] extends [never] ? true : false;
+type TermRowFactsMatch = Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened | TermRowPassThrough>>;
+export type _TermRowFacts = Assert<[TermRowFactsMatch, PassThroughNotInWire] extends [true, true] ? true : false>;
 // Every wire enrichment value must be readable as the client's.
 export type _TermRowEnrichment = Assert<
   Satisfies<Pick<TermItem, "session_id" | "state" | "blocked" | "session_hint">, Pick<TermRow, "session_id" | "state" | "blocked" | "session_hint">>
