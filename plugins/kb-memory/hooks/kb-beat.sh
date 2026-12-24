@@ -791,7 +791,10 @@ host=""
 [ ! -r /proc/sys/kernel/hostname ] || IFS= read -r host 2>/dev/null </proc/sys/kernel/hostname || true
 host="${host%%.*}"
 [ -n "$host" ] || host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)"
-pid="${PPID:-0}"
+# The harness's pid: our parent, or the parent of the wrapper that started us
+# (KB_BEAT_PID). The daemon binds a terminal to a session only while this is the
+# pane's own pid, so a wrapper's pid here loses the binding at every tool call.
+pid="${KB_BEAT_PID:-${PPID:-0}}"
 case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
 
 # T13 — the kb-term launcher exports KB_TERM_ID into the pane. A beat echoes it as

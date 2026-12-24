@@ -1696,6 +1696,7 @@ its default unless the row says otherwise.
 | `KB_CAPTURE_TIMEOUT_MS` | 120000 | `kb-omp.ts` | test | Timeout of the capture child the extension starts. |
 | `KB_DISPATCH_BACKOFF_MS` | 5000 | `kb-omp.ts` | test | First restart delay of the dispatch watch child; a whole number up to 60000. |
 | `KB_DISPATCH_DEBUG` | off | `kb-omp.ts` | test | `1` writes dispatch debug lines to stderr. |
+| `KB_BEAT_PID` | unset | `kb-beat.sh`, `kb-beat-throttle.sh`, `kb-beat-pretool.sh`, `kb-beat-permission.sh` | internal | The harness's pid, set by a script that starts `kb-beat.sh` in the harness's place, so the beat does not name that script. |
 | `KB_CAPTURE_RUN` | unset | `kb-capture-omp.sh` | internal | A marker the pass sets so its watchdog can find its own children. |
 | `KB_CAPTURE_ISOLATED` | unset | `kb-capture-omp.sh` | internal | Set to 1 when the script re-runs itself in its own session. |
 
