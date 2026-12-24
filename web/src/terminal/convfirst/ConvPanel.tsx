@@ -229,7 +229,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const chips = useMemo(() => statusChips(status), [status]);
   const pct = status?.context_pct;
   const contextPct = typeof pct === "number" && Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
-  const grid = row.cols > 0 && row.rows > 0 ? { cols: row.cols, rows: row.rows } : null;
+  const grid = row.cols !== null && row.rows !== null && row.cols > 0 && row.rows > 0 ? { cols: row.cols, rows: row.rows } : null;
   const phase = row.pane_dead ? "ended" : LISTED;
   const project = row.cwd ? cwdBase(row.cwd) : undefined;
 

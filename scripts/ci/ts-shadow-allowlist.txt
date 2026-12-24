@@ -12,3 +12,35 @@ web:ResolvedLink:web/src/lib/artifactLinks.ts
 web:SavedQuery:web/src/hooks/useSavedQueries.ts
 web:SlateCounts:web/src/api/slateTypes.ts
 web:SlateSummary:web/src/api/slateTypes.ts
+
+# BPH A2: PREFIXED mirrors (Slate<X> next to a generated <X>), grandfathered when the prefix check
+# was added. slateTypes.ts itself says to REPLACE it with web/src/api/generated/*; delete these
+# entries as it is replaced. Never add to this list.
+web:SlateAnswerBrief:web/src/api/slateTypes.ts
+web:SlateAppendResponse:web/src/api/slateTypes.ts
+web:SlateBoardCard:web/src/api/slateTypes.ts
+web:SlateBoardResponse:web/src/api/slateTypes.ts
+web:SlateBoardSections:web/src/api/slateTypes.ts
+web:SlateDeltaResponse:web/src/api/slateTypes.ts
+web:SlateDigestResponse:web/src/api/slateTypes.ts
+web:SlateDisplaced:web/src/api/slateTypes.ts
+web:SlateDroppedCounts:web/src/api/slateTypes.ts
+web:SlateHeader:web/src/api/slateTypes.ts
+web:SlateHideEntry:web/src/api/slateTypes.ts
+web:SlateHideReason:web/src/api/slateTypes.ts
+web:SlateHistoryRow:web/src/api/slateTypes.ts
+web:SlateHolder:web/src/api/slateTypes.ts
+web:SlateKind:web/src/api/slateTypes.ts
+web:SlateLiveness:web/src/api/slateTypes.ts
+web:SlateOrigin:web/src/api/slateTypes.ts
+web:SlatePostBody:web/src/api/slateTypes.ts
+web:SlatePost:web/src/api/sessions.ts
+web:SlatePost:web/src/api/slateTypes.ts
+web:SlateProjected:web/src/api/slateTypes.ts
+web:SlateProv:web/src/api/slateTypes.ts
+web:SlateRefDisplay:web/src/api/slateTypes.ts
+web:SlateSections:web/src/api/slateTypes.ts
+web:SlateTakeConfidence:web/src/api/slateTypes.ts
+web:SlateTier:web/src/api/slateTypes.ts
+web:SlateTopicNow:web/src/api/slateTypes.ts
+web:SlateWho:web/src/api/slateTypes.ts

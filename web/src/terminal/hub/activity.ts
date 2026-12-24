@@ -33,7 +33,7 @@ function count(v: number | undefined): number {
  * `UNPLACED_PROJECT`), so its own line must not say the same thing again.
  */
 export function isUnplaced(term: TermRow): boolean {
-  return term.stale && term.cwd === "";
+  return term.stale && (term.cwd === null || term.cwd === "");
 }
 
 /** The line of a terminal that does not answer but is otherwise known (project, harness, name). */
@@ -90,7 +90,7 @@ function sinceOf(term: TermRow, live: LiveStatusRow | null, run: RunState, needs
     case "idle":
       return live === null ? null : finite(live.since_unix);
     case "starting":
-      return term.started_unix > 0 ? term.started_unix : null;
+      return term.started_unix !== null && term.started_unix > 0 ? term.started_unix : null;
     case "ended":
       return null;
   }

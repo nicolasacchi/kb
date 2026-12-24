@@ -101,7 +101,8 @@ export function chooseView(id: string, view: OpenAs): void {
  * folder) of a harness with a view. Undefined for a shell, an unbound terminal, and one without a view.
  */
 export function conversationSession(row: Pick<TermRow, "harness" | "session_id" | "renderer"> | undefined): string | undefined {
-  if (!row?.session_id || !harnessCaps(row.harness, row.renderer).conversation) return undefined;
+  // A row whose harness the runner did not report (a stale one) has no view.
+  if (!row?.session_id || row.harness === null || !harnessCaps(row.harness, row.renderer).conversation) return undefined;
   return row.session_id;
 }
 

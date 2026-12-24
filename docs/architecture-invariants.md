@@ -3179,6 +3179,20 @@ answer carries the message being written (#11) the same poll runs every second,
 with the whole text so far each time; the text is held beside the turns, never as
 one, and goes when the finished message arrives.
 
+*BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
+row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in
+`web/src/api/drift.ts`), so every runner fact is as nullable in the SPA as on the
+wire; a stale holder is `{id, stale: true}` with every fact `null` and stays a row
+(it is the operator's only way to remove it), shown as ended and `unknown`, never
+with an invented value. `listTermsEnvelope` decodes row by row (`decodeTermRow`), a
+row without an id is dropped and counted (with the daemon's own `dropped_rows`),
+and the count is said on the console once per change: a shorter list is never silent.
+`harness` and `renderer` are strings on this wire so a newer runner cannot make a
+terminal vanish. The goldens are shared with the Rust tests
+(`tests/fixtures/terms-list-v1.json`), and `web/src/test/hostileWire.test.ts` runs
+every variant through the pure consumers the app-wide hosts call. The cache shape
+is unchanged.
+
 *TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
 later additions conform to the rules above and register no query key. The
 automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
