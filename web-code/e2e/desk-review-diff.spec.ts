@@ -167,16 +167,25 @@ test.describe("desktop review diff (DK-CODEREV-B)", () => {
       await expect(page.locator("[data-kbc-rdiff-drafts-count]")).toHaveText(String(i + 1), { timeout: 10_000 });
     }
     await expect(page.locator("[data-kbc-rdiff-drafts]")).toBeVisible();
-    const m = await page.evaluate(() => {
-      const tray = document.querySelector("[data-kbc-rdiff-drafts]")!.getBoundingClientRect();
-      const body = document.querySelector(".kbc-rdiff__body")!;
-      return {
-        tray: tray.height,
-        pad: parseFloat(getComputedStyle(body).paddingBottom),
-        prop: getComputedStyle(document.querySelector("[data-kbc-rdiff]")!).getPropertyValue("--rdiff-drafts-h").trim(),
-        cap: Math.min(window.innerHeight * 0.6, 620),
-      };
-    });
+    const measure = () =>
+      page.evaluate(() => {
+        const tray = document.querySelector("[data-kbc-rdiff-drafts]")!.getBoundingClientRect();
+        const body = document.querySelector(".kbc-rdiff__body")!;
+        return {
+          tray: tray.height,
+          pad: parseFloat(getComputedStyle(body).paddingBottom),
+          prop: getComputedStyle(document.querySelector("[data-kbc-rdiff]")!).getPropertyValue("--rdiff-drafts-h").trim(),
+          cap: Math.min(window.innerHeight * 0.6, 620),
+        };
+      });
+    // The second draft makes the tray taller, and its height is published with the next frame.
+    await expect
+      .poll(async () => {
+        const { prop, tray } = await measure();
+        return Number.parseInt(prop, 10) - Math.ceil(tray);
+      })
+      .toBe(0);
+    const m = await measure();
     expect(m.prop).toMatch(/^\d+px$/);
     expect(m.pad, "padding clears the tray").toBeGreaterThanOrEqual(m.tray);
     // It follows the tray (plus its own offsets), it is not the 60vh maximum.
