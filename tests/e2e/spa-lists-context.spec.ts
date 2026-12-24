@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // RLs4 — AddToListButton in the detail ContextBar: membership checkbox

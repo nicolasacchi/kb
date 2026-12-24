@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 
 // PHUI2 unit 0b: the 390x844 cases moved to spa-close-request.phone.spec.ts; the desktop parity block stays here.

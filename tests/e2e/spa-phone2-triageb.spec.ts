@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
