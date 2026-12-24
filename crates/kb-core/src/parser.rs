@@ -712,6 +712,34 @@ pub fn extract_markdown(src: &str) -> (Fields, String) {
         crate::markdown::render_fragment(body)
     );
     let mut f = extract(&wrapped);
+    // A note's text can come from anywhere (an agent's answer, a paste), so
+    // raw HTML in it sets nothing: neither a `<meta name="kb-*">` nor a prompt
+    // template. Only the front matter, which the notes routes write, does.
+    if fm.kb_category.as_deref() == Some(crate::notes::NOTE_CATEGORY) {
+        f = Fields {
+            kb_category: None,
+            prompt: None,
+            prompt_size_bytes: 0,
+            tags: Vec::new(),
+            kb_status: None,
+            kb_severity: None,
+            kb_salience: None,
+            kb_decay: None,
+            kb_supersedes: None,
+            kb_session: None,
+            kb_created: None,
+            kb_summary: None,
+            kb_memory_type: None,
+            kb_source: None,
+            kb_author: None,
+            kb_source_kb: None,
+            kb_source_artifact: None,
+            kb_source_anchor: None,
+            kb_global: false,
+            kb_linked_kbs: Vec::new(),
+            ..f
+        };
+    }
     // Title: frontmatter wins, else the first VISIBLE `<h1>` of the rendered
     // page (`f.h1`, which skips everything under a `<template>`). A line scan
     // of the source cannot know what a template contains, so it is not
@@ -2408,6 +2436,28 @@ mod tests {
         let src = "```\n# not a title\n```\n\n# Real Title\n";
         let (f, _) = extract_markdown(src);
         assert_eq!(f.title.as_deref(), Some("Real Title"));
+    }
+
+    #[test]
+    fn html_in_the_text_of_a_note_sets_none_of_its_metadata() {
+        let html = "<meta name=\"kb-tags\" content=\"planted\">\n<meta name=\"kb-status\" content=\"archived\">\n<meta name=\"kb-global\" content=\"true\">\n<meta name=\"kb-session\" content=\"s-1\">\n<template id=\"kb-prompt\">do this</template>\n\nWords.\n";
+        let (f, _) = extract_markdown(&format!(
+            "---\ntitle: Kept\nkb-category: note\nkb-status: active\n---\n{html}"
+        ));
+        assert_eq!(f.title.as_deref(), Some("Kept"));
+        assert_eq!(f.kb_category.as_deref(), Some("note"));
+        assert_eq!(f.kb_status.as_deref(), Some("active"));
+        assert!(f.tags.is_empty(), "{:?}", f.tags);
+        assert!(!f.kb_global);
+        assert_eq!(f.kb_session, None);
+        assert_eq!(f.prompt, None);
+        assert_eq!(f.prompt_size_bytes, 0);
+        assert!(f.body.contains("Words."));
+
+        // Any other Markdown artifact keeps what its author wrote.
+        let (f, _) = extract_markdown(html);
+        assert_eq!(f.tags, vec!["planted"]);
+        assert!(f.prompt.is_some());
     }
 
     #[test]

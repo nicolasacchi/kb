@@ -95,6 +95,18 @@ export function replayUrl(kb: string, sessionId: string): string {
   return `/replay/${encodeURIComponent(kb)}/${encodeURIComponent(sessionId)}`;
 }
 
+/// `/sessions/:sid#t-<id>` — one turn of a session, named by the turn's own id. The address outlives a
+/// re-capture, which an address into the transcript artifact need not. `null` names the session alone.
+export function sessionTurnUrl(sessionId: string, turnId: string | null): string {
+  const page = `/sessions/${encodeURIComponent(sessionId)}`;
+  return turnId === null ? page : `${page}#${turnId}`;
+}
+
+/// The turn id a `/sessions/:sid` hash names; null for any other hash (`#sec-…`).
+export function turnOfHash(hash: string): string | null {
+  return /^#(t-[A-Za-z0-9-]{1,64})$/.exec(hash)?.[1] ?? null;
+}
+
 /// S5 — `?turn=<N|end>` on the SPA artifact route
 /// (`/a/:kb/*?turn=N` / `?turn=end`). Composes with `artifactHref`'s other
 /// options via the `turn` field on `ArtifactHrefOpts` (see `artifactHref.ts`)
