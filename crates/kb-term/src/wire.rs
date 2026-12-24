@@ -932,7 +932,7 @@ pub enum Request {
     /// Which harness session each terminal hosts, as the RUNNER can attest
     /// it (DISPREBIND): for every listed terminal the runner reads the
     /// harness's own per-process record and answers [`TermSessionEntry`]s.
-    /// Claude only; every other terminal carries `session_id: null`.
+    /// Claude and omp (OMPATTEST); every other terminal carries `session_id: null`.
     /// READ-ONLY, no arguments. An older runner answers `bad-request`
     /// (unknown variant `term_sessions`).
     TermSessions {},
