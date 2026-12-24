@@ -93,6 +93,21 @@ const INVENTORY: &[(&str, Class)] = &[
         "ExitState",
         Reviewed("kb-term wire: exit record pausing/done marker; unknown reads as final"),
     ),
+    (
+        "PauseMode",
+        Reviewed(
+            "terminal pause: whether the daemon itself may pause idle terminals; the default \
+             and any unknown value is Off (nothing decided or announced), set only through the \
+             operator config route; it gates no caller's access",
+        ),
+    ),
+    (
+        "TermMemoryState",
+        Reviewed(
+            "terminal pause: the host memory reading (calm/rising/tight), derived from the \
+             pressure figures every tick; the default Calm acts on nothing",
+        ),
+    ),
 ];
 
 fn workspace_crates() -> PathBuf {

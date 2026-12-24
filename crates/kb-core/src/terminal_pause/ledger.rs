@@ -1061,7 +1061,8 @@ mod tests {
     #[test]
     fn the_first_exit_record_wins_and_a_late_one_only_adds_facts() {
         let mut f = Folded::default();
-        f.apply(&pause("t1", 100, TermEndedBy::Operator));
+        // A memory pause (the policy's), so its reason is `paused_memory`.
+        f.apply(&pause("t1", 100, TermEndedBy::Policy));
         let mut seen = Row::new(Kind::EndedSeen, "t1", 130);
         seen.end_at = Some(102);
         seen.reason = Some(TermEndReason::OomKill);

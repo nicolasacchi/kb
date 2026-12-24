@@ -82,7 +82,6 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
     if ledger(state).await.is_none() {
         return;
     }
-    ended_tick(state, now, &p).await;
     if p.mode == PauseMode::Off {
         // The kill switch: nothing is decided, nothing is planned, and the
         // monitor forgets so a later `on` starts from calm.
@@ -105,9 +104,26 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
+        // `off` decides and announces nothing, and never asks the runner on its
+        // own, except to keep the exit records of a terminal the ledger already
+        // knows (a manual pause) in step.
+        if knows_a_terminal(state) {
+            ended_tick(state, now, &p).await;
+        }
         return;
     }
+    ended_tick(state, now, &p).await;
     policy_tick(state, now, &p).await;
+}
+
+/// Whether the pause ledger holds a record of any terminal.
+fn knows_a_terminal(state: &KbHandles) -> bool {
+    state
+        .terminals
+        .pause
+        .ledger
+        .get()
+        .is_some_and(|l| l.with_view(|f| f.records().next().is_some()))
 }
 
 // ---------------------------------------------------------------------------
