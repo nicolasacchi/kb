@@ -20,8 +20,12 @@ export interface TerminalPanelProps {
   termId: string;
   sid: string;
   harness: string;
-  /** Close unmounts the panel (disconnect only) via the slot owner. */
-  onClose?: () => void;
+  /**
+   * The panel asks its host to unmount it: the reader pressed Close, or on a phone Hide or Back.
+   * Close also disconnects the terminal; after any other unmount it stays open (`enginePool.ts`).
+   * `byFinger`: a finger pressed it, so no other terminal gets the keyboard for it (`focusIntent.ts`).
+   */
+  onClose?: (byFinger?: boolean) => void;
   /** The program rang the bell while nobody was looking (FUTERMATTN). */
   onBell?: () => void;
   /**
@@ -36,10 +40,14 @@ export interface TerminalPanelProps {
   binding?: ReactNode;
   /** PHUI-TERM, phone only: the host's End-with-confirm (More sheet, last row). Absent: no End row. */
   onRequestEnd?: () => void;
-  /** DK-TERM-A, desktop: the End row of the More menu says "Remove" (a stale or ended terminal) instead of "End". */
+  /** DK-TERM-A, desktop: the End row of the More menu says "Remove" (a pane reported dead) instead of "End". */
   endRemove?: boolean;
   /** DK-TERM-A, desktop: the host's End is in flight; the More menu's End row is disabled meanwhile. */
   endPending?: boolean;
+  /** Desktop: "Open beside" of the More menu. The host asks which terminal. Absent: no row. */
+  onOpenBeside?: () => void;
+  /** Desktop, two terminals on the page: "Swap sides" of the More menu. Absent: no row. */
+  onSwapSides?: () => void;
   /** PHUI-TERM, phone only: extra rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
   /**
@@ -48,4 +56,10 @@ export interface TerminalPanelProps {
    * re-sent on reconnect, remount or re-render with the same text.
    */
   initialInput?: string;
+  /**
+   * FUTERMFIT: this terminal was launched from this window just now. Its grid is
+   * fitted to the window ONCE, by itself, when the stream first goes live and the
+   * terminal really is new (`GridControls.tsx`). Desktop only.
+   */
+  fitOnOpen?: boolean;
 }

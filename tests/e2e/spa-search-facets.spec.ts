@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // Q-track / FS-track — the faceted search page. The canon e2e kb has no

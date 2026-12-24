@@ -8,6 +8,7 @@ import { Sheet } from "@kb/ui/Sheet";
 import { toast } from "../../lib/toast";
 import { terminalOwnsEscape } from "./escape";
 import { CAPTION } from "./planSend";
+import { LOST_BEFORE_TEXT } from "../inputLine";
 import { KeyBar, moreToRight } from "./KeyBar";
 import { byId, click, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
 import type { Drive } from "./driveApi";
@@ -67,7 +68,7 @@ function sheetBar(drive: Drive) {
 const keyBody = (i: number): unknown => rig.calls[i].json?.keys;
 
 describe("KeyBar", () => {
-  it("(a) a press is prevented on pointerdown AND mousedown, the buttons are tabIndex -1, and focus stays on the textarea", () => {
+  it("(a) a press is prevented on pointerdown AND mousedown, the buttons are tabIndex -1, and focus stays on the textarea", async () => {
     const ta = document.createElement("textarea");
     document.body.appendChild(ta);
     ta.focus();
@@ -81,27 +82,40 @@ describe("KeyBar", () => {
     const tab = byId(m!.host, "kb-drive-key-Tab");
     expect(press(tab, "pointerdown").defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(ta);
+    await settle();
     ta.remove();
   });
 
-  it("sends each plain key as its NAME, once, on pointerdown", async () => {
-    bar(mkDrive());
-    for (const name of ["Esc", "Tab", "S-Tab", "Up", "Down", "Left", "Right", "C-u"]) {
+  it("sends the first plain key as its NAME on pointerdown, and the taps made meanwhile in one request, in order", async () => {
+    const { onTyped } = bar(mkDrive());
+    press(byId(m!.host, "kb-drive-key-Tab"));
+    // Before anything was awaited: a single tap waits for nothing.
+    expect(rig.calls).toHaveLength(1);
+    for (const name of ["S-Tab", "Up", "Down", "Left", "Right", "C-u", "Esc"]) {
       press(byId(m!.host, `kb-drive-key-${name}`));
     }
-    await settle();
-    expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
-    expect(rig.calls.map((c) => (c.json?.keys as string[])[0])).toEqual([
-      "Esc",
-      "Tab",
-      "S-Tab",
-      "Up",
-      "Down",
-      "Left",
-      "Right",
-      "C-u",
-    ]);
+    await vi.waitFor(() => expect(onTyped).toHaveBeenCalledTimes(8));
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys", "/api/terms/abcd1234/keys"]);
+    expect(keyBody(0)).toEqual(["Tab"]);
+    expect(keyBody(1)).toEqual(["S-Tab", "Up", "Down", "Left", "Right", "C-u", "Esc"]);
     for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");
+  });
+
+  it("taps behind a lost key are not sent, and one message says so", async () => {
+    const err = vi.spyOn(toast, "err");
+    rig.reply(503, { detail: "terminal runner unavailable" });
+    const { onTyped } = bar(mkDrive());
+    for (const name of ["Up", "Down", "Tab"]) press(byId(m!.host, `kb-drive-key-${name}`));
+    press(byId(m!.host, "kb-drive-key-Enter"));
+    await vi.waitFor(() => expect(err).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(new Set(err.mock.calls.map((c) => c[0]))).toEqual(new Set(["terminal runner unavailable", LOST_BEFORE_TEXT]));
+    expect(rig.calls).toHaveLength(1);
+    expect(onTyped).not.toHaveBeenCalled();
+    // The next tap starts afresh.
+    press(byId(m!.host, "kb-drive-key-Up"));
+    await settle();
+    expect(rig.calls).toHaveLength(2);
   });
 
   it("FUKEYBAR: Backspace sends the name BSpace on pointerdown and never takes focus", async () => {
@@ -150,14 +164,14 @@ describe("KeyBar", () => {
     expect(onCaption).toHaveBeenLastCalledWith(CAPTION.enterRefused("output never went quiet"));
   });
 
-  it("CVTYPE: a REST Enter reports submit (it closes the Conversation view), a REST Tab does not", async () => {
+  it("a REST Enter and a REST Tab both report that something was typed", async () => {
     const { onTyped } = bar(mkDrive());
     press(byId(m!.host, "kb-drive-key-Enter"));
     await settle();
-    expect(onTyped).toHaveBeenLastCalledWith(true);
+    expect(onTyped).toHaveBeenCalledTimes(1);
     press(byId(m!.host, "kb-drive-key-Tab"));
     await settle();
-    expect(onTyped).toHaveBeenLastCalledWith();
+    expect(onTyped).toHaveBeenCalledTimes(2);
   });
 
   it("a failed key is a toast, never a silent catch", async () => {

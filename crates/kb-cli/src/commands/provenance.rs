@@ -1,16 +1,13 @@
 //! One formatter for "who typed this comment" on every human view an agent
 //! reads.
 //!
-//! A comment typed through a shared reader link is stored as role `you` plus a
+//! A comment or a reply typed through a shared reader link is stored as role `you` plus a
 //! `user` ending in `@reader` (decided by `kb_core::reader_tokens`'s
 //! `is_reader_user`, the one predicate). Printing it as plain `you` would let
 //! a link holder's text pass for the operator's own, and a body line shaped
 //! like a reply line (`↳ r_… you: …`) would pass for a real reply. So every
 //! printer names such a row with [`who`] and prints its text through
 //! [`quote`], which keeps every line behind a `>` marker.
-//!
-//! Replies stay as they are: a reader link has no reply route, so a reply is
-//! never a link row.
 
 use kb_core::reader_tokens::is_reader_user;
 use serde_json::Value;

@@ -23,6 +23,7 @@
 //! token never has to be written into a page body (the one exception is the
 //! slash-less home URL, whose root prefix is the token segment itself).
 
+use kb_core::lists::ReadState;
 use kb_core::reader_html::escape_text as escape;
 
 /// Everything a page needs to build a link.
@@ -51,14 +52,32 @@ impl Links {
     pub fn kb(&self, kb: &str) -> String {
         self.join(&format!("k/{kb}/"))
     }
-    pub fn kb_page(&self, kb: &str, page: usize) -> String {
-        self.join(&format!("k/{kb}/?page={page}"))
-    }
     pub fn search(&self, kb: &str) -> String {
         self.join(&format!("k/{kb}/search"))
     }
     pub fn doc(&self, kb: &str, id: &str) -> String {
         self.join(&format!("k/{kb}/d/{id}"))
+    }
+    /// One page of a document, counted from 1.
+    pub fn doc_page(&self, kb: &str, id: &str, page: usize) -> String {
+        format!("{}?p={page}", self.doc(kb, id))
+    }
+    pub fn contents(&self, kb: &str, id: &str) -> String {
+        format!("{}/contents", self.doc(kb, id))
+    }
+    pub fn comments(&self, kb: &str, id: &str) -> String {
+        format!("{}/comments", self.doc(kb, id))
+    }
+    /// The comments of one section, by its number in the document (from 1).
+    pub fn section_comments(&self, kb: &str, id: &str, section: usize) -> String {
+        format!("{}?s={section}", self.comments(kb, id))
+    }
+    /// Search in every collection of the link.
+    pub fn search_all(&self) -> String {
+        self.join("search")
+    }
+    pub fn my_comments(&self) -> String {
+        self.join("comments")
     }
 }
 
@@ -146,11 +165,20 @@ impl Prefs {
     /// No `Secure`, on purpose: the value is a display preference with no
     /// authority and no secret, and `Secure` would make it vanish silently on
     /// any plain-http test rig.
-    pub fn set_cookie(&self) -> String {
+    ///
+    /// `framed` (`[reader] frame_ancestors` is set) is the exception: in a
+    /// frame on another site a `Lax` cookie is neither kept nor sent, so the
+    /// cookie is `SameSite=None`, which browsers accept only with `Secure`.
+    pub fn set_cookie(&self, framed: bool) -> String {
         format!(
-            "{}={}; Path=/r/; Max-Age=31536000; HttpOnly; SameSite=Lax",
+            "{}={}; Path=/r/; Max-Age=31536000; HttpOnly; {}",
             Self::COOKIE,
-            self.cookie_value()
+            self.cookie_value(),
+            if framed {
+                "Secure; SameSite=None"
+            } else {
+                "SameSite=Lax"
+            }
         )
     }
 
@@ -215,6 +243,35 @@ impl PrefChange {
     }
 }
 
+/// How far one document has been read, for a link that may show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub state: ReadState,
+    /// 0..=100, by words.
+    pub pct: u8,
+    /// The file is newer than the last time it was open.
+    pub changed: bool,
+    pub minutes_left: Option<u32>,
+    /// `(page, pages)`, both from 1, when the page of the place is known.
+    pub page: Option<(usize, usize)>,
+}
+
+impl Progress {
+    /// "Unread", "40%", "Read", each with ", changed" when it applies.
+    fn label(&self) -> String {
+        let state = match self.state {
+            ReadState::Unread => "Unread".to_string(),
+            ReadState::InProgress => format!("{}%", self.pct),
+            ReadState::Read => "Read".to_string(),
+        };
+        if self.changed {
+            format!("{state}, changed")
+        } else {
+            state
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocEntry {
     pub kb: String,
@@ -223,21 +280,93 @@ pub struct DocEntry {
     /// Unix seconds, shown as a date.
     pub mtime: Option<i64>,
     pub summary: Option<String>,
+    /// Present only when the link may show what has been read here.
+    pub progress: Option<Progress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbEntry {
     pub name: String,
     pub count: usize,
+    /// Documents not begun, when the link may show it.
+    pub unread: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
+/// An answer to one of my comments that I have not seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerEntry {
+    pub kb: String,
+    pub id: String,
+    pub comment_id: String,
+    /// The start of my own comment, which is what I recognise it by.
+    pub about: String,
+    pub who: String,
+    pub date: String,
+}
+
+/// The part of Home that needs the reading grant.
+#[derive(Debug, Clone, Default)]
+pub struct HomeReading {
+    pub going_on: Vec<DocEntry>,
+    pub answers: Vec<AnswerEntry>,
+    pub fresh: Vec<DocEntry>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct HomeView {
     pub kbs: Vec<KbEntry>,
     pub recent: Vec<DocEntry>,
+    pub reading: Option<HomeReading>,
+    /// The number of new answers, when the link may comment somewhere.
+    pub my_comments: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
+/// The filter of a collection's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    All,
+    Unread,
+    Started,
+    Read,
+    Changed,
+}
+
+impl Show {
+    pub const EVERY: [Show; 5] = [
+        Show::All,
+        Show::Unread,
+        Show::Started,
+        Show::Read,
+        Show::Changed,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Show::All => "all",
+            Show::Unread => "unread",
+            Show::Started => "started",
+            Show::Read => "read",
+            Show::Changed => "changed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Show> {
+        Show::EVERY.into_iter().find(|f| f.as_str() == s)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Show::All => "All",
+            Show::Unread => "Unread",
+            Show::Started => "Started",
+            Show::Read => "Read",
+            Show::Changed => "Changed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct ListView {
     pub kb: String,
     pub entries: Vec<DocEntry>,
@@ -245,13 +374,42 @@ pub struct ListView {
     pub page: usize,
     pub pages: usize,
     pub total: usize,
+    /// The filter in use; `None` when the link may not show what is read.
+    pub show: Option<Show>,
+    /// The tag the list is cut to.
+    pub tag: Option<String>,
+    /// The tags offered, most used first, with their number of documents.
+    pub tags: Vec<(String, usize)>,
+}
+
+/// The hits in one collection.
+#[derive(Debug, Clone)]
+pub struct SearchGroup {
+    pub kb: String,
+    pub hits: Vec<DocEntry>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SearchView {
-    pub kb: String,
+    /// The one collection searched, or `None` for all of the link's.
+    pub kb: Option<String>,
     pub q: String,
-    pub hits: Vec<DocEntry>,
+    pub groups: Vec<SearchGroup>,
+    /// See [`HomeView::my_comments`]; used only when `kb` is `None`.
+    pub my_comments: Option<usize>,
+}
+
+/// What the document page shows and offers when the link may keep the place.
+#[derive(Debug, Clone)]
+pub struct DocReading {
+    pub state: ReadState,
+    /// The file is newer than the last time the document was opened, as in
+    /// [`Progress::changed`].
+    pub changed: bool,
+    /// The furthest page, when it is after this one.
+    pub furthest: Option<usize>,
+    /// Short name of the file version the page was cut from.
+    pub version: String,
 }
 
 #[derive(Debug, Clone)]
@@ -260,10 +418,41 @@ pub struct DocView {
     pub id: String,
     pub title: String,
     pub mtime: Option<i64>,
-    /// Already-sanitised body fragment (from `kb_core::reader_html`).
+    /// Already-sanitised page fragment (from `kb_core::reader_pages`).
     pub body_html: String,
-    /// Present only for a token that holds the comments grant.
-    pub comments: Option<CommentsView>,
+    /// 1-based.
+    pub page: usize,
+    pub pages: usize,
+    /// The share of the document before this page, 0..=100, by words.
+    pub pct: u8,
+    pub contents: bool,
+    pub reading: Option<DocReading>,
+    /// Open comments; present only for a token that holds the comments grant.
+    pub comments: Option<usize>,
+    pub notice: Option<String>,
+}
+
+/// One heading of a document, for the contents page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentsRow {
+    pub text: String,
+    /// 1..=3.
+    pub level: u8,
+    /// 1-based.
+    pub page: usize,
+    /// The id of the heading on its page.
+    pub anchor: String,
+    /// The place is in this section.
+    pub here: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContentsView {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    pub pages: usize,
+    pub rows: Vec<ContentsRow>,
 }
 
 /// One comment, as shown. Plain strings, already redacted; escaped at render.
@@ -277,6 +466,9 @@ pub struct CommentView {
     pub body: String,
     pub replies: Vec<ReplyView>,
     pub attachments: usize,
+    pub resolved: bool,
+    /// Written by the person who holds the link: may be resolved and reopened.
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -285,6 +477,8 @@ pub struct ReplyView {
     pub date: String,
     pub quote: Option<String>,
     pub body: String,
+    /// An answer by somebody else that has not been seen yet.
+    pub new: bool,
 }
 
 /// The values of the comment form, kept when a submit is refused.
@@ -292,6 +486,35 @@ pub struct ReplyView {
 pub struct FormView {
     pub text: String,
     pub quote: String,
+    /// The section the comment is about; `None` = the whole document.
+    pub section: Option<FormSection>,
+}
+
+/// A section as the comment form carries it: by number, never by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormSection {
+    /// From 1.
+    pub number: usize,
+    pub text: String,
+    /// The file version the number belongs to.
+    pub version: String,
+}
+
+/// The notice after a write, with the comment it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub comment_id: String,
+    pub reply: bool,
+}
+
+impl Saved {
+    fn notice(&self) -> &'static str {
+        if self.reply {
+            "<p class=\"note\">Your reply was saved.</p>\n"
+        } else {
+            "<p class=\"note\">Your comment was saved.</p>\n"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -304,13 +527,13 @@ pub struct CommentsView {
     pub open_count: usize,
     /// Comments left out of the two lists by the display cap.
     pub more: usize,
-    /// The id of the comment saved just now (verified by the caller); the
-    /// "saved" notice is drawn inside that card.
-    pub sent: Option<String>,
+    /// What was saved just now (verified by the caller); the notice is drawn
+    /// inside that card.
+    pub sent: Option<Saved>,
     /// The attribution shown under the form.
     pub as_user: String,
-    /// Form action, relative.
-    pub action: String,
+    /// The document's own relative URL, which every form action starts with.
+    pub doc: String,
     pub form: FormView,
     /// The store could not be read: no list, no claim about its content.
     pub unavailable: bool,
@@ -325,6 +548,37 @@ impl CommentsView {
     }
 }
 
+/// The comments page of one document, whole or cut to one section.
+#[derive(Debug, Clone, Default)]
+pub struct DocCommentsView {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    /// The page of the document to go back to, from 1.
+    pub back: usize,
+    /// The list is cut to the section of the form.
+    pub section_only: bool,
+    pub comments: CommentsView,
+}
+
+/// One of my threads, with the document it is about.
+#[derive(Debug, Clone, Default)]
+pub struct MineEntry {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    pub card: CommentView,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MineView {
+    pub entries: Vec<MineEntry>,
+    /// New answers; `None` when the link may not keep what was seen.
+    pub new: Option<usize>,
+    /// Threads left out by the display cap.
+    pub more: usize,
+}
+
 /// "5", or "100 of 137" when the display cap cut the list.
 fn count_label(shown: usize, total: usize) -> String {
     if total > shown {
@@ -334,7 +588,14 @@ fn count_label(shown: usize, total: usize) -> String {
     }
 }
 
-/// A refused comment submit, shown to a token that holds the grant.
+/// The form a refused submit came from.
+#[derive(Debug, Clone)]
+pub enum RefusedForm {
+    Comment(FormView),
+    Reply { comment_id: String, text: String },
+}
+
+/// A refused comment or reply, shown to a token that holds the grant.
 #[derive(Debug, Clone)]
 pub struct CommentErrorView {
     pub kb: String,
@@ -342,9 +603,8 @@ pub struct CommentErrorView {
     pub title: String,
     pub message: String,
     pub as_user: String,
-    pub action: String,
     /// `None` when re-showing the form makes no sense (413).
-    pub form: Option<FormView>,
+    pub form: Option<RefusedForm>,
 }
 
 const STYLE: &str = concat!(
@@ -420,6 +680,27 @@ const STYLE: &str = concat!(
     ".cf label{display:block;font-family:'Amazon Ember',Helvetica,Arial,sans-serif;font-size:.8rem;margin:12px 0 4px}\n",
     ".cf textarea{display:block;box-sizing:border-box;width:100%;font-family:inherit;font-size:1rem;line-height:1.4;border:2px solid #000;border-radius:0;padding:8px;background:#fff;color:#000;-webkit-appearance:none;appearance:none;resize:vertical}\n",
     ".cf button{min-height:48px;padding:8px 20px;margin:12px 0 6px}\n",
+    ".act form{display:inline-block;margin:10px 12px 0 0}\n",
+    ".new{border:2px solid #000;padding:0 6px;margin-left:8px}\n",
+    "/* reading: state in lists, filters, the page line and the page buttons */\n",
+    ".st{float:right;margin:0 0 4px 14px;font-size:.8rem}\n",
+    ".fl{font-size:.9rem;margin:0 0 8px;overflow-wrap:break-word;word-wrap:break-word}\n",
+    ".fl a,.fl b{display:inline-block;min-height:44px;line-height:44px;min-width:44px;margin-right:12px}\n",
+    ".fl b{border-bottom:4px solid #000;line-height:40px}\n",
+    ".pl{font-family:'Amazon Ember',Helvetica,Arial,sans-serif;font-size:.8rem;line-height:44px;margin:0 0 10px}\n",
+    ".pl a{display:inline-block;min-height:44px;margin-left:18px}\n",
+    ".hc{font-family:'Amazon Ember',Helvetica,Arial,sans-serif;font-size:.8rem;text-align:right;margin:0 0 10px}\n",
+    ".hc a{display:inline-block;min-height:44px;line-height:44px;margin-left:14px}\n",
+    ".turn{border-top:2px solid #000;margin:28px 0 0;padding-top:14px;overflow:hidden}\n",
+    ".turn form,.mark form{display:inline;margin:0}\n",
+    ".turn .nx{float:right}\n",
+    ".turn a,.turn button{display:inline-block;box-sizing:border-box;min-height:56px;min-width:132px;font-family:inherit;font-size:1rem;line-height:1.2;border:2px solid #000;background:#fff;color:#000;padding:15px 18px;text-align:center;text-decoration:none}\n",
+    ".mark{margin:12px 0 0}\n",
+    ".mark button{font-family:inherit;font-size:.9rem}\n",
+    ".toc li{padding:0}\n",
+    ".toc a{display:block;min-height:44px;line-height:1.3;padding:11px 0;box-sizing:border-box}\n",
+    ".toc .l2 a{padding-left:22px}\n",
+    ".toc .l3 a{padding-left:44px}\n",
     "</style>"
 );
 
@@ -466,31 +747,38 @@ fn href_with(here: &str, keep: &[(&str, String)], extra: &[(&str, String)]) -> S
     escape(&query_href(here, &v))
 }
 
-/// The one borderless link row at the top of a document page: "Text size"
-/// (jumps to the boxed strip after the text), the view toggle, and
-/// "Comments (N)" when the token may see them. Each link is >= 44px tall.
-fn doc_top_row(here: &str, article: bool, open_comments: Option<(usize, usize)>) -> String {
-    let toggle = if article {
-        format!(
-            "<a href=\"{}\">Exit article view</a>",
-            escape(&query_href(here, &[("am", "0".to_string())]))
-        )
+/// The one borderless link row at the top of a document page: "Contents"
+/// (when the document has headings), "Text size" (jumps to the boxed strip
+/// after the text), the view toggle, and "Comments (N)" when the token may see
+/// them. Article view keeps only the size and the way out. Each link is at
+/// least 44px tall.
+fn doc_top_row(l: &Links, v: &DocView, keep: &[(&str, String)], article: bool) -> String {
+    let here = l.doc(&v.kb, &v.id);
+    let mut s = String::from("<div class=\"vw min\" id=\"kbr-view-top\">");
+    if v.contents && !article {
+        s.push_str(&format!(
+            "<a href=\"{}\">Contents</a>",
+            escape(&l.contents(&v.kb, &v.id))
+        ));
+    }
+    s.push_str("<a href=\"#kbr-view\">Text size</a>");
+    let (value, label) = if article {
+        ("0", "Exit article view")
     } else {
-        format!(
-            "<a href=\"{}\">Article view</a>",
-            escape(&query_href(here, &[("am", "1".to_string())]))
-        )
+        ("1", "Article view")
     };
-    let comments = open_comments
-        .map(|(shown, total)| {
-            let n = count_label(shown, total);
-            let open = if total > shown { " open" } else { "" };
-            format!("<a href=\"#kbr-comments\">Comments ({n}{open})</a>")
-        })
-        .unwrap_or_default();
-    format!(
-        "<div class=\"vw min\" id=\"kbr-view-top\"><a href=\"#kbr-view\">Text size</a>{toggle}{comments}</div>\n"
-    )
+    s.push_str(&format!(
+        "<a href=\"{}\">{label}</a>",
+        href_with(&here, keep, &[("am", value.to_string())])
+    ));
+    if let Some(n) = v.comments.filter(|_| !article) {
+        s.push_str(&format!(
+            "<a href=\"{}\">Comments ({n})</a>",
+            escape(&l.comments(&v.kb, &v.id))
+        ));
+    }
+    s.push_str("</div>\n");
+    s
 }
 
 /// The size boxes and (per `kind`) the article toggle. `here` is the
@@ -529,14 +817,35 @@ pub fn view_strip(here: &str, keep: &[(&str, String)], p: Prefs, kind: Strip) ->
     s
 }
 
-fn nav(l: &Links, kb: Option<&str>) -> String {
-    let mut s = format!("<nav><a href=\"{}\">Home</a>", escape(&l.home()));
-    if let Some(kb) = kb {
+/// The links at the top of every page inside one collection.
+fn nav(l: &Links, kb: &str) -> String {
+    format!(
+        "<nav><a href=\"{}\">Home</a><a href=\"{}\">{}</a><a href=\"{}\">Search</a></nav>\n",
+        escape(&l.home()),
+        escape(&l.kb(kb)),
+        escape(kb),
+        escape(&l.search(kb))
+    )
+}
+
+/// The links at the top of every page that is not inside one collection.
+/// `my_comments` is the number of new answers, or `None` for a link that may
+/// not comment anywhere.
+fn nav_all(l: &Links, my_comments: Option<usize>) -> String {
+    let mut s = format!(
+        "<nav><a href=\"{}\">Home</a><a href=\"{}\">Search</a>",
+        escape(&l.home()),
+        escape(&l.search_all())
+    );
+    if let Some(new) = my_comments {
+        let count = if new > 0 {
+            format!(" ({new} new)")
+        } else {
+            String::new()
+        };
         s.push_str(&format!(
-            "<a href=\"{}\">{}</a><a href=\"{}\">Search</a>",
-            escape(&l.kb(kb)),
-            escape(kb),
-            escape(&l.search(kb))
+            "<a href=\"{}\">My comments{count}</a>",
+            escape(&l.my_comments())
         ));
     }
     s.push_str("</nav>\n");
@@ -549,29 +858,58 @@ fn date(ts: Option<i64>) -> String {
         .unwrap_or_default()
 }
 
-fn entry_li(l: &Links, e: &DocEntry, show_kb: bool) -> String {
-    let mut s = format!(
-        "<li><a href=\"{}\">{}</a>",
-        escape(&l.doc(&e.kb, &e.id)),
-        escape(if e.title.trim().is_empty() {
-            "Untitled"
-        } else {
-            &e.title
-        })
-    );
-    let mut sub = String::new();
-    if show_kb {
-        sub.push_str(&escape(&e.kb));
+fn title_or_untitled(title: &str) -> &str {
+    if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title
     }
-    let d = date(e.mtime);
-    if !d.is_empty() {
-        if !sub.is_empty() {
-            sub.push_str(" - ");
+}
+
+/// How an entry is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    /// In a collection: date, summary.
+    InCollection,
+    /// Anywhere else: the collection, date, summary.
+    Anywhere,
+    /// Continue reading: the collection, the page and the time left.
+    GoingOn,
+}
+
+fn entry_li(l: &Links, e: &DocEntry, row: Row) -> String {
+    let mut s = String::from("<li>");
+    if let Some(p) = &e.progress {
+        s.push_str(&format!("<span class=\"st\">{}</span>", p.label()));
+    }
+    s.push_str(&format!(
+        "<a href=\"{}\">{}</a>",
+        escape(&l.doc(&e.kb, &e.id)),
+        escape(title_or_untitled(&e.title))
+    ));
+    let mut sub: Vec<String> = Vec::new();
+    if row != Row::InCollection {
+        sub.push(escape(&e.kb));
+    }
+    if row == Row::GoingOn {
+        if let Some((page, pages)) = e.progress.and_then(|p| p.page) {
+            sub.push(format!("page {page} of {pages}"));
         }
-        sub.push_str(&d);
+    } else {
+        let d = date(e.mtime);
+        if !d.is_empty() {
+            sub.push(d);
+        }
+    }
+    if let Some(min) = e.progress.and_then(|p| p.minutes_left) {
+        sub.push(format!("about {min} min left"));
     }
     if !sub.is_empty() {
-        s.push_str(&format!("<span class=\"sub\">{sub}</span>"));
+        s.push_str(&format!("<span class=\"sub\">{}</span>", sub.join(" - ")));
+    }
+    if row == Row::GoingOn {
+        s.push_str("</li>\n");
+        return s;
     }
     if let Some(sum) = e
         .summary
@@ -586,52 +924,161 @@ fn entry_li(l: &Links, e: &DocEntry, show_kb: bool) -> String {
     s
 }
 
+fn entries(l: &Links, list: &[DocEntry], row: Row) -> String {
+    let mut s = String::from("<ul class=\"l\">\n");
+    for e in list {
+        s.push_str(&entry_li(l, e, row));
+    }
+    s.push_str("</ul>\n");
+    s
+}
+
+fn answer_li(l: &Links, a: &AnswerEntry) -> String {
+    let anchor = if card_id_ok(&a.comment_id) {
+        format!("#kbr-c-{}", a.comment_id)
+    } else {
+        String::new()
+    };
+    let sub = if a.date.is_empty() {
+        escape(&a.who)
+    } else {
+        format!("{} - {}", escape(&a.who), escape(&a.date))
+    };
+    format!(
+        "<li><a href=\"{}{anchor}\">\"{}\"</a><span class=\"sub\">{sub}</span></li>\n",
+        escape(&l.comments(&a.kb, &a.id)),
+        escape(&a.about)
+    )
+}
+
+fn collections(l: &Links, kbs: &[KbEntry]) -> String {
+    let mut s = String::from("<h2>Collections</h2>\n");
+    if kbs.is_empty() {
+        s.push_str("<p class=\"empty\">Nothing is shared on this link.</p>\n");
+        return s;
+    }
+    s.push_str("<ul class=\"l\">\n");
+    for k in kbs {
+        let unread = k
+            .unread
+            .map(|n| format!(", {n} unread"))
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "<li><a href=\"{}\">{}</a><span class=\"sub\">{} documents{unread}</span></li>\n",
+            escape(&l.kb(&k.name)),
+            escape(&k.name),
+            k.count
+        ));
+    }
+    s.push_str("</ul>\n");
+    s
+}
+
+/// Home. With the reading grant it opens with what to go on with; without it
+/// the newest documents follow the collections. A part with nothing in it is
+/// left out.
 pub fn render_home(l: &Links, p: Prefs, v: &HomeView) -> String {
     let mut out = head("Library", p, false);
-    out.push_str(&nav(l, None));
-    out.push_str("<h1>Library</h1>\n<h2>Collections</h2>\n");
-    if v.kbs.is_empty() {
-        out.push_str("<p class=\"empty\">Nothing is shared on this link.</p>\n");
-    } else {
-        out.push_str("<ul class=\"l\">\n");
-        for k in &v.kbs {
-            out.push_str(&format!(
-                "<li><a href=\"{}\">{}</a><span class=\"sub\">{} documents</span></li>\n",
-                escape(&l.kb(&k.name)),
-                escape(&k.name),
-                k.count
-            ));
+    out.push_str(&nav_all(l, v.my_comments));
+    out.push_str("<h1>Library</h1>\n");
+    if let Some(r) = &v.reading {
+        if !r.going_on.is_empty() {
+            out.push_str("<h2>Continue reading</h2>\n");
+            out.push_str(&entries(l, &r.going_on, Row::GoingOn));
         }
-        out.push_str("</ul>\n");
+        if !r.answers.is_empty() {
+            out.push_str("<h2>New answers</h2>\n<ul class=\"l\">\n");
+            for a in &r.answers {
+                out.push_str(&answer_li(l, a));
+            }
+            out.push_str("</ul>\n");
+        }
+        if !r.fresh.is_empty() {
+            out.push_str("<h2>New since your last visit</h2>\n");
+            out.push_str(&entries(l, &r.fresh, Row::Anywhere));
+        }
     }
-    out.push_str("<h2>Recent</h2>\n");
-    if v.recent.is_empty() {
-        out.push_str("<p class=\"empty\">Nothing yet.</p>\n");
-    } else {
-        out.push_str("<ul class=\"l\">\n");
-        for e in &v.recent {
-            out.push_str(&entry_li(l, e, true));
+    out.push_str(&collections(l, &v.kbs));
+    if v.reading.is_none() {
+        out.push_str("<h2>Recent</h2>\n");
+        if v.recent.is_empty() {
+            out.push_str("<p class=\"empty\">Nothing yet.</p>\n");
+        } else {
+            out.push_str(&entries(l, &v.recent, Row::Anywhere));
         }
-        out.push_str("</ul>\n");
     }
     out.push_str(&view_strip(&l.home(), &[], p, Strip::Plain));
     out.push_str(FOOT);
     out
 }
 
-fn search_form(l: &Links, kb: &str, q: &str) -> String {
+fn search_form(action: &str, q: &str) -> String {
     format!(
         "<form method=\"get\" action=\"{}\"><input type=\"text\" name=\"q\" value=\"{}\" maxlength=\"200\"> <button type=\"submit\">Search</button></form>\n",
-        escape(&l.search(kb)),
+        escape(action),
         escape(q)
     )
 }
 
+/// The query pairs that name this list, without its page number.
+fn list_query(show: Show, tag: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut q = Vec::new();
+    if show != Show::All {
+        q.push(("show", show.as_str().to_string()));
+    }
+    if let Some(t) = tag {
+        q.push(("tag", t.to_string()));
+    }
+    q
+}
+
+/// The filter row and the tag row above a collection's list.
+fn list_filters(l: &Links, v: &ListView) -> String {
+    let here = l.kb(&v.kb);
+    let tag = v.tag.as_deref();
+    let mut s = String::new();
+    if let Some(current) = v.show {
+        s.push_str("<p class=\"fl\">");
+        for f in Show::EVERY {
+            if f == current {
+                s.push_str(&format!("<b>{}</b>", f.label()));
+            } else {
+                s.push_str(&format!(
+                    "<a href=\"{}\">{}</a>",
+                    escape(&query_href(&here, &list_query(f, tag))),
+                    f.label()
+                ));
+            }
+        }
+        s.push_str("</p>\n");
+    }
+    let show = v.show.unwrap_or_default();
+    if let Some(t) = tag {
+        s.push_str(&format!(
+            "<p class=\"fl\">Tag: <b>{}</b><a href=\"{}\">All tags</a></p>\n",
+            escape(t),
+            escape(&query_href(&here, &list_query(show, None)))
+        ));
+    } else if !v.tags.is_empty() {
+        s.push_str("<p class=\"fl\">Tags: ");
+        for (t, n) in &v.tags {
+            s.push_str(&format!(
+                "<a href=\"{}\">{} ({n})</a>",
+                escape(&query_href(&here, &list_query(show, Some(t)))),
+                escape(t)
+            ));
+        }
+        s.push_str("</p>\n");
+    }
+    s
+}
+
 pub fn render_list(l: &Links, p: Prefs, v: &ListView) -> String {
     let mut out = head(&v.kb, p, false);
-    out.push_str(&nav(l, Some(&v.kb)));
+    out.push_str(&nav(l, &v.kb));
     out.push_str(&format!("<h1>{}</h1>\n", escape(&v.kb)));
-    out.push_str(&search_form(l, &v.kb, ""));
+    out.push_str(&search_form(&l.search(&v.kb), ""));
+    out.push_str(&list_filters(l, v));
     out.push_str(&format!(
         "<p>{} documents, page {} of {}</p>\n",
         v.total,
@@ -641,60 +1088,68 @@ pub fn render_list(l: &Links, p: Prefs, v: &ListView) -> String {
     if v.entries.is_empty() {
         out.push_str("<p class=\"empty\">No documents on this page.</p>\n");
     } else {
-        out.push_str("<ul class=\"l\">\n");
-        for e in &v.entries {
-            out.push_str(&entry_li(l, e, false));
-        }
-        out.push_str("</ul>\n");
+        out.push_str(&entries(l, &v.entries, Row::InCollection));
     }
+    let here = l.kb(&v.kb);
+    let name = list_query(v.show.unwrap_or_default(), v.tag.as_deref());
+    let page_href = |n: usize| href_with(&here, &name, &[("page", n.to_string())]);
     out.push_str("<div class=\"pager\">");
     if v.page > 1 {
         out.push_str(&format!(
             "<a href=\"{}\">Previous</a>",
-            escape(&l.kb_page(&v.kb, v.page - 1))
+            page_href(v.page - 1)
         ));
     }
     if v.page < v.pages {
-        out.push_str(&format!(
-            "<a href=\"{}\">Next</a>",
-            escape(&l.kb_page(&v.kb, v.page + 1))
-        ));
+        out.push_str(&format!("<a href=\"{}\">Next</a>", page_href(v.page + 1)));
     }
     out.push_str("</div>\n");
-    let keep: Vec<(&str, String)> = if v.page > 1 {
-        vec![("page", v.page.to_string())]
-    } else {
-        vec![]
-    };
-    out.push_str(&view_strip(&l.kb(&v.kb), &keep, p, Strip::Plain));
+    let mut keep: Vec<(&str, String)> = name.clone();
+    if v.page > 1 {
+        keep.push(("page", v.page.to_string()));
+    }
+    out.push_str(&view_strip(&here, &keep, p, Strip::Plain));
     out.push_str(FOOT);
     out
 }
 
+/// Search in one collection, or in all of the link's with the hits of each
+/// under its own heading: the indexes score separately, so the hits of two
+/// collections have no common order.
 pub fn render_search(l: &Links, p: Prefs, v: &SearchView) -> String {
-    let mut out = head(&format!("Search {}", v.kb), p, false);
-    out.push_str(&nav(l, Some(&v.kb)));
-    out.push_str(&format!("<h1>Search {}</h1>\n", escape(&v.kb)));
-    out.push_str(&search_form(l, &v.kb, &v.q));
+    let (heading, here, place) = match &v.kb {
+        Some(kb) => (format!("Search {kb}"), l.search(kb), "this collection"),
+        None => ("Search".to_string(), l.search_all(), "all collections"),
+    };
+    let mut out = head(&heading, p, false);
+    match &v.kb {
+        Some(kb) => out.push_str(&nav(l, kb)),
+        None => out.push_str(&nav_all(l, v.my_comments)),
+    }
+    out.push_str(&format!("<h1>{}</h1>\n", escape(&heading)));
+    out.push_str(&search_form(&here, &v.q));
     if v.q.trim().is_empty() {
-        out.push_str("<p class=\"empty\">Type a word to search this collection.</p>\n");
-    } else if v.hits.is_empty() {
+        out.push_str(&format!(
+            "<p class=\"empty\">Type a word to search {place}.</p>\n"
+        ));
+    } else if v.groups.iter().all(|g| g.hits.is_empty()) {
         out.push_str(
             "<p class=\"empty\">No matches. Every word must appear on the page: use exact words, two to four specific ones.</p>\n",
         );
     } else {
-        out.push_str("<ul class=\"l\">\n");
-        for e in &v.hits {
-            out.push_str(&entry_li(l, e, false));
+        for g in v.groups.iter().filter(|g| !g.hits.is_empty()) {
+            if v.kb.is_none() {
+                out.push_str(&format!("<h2>{}</h2>\n", escape(&g.kb)));
+            }
+            out.push_str(&entries(l, &g.hits, Row::InCollection));
         }
-        out.push_str("</ul>\n");
     }
     let keep: Vec<(&str, String)> = if v.q.trim().is_empty() {
         vec![]
     } else {
         vec![("q", v.q.clone())]
     };
-    out.push_str(&view_strip(&l.search(&v.kb), &keep, p, Strip::Plain));
+    out.push_str(&view_strip(&here, &keep, p, Strip::Plain));
     out.push_str(FOOT);
     out
 }
@@ -717,33 +1172,192 @@ fn body_has_h1(body: &str) -> bool {
     false
 }
 
+/// A page with the way to comment on a section after that section's text.
+///
+/// `marks` are `(byte offset in html, section index from 0)`, ascending;
+/// `open` is the number of open comments per section index.
+pub fn with_comment_lines(
+    l: &Links,
+    kb: &str,
+    id: &str,
+    html: &str,
+    marks: &[(usize, usize)],
+    open: &std::collections::HashMap<usize, usize>,
+) -> String {
+    let mut out = String::with_capacity(html.len() + marks.len() * 160);
+    let mut at = 0;
+    for &(offset, section) in marks {
+        let Some(part) = html.get(at..offset) else {
+            continue;
+        };
+        out.push_str(part);
+        at = offset;
+        let n = open.get(&section).copied().unwrap_or(0);
+        out.push_str(&comment_here(l, kb, id, section + 1, n));
+    }
+    out.push_str(html.get(at..).unwrap_or_default());
+    out
+}
+
+/// "2 comments - Comment here", for the section with this number (from 1).
+fn comment_here(l: &Links, kb: &str, id: &str, section: usize, open: usize) -> String {
+    let href = escape(&l.section_comments(kb, id, section));
+    let count = match open {
+        0 => String::new(),
+        1 => format!("<a href=\"{href}\">1 comment</a> - "),
+        n => format!("<a href=\"{href}\">{n} comments</a> - "),
+    };
+    format!("\n<p class=\"hc\">{count}<a href=\"{href}#kbr-comment-form\">Comment here</a></p>\n")
+}
+
+/// "Page 4 of 9 - 40%", with the ways back to the start and to the furthest
+/// page. Nothing for a document of one page that keeps no place.
+fn page_line(l: &Links, v: &DocView, article: bool) -> String {
+    if v.pages <= 1 && v.reading.is_none() {
+        return String::new();
+    }
+    let mut s = format!("<p class=\"pl\">Page {} of {}", v.page, v.pages);
+    if v.reading.is_some() {
+        s.push_str(&format!(" - {}%", v.pct));
+    }
+    if !article {
+        if v.page > 1 {
+            s.push_str(&format!(
+                "<a href=\"{}\">From the start</a>",
+                escape(&l.doc_page(&v.kb, &v.id, 1))
+            ));
+        }
+        if let Some(n) = v.reading.as_ref().and_then(|r| r.furthest) {
+            s.push_str(&format!(
+                "<a href=\"{}\">Furthest: page {n}</a>",
+                escape(&l.doc_page(&v.kb, &v.id, n))
+            ));
+        }
+    }
+    s.push_str("</p>\n");
+    s
+}
+
+fn hidden(name: &str, value: &str) -> String {
+    format!(
+        "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+        escape(value)
+    )
+}
+
+/// The document has been read, in the version shown.
+fn is_done(v: &DocView) -> bool {
+    v.reading
+        .as_ref()
+        .is_some_and(|r| r.state == ReadState::Read && !r.changed)
+}
+
+/// The buttons after the text. With the reading grant Next and Finished are
+/// forms that mark the page as read; without it Next is a plain link and
+/// there is nothing to finish.
+fn page_buttons(l: &Links, v: &DocView, article: bool) -> String {
+    let done = is_done(v);
+    let last = v.page >= v.pages;
+    let mut s = String::new();
+    if last && done {
+        s.push_str("<p class=\"note\" id=\"kbr-end\">You have read this document.</p>\n");
+    }
+    let previous = if v.page > 1 {
+        format!(
+            "<a href=\"{}\">Previous</a>",
+            escape(&l.doc_page(&v.kb, &v.id, v.page - 1))
+        )
+    } else {
+        String::new()
+    };
+    let next = match &v.reading {
+        Some(_) if last && done => format!(
+            "<a class=\"nx\" href=\"{}\">Back to {}</a>",
+            escape(&l.kb(&v.kb)),
+            escape(&v.kb)
+        ),
+        Some(r) => format!(
+            "<form class=\"nx\" method=\"post\" action=\"{}/turn\">{}{}<button type=\"submit\">{}</button></form>",
+            escape(&l.doc(&v.kb, &v.id)),
+            hidden("from", &v.page.to_string()),
+            hidden("v", &r.version),
+            if last { "Finished" } else { "Next" }
+        ),
+        None if !last => format!(
+            "<a class=\"nx\" href=\"{}\">Next</a>",
+            escape(&l.doc_page(&v.kb, &v.id, v.page + 1))
+        ),
+        None => String::new(),
+    };
+    if !previous.is_empty() || !next.is_empty() {
+        s.push_str(&format!("<div class=\"turn\">{previous}{next}</div>\n"));
+    }
+    if let Some(r) = v.reading.as_ref().filter(|_| !article) {
+        let (to, label) = if r.state == ReadState::Read {
+            ("unread", "Mark as unread")
+        } else {
+            ("read", "Mark as read")
+        };
+        s.push_str(&format!(
+            "<div class=\"mark\"><form method=\"post\" action=\"{}/mark\">{}{}<button type=\"submit\">{label}</button></form></div>\n",
+            escape(&l.doc(&v.kb, &v.id)),
+            hidden("to", to),
+            hidden("from", &v.page.to_string())
+        ));
+    }
+    s
+}
+
 pub fn render_doc(l: &Links, p: Prefs, v: &DocView) -> String {
     let article = p.is_article(true);
     let here = l.doc(&v.kb, &v.id);
+    let keep: Vec<(&str, String)> = if v.pages > 1 {
+        vec![("p", v.page.to_string())]
+    } else {
+        vec![]
+    };
     let mut out = head(&v.title, p, true);
-    let open = v.comments.as_ref().map(|c| c.open_total());
     if !article {
-        out.push_str(&nav(l, Some(&v.kb)));
+        out.push_str(&nav(l, &v.kb));
     }
-    out.push_str(&doc_top_row(&here, article, open));
-    // The page title is drawn only when the body does not bring its own
-    // `<h1` (a canonical artifact opens with a skip link and a header, so
-    // "first node" is the wrong test).
-    if !body_has_h1(&v.body_html) {
-        out.push_str(&format!("<h1>{}</h1>\n", escape(&v.title)));
+    out.push_str(&doc_top_row(l, v, &keep, article));
+    if let Some(n) = &v.notice {
+        out.push_str(&format!("<p class=\"note\">{}</p>\n", escape(n)));
     }
-    if !article {
+    if v.page > 1 {
+        if !article {
+            out.push_str(&format!("<p class=\"sub\">{}</p>\n", escape(&v.title)));
+        }
+    } else {
+        // The page title is drawn only when the body does not bring its own
+        // `<h1` (a canonical artifact opens with a skip link and a header, so
+        // "first node" is the wrong test).
+        if !body_has_h1(&v.body_html) {
+            out.push_str(&format!("<h1>{}</h1>\n", escape(&v.title)));
+        }
         let d = date(v.mtime);
-        if !d.is_empty() {
+        if !article && !d.is_empty() {
             out.push_str(&format!("<p class=\"sub\">{d}</p>\n"));
         }
+    }
+    out.push_str(&page_line(l, v, article));
+    if !article && v.reading.as_ref().is_some_and(|r| r.changed) {
+        out.push_str("<p class=\"note\">Changed since you read it.</p>\n");
+    }
+    // A finished document opens here; its last page says the same at the end.
+    if !article && v.page == 1 && v.pages > 1 && is_done(v) {
+        out.push_str(&format!(
+            "<p class=\"note\">You have read this document. <a href=\"{}#kbr-end\">Go to the end</a></p>\n",
+            escape(&l.doc_page(&v.kb, &v.id, v.pages))
+        ));
     }
     out.push_str("<div class=\"doc\">\n");
     out.push_str(&v.body_html);
     out.push_str("\n</div>\n");
+    out.push_str(&page_buttons(l, v, article));
     out.push_str(&view_strip(
         &here,
-        &[],
+        &keep,
         p,
         if article {
             Strip::ArticleEnd
@@ -751,9 +1365,44 @@ pub fn render_doc(l: &Links, p: Prefs, v: &DocView) -> String {
             Strip::DocEnd
         },
     ));
-    if let Some(c) = &v.comments {
-        out.push_str(&render_comments(c));
+    out.push_str(FOOT);
+    out
+}
+
+/// The headings of a document, each with the page it is on.
+pub fn render_contents(l: &Links, p: Prefs, v: &ContentsView) -> String {
+    let mut out = head(&format!("Contents - {}", v.title), p, false);
+    out.push_str(&nav(l, &v.kb));
+    out.push_str(&format!(
+        "<h1>{}</h1>\n<h2>Contents</h2>\n",
+        escape(&v.title)
+    ));
+    if v.rows.is_empty() {
+        out.push_str("<p class=\"empty\">This document has no headings.</p>\n");
+    } else {
+        out.push_str("<ul class=\"l toc\">\n");
+        for r in &v.rows {
+            let page = if v.pages > 1 {
+                format!("<span class=\"st\">page {}</span>", r.page)
+            } else {
+                String::new()
+            };
+            let here = if r.here { " <b>(you are here)</b>" } else { "" };
+            out.push_str(&format!(
+                "<li class=\"l{}\"><a href=\"{}#{}\">{page}{}{here}</a></li>\n",
+                r.level.clamp(1, 3),
+                escape(&l.doc_page(&v.kb, &v.id, r.page)),
+                escape(&r.anchor),
+                escape(title_or_untitled(&r.text))
+            ));
+        }
+        out.push_str("</ul>\n");
     }
+    out.push_str(&format!(
+        "<p class=\"jump\"><a href=\"{}\">Back to the document</a></p>\n",
+        escape(&l.doc(&v.kb, &v.id))
+    ));
+    out.push_str(&view_strip(&l.contents(&v.kb, &v.id), &[], p, Strip::Plain));
     out.push_str(FOOT);
     out
 }
@@ -768,7 +1417,7 @@ pub fn render_doc_stub(
     reason: &str,
 ) -> String {
     let mut out = head(title, p, false);
-    out.push_str(&nav(l, Some(kb)));
+    out.push_str(&nav(l, kb));
     out.push_str(&format!("<h1>{}</h1>\n", escape(title)));
     out.push_str(&format!("<p class=\"empty\">{}</p>\n", escape(reason)));
     out.push_str(&view_strip(&l.doc(kb, id), &[], p, Strip::Plain));
@@ -784,28 +1433,31 @@ fn card_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn meta_line(who: &str, date: &str) -> String {
+fn meta_line(who: &str, date: &str, new: bool) -> String {
+    let new = if new { " <b class=\"new\">NEW</b>" } else { "" };
     if date.is_empty() {
-        format!("<p class=\"c-m\"><b>{}</b></p>", escape(who))
+        format!("<p class=\"c-m\"><b>{}</b>{new}</p>", escape(who))
     } else {
         format!(
-            "<p class=\"c-m\"><b>{}</b> - {}</p>",
+            "<p class=\"c-m\"><b>{}</b> - {}{new}</p>",
             escape(who),
             escape(date)
         )
     }
 }
 
-fn comment_card(c: &CommentView, sent: bool) -> String {
+/// One thread. `doc` is the document's relative URL when the card may be
+/// answered on this page.
+fn comment_card(c: &CommentView, saved: Option<&Saved>, doc: Option<&str>) -> String {
     let mut s = String::from("<div class=\"c\"");
     if card_id_ok(&c.id) {
         s.push_str(&format!(" id=\"kbr-c-{}\"", escape(&c.id)));
     }
     s.push_str(">\n");
-    if sent {
-        s.push_str("<p class=\"note\">Your comment was saved.</p>\n");
+    if let Some(n) = saved {
+        s.push_str(n.notice());
     }
-    s.push_str(&meta_line(&c.who, &c.date));
+    s.push_str(&meta_line(&c.who, &c.date, false));
     s.push('\n');
     if let Some(on) = c.on.as_deref().filter(|x| !x.is_empty()) {
         s.push_str(&format!("<p class=\"c-m\">On: {}</p>\n", escape(on)));
@@ -825,7 +1477,7 @@ fn comment_card(c: &CommentView, sent: bool) -> String {
     }
     for r in &c.replies {
         s.push_str("<div class=\"c-r\">");
-        s.push_str(&meta_line(&r.who, &r.date));
+        s.push_str(&meta_line(&r.who, &r.date, r.new));
         if let Some(q) = r.quote.as_deref().filter(|x| !x.is_empty()) {
             s.push_str(&format!(
                 "<blockquote class=\"c-q\">{}</blockquote>",
@@ -834,14 +1486,56 @@ fn comment_card(c: &CommentView, sent: bool) -> String {
         }
         s.push_str(&format!("<p class=\"c-b\">{}</p></div>\n", escape(&r.body)));
     }
+    if let Some(doc) = doc.filter(|_| card_id_ok(&c.id)) {
+        s.push_str(&format!(
+            "<details><summary>Reply</summary>\n{}</details>\n",
+            reply_form(doc, &c.id, "")
+        ));
+        if c.own {
+            let (to, label) = if c.resolved {
+                ("open", "Reopen")
+            } else {
+                ("resolved", "Resolve")
+            };
+            s.push_str(&format!(
+                "<div class=\"act\"><form method=\"post\" action=\"{}/comment/{}/status\">{}<button type=\"submit\">{label}</button></form></div>\n",
+                escape(doc),
+                escape(&c.id),
+                hidden("to", to)
+            ));
+        }
+    }
     s.push_str("</div>\n");
     s
 }
 
-fn comment_form(action: &str, as_user: &str, f: &FormView) -> String {
+fn reply_form(doc: &str, comment_id: &str, text: &str) -> String {
     format!(
-        "<form class=\"cf\" id=\"kbr-comment-form\" method=\"post\" action=\"{}\" accept-charset=\"utf-8\">\n\
-<h3>Add a comment</h3>\n\
+        "<form class=\"cf\" method=\"post\" action=\"{}/comment/{}/reply\" accept-charset=\"utf-8\">\n\
+<label>Your reply<textarea name=\"text\" rows=\"4\" maxlength=\"4000\" required>{}</textarea></label>\n\
+<button type=\"submit\">Send reply</button>\n\
+</form>\n",
+        escape(doc),
+        escape(comment_id),
+        escape(text)
+    )
+}
+
+fn comment_form(doc: &str, as_user: &str, f: &FormView) -> String {
+    let (heading, section) = match &f.section {
+        Some(s) => (
+            format!("Add a comment on: {}", title_or_untitled(&s.text)),
+            format!(
+                "{}{}\n",
+                hidden("s", &s.number.to_string()),
+                hidden("v", &s.version)
+            ),
+        ),
+        None => ("Add a comment".to_string(), String::new()),
+    };
+    format!(
+        "<form class=\"cf\" id=\"kbr-comment-form\" method=\"post\" action=\"{}/comment\" accept-charset=\"utf-8\">\n\
+<h3>{}</h3>\n{section}\
 <label for=\"kbr-quote\">Passage you are commenting on (optional)</label>\n\
 <textarea id=\"kbr-quote\" name=\"quote\" rows=\"2\" maxlength=\"500\">{}</textarea>\n\
 <label for=\"kbr-text\">Your comment</label>\n\
@@ -849,7 +1543,8 @@ fn comment_form(action: &str, as_user: &str, f: &FormView) -> String {
 <button type=\"submit\">Send comment</button>\n\
 <p class=\"sub\">Sent as {}. Plain text, up to 4000 characters.</p>\n\
 </form>\n",
-        escape(action),
+        escape(doc),
+        escape(&heading),
         escape(&f.quote),
         escape(&f.text),
         escape(as_user)
@@ -870,23 +1565,21 @@ fn render_comments(c: &CommentsView) -> String {
     }
     // The notice lives inside the card the redirect lands on; when that card
     // is not drawn (display cap) it falls back to the top of the section.
-    let sent_id = c.sent.as_deref().unwrap_or("");
-    let drawn = !sent_id.is_empty()
-        && c.open
-            .iter()
-            .chain(c.resolved.iter())
-            .any(|x| x.id == sent_id);
-    if c.sent.is_some() && !drawn {
-        s.push_str("<p class=\"note\">Your comment was saved.</p>\n");
+    let saved_on = |x: &CommentView| c.sent.as_ref().filter(|n| n.comment_id == x.id);
+    let drawn = c
+        .open
+        .iter()
+        .chain(c.resolved.iter())
+        .any(|x| saved_on(x).is_some());
+    if let Some(n) = c.sent.as_ref().filter(|_| !drawn) {
+        s.push_str(n.notice());
     }
-    s.push_str(
-        "<p class=\"jump\"><a href=\"#kbr-comment-form\">Add a comment</a><a href=\"#kbr-view-top\">Top</a></p>\n",
-    );
+    s.push_str("<p class=\"jump\"><a href=\"#kbr-comment-form\">Add a comment</a></p>\n");
     if c.unavailable {
         s.push_str("<p class=\"empty\">Comments cannot be shown right now.</p>\n");
     } else {
         for x in &c.open {
-            s.push_str(&comment_card(x, drawn && x.id == sent_id));
+            s.push_str(&comment_card(x, saved_on(x), Some(&c.doc)));
         }
         if none {
             s.push_str("<p class=\"empty\">No comments yet.</p>\n");
@@ -897,7 +1590,7 @@ fn render_comments(c: &CommentsView) -> String {
                 c.resolved.len()
             ));
             for x in &c.resolved {
-                s.push_str(&comment_card(x, drawn && x.id == sent_id));
+                s.push_str(&comment_card(x, saved_on(x), Some(&c.doc)));
             }
             s.push_str("</details>\n");
         }
@@ -908,9 +1601,86 @@ fn render_comments(c: &CommentsView) -> String {
             ));
         }
     }
-    s.push_str(&comment_form(&c.action, &c.as_user, &c.form));
+    s.push_str(&comment_form(&c.doc, &c.as_user, &c.form));
     s.push_str("</section>\n");
     s
+}
+
+/// The comments page of a document. Never in article view.
+pub fn render_doc_comments(l: &Links, p: Prefs, v: &DocCommentsView) -> String {
+    let mut out = head(&format!("Comments - {}", v.title), p, false);
+    out.push_str(&nav(l, &v.kb));
+    out.push_str(&format!(
+        "<p class=\"jump\"><a href=\"{}\">Back to page {}</a>",
+        escape(&l.doc_page(&v.kb, &v.id, v.back)),
+        v.back
+    ));
+    if v.section_only {
+        out.push_str(&format!(
+            "<a href=\"{}\">All comments on this document</a>",
+            escape(&l.comments(&v.kb, &v.id))
+        ));
+    }
+    out.push_str("</p>\n");
+    out.push_str(&format!("<h1>{}</h1>\n", escape(&v.title)));
+    out.push_str(&render_comments(&v.comments));
+    let keep: Vec<(&str, String)> = match &v.comments.form.section {
+        Some(s) => vec![("s", s.number.to_string())],
+        None => vec![],
+    };
+    out.push_str(&view_strip(
+        &l.comments(&v.kb, &v.id),
+        &keep,
+        p,
+        Strip::Plain,
+    ));
+    out.push_str(FOOT);
+    out
+}
+
+/// My threads in every document of the link, with the answers I have not seen.
+pub fn render_my_comments(l: &Links, p: Prefs, v: &MineView) -> String {
+    let mut out = head("My comments", p, false);
+    out.push_str(&nav_all(l, Some(v.new.unwrap_or(0))));
+    out.push_str("<h1>My comments</h1>\n");
+    if let Some(n) = v.new.filter(|n| *n > 0) {
+        let answers = if n == 1 {
+            "1 new answer".to_string()
+        } else {
+            format!("{n} new answers")
+        };
+        out.push_str(&format!(
+            "<p>{answers}</p>\n<div class=\"mark\"><form method=\"post\" action=\"{}/seen\"><button type=\"submit\">Mark all as seen</button></form></div>\n",
+            escape(&l.my_comments())
+        ));
+    }
+    if v.entries.is_empty() {
+        out.push_str("<p class=\"empty\">You have not written a comment yet.</p>\n");
+    }
+    for e in &v.entries {
+        let anchor = if card_id_ok(&e.card.id) {
+            format!("#kbr-c-{}", e.card.id)
+        } else {
+            String::new()
+        };
+        let resolved = if e.card.resolved { " - resolved" } else { "" };
+        out.push_str(&format!(
+            "<h2><a href=\"{}{anchor}\">{}</a></h2>\n<p class=\"sub\">{}{resolved}</p>\n",
+            escape(&l.comments(&e.kb, &e.id)),
+            escape(title_or_untitled(&e.title)),
+            escape(&e.kb)
+        ));
+        out.push_str(&comment_card(&e.card, None, None));
+    }
+    if v.more > 0 {
+        out.push_str(&format!(
+            "<p class=\"sub\">{} older threads are not shown here.</p>\n",
+            v.more
+        ));
+    }
+    out.push_str(&view_strip(&l.my_comments(), &[], p, Strip::Plain));
+    out.push_str(FOOT);
+    out
 }
 
 /// The page for a refused comment submit. Never in article view.
@@ -918,18 +1688,21 @@ pub fn render_comment_error(l: &Links, p: Prefs, v: &CommentErrorView) -> String
     let mut p = p;
     p.article = false;
     let mut out = head(&v.title, p, false);
-    out.push_str(&nav(l, Some(&v.kb)));
+    out.push_str(&nav(l, &v.kb));
     out.push_str(&format!("<h1>{}</h1>\n", escape(&v.title)));
     out.push_str(&format!("<p class=\"note\">{}</p>\n", escape(&v.message)));
+    let doc = l.doc(&v.kb, &v.id);
     if let Some(f) = &v.form {
         out.push_str("<section class=\"cm\" id=\"kbr-comments\">\n");
-        out.push_str(&comment_form(&v.action, &v.as_user, f));
+        out.push_str(&match f {
+            RefusedForm::Comment(f) => comment_form(&doc, &v.as_user, f),
+            RefusedForm::Reply { comment_id, text } => reply_form(&doc, comment_id, text),
+        });
         out.push_str("</section>\n");
     }
-    let here = l.doc(&v.kb, &v.id);
     out.push_str(&format!(
-        "<p class=\"jump\"><a href=\"{}#kbr-comments\">Back to the document</a></p>\n",
-        escape(&here)
+        "<p class=\"jump\"><a href=\"{}\">Back to the comments</a></p>\n",
+        escape(&l.comments(&v.kb, &v.id))
     ));
     out.push_str(FOOT);
     out
@@ -946,6 +1719,17 @@ mod tests {
             title: title.into(),
             mtime: Some(1_700_000_000),
             summary: Some("a <b>summary</b>".into()),
+            progress: None,
+        }
+    }
+
+    fn progress(state: ReadState, pct: u8) -> Progress {
+        Progress {
+            state,
+            pct,
+            changed: false,
+            minutes_left: None,
+            page: None,
         }
     }
 
@@ -980,8 +1764,12 @@ mod tests {
         assert_eq!(l.kb("a"), "./k/a/");
         assert_eq!(l.doc("a", "ID"), "./k/a/d/ID");
         let l = Links::new("../../".into());
-        assert_eq!(l.kb_page("a", 3), "../../k/a/?page=3");
+        assert_eq!(l.doc_page("a", "ID", 3), "../../k/a/d/ID?p=3");
         assert_eq!(l.search("a"), "../../k/a/search");
+        assert_eq!(
+            l.section_comments("a", "ID", 2),
+            "../../k/a/d/ID/comments?s=2"
+        );
     }
 
     #[test]
@@ -995,8 +1783,30 @@ mod tests {
                 kbs: vec![KbEntry {
                     name: hostile.into(),
                     count: 3,
+                    unread: Some(1),
                 }],
+                recent: vec![],
+                reading: Some(HomeReading {
+                    going_on: vec![entry(hostile, "ID", hostile)],
+                    answers: vec![AnswerEntry {
+                        kb: "k".into(),
+                        id: "ID".into(),
+                        comment_id: hostile.into(),
+                        about: hostile.into(),
+                        who: hostile.into(),
+                        date: hostile.into(),
+                    }],
+                    fresh: vec![entry("k", "ID", hostile)],
+                }),
+                my_comments: Some(1),
+            },
+        );
+        let recent = render_home(
+            &l,
+            Prefs::default(),
+            &HomeView {
                 recent: vec![entry("k", "ID", hostile)],
+                ..Default::default()
             },
         );
         let list = render_list(
@@ -1008,31 +1818,69 @@ mod tests {
                 page: 2,
                 pages: 3,
                 total: 70,
+                show: Some(Show::Unread),
+                tag: None,
+                tags: vec![(hostile.into(), 2)],
             },
         );
         let search = render_search(
             &l,
             Prefs::default(),
             &SearchView {
-                kb: "k".into(),
+                kb: None,
                 q: hostile.into(),
-                hits: vec![entry("k", "ID", hostile)],
+                groups: vec![SearchGroup {
+                    kb: hostile.into(),
+                    hits: vec![entry("k", "ID", hostile)],
+                }],
+                my_comments: None,
             },
         );
         let doc = render_doc(
             &l,
             Prefs::default(),
             &DocView {
+                title: hostile.into(),
+                notice: Some(hostile.into()),
+                ..reading_view(2, 3, ReadState::InProgress)
+            },
+        );
+        let contents = render_contents(
+            &l,
+            Prefs::default(),
+            &ContentsView {
                 kb: "k".into(),
                 id: "ID".into(),
                 title: hostile.into(),
-                mtime: None,
-                body_html: "<p>ok</p>".into(),
-                comments: None,
+                pages: 2,
+                rows: vec![ContentsRow {
+                    text: hostile.into(),
+                    level: 1,
+                    page: 2,
+                    anchor: hostile.into(),
+                    here: true,
+                }],
+            },
+        );
+        let mine = render_my_comments(
+            &l,
+            Prefs::default(),
+            &MineView {
+                entries: vec![MineEntry {
+                    kb: hostile.into(),
+                    id: "ID".into(),
+                    title: hostile.into(),
+                    card: hostile_comments().open.remove(0),
+                }],
+                new: Some(1),
+                more: 3,
             },
         );
         let stub = render_doc_stub(&l, Prefs::default(), "k", "d", hostile, hostile);
         for (name, page) in [
+            ("contents", contents),
+            ("my comments", mine),
+            ("recent", recent),
             ("home", home),
             ("list", list),
             ("search", search),
@@ -1058,10 +1906,10 @@ mod tests {
             Prefs::default(),
             &ListView {
                 kb: "a".into(),
-                entries: vec![],
                 page: 2,
                 pages: 3,
                 total: 70,
+                ..Default::default()
             },
         );
         assert!(mid.contains("../../k/a/?page=1"), "{mid}");
@@ -1071,10 +1919,10 @@ mod tests {
             Prefs::default(),
             &ListView {
                 kb: "a".into(),
-                entries: vec![],
                 page: 1,
                 pages: 3,
                 total: 70,
+                ..Default::default()
             },
         );
         assert!(!first.contains("Previous"));
@@ -1083,13 +1931,158 @@ mod tests {
             Prefs::default(),
             &ListView {
                 kb: "a".into(),
-                entries: vec![],
                 page: 3,
                 pages: 3,
                 total: 70,
+                ..Default::default()
             },
         );
         assert!(!last.contains("Next"));
+    }
+
+    #[test]
+    fn a_filter_and_a_tag_stay_on_every_link_of_the_list() {
+        let l = Links::new(String::new());
+        let v = ListView {
+            kb: "a".into(),
+            page: 2,
+            pages: 3,
+            total: 70,
+            show: Some(Show::Unread),
+            tag: Some("ink".into()),
+            ..Default::default()
+        };
+        let page = render_list(&l, Prefs::default(), &v);
+        assert!(page.contains("<b>Unread</b>"), "{page}");
+        for link in [
+            "./k/a/?tag=ink\">All<",
+            "./k/a/?show=read&amp;tag=ink\">Read<",
+            "./k/a/?show=unread\">All tags<",
+            "./k/a/?show=unread&amp;tag=ink&amp;page=3\">Next<",
+            "./k/a/?show=unread&amp;tag=ink&amp;page=2&amp;fs=1&amp;at=end\"",
+        ] {
+            assert!(page.contains(link), "{link}: {page}");
+        }
+        // Without the reading grant there is no filter row at all.
+        let plain = ListView {
+            show: None,
+            tag: None,
+            ..v
+        };
+        let page = render_list(&l, Prefs::default(), &plain);
+        assert!(
+            !page.contains("Unread") && !page.contains("show="),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_list_says_unread_the_percentage_or_read_and_what_changed() {
+        let l = Links::new(String::new());
+        let with = |p: Progress| DocEntry {
+            progress: Some(p),
+            ..entry("a", "ID", "T")
+        };
+        let v = ListView {
+            kb: "a".into(),
+            entries: vec![
+                with(progress(ReadState::Unread, 0)),
+                with(Progress {
+                    minutes_left: Some(12),
+                    ..progress(ReadState::InProgress, 40)
+                }),
+                with(Progress {
+                    changed: true,
+                    ..progress(ReadState::Read, 100)
+                }),
+            ],
+            page: 1,
+            pages: 1,
+            total: 3,
+            show: Some(Show::All),
+            ..Default::default()
+        };
+        let page = render_list(&l, Prefs::default(), &v);
+        for text in [
+            "<span class=\"st\">Unread</span>",
+            "<span class=\"st\">40%</span>",
+            "2023-11-14 - about 12 min left",
+            "<span class=\"st\">Read, changed</span>",
+        ] {
+            assert!(page.contains(text), "{text}: {page}");
+        }
+        // Without the grant nothing is said about reading.
+        let bare = ListView {
+            entries: vec![entry("a", "ID", "T")],
+            show: None,
+            ..v
+        };
+        let page = render_list(&l, Prefs::default(), &bare);
+        assert!(!page.contains("class=\"st\""), "{page}");
+    }
+
+    #[test]
+    fn home_opens_with_what_to_go_on_with_in_the_agreed_order() {
+        let l = Links::new(String::new());
+        let going = DocEntry {
+            progress: Some(Progress {
+                minutes_left: Some(12),
+                page: Some((4, 9)),
+                ..progress(ReadState::InProgress, 40)
+            }),
+            ..entry("a", "ID", "Half read")
+        };
+        let v = HomeView {
+            kbs: vec![KbEntry {
+                name: "a".into(),
+                count: 214,
+                unread: Some(37),
+            }],
+            recent: vec![],
+            reading: Some(HomeReading {
+                going_on: vec![going],
+                answers: vec![AnswerEntry {
+                    kb: "a".into(),
+                    id: "ID".into(),
+                    comment_id: "c_0123456789ab".into(),
+                    about: "Is this right?".into(),
+                    who: "Claude".into(),
+                    date: "2026-12-22".into(),
+                }],
+                fresh: vec![entry("a", "N", "Brand new")],
+            }),
+            my_comments: Some(2),
+        };
+        let page = render_home(&l, Prefs::default(), &v);
+        let mut at = 0;
+        for text in [
+            ">Search</a>",
+            ">My comments (2 new)</a>",
+            "<h2>Continue reading</h2>",
+            "Half read",
+            "a - page 4 of 9 - about 12 min left",
+            "<h2>New answers</h2>",
+            "./k/a/d/ID/comments#kbr-c-c_0123456789ab",
+            "Claude - 2026-12-22",
+            "<h2>New since your last visit</h2>",
+            "Brand new",
+            "<h2>Collections</h2>",
+            "214 documents, 37 unread",
+        ] {
+            let found = page[at..].find(text);
+            assert!(found.is_some(), "{text} missing or out of order: {page}");
+            at += found.unwrap();
+        }
+        // Parts with nothing in them are left out, and so is the old list.
+        let empty = HomeView {
+            reading: Some(HomeReading::default()),
+            my_comments: Some(0),
+            ..v
+        };
+        let page = render_home(&l, Prefs::default(), &empty);
+        for gone in ["Continue", "New answers", "New since", "Recent", "new)"] {
+            assert!(!page.contains(gone), "{gone}: {page}");
+        }
     }
 
     #[test]
@@ -1099,8 +2092,10 @@ mod tests {
             kbs: vec![KbEntry {
                 name: "a".into(),
                 count: 1,
+                unread: None,
             }],
             recent: vec![entry("a", "ID", "T")],
+            ..Default::default()
         };
         for size in 1..=5u8 {
             for article in [false, true] {
@@ -1127,7 +2122,138 @@ mod tests {
             title: "Title".into(),
             mtime: Some(1_700_000_000),
             body_html: body.into(),
+            page: 1,
+            pages: 1,
+            pct: 0,
+            contents: false,
+            reading: None,
             comments: None,
+            notice: None,
+        }
+    }
+
+    fn reading_view(page: usize, pages: usize, state: ReadState) -> DocView {
+        DocView {
+            page,
+            pages,
+            pct: 40,
+            contents: true,
+            reading: Some(DocReading {
+                state,
+                changed: false,
+                furthest: None,
+                version: "abcd1234".into(),
+            }),
+            ..doc_view("<p>text</p>")
+        }
+    }
+
+    #[test]
+    fn next_is_a_form_with_the_grant_and_a_plain_link_without_it() {
+        let l = Links::new(String::new());
+        let p = Prefs::default();
+        let mid = render_doc(&l, p, &reading_view(4, 9, ReadState::InProgress));
+        for text in [
+            "Page 4 of 9 - 40%",
+            "href=\"./k/k/d/ID?p=1\">From the start</a>",
+            "href=\"./k/k/d/ID?p=3\">Previous</a>",
+            "action=\"./k/k/d/ID/turn\"",
+            "name=\"from\" value=\"4\"",
+            "name=\"v\" value=\"abcd1234\"",
+            "<button type=\"submit\">Next</button>",
+            "<button type=\"submit\">Mark as read</button>",
+        ] {
+            assert!(mid.contains(text), "{text}: {mid}");
+        }
+        let plain = DocView {
+            reading: None,
+            ..reading_view(4, 9, ReadState::InProgress)
+        };
+        let page = render_doc(&l, p, &plain);
+        assert!(page.contains("href=\"./k/k/d/ID?p=5\">Next</a>"), "{page}");
+        assert!(page.contains("Page 4 of 9<"), "{page}");
+        for gone in ["<form", "40%", "Mark as", "Finished"] {
+            assert!(!page.contains(gone), "{gone}: {page}");
+        }
+    }
+
+    #[test]
+    fn the_last_page_finishes_and_a_finished_document_says_so() {
+        let l = Links::new(String::new());
+        let p = Prefs::default();
+        let last = render_doc(&l, p, &reading_view(9, 9, ReadState::InProgress));
+        assert!(last.contains(">Finished</button>"), "{last}");
+        assert!(!last.contains(">Next<"), "{last}");
+        // A document of one page has only Finished.
+        let one = render_doc(&l, p, &reading_view(1, 1, ReadState::Unread));
+        assert!(one.contains(">Finished</button>"), "{one}");
+        assert!(!one.contains("Previous") && !one.contains("From the start"));
+        let mut read = reading_view(9, 9, ReadState::Read);
+        let page = render_doc(&l, p, &read);
+        assert!(page.contains("You have read this document."), "{page}");
+        assert!(page.contains(">Mark as unread</button>"), "{page}");
+        assert!(!page.contains("Finished"), "{page}");
+        // A new version of it can be finished again.
+        read.reading.as_mut().unwrap().changed = true;
+        let page = render_doc(&l, p, &read);
+        assert!(page.contains("Changed since you read it."), "{page}");
+        assert!(page.contains(">Finished</button>"), "{page}");
+    }
+
+    #[test]
+    fn article_view_keeps_the_text_the_page_line_and_the_page_buttons() {
+        let l = Links::new(String::new());
+        let p = Prefs {
+            size: 3,
+            article: true,
+        };
+        let mut v = reading_view(4, 9, ReadState::InProgress);
+        v.comments = Some(2);
+        v.reading.as_mut().unwrap().furthest = Some(7);
+        let page = render_doc(&l, p, &v);
+        for text in ["Page 4 of 9 - 40%", ">Previous</a>", ">Next</button>"] {
+            assert!(page.contains(text), "{text}: {page}");
+        }
+        for gone in [
+            "<nav",
+            ">Contents<",
+            "Comments",
+            "From the start",
+            "Furthest",
+            "Mark as",
+        ] {
+            assert!(!page.contains(gone), "{gone}: {page}");
+        }
+        let normal = render_doc(&l, Prefs::default(), &v);
+        assert!(normal.contains("?p=7\">Furthest: page 7</a>"), "{normal}");
+        // A view change comes back to the same page.
+        assert!(normal.contains("ID?p=4&amp;am=1\""), "{normal}");
+        assert!(normal.contains("ID?p=4&amp;fs=1&amp;at=end\""), "{normal}");
+    }
+
+    #[test]
+    fn a_comment_line_stands_where_each_section_ends() {
+        let l = Links::new(String::new());
+        let html = "<h2>A</h2><p>a</p><h2>B</h2><p>b</p>";
+        let end_of_a = html.find("<h2>B").unwrap();
+        let open = std::collections::HashMap::from([(3, 2), (4, 1)]);
+        let out = with_comment_lines(
+            &l,
+            "k",
+            "ID",
+            html,
+            &[(end_of_a, 3), (html.len(), 4)],
+            &open,
+        );
+        let a = out.find("comments?s=4\">2 comments</a>").unwrap();
+        let b = out.find("comments?s=5\">1 comment</a>").unwrap();
+        assert!(out.find("<p>a</p>").unwrap() < a, "{out}");
+        assert!(a < out.find("<h2>B</h2>").unwrap(), "{out}");
+        assert!(out.find("<p>b</p>").unwrap() < b, "{out}");
+        assert_eq!(out.matches("Comment here").count(), 2);
+        // No text is lost or repeated.
+        for part in ["<h2>A</h2>", "<p>a</p>", "<h2>B</h2>", "<p>b</p>"] {
+            assert_eq!(out.matches(part).count(), 1, "{part}: {out}");
         }
     }
 
@@ -1150,14 +2276,7 @@ mod tests {
         assert_eq!(p.html_class(true), " class=\"f5 am\"");
         assert_eq!(p.html_class(false), " class=\"f5\"");
         let l = Links::new(String::new());
-        let home = render_home(
-            &l,
-            p,
-            &HomeView {
-                kbs: vec![],
-                recent: vec![],
-            },
-        );
+        let home = render_home(&l, p, &HomeView::default());
         assert!(home.contains("class=\"f5\""), "{home}");
         assert!(!home.contains(" am\""));
         assert!(!home.contains("Article view"));
@@ -1205,7 +2324,7 @@ mod tests {
                 size: 4,
                 article: false
             }
-            .set_cookie(),
+            .set_cookie(false),
             "kbr_view=f4a0; Path=/r/; Max-Age=31536000; HttpOnly; SameSite=Lax"
         );
     }
@@ -1344,12 +2463,14 @@ mod tests {
             assert!(!row.contains("class=\"cur"), "no boxed strip: {row}");
             assert_eq!(page.matches("id=\"kbr-view-top\"").count(), 1);
         }
-        v.comments = Some(hostile_comments());
+        v.comments = Some(1);
+        v.contents = true;
         let page = render_doc(&l, Prefs::default(), &v);
         let row = &page[page.find("id=\"kbr-view-top\"").unwrap()..];
         let row = &row[..row.find("</div>").unwrap()];
         assert!(row.contains("Article view"), "{row}");
-        assert!(row.contains("href=\"#kbr-comments\">Comments (1)"), "{row}");
+        assert!(row.contains("k/k/d/ID/contents\">Contents<"), "{row}");
+        assert!(row.contains("k/k/d/ID/comments\">Comments (1)<"), "{row}");
         // The boxed five-step strip is only after the text.
         assert!(page.find("class=\"vw end\"").unwrap() > page.find("class=\"doc\"").unwrap());
         assert_eq!(page.matches("aria-current=\"true\"").count(), 1);
@@ -1373,23 +2494,125 @@ mod tests {
         assert!(STYLE.contains("nav a{display:inline-block;min-height:44px"));
         assert!(STYLE.contains("input[type=text]{box-sizing:border-box;min-height:44px"));
         assert!(STYLE.contains("button{min-height:44px"));
+        assert!(STYLE.contains(
+            ".turn a,.turn button{display:inline-block;box-sizing:border-box;min-height:56px"
+        ));
+        for sel in [".fl a,.fl b{", ".pl a{", ".hc a{", ".toc a{"] {
+            let i = STYLE.find(sel).unwrap_or_else(|| panic!("{sel}"));
+            let rule = &STYLE[i..i + STYLE[i..].find('}').unwrap()];
+            assert!(rule.contains("min-height:44px"), "{sel}: {rule}");
+        }
+    }
+
+    fn comments_page(l: &Links, p: Prefs, c: CommentsView) -> String {
+        let v = DocCommentsView {
+            kb: "k".into(),
+            id: "ID".into(),
+            title: "Title".into(),
+            back: 4,
+            section_only: false,
+            comments: c,
+        };
+        render_doc_comments(l, p, &v)
     }
 
     #[test]
-    fn a_granted_document_links_to_its_comments_and_the_form() {
+    fn the_comments_page_leads_to_the_form_and_back_to_the_text() {
         let l = Links::new(String::new());
         for p in all_prefs() {
-            let mut v = doc_view("<p>x</p>");
-            assert!(!render_doc(&l, p, &v).contains("#kbr-comments"));
-            v.comments = Some(hostile_comments());
-            let page = render_doc(&l, p, &v);
-            assert!(page.contains("href=\"#kbr-comments\">Comments ("), "{page}");
+            let page = comments_page(&l, p, hostile_comments());
             assert!(
                 page.contains("href=\"#kbr-comment-form\">Add a comment"),
                 "{page}"
             );
-            assert!(page.contains("href=\"#kbr-view-top\">Top"), "{page}");
-            assert!(page.contains("id=\"kbr-view-top\""), "{page}");
+            assert!(page.contains("id=\"kbr-comment-form\""), "{page}");
+            assert!(page.contains("ID?p=4\">Back to page 4</a>"), "{page}");
+            assert!(!page.contains(" am\""), "never article view");
+        }
+    }
+
+    #[test]
+    fn a_comment_can_be_answered_and_only_my_own_resolved() {
+        let l = Links::new(String::new());
+        let card = |id: &str, own: bool, resolved: bool| CommentView {
+            id: id.into(),
+            body: "b".into(),
+            who: "w".into(),
+            own,
+            resolved,
+            ..Default::default()
+        };
+        let page = comments_page(
+            &l,
+            Prefs::default(),
+            CommentsView {
+                open: vec![
+                    card("c_aaaaaaaaaaaa", true, false),
+                    card("c_bbbbbbbbbbbb", false, false),
+                ],
+                resolved: vec![card("c_cccccccccccc", true, true)],
+                doc: "D".into(),
+                ..Default::default()
+            },
+        );
+        for id in ["c_aaaaaaaaaaaa", "c_bbbbbbbbbbbb", "c_cccccccccccc"] {
+            let action = format!("action=\"D/comment/{id}/reply\"");
+            assert!(page.contains(&action), "{action}: {page}");
+        }
+        assert!(page.contains("D/comment/c_aaaaaaaaaaaa/status"), "{page}");
+        assert!(!page.contains("D/comment/c_bbbbbbbbbbbb/status"), "{page}");
+        assert!(page.contains("value=\"open\"><button type=\"submit\">Reopen"));
+        assert!(page.contains("value=\"resolved\"><button type=\"submit\">Resolve"));
+    }
+
+    #[test]
+    fn a_section_form_names_the_heading_and_carries_its_number_and_version() {
+        let l = Links::new(String::new());
+        let page = comments_page(
+            &l,
+            Prefs::default(),
+            CommentsView {
+                form: FormView {
+                    section: Some(FormSection {
+                        number: 7,
+                        text: "Costs & risks".into(),
+                        version: "abcd1234".into(),
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        for text in [
+            "Add a comment on: Costs &amp; risks",
+            "name=\"s\" value=\"7\"",
+            "name=\"v\" value=\"abcd1234\"",
+            "comments?s=7&amp;fs=1",
+        ] {
+            assert!(page.contains(text), "{text}: {page}");
+        }
+    }
+
+    #[test]
+    fn a_new_answer_is_marked_and_a_seen_one_is_not() {
+        assert!(meta_line("Claude", "2026-12-22", true).contains("NEW"));
+        assert!(!meta_line("Claude", "2026-12-22", false).contains("NEW"));
+        let l = Links::new(String::new());
+        let v = MineView {
+            new: Some(1),
+            ..Default::default()
+        };
+        let page = render_my_comments(&l, Prefs::default(), &v);
+        assert!(page.contains("1 new answer<"), "{page}");
+        assert!(page.contains("action=\"./comments/seen\""), "{page}");
+        // Nothing new, or no way to keep what was seen: no button.
+        for new in [Some(0), None] {
+            let v = MineView {
+                new,
+                ..Default::default()
+            };
+            let page = render_my_comments(&l, Prefs::default(), &v);
+            assert!(!page.contains("<form"), "{page}");
         }
     }
 
@@ -1403,18 +2626,21 @@ mod tests {
             body: "mine".into(),
             ..Default::default()
         });
-        c.sent = Some("c_new".into());
-        let mut v = doc_view("<p>x</p>");
-        v.comments = Some(c.clone());
-        let page = render_doc(&l, Prefs::default(), &v);
+        let saved = |id: &str| {
+            Some(Saved {
+                comment_id: id.into(),
+                reply: false,
+            })
+        };
+        c.sent = saved("c_new");
+        let page = comments_page(&l, Prefs::default(), c.clone());
         assert_eq!(page.matches("Your comment was saved.").count(), 1, "{page}");
         let card = page.find("id=\"kbr-c-c_new\"").unwrap();
         let note = page.find("Your comment was saved.").unwrap();
         assert!(note > card && note < card + 120, "{page}");
         // A card that is not drawn: the notice falls back to the section top.
-        c.sent = Some("c_gone".into());
-        v.comments = Some(c);
-        let page = render_doc(&l, Prefs::default(), &v);
+        c.sent = saved("c_gone");
+        let page = comments_page(&l, Prefs::default(), c);
         let h2 = page.find("<h2>Comments").unwrap();
         let note = page.find("Your comment was saved.").unwrap();
         assert!(
@@ -1426,32 +2652,29 @@ mod tests {
     #[test]
     fn a_capped_comment_list_prints_the_true_open_count() {
         let l = Links::new(String::new());
-        let mut v = doc_view("<p>x</p>");
         let cv = |n: usize| CommentView {
             id: format!("c_{n:010x}"),
             body: "b".into(),
             who: "w".into(),
             ..Default::default()
         };
-        v.comments = Some(CommentsView {
+        let capped = CommentsView {
             open: (0..100).map(cv).collect(),
             open_count: 137,
             ..Default::default()
-        });
-        let page = render_doc(&l, Prefs::default(), &v);
-        assert!(page.contains("Comments (100 of 137 open)"), "{page}");
+        };
+        let page = comments_page(&l, Prefs::default(), capped);
         assert!(
             page.contains("<h2>Comments (100 of 137 open)</h2>"),
             "{page}"
         );
-        // an uncapped list prints its own length, as before
-        v.comments = Some(CommentsView {
+        // an uncapped list prints its own length
+        let whole = CommentsView {
             open: (0..3).map(cv).collect(),
             open_count: 3,
             ..Default::default()
-        });
-        let page = render_doc(&l, Prefs::default(), &v);
-        assert!(page.contains("Comments (3)"), "{page}");
+        };
+        let page = comments_page(&l, Prefs::default(), whole);
         assert!(page.contains("<h2>Comments (3 open)</h2>"), "{page}");
     }
 
@@ -1475,16 +2698,33 @@ mod tests {
                 title: "T".into(),
                 message: "m".into(),
                 as_user: "u".into(),
-                action: "a".into(),
-                form: Some(FormView {
+                form: Some(RefusedForm::Comment(FormView {
                     text: "kept".into(),
-                    quote: String::new(),
-                }),
+                    ..Default::default()
+                })),
             },
         );
         assert!(page.contains(">kept</textarea>"), "{page}");
         assert!(!page.contains("fs="), "{page}");
         assert!(!page.contains("class=\"vw"), "{page}");
+        // A refused reply comes back as a reply to the same comment.
+        let page = render_comment_error(
+            &l,
+            Prefs::default(),
+            &CommentErrorView {
+                kb: "k".into(),
+                id: "ID".into(),
+                title: "T".into(),
+                message: "m".into(),
+                as_user: "u".into(),
+                form: Some(RefusedForm::Reply {
+                    comment_id: "c_aaaaaaaaaaaa".into(),
+                    text: "kept too".into(),
+                }),
+            },
+        );
+        assert!(page.contains(">kept too</textarea>"), "{page}");
+        assert!(page.contains("comment/c_aaaaaaaaaaaa/reply"), "{page}");
     }
 
     fn hostile_comments() -> CommentsView {
@@ -1502,8 +2742,11 @@ mod tests {
                     date: h.into(),
                     quote: Some(h.into()),
                     body: h.into(),
+                    new: true,
                 }],
                 attachments: 1,
+                resolved: false,
+                own: true,
             }],
             resolved: vec![CommentView {
                 id: h.into(),
@@ -1513,12 +2756,20 @@ mod tests {
             }],
             open_count: 0,
             more: 2,
-            sent: Some("c_abc".into()),
+            sent: Some(Saved {
+                comment_id: "c_abc".into(),
+                reply: false,
+            }),
             as_user: h.into(),
-            action: h.into(),
+            doc: h.into(),
             form: FormView {
                 text: h.into(),
                 quote: h.into(),
+                section: Some(FormSection {
+                    number: 1,
+                    text: h.into(),
+                    version: h.into(),
+                }),
             },
             unavailable: false,
         }
@@ -1527,10 +2778,8 @@ mod tests {
     #[test]
     fn comment_views_escape_every_dynamic_value() {
         let l = Links::new(String::new());
-        let mut v = doc_view("<p>x</p>");
-        v.comments = Some(hostile_comments());
         for p in all_prefs() {
-            let page = render_doc(&l, p, &v);
+            let page = comments_page(&l, p, hostile_comments());
             assert!(!page.contains("<script"), "{page}");
             assert!(page.contains("&lt;script&gt;"));
             assert!(page.contains("id=\"kbr-c-c_abc\""));
@@ -1554,11 +2803,10 @@ mod tests {
                 title: "T".into(),
                 message: "<script>".into(),
                 as_user: "u".into(),
-                action: "a".into(),
-                form: Some(FormView {
+                form: Some(RefusedForm::Comment(FormView {
                     text: "</textarea><script>".into(),
-                    quote: String::new(),
-                }),
+                    ..Default::default()
+                })),
             },
         );
         assert!(!err.contains("<script"), "{err}");
@@ -1568,19 +2816,18 @@ mod tests {
     #[test]
     fn comments_section_states() {
         let l = Links::new(String::new());
-        let mut v = doc_view("<p>x</p>");
-        v.comments = Some(CommentsView {
-            action: "a".into(),
+        let mut c = CommentsView {
+            doc: "a".into(),
             as_user: "u@reader".into(),
             ..Default::default()
-        });
-        let page = render_doc(&l, Prefs::default(), &v);
+        };
+        let page = comments_page(&l, Prefs::default(), c.clone());
         assert!(page.contains("<h2>Comments</h2>"));
         assert!(page.contains("No comments yet."));
         assert!(!page.contains("Your comment was saved."));
         assert!(page.contains("Sent as u@reader."));
-        v.comments.as_mut().unwrap().unavailable = true;
-        let page = render_doc(&l, Prefs::default(), &v);
+        c.unavailable = true;
+        let page = comments_page(&l, Prefs::default(), c);
         assert!(page.contains("Comments cannot be shown right now."));
         assert!(!page.contains("No comments yet."));
     }
@@ -1620,18 +2867,12 @@ mod tests {
     fn every_page_in_every_view_state_is_script_free() {
         let l = Links::new(String::new());
         for p in all_prefs() {
-            let mut v = doc_view("<p>ok</p>");
-            v.comments = Some(hostile_comments());
             for page in [
-                render_doc(&l, p, &v),
-                render_home(
-                    &l,
-                    p,
-                    &HomeView {
-                        kbs: vec![],
-                        recent: vec![],
-                    },
-                ),
+                render_doc(&l, p, &doc_view("<p>ok</p>")),
+                render_doc(&l, p, &reading_view(2, 3, ReadState::Read)),
+                comments_page(&l, p, hostile_comments()),
+                render_my_comments(&l, p, &MineView::default()),
+                render_home(&l, p, &HomeView::default()),
                 render_doc_stub(&l, p, "k", "d", "t", "r"),
             ] {
                 assert!(!page.contains("<script"));

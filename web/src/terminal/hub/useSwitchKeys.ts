@@ -4,10 +4,18 @@
 // Keys belong to the pane while it has focus: any event from an editable
 // field, the xterm viewport or a dialog is ignored, as is any modifier chord,
 // key repeat and IME composition. preventDefault only when it navigates.
+// With two terminals on the page the one that opens takes the active pane's place;
+// `[` and `]` skip the other one, and `n` / `N` go to it when it needs you.
+// With "Single-key shortcuts" off, `lib/singleKeys.ts` stops these keys below
+// `document`, so this listener must stay there (bubble phase), not in capture.
 
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
+import { prepareTerminal } from "../enginePool";
+import { dropFocusIntent } from "../focusIntent";
+import { otherPane } from "../split/splitModel";
+import { openTerminal, splitPage } from "../split/splitPage";
+import { switchNavOptions, type HubRow } from "./termHub";
 import { stepTerm } from "./switchModel";
 
 const IGNORED_TARGET =
@@ -49,10 +57,15 @@ export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null)
       if (plan === null) return;
       if (ignoredTarget(e.target)) return;
       const { rows: r, currentId: cur } = latest.current;
-      const next = stepTerm(r, cur, plan.dir, plan.mode);
+      const page = splitPage();
+      const other = page === null || plan.mode === "needs" ? null : otherPane(page.ids, page.active);
+      const next = stepTerm(other === null ? r : r.filter((x) => x.term.id !== other), cur, plan.dir, plan.mode);
       if (next === null || next === cur) return;
       e.preventDefault();
-      void navigate(buildHubUrl({ id: next }), switchNavOptions(latest.current.state));
+      // The focus stays where these keys work, so the operator can go on switching.
+      dropFocusIntent();
+      prepareTerminal(next);
+      openTerminal(navigate, next, switchNavOptions(latest.current.state));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);

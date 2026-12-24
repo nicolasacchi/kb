@@ -8,9 +8,10 @@
 //!
 //! Hostnames in this file are `reader.example.com` / `kb.example.com`.
 //!
-//! The reader is read-only except for one opt-in write (a comment through a
-//! link granted comments), so the second half of this file pins the display
-//! preferences (text size, article view) and every gate of that write.
+//! The reader is read-only except for two opt-in grants, so the second half of
+//! this file pins the display preferences (text size, article view), every
+//! gate of the comment forms, and the reading state a link keeps for the user
+//! it reads as (`alice`, whom the website knows by the same name).
 
 mod common;
 
@@ -82,6 +83,8 @@ struct Opts {
     comment_corpora: Vec<&'static str>,
     /// `[reader] comments_per_hour`.
     comments_per_hour: u32,
+    /// `[reader] frame_ancestors`.
+    frame_ancestors: Vec<&'static str>,
     /// Extra `pub` documents for the search tests (a redacted value, the same
     /// word in plain prose beside a redacted value, a term only in a kb-prompt,
     /// a kb-prompt written with markup, a value straddling the excerpt cap).
@@ -89,6 +92,9 @@ struct Opts {
     search_docs: bool,
     /// `[kb.pub.search] typo_tolerance`, for the operator-search twin test.
     typo: bool,
+    /// `[reader] reading_users = ["alice"]`, and a document of several pages
+    /// (`Long Read`) in `pub`.
+    reading: bool,
 }
 
 impl Default for Opts {
@@ -104,8 +110,10 @@ impl Default for Opts {
             unsafe_personal: false,
             comment_corpora: vec!["pub"],
             comments_per_hour: 500,
+            frame_ancestors: Vec::new(),
             search_docs: false,
             typo: false,
+            reading: false,
         }
     }
 }
@@ -133,8 +141,11 @@ struct Fx {
     /// Comment-granted records that are dead.
     commenter_expired: String,
     commenter_revoked: String,
-    /// The document in `lib` (a reader corpus that is NOT a comment corpus).
+    /// The document in `lib` (a reader corpus that is NOT a comment corpus and
+    /// records no reading).
     lib_id: String,
+    /// Live token with the comments grant that reads as `alice`: pub + lib.
+    reader: String,
 }
 
 fn write_doc(dir: &Path, name: &str, body: &str) {
@@ -156,6 +167,24 @@ fn alpha_html() -> String {
 <a href="#intro">top</a> <a href="gone.html">gone link</a></p>
 <svg><text>SVG-LEAK-TEXT</text></svg><img src="https://evil.example/t.png" alt="remote">
 <h2 id="part">Part</h2><p onclick="LEAK_CLICK()">tail</p></body></html>"##
+    )
+}
+
+/// The paragraphs of [`long_html`], each with a word of its own.
+const LONG_PARAGRAPHS: usize = 16;
+
+/// Four pages: the introduction (300 words), `Costs` over two (1000 words),
+/// and a section (300 words) whose heading holds a value the corpus rules
+/// withhold and has no id of its own.
+fn long_html(first_word: &str) -> String {
+    let para = |n: usize| format!("<p>para-{n:02} {}</p>\n", "word ".repeat(99));
+    let paras = |from: usize, to: usize| (from..to).map(para).collect::<String>();
+    format!(
+        "<html><head><title>Long Read</title><meta name=\"kb-tags\" content=\"ink, travel\"></head><body>\
+<h1>Long Read</h1>\n<p>{first_word}</p>{}<h2 id=\"costs\">Costs</h2>\n{}<h2>Key <span id=\"SECRET-777\">SECRET-777</span> part</h2>\n{}</body></html>",
+        paras(0, 3),
+        paras(3, 13),
+        paras(13, LONG_PARAGRAPHS)
     )
 }
 
@@ -234,6 +263,9 @@ async fn boot(opts: Opts) -> Fx {
             ),
         );
     }
+    if opts.reading {
+        write_doc(&pub_dir, "long.html", &long_html("start"));
+    }
     let other_dir = root.join("other-src");
     write_doc(
         &other_dir,
@@ -285,7 +317,9 @@ async fn boot(opts: Opts) -> Fx {
     kb_map.insert(KbName::new("scoped").unwrap(), scoped_sec);
     kb_map.insert(KbName::new("other").unwrap(), kb_section(other_dir));
     kb_map.insert(KbName::new("pub").unwrap(), pub_sec);
-    kb_map.insert(KbName::new("lib").unwrap(), kb_section(lib_dir));
+    let mut lib_sec = kb_section(lib_dir);
+    lib_sec.reading_progress = Some(false);
+    kb_map.insert(KbName::new("lib").unwrap(), lib_sec);
     kb_map.insert(KbName::new("sessions").unwrap(), kb_section(sess_dir));
 
     let tokens_dir = root.join("reader-tokens");
@@ -305,6 +339,12 @@ async fn boot(opts: Opts) -> Fx {
             ],
             comment_corpora: opts.comment_corpora.iter().map(|c| c.to_string()).collect(),
             comments_per_hour: opts.comments_per_hour,
+            frame_ancestors: opts.frame_ancestors.iter().map(|o| o.to_string()).collect(),
+            reading_users: if opts.reading {
+                vec!["alice".into()]
+            } else {
+                vec![]
+            },
             unsafe_allow_personal_corpora: opts.unsafe_personal,
             tokens_dir: tokens_dir.to_string_lossy().into_owned(),
             page_size: opts.page_size,
@@ -421,6 +461,17 @@ async fn boot(opts: Opts) -> Fx {
     )
     .unwrap();
     commenter_expired_rec.comments = true;
+    let (reader_token, mut reader_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "E-reader",
+        vec!["pub".into(), "lib".into(), "other".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    reader_rec.comments = true;
+    reader_rec.reads_as = Some("alice".into());
     ckbs.truncate(5);
     let (commenter_revoked, mut commenter_revoked_rec) = reader_tokens::issue(
         &reader_tokens::READER,
@@ -442,6 +493,7 @@ async fn boot(opts: Opts) -> Fx {
         &commenter2_rec,
         &commenter_expired_rec,
         &commenter_revoked_rec,
+        &reader_rec,
     ] {
         reader_tokens::write_record(&tokens_dir, r).unwrap();
     }
@@ -469,7 +521,9 @@ async fn boot(opts: Opts) -> Fx {
     if opts.wait_for_index {
         common::wait_docs_listed(addr, "lib", 1).await;
         lib_id = api_titles(addr, "lib").await.into_values().next().unwrap();
-        common::wait_docs_listed(addr, "pub", if opts.search_docs { 10 } else { 5 }).await;
+        let searched = if opts.search_docs { 5 } else { 0 };
+        let docs = 5 + searched + usize::from(opts.reading);
+        common::wait_docs_listed(addr, "pub", docs).await;
         common::wait_docs_listed(addr, "other", 1).await;
         for (title, id) in api_titles(addr, "pub").await {
             pub_ids.insert(title, id);
@@ -497,6 +551,7 @@ async fn boot(opts: Opts) -> Fx {
         commenter_expired,
         commenter_revoked,
         lib_id,
+        reader: reader_token,
     }
 }
 
@@ -1129,8 +1184,12 @@ async fn token_never_echoed_in_body_or_headers() {
         "/k/pub/search".to_string(),
         "/k/pub/search/".to_string(),
         "/k/pub/search?q=zebrafish".to_string(),
+        "/search".to_string(),
+        "/search?q=zebrafish".to_string(),
         format!("/k/pub/d/{id}"),
         format!("/k/pub/d/{id}/"),
+        format!("/k/pub/d/{id}?p=1"),
+        format!("/k/pub/d/{id}/contents"),
         "/k/other/".to_string(),
         "/nothing".to_string(),
     ];
@@ -1171,8 +1230,14 @@ async fn token_never_echoed_in_body_or_headers() {
 
 #[tokio::test]
 async fn every_page_depth_links_to_pages_that_resolve() {
-    let fx = boot(Opts::default()).await;
+    let fx = boot(Opts {
+        rate_per_minute: 100_000,
+        reading: true,
+        ..Opts::default()
+    })
+    .await;
     let id = fx.pub_ids.get("Alpha Report").unwrap().clone();
+    let long = fx.pub_ids.get("Long Read").unwrap().clone();
     let t = &fx.good;
     // M3: the same page at both spellings of every route; each link on it,
     // resolved as a browser would, must land on a 200.
@@ -1187,6 +1252,13 @@ async fn every_page_depth_links_to_pages_that_resolve() {
         format!("/r/{t}/k/pub/search?q=zebrafish"),
         format!("/r/{t}/k/pub/d/{id}"),
         format!("/r/{t}/k/pub/d/{id}/"),
+        format!("/r/{t}/search"),
+        format!("/r/{t}/search/?q=zebrafish"),
+        format!("/r/{t}/k/pub/?tag=ink"),
+        format!("/r/{t}/k/pub/d/{long}?p=2"),
+        format!("/r/{t}/k/pub/d/{long}/?p=2"),
+        format!("/r/{t}/k/pub/d/{long}/contents"),
+        format!("/r/{t}/k/pub/d/{long}/contents/"),
     ];
     // The same pages as the plain token, as the comments token (its document
     // page carries one more section), and under the extreme view cookies.
@@ -1194,9 +1266,20 @@ async fn every_page_depth_links_to_pages_that_resolve() {
         .iter()
         .map(|p| p.replace(t.as_str(), &fx.commenter))
         .collect();
+    // The link that reads as somebody has the most on its pages.
+    let r = &fx.reader;
+    let mut reader_pages: Vec<String> = pages.iter().map(|p| p.replace(t.as_str(), r)).collect();
+    reader_pages.extend([
+        format!("/r/{r}/k/pub/?show=unread"),
+        format!("/r/{r}/comments"),
+        format!("/r/{r}/comments/"),
+        format!("/r/{r}/k/pub/d/{long}/comments"),
+        format!("/r/{r}/k/pub/d/{long}/comments/?s=2"),
+    ]);
     let runs: Vec<(Vec<String>, Option<&str>)> = vec![
         (pages.to_vec(), None),
         (commenter_pages, None),
+        (reader_pages, None),
         (pages.to_vec(), Some("kbr_view=f1a0")),
         (pages.to_vec(), Some("kbr_view=f5a1")),
     ];
@@ -1218,8 +1301,9 @@ async fn every_page_depth_links_to_pages_that_resolve() {
                 let mut target = resolve(&page, &href);
                 let mut next = send(fx.addr, "GET", &target, READER_HOST, &extra).await;
                 if next.status == 303 {
-                    // A view-control link: a redirect whose relative
-                    // `Location` must land on a page.
+                    // A view-control link, or a link to a heading of another
+                    // document: a redirect whose relative `Location` must land
+                    // on a page.
                     let loc = next
                         .header("location")
                         .expect("303 has a Location")
@@ -1772,9 +1856,23 @@ async fn a_valid_token_with_an_empty_grant_is_a_404_everywhere() {
     )
     .unwrap();
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    // A second record, written after it, with a grant that works: once this one
+    // answers, the store has read both, so the 404s below are the empty grant.
+    let (probe, probe_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "probe",
+        vec!["pub".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    reader_tokens::write_record(&fx.tokens_dir, &probe_rec).unwrap();
+    let home = r(&probe, "/");
+    let (fxr, home) = (&fx, &home);
+    common::poll_until("the store to read the new records", || async move {
+        (get(fxr, home).await.status == 200).then_some(())
+    })
     .await;
     for tail in ["/", "/k/pub/", "/k/other/", "/k/pub/search?q=a"] {
         assert_uniform_404(&get(&fx, &r(&tok, tail)).await, tail);
@@ -1832,9 +1930,10 @@ async fn two_records_with_one_hash_are_honoured_only_when_both_are_live() {
     dup.revoked = true;
     dup.revoked_at = Some(now);
     reader_tokens::write_record(&fx.tokens_dir, &dup).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    let fxr = &fx;
+    common::poll_until("the store to read the revoked twin", || async move {
+        (get(fxr, &r(&fxr.good, "/")).await.status == 404).then_some(())
+    })
     .await;
     assert_uniform_404(
         &get(&fx, &r(&fx.good, "/")).await,
@@ -1918,13 +2017,14 @@ async fn reading_view_is_sanitised_and_rewritten() {
     assert!(b.contains("external site"), "{b}");
     assert!(b.contains("(https://evil.example/x)"), "{b}");
     assert!(!b.contains("href=\"https://evil.example"), "{b}");
-    // Relative link to a sibling: rewritten to the reader's own document URL.
-    assert!(b.contains(&format!("k/pub/d/{beta}#r-part")), "{b}");
+    // Relative link to a sibling: rewritten to the reader's own document URL,
+    // which finds the page of the heading.
+    assert!(b.contains(&format!("k/pub/d/{beta}?h=part")), "{b}");
     // Unresolvable link: text, no href.
     assert!(b.contains("gone link") && !b.contains("gone.html"), "{b}");
-    // Fragment kept under the heading-id prefix.
+    // A link to a heading of the same document follows it by its number.
     assert!(
-        b.contains("href=\"#r-intro\"") && b.contains("id=\"r-intro\""),
+        b.contains("href=\"#r-s0\"") && b.contains("id=\"r-s0\""),
         "{b}"
     );
     // The kb-prompt is gone even though this kb has `strip_kb_prompt = false`.
@@ -1966,8 +2066,11 @@ async fn a_stub_document_shows_no_comments_and_takes_none() {
         "{}",
         page.body
     );
-    // ... and the POST the page does not offer is the uniform 404.
+    // ... and the comments page and the POST it does not offer are the
+    // uniform 404.
     let baseline = unknown_404(&fx).await;
+    let list = get(&fx, &comments_url(&fx.commenter, "pub", &big)).await;
+    assert_eq!(list, baseline);
     let resp = send_form(
         fx.addr,
         &comment_path(&fx.commenter, "pub", &big),
@@ -2025,15 +2128,27 @@ async fn corpus_list_pages_and_no_filesystem_path_leaks() {
     // M4: nothing in any response names a filesystem location.
     let id = fx.pub_ids.get("Alpha Report").unwrap().clone();
     let tmp = fx.tmp.path().to_string_lossy().into_owned();
+    // The indexer tags a document without tags with its folders' names.
+    let tmp_name = fx.tmp.path().file_name().unwrap().to_string_lossy();
+    let tmp_tag = kb_core::parser::slugify_tag(&tmp_name);
     for tail in [
         "/",
         "/k/pub/",
         "/k/pub/?page=2",
         "/k/pub/search?q=zebrafish",
+        "/search?q=zebrafish",
         &format!("/k/pub/d/{id}"),
     ] {
         let resp = get(&fx, &r(&fx.good, tail)).await;
-        for needle in [tmp.as_str(), "/srv/", "pub-src", "source_path", ".html\""] {
+        for needle in [
+            tmp.as_str(),
+            tmp_tag.as_str(),
+            "?tag=sub\"",
+            "/srv/",
+            "pub-src",
+            "source_path",
+            ".html\"",
+        ] {
             assert!(
                 !resp.body.contains(needle),
                 "{tail}: `{needle}` in {}",
@@ -2045,6 +2160,25 @@ async fn corpus_list_pages_and_no_filesystem_path_leaks() {
             );
         }
     }
+
+    // Asking for a folder by name is answered like a tag nobody uses.
+    let asked = |tag: &str| {
+        let url = r(&fx.good, &format!("/k/pub/?tag={tag}"));
+        let tag = tag.to_string();
+        let fx = &fx;
+        async move {
+            let resp = get(fx, &url).await;
+            assert_eq!(resp.status, 200, "{tag}: {resp:?}");
+            resp.body.replace(&tag, "TAG")
+        }
+    };
+    let invented = asked("invented").await;
+    assert!(invented.contains("0 documents"), "{invented}");
+    for folder in ["pub-src", tmp_tag.as_str()] {
+        assert_eq!(asked(folder).await, invented, "{folder}");
+    }
+    let sub = get(&fx, &r(&fx.good, "/k/pub/?tag=sub")).await;
+    assert!(sub.body.contains("0 documents"), "{}", sub.body);
 }
 
 // ------------------------------------------------------- log redaction ----
@@ -2412,6 +2546,11 @@ fn comment_path(token: &str, kb: &str, id: &str) -> String {
     r(token, &format!("/k/{kb}/d/{id}/comment"))
 }
 
+/// The page with the comments of a document.
+fn comments_url(token: &str, kb: &str, id: &str) -> String {
+    r(token, &format!("/k/{kb}/d/{id}/comments"))
+}
+
 /// Seed a comment the way the SPA or the CLI does: through `/api` from
 /// loopback.
 async fn seed_comment(
@@ -2489,7 +2628,11 @@ async fn comments_are_hidden_without_the_grant() {
             "`{gone}` shown without the grant"
         );
     }
-    let granted = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let hidden = get(&fx, &comments_url(&fx.good, "pub", &id)).await;
+    assert_eq!(hidden, unknown_404(&fx).await);
+    let doc = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    assert!(doc.body.contains(">Comments (1)</a>"), "{}", doc.body);
+    let granted = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     assert!(
         granted.body.contains("seeded-reviewer-text"),
         "{}",
@@ -2507,7 +2650,9 @@ async fn private_notes_never_reach_the_reader() {
     note["private"] = serde_json::json!(true);
     seed_comment(fx.addr, "pub", &id, note).await;
     seed_comment(fx.addr, "pub", &id, seed("public-marker")).await;
-    let resp = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let doc = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    assert!(doc.body.contains(">Comments (1)</a>"), "{}", doc.body);
+    let resp = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     assert!(resp.body.contains("public-marker"));
     assert!(!resp.body.contains("PRIVATE-NOTE-MARKER"), "{}", resp.body);
     assert!(
@@ -2600,7 +2745,10 @@ async fn comment_post_lands_in_the_shared_store() {
     // A made-up `sent` is not echoed or believed.
     let fake = get(
         &fx,
-        &r(&fx.commenter, &format!("/k/pub/d/{id}?sent=c_0123456789ab")),
+        &r(
+            &fx.commenter,
+            &format!("/k/pub/d/{id}/comments?sent=c_0123456789ab"),
+        ),
     )
     .await;
     assert!(!fake.body.contains("Your comment was saved."));
@@ -2630,7 +2778,7 @@ async fn a_link_comment_can_be_triaged_and_removed_by_the_operator() {
     assert!(reply.status().is_success(), "{}", reply.status());
     let resolve_resp = client.post(format!("{base}/resolve")).send().await.unwrap();
     assert!(resolve_resp.status().is_success());
-    let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let page = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     assert!(page.body.contains("Resolved (1)"), "{}", page.body);
     assert!(page.body.contains("Checked and fixed."));
     assert!(page.body.contains("<b>Claude</b>"));
@@ -2755,7 +2903,7 @@ async fn authors_are_shown_by_role_never_by_stored_name() {
         .join(format!("{id}.json"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     review::save_atomic(&path, &file, None).unwrap();
-    let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let page = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     assert_eq!(page.status, 200);
     for who in [
         "<b>You</b>",
@@ -3135,7 +3283,8 @@ async fn the_reader_cannot_reach_any_other_comment_route() {
     let baseline = unknown_404(&fx).await;
     for tail in [
         format!("/k/pub/d/{id}/comment/{cid}/resolve"),
-        format!("/k/pub/d/{id}/comments"),
+        format!("/k/pub/d/{id}/comment/{cid}/edit"),
+        format!("/k/pub/d/{id}/comments/{cid}"),
         format!("/k/pub/d/{id}/review"),
         format!("/k/pub/d/{id}/comment/{cid}"),
     ] {
@@ -3166,8 +3315,10 @@ async fn send_form_or_get(fx: &Fx, method: &str, path: &str) -> Resp {
 async fn withdrawing_the_grant_takes_effect_on_reload() {
     let fx = boot(Opts::default()).await;
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
-    let page = r(&fx.commenter, &format!("/k/pub/d/{id}"));
+    let doc = r(&fx.commenter, &format!("/k/pub/d/{id}"));
+    let page = comments_url(&fx.commenter, "pub", &id);
     assert!(get(&fx, &page).await.body.contains("kbr-comments"));
+    assert!(get(&fx, &doc).await.body.contains(">Comments ("));
     let now = chrono::Utc::now().timestamp();
     let (_, changed) = reader_tokens::set_comments(
         &reader_tokens::READER,
@@ -3186,6 +3337,7 @@ async fn withdrawing_the_grant_takes_effect_on_reload() {
     })
     .await;
     let baseline = unknown_404(&fx).await;
+    assert_eq!(get(&fx, &page).await, baseline);
     let resp = send_form(
         fx.addr,
         &comment_path(&fx.commenter, "pub", &id),
@@ -3195,7 +3347,9 @@ async fn withdrawing_the_grant_takes_effect_on_reload() {
     )
     .await;
     assert_eq!(resp, baseline);
-    assert_eq!(get(&fx, &page).await.status, 200, "reading still works");
+    let still = get(&fx, &doc).await;
+    assert_eq!(still.status, 200, "reading still works");
+    assert!(!still.body.contains(">Comments ("), "{}", still.body);
 }
 
 #[tokio::test]
@@ -3203,7 +3357,7 @@ async fn displayed_comments_pass_the_corpus_redaction_rules() {
     let fx = boot(Opts::default()).await;
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
     seed_comment(fx.addr, "pub", &id, seed("see SECRET-123 for the key")).await;
-    let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let page = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     assert!(page.body.contains("[redacted]"), "{}", page.body);
     assert!(!page.body.contains("SECRET-123"));
 }
@@ -3227,7 +3381,7 @@ async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
         }),
     )
     .await;
-    let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    let page = get(&fx, &comments_url(&fx.commenter, "pub", &id)).await;
     // redacted first, then cut: the quote ends with the first four characters
     // of the placeholder (`[red`), never with a cut half of the secret
     assert!(page.body.contains("[red</blockquote>"), "{}", page.body);
@@ -3287,6 +3441,963 @@ async fn comment_logs_carry_ids_never_the_text() {
         line.contains(&fx.commenter_id) && line.contains(&cid),
         "{line}"
     );
+}
+
+// ======================================================================
+// Pages and reading state
+// ======================================================================
+
+async fn boot_reading() -> Fx {
+    boot(Opts {
+        reading: true,
+        page_size: 30,
+        ..Opts::default()
+    })
+    .await
+}
+
+fn doc_url(token: &str, id: &str) -> String {
+    r(token, &format!("/k/pub/d/{id}"))
+}
+
+/// An answer with the URL it came from, which its relative links and its
+/// `Location` start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct At {
+    url: String,
+    resp: Resp,
+}
+
+/// Press the button `label` of `page` (served at `url`) as a browser would:
+/// the form it stands in, with its hidden fields and `typed`.
+async fn press(fx: &Fx, url: &str, page: &Resp, label: &str, typed: &[(&str, &str)]) -> At {
+    let forms =
+        regex::Regex::new(r#"(?s)<form[^>]*method="post" action="([^"]*)"[^>]*>(.*?)</form>"#)
+            .unwrap();
+    let hidden =
+        regex::Regex::new(r#"<input type="hidden" name="([^"]*)" value="([^"]*)">"#).unwrap();
+    let button = format!(">{label}</button>");
+    let form = forms
+        .captures_iter(&page.body)
+        .find(|c| c[2].contains(&button))
+        .unwrap_or_else(|| panic!("no button `{label}` on {url}: {}", page.body));
+    let mut body = form_urlencoded::Serializer::new(String::new());
+    for field in hidden.captures_iter(&form[2]) {
+        body.append_pair(&field[1], &field[2]);
+    }
+    for (name, value) in typed {
+        body.append_pair(name, value);
+    }
+    let action = resolve(url, &form[1]);
+    let origin = [("Origin", "null")];
+    let resp = send_form(fx.addr, &action, READER_HOST, &origin, &body.finish()).await;
+    At { url: action, resp }
+}
+
+/// Open the page a `303` leads to: its URL and the page itself.
+async fn follow(fx: &Fx, from: &At) -> (String, Resp) {
+    assert_eq!(from.resp.status, 303, "{from:?}");
+    let target = resolve(&from.url, from.resp.header("location").unwrap());
+    let page = get(fx, &target).await;
+    assert_eq!(page.status, 200, "{target}: {page:?}");
+    (target, page)
+}
+
+/// Open a document the way a bookmark does, through the 303 to the place.
+async fn open(fx: &Fx, url: &str) -> (String, Resp) {
+    let url = url.to_string();
+    let resp = get(fx, &url).await;
+    if resp.status == 303 {
+        follow(fx, &At { url, resp }).await
+    } else {
+        assert_eq!(resp.status, 200, "{resp:?}");
+        (url, resp)
+    }
+}
+
+/// State and percentage of a document as the website lists it for `alice`.
+async fn on_the_website(fx: &Fx, id: &str) -> (String, u64) {
+    let docs: Vec<serde_json::Value> = reqwest::Client::new()
+        .get(format!("http://{}/api/kb/pub/docs?limit=200", fx.addr))
+        .header("Remote-User", "alice")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let doc = docs.iter().find(|d| d["id"] == id).expect("listed");
+    (
+        doc["read_state"].as_str().unwrap_or("").to_string(),
+        doc["read_pct"].as_u64().unwrap_or(0),
+    )
+}
+
+async fn website_post(fx: &Fx, path: &str, body: serde_json::Value) -> serde_json::Value {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}{path}", fx.addr))
+        .header("Remote-User", "alice")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{path}: {}", resp.status());
+    resp.json().await.unwrap_or(serde_json::Value::Null)
+}
+
+#[tokio::test]
+async fn a_document_in_pages_loses_no_text_and_without_the_grant_nothing_is_recorded() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let next = regex::Regex::new(r#"<a class="nx" href="([^"]*)">Next</a>"#).unwrap();
+    let mut url = doc_url(&fx.good, &id);
+    let mut text = String::new();
+    let mut pages = 0;
+    loop {
+        let page = get(&fx, &url).await;
+        assert_eq!(page.status, 200, "{url}: {page:?}");
+        pages += 1;
+        assert!(page.body.contains(&format!("Page {pages} of 4<")), "{url}");
+        for gone in ["method=\"post\"", "Mark as", "Finished", "%<", "Unread"] {
+            assert!(!page.body.contains(gone), "{gone}: {}", page.body);
+        }
+        text.push_str(&page.body);
+        match next.captures(&page.body) {
+            Some(c) => url = resolve(&url, &c[1]),
+            None => break,
+        }
+    }
+    assert_eq!(pages, 4);
+    for n in 0..LONG_PARAGRAPHS {
+        let word = format!("para-{n:02} ");
+        assert_eq!(text.matches(&word).count(), 1, "{word}");
+    }
+    assert_eq!(on_the_website(&fx, &id).await, ("unread".into(), 0));
+    // The bookmark still opens the first page, and lists say nothing either.
+    let again = get(&fx, &doc_url(&fx.good, &id)).await;
+    assert!(again.body.contains("Page 1 of 4<"), "{}", again.body);
+    for tail in ["/", "/k/pub/"] {
+        let list = get(&fx, &r(&fx.good, tail)).await;
+        for gone in ["class=\"st\"", " unread", "Continue reading"] {
+            assert!(!list.body.contains(gone), "{tail} {gone}: {}", list.body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn next_marks_the_page_and_only_next_does() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let bookmark = doc_url(&fx.reader, &id);
+    // Looking around marks nothing.
+    for path in [
+        bookmark.clone(),
+        format!("{bookmark}?p=3"),
+        format!("{bookmark}/contents"),
+    ] {
+        assert_eq!(get(&fx, &path).await.status, 200, "{path}");
+        let head = send(fx.addr, "HEAD", &path, READER_HOST, &[]).await;
+        assert_eq!(head.status, 200, "{path}");
+    }
+    assert_eq!(on_the_website(&fx, &id).await.1, 0);
+    let (url, first) = open(&fx, &bookmark).await;
+    assert_eq!(
+        url, bookmark,
+        "no place yet: the document opens at its start"
+    );
+
+    let resp = press(&fx, &url, &first, "Next", &[]).await;
+    let (second_url, second) = follow(&fx, &resp).await;
+    assert!(second.body.contains("Page 2 of 4 - 19%"), "{}", second.body);
+    assert!(second.body.contains("para-03 "), "{}", second.body);
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 19));
+    // A double tap on a slow screen: the same answer, the same state.
+    assert_eq!(press(&fx, &url, &first, "Next", &[]).await, resp);
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 19));
+
+    // The bookmark opens at the place now.
+    let (url, _) = open(&fx, &bookmark).await;
+    assert_eq!(url, second_url);
+    let resp = press(&fx, &second_url, &second, "Next", &[]).await;
+    let (third_url, third) = follow(&fx, &resp).await;
+    assert!(third.body.contains("Page 3 of 4 - 56%"), "{}", third.body);
+
+    // Going back does not move the place; reading on from there does, and the
+    // furthest page is still offered.
+    let back = get(&fx, &format!("{bookmark}?p=1")).await;
+    assert!(back.body.contains(">Furthest: page 3</a>"), "{}", back.body);
+    assert_eq!(open(&fx, &bookmark).await.0, third_url);
+    let first_url = format!("{bookmark}?p=1");
+    let resp = press(&fx, &first_url, &back, "Next", &[]).await;
+    assert_eq!(follow(&fx, &resp).await.0, second_url);
+    assert_eq!(open(&fx, &bookmark).await.0, second_url);
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 56));
+}
+
+#[tokio::test]
+async fn finished_is_read_everywhere_and_mark_as_unread_starts_again() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let bookmark = doc_url(&fx.reader, &id);
+    let last_url = format!("{bookmark}?p=4");
+    let last = get(&fx, &last_url).await;
+    let resp = press(&fx, &last_url, &last, "Finished", &[]).await;
+    let (url, done) = follow(&fx, &resp).await;
+    assert!(done.body.contains("You have read this document."));
+    assert_eq!(on_the_website(&fx, &id).await, ("read".into(), 100));
+    let list = get(&fx, &r(&fx.reader, "/k/pub/?show=read")).await;
+    assert!(list.body.contains(">Long Read</a>"), "{}", list.body);
+    assert!(list.body.contains("1 documents"), "{}", list.body);
+
+    // Opened again later: at the start, with the way to the end.
+    let (again_url, again) = open(&fx, &bookmark).await;
+    assert_eq!(again_url, bookmark);
+    assert!(again.body.contains("Page 1 of 4"), "{}", again.body);
+    assert!(
+        again.body.contains("You have read this document. <a href="),
+        "{}",
+        again.body
+    );
+    assert!(
+        again.body.contains("?p=4#kbr-end\">Go to the end</a>"),
+        "{}",
+        again.body
+    );
+
+    let resp = press(&fx, &url, &done, "Mark as unread", &[]).await;
+    follow(&fx, &resp).await;
+    assert_eq!(on_the_website(&fx, &id).await, ("unread".into(), 0));
+    let (url, first) = open(&fx, &bookmark).await;
+    assert!(first.body.contains("Page 1 of 4"), "{}", first.body);
+    // Reading on clears the mark.
+    let resp = press(&fx, &url, &first, "Next", &[]).await;
+    follow(&fx, &resp).await;
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 19));
+    // Marked as read by hand, without turning a page.
+    let beta = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let url = doc_url(&fx.reader, &beta);
+    let page = get(&fx, &url).await;
+    let resp = press(&fx, &url, &page, "Mark as read", &[]).await;
+    follow(&fx, &resp).await;
+    assert_eq!(on_the_website(&fx, &beta).await, ("read".into(), 100));
+}
+
+#[tokio::test]
+async fn the_reader_goes_on_where_the_website_stopped() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let open_body = serde_json::json!({"artifact_id": id, "source": "web"});
+    let visit = website_post(&fx, "/api/kb/pub/history/open", open_body.clone()).await;
+    let section = |id: &str, idx: i64, words: i64, dwell_ms: i64| {
+        serde_json::json!({"id": id, "idx": idx, "text": id, "level": 2, "words": words,
+            "content_px": words, "dwell_ms": dwell_ms, "enters": i64::from(dwell_ms > 0)})
+    };
+    website_post(
+        &fx,
+        "/api/kb/pub/history/reading",
+        serde_json::json!({
+            "visit_id": visit["visit_id"], "artifact_id": id, "active_ms": 95_000,
+            "last_section": "costs",
+            "sections": [
+                section("kb-h-long-read", 0, 303, 90_000),
+                section("costs", 1, 1001, 5_000),
+                section("kb-h-key-secret-777-part", 2, 303, 0),
+            ],
+        }),
+    )
+    .await;
+    let (url, page) = open(&fx, &doc_url(&fx.reader, &id)).await;
+    assert!(url.ends_with("?p=2"), "{url}");
+    assert!(page.body.contains(">Costs</h2>"), "{}", page.body);
+    // Opened again on the website, the percentage stays.
+    website_post(&fx, "/api/kb/pub/history/open", open_body).await;
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 19));
+}
+
+#[tokio::test]
+async fn a_changed_document_says_so_when_it_is_opened_and_the_list_agrees() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let bookmark = doc_url(&fx.reader, &id);
+    let changed_list = r(&fx.reader, "/k/pub/?show=changed");
+    let first = get(&fx, &bookmark).await;
+    let notice = "Changed since you read it.";
+    assert!(!first.body.contains(notice), "{}", first.body);
+    let resp = press(&fx, &bookmark, &first, "Next", &[]).await;
+    follow(&fx, &resp).await;
+    // The last visit was an hour ago, before the file was written. The page
+    // turn is newer than the file and must not count as an opening.
+    let db = rusqlite::Connection::open(fx.state_dir.join("pub").join("index.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let aged = db
+        .execute(
+            "UPDATE history SET started_at = started_at - 3600, updated_at = updated_at - 3600
+             WHERE artifact_id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert!(aged > 0, "the opening was recorded");
+    let list = get(&fx, &changed_list).await;
+    assert!(list.body.contains("1 documents"), "{}", list.body);
+    let (_, page) = open(&fx, &bookmark).await;
+    assert!(page.body.contains(notice), "{}", page.body);
+    // That opening was the first after the change; now both are silent.
+    let (_, page) = open(&fx, &bookmark).await;
+    assert!(!page.body.contains(notice), "{}", page.body);
+    let list = get(&fx, &changed_list).await;
+    assert!(list.body.contains("0 documents"), "{}", list.body);
+}
+
+#[tokio::test]
+async fn a_turn_of_a_page_from_an_older_file_marks_nothing_and_says_so() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let url = doc_url(&fx.reader, &id);
+    let old = get(&fx, &url).await;
+    let file = fx.tmp.path().join("pub-src").join("long.html");
+    std::fs::write(file, long_html("another beginning")).unwrap();
+    let resp = press(&fx, &url, &old, "Next", &[]).await;
+    let (_, page) = follow(&fx, &resp).await;
+    assert!(
+        page.body
+            .contains("This document changed since the page was opened."),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("another beginning"), "{}", page.body);
+    assert_eq!(on_the_website(&fx, &id).await.1, 0);
+    // The page shown now can be turned.
+    let resp = press(&fx, &url, &page, "Next", &[]).await;
+    follow(&fx, &resp).await;
+    assert_eq!(on_the_website(&fx, &id).await, ("in_progress".into(), 19));
+}
+
+// invariant:4 the reader surface is a separate token-gated boundary: no operator authority
+#[tokio::test]
+async fn every_route_without_its_grant_is_the_uniform_404() {
+    let cid = "c_0123456789ab";
+    let forms = format!("from=1&v=x&to=read&text=hello&cid={cid}");
+    let reading_on = boot_reading().await;
+    let reading_off = boot(Opts::default()).await;
+    for (fx, what, token, kb, tails) in [
+        // Neither grant.
+        (
+            &reading_on,
+            "plain link",
+            &reading_on.good,
+            "pub",
+            vec!["turn", "mark", "comment", "comments", "reply", "status"],
+        ),
+        // The token half of the reading grant is missing.
+        (
+            &reading_on,
+            "link that reads as nobody",
+            &reading_on.commenter,
+            "pub",
+            vec!["turn", "mark"],
+        ),
+        // The operator's half of it is missing.
+        (
+            &reading_off,
+            "user not listed",
+            &reading_off.reader,
+            "pub",
+            vec!["turn", "mark"],
+        ),
+        // The corpus records no reading and takes no comments.
+        (
+            &reading_on,
+            "corpus without either",
+            &reading_on.reader,
+            "lib",
+            vec!["turn", "mark", "comment", "comments", "reply", "status"],
+        ),
+    ] {
+        let id = if kb == "lib" {
+            fx.lib_id.clone()
+        } else {
+            fx.pub_ids.get("Beta Notes").unwrap().clone()
+        };
+        let baseline = unknown_404(fx).await;
+        for tail in tails {
+            let path = match tail {
+                "reply" | "status" => format!("/k/{kb}/d/{id}/comment/{cid}/{tail}"),
+                _ => format!("/k/{kb}/d/{id}/{tail}"),
+            };
+            let origin = [("Origin", "null")];
+            let post = send_form(fx.addr, &r(token, &path), READER_HOST, &origin, &forms).await;
+            assert_eq!(post, baseline, "{what}: POST {tail}");
+            assert_eq!(
+                get(fx, &r(token, &path)).await,
+                baseline,
+                "{what}: GET {tail}"
+            );
+        }
+        let list = format!("/k/{kb}/?show=unread");
+        assert_eq!(get(fx, &r(token, &list)).await, baseline, "{what}: filter");
+        // The last link holds both grants in another corpus.
+        if kb != "lib" {
+            let seen = send_form_or_get(fx, "POST", &r(token, "/comments/seen")).await;
+            assert_eq!(seen, baseline, "{what}: answers seen");
+        }
+        assert_eq!(stored_count(fx, kb, &id).await, 0, "{what}");
+    }
+    let none = get(&reading_on, &r(&reading_on.good, "/comments")).await;
+    assert_eq!(none, unknown_404(&reading_on).await);
+    let beta = reading_on.pub_ids.get("Beta Notes").unwrap();
+    assert_eq!(
+        on_the_website(&reading_on, beta).await,
+        ("unread".into(), 0)
+    );
+}
+
+// invariant:4 the reader surface is a separate token-gated boundary: no operator authority
+#[tokio::test]
+async fn a_foreign_page_cannot_turn_mark_answer_or_resolve() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let mine = send_form(
+        fx.addr,
+        &comment_path(&fx.reader, "pub", &id),
+        READER_HOST,
+        &[("Origin", "null")],
+        &form("mine", ""),
+    )
+    .await;
+    let cid = sent_id(&mine);
+    let before = stored(fx.addr, "pub", &id).await;
+    let url = doc_url(&fx.reader, &id);
+    let page = get(&fx, &url).await;
+    let version = regex::Regex::new(r#"name="v" value="([^"]*)""#).unwrap();
+    let v = version.captures(&page.body).unwrap()[1].to_string();
+    let baseline = unknown_404(&fx).await;
+    for (tail, body) in [
+        ("/turn".to_string(), format!("from=1&v={v}")),
+        ("/mark".to_string(), "to=read".to_string()),
+        (format!("/comment/{cid}/reply"), "text=forged".to_string()),
+        (format!("/comment/{cid}/status"), "to=resolved".to_string()),
+    ] {
+        let path = format!("{url}{tail}");
+        for extra in [
+            vec![("Origin", "https://evil.example")],
+            vec![("Origin", "null"), ("Sec-Fetch-Site", "cross-site")],
+        ] {
+            let resp = send_form(fx.addr, &path, READER_HOST, &extra, &body).await;
+            assert_eq!(resp, baseline, "{tail} {extra:?}");
+        }
+        let json = [("Content-Type", "application/json"), ("Origin", "null")];
+        let resp = send_raw(fx.addr, "POST", &path, READER_HOST, &json, body.as_bytes()).await;
+        assert_eq!(resp, baseline, "{tail} not a form");
+    }
+    assert_eq!(on_the_website(&fx, &id).await.1, 0);
+    assert_eq!(stored(fx.addr, "pub", &id).await, before);
+}
+
+#[tokio::test]
+async fn a_heading_id_with_a_withheld_value_is_on_no_page() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let url = doc_url(&fx.reader, &id);
+    let mut shown = Vec::new();
+    for page in 1..=4 {
+        let path = format!("{url}?p={page}");
+        let resp = get(&fx, &path).await;
+        let button = if page == 4 { "Finished" } else { "Next" };
+        shown.push(press(&fx, &path, &resp, button, &[]).await.resp);
+        shown.push(resp);
+    }
+    for tail in ["", "/contents", "/comments", "/comments?s=3"] {
+        shown.push(get(&fx, &format!("{url}{tail}")).await);
+    }
+    for resp in &shown {
+        let all = format!("{}\n{}", resp.raw_headers(), resp.body).to_lowercase();
+        assert!(!all.contains("secret-777"), "{all}");
+        assert!(
+            !all.contains("alice"),
+            "the user's name is not shown: {all}"
+        );
+    }
+    let contents = get(&fx, &format!("{url}/contents")).await;
+    assert!(
+        contents.body.contains("Key [redacted] part"),
+        "{contents:?}"
+    );
+    assert!(contents.body.contains("?p=4#r-s2\""), "{}", contents.body);
+    assert!(contents.body.contains("you are here"), "{}", contents.body);
+    // Guessing the value in `?h=` tells nothing: the answer is the one for an
+    // id the document does not have.
+    let known = get(&fx, &format!("{url}?h=costs")).await;
+    let to = known.header("location").expect("a redirect");
+    assert!(to.ends_with("?p=2#r-s1"), "{to}");
+    let unknown = get(&fx, &format!("{url}?h=no-such-heading")).await;
+    assert_eq!(unknown.status, 303, "{unknown:?}");
+    let to = unknown.header("location").expect("a redirect");
+    assert!(to.ends_with("?p=1"), "{to}");
+    for guess in ["SECRET-777", "SECRET%2D777", "kb-h-key-secret-777-part"] {
+        let resp = get(&fx, &format!("{url}?h={guess}")).await;
+        assert_eq!(resp, unknown, "{guess}");
+    }
+}
+
+#[tokio::test]
+async fn home_and_the_lists_show_what_has_been_read() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let url = doc_url(&fx.reader, &id);
+    let first = get(&fx, &url).await;
+    press(&fx, &url, &first, "Next", &[]).await;
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    for text in [
+        "<h2>Continue reading</h2>",
+        "<span class=\"st\">19%</span>",
+        "pub - page 2 of 4 - about 7 min left",
+        "6 documents, 5 unread",
+    ] {
+        assert!(home.body.contains(text), "{text}: {}", home.body);
+    }
+    // `lib` records no reading, so nothing is said about it.
+    assert!(home.body.contains("1 documents</span>"), "{}", home.body);
+    assert!(!home.body.contains("<h2>Recent</h2>"), "{}", home.body);
+    for (show, count) in [
+        ("all", "6 documents"),
+        ("unread", "5 documents"),
+        ("started", "1 documents"),
+        ("read", "0 documents"),
+        ("changed", "0 documents"),
+    ] {
+        let list = get(&fx, &r(&fx.reader, &format!("/k/pub/?show={show}"))).await;
+        assert!(list.body.contains(count), "{show}: {}", list.body);
+    }
+}
+
+#[tokio::test]
+async fn home_lists_what_came_in_since_the_last_visit_until_it_is_opened() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    assert!(
+        !home.body.contains("New since your last visit"),
+        "a first visit has nothing to compare with: {}",
+        home.body
+    );
+    // A visit that ended five hours ago.
+    let then = chrono::Utc::now().timestamp() - 5 * 3600;
+    let db = rusqlite::Connection::open(fx.state_dir.join("pub").join("index.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "INSERT INTO history (kind, artifact_id, scroll_y, scroll_max, started_at, updated_at, source, \"user\")
+         VALUES ('open', 'someotherdoc', 0, 0, ?1, ?1, 'web', 'alice')",
+        [then],
+    )
+    .unwrap();
+    let fresh = |body: &str| {
+        let from = body.find("New since your last visit").expect("the part");
+        let to = body.find("<h2>Collections</h2>").unwrap();
+        body[from..to].contains(">Long Read</a>")
+    };
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    assert!(fresh(&home.body), "{}", home.body);
+    get(&fx, &doc_url(&fx.reader, &id)).await;
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    assert!(!fresh(&home.body), "{}", home.body);
+}
+
+#[tokio::test]
+async fn a_comment_on_a_section_is_answered_seen_and_resolved() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let doc = doc_url(&fx.reader, &id);
+    let second = get(&fx, &format!("{doc}?p=2")).await;
+    let here = regex::Regex::new(r##"href="([^"#]*)#kbr-comment-form">Comment here"##).unwrap();
+    let form_url = resolve(&doc, &here.captures(&second.body).expect("a line")[1]);
+    let page = get(&fx, &form_url).await;
+    assert!(
+        page.body.contains("Add a comment on: Costs"),
+        "{}",
+        page.body
+    );
+    let typed = [("text", "Is this figure right?")];
+    let resp = press(&fx, &form_url, &page, "Send comment", &typed).await;
+    let cid = sent_id(&resp.resp);
+    let (list_url, list) = follow(&fx, &resp).await;
+    assert!(list.body.contains("Your comment was saved."));
+    assert!(list.body.contains("On: Costs"), "{}", list.body);
+    assert!(list.body.contains(">Back to page 2</a>"), "{}", list.body);
+    // Stored as the website stores a comment on a heading.
+    let thread = |file: serde_json::Value| {
+        let all = file["comments"].as_array().unwrap().clone();
+        all.into_iter().find(|c| c["id"] == cid.as_str()).unwrap()
+    };
+    let c = thread(stored(fx.addr, "pub", &id).await);
+    assert_eq!(c["anchor"]["kind"], "chapter");
+    assert_eq!(c["anchor"]["path"], "Long Read > Costs");
+    let second = get(&fx, &format!("{doc}?p=2")).await;
+    assert!(second.body.contains(">1 comment</a>"), "{}", second.body);
+
+    // An answer in a later second than the page above was seen.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let api = format!("/api/kb/pub/review/{id}/comments/{cid}/replies");
+    let answer = serde_json::json!({"author": "claude", "body": "Yes, checked."});
+    website_post(&fx, &api, answer).await;
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    for text in [
+        "My comments (1 new)",
+        "<h2>New answers</h2>",
+        "\"Is this figure right?\"</a><span class=\"sub\">Claude - ",
+    ] {
+        assert!(home.body.contains(text), "{text}: {}", home.body);
+    }
+    let mine_url = r(&fx.reader, "/comments");
+    let mine = get(&fx, &mine_url).await;
+    assert!(mine.body.contains("1 new answer<"), "{}", mine.body);
+    assert!(mine.body.contains(">Long Read</a>"), "{}", mine.body);
+    // HEAD is not looking at it; opening the comments of the document is.
+    send(fx.addr, "HEAD", &list_url, READER_HOST, &[]).await;
+    let list = get(&fx, &list_url).await;
+    assert!(list.body.contains(">NEW</b>"), "{}", list.body);
+    let again = get(&fx, &list_url).await;
+    assert!(!again.body.contains(">NEW</b>"), "{}", again.body);
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    assert!(!home.body.contains("New answers"), "{}", home.body);
+
+    let typed = [("text", "Thank you.")];
+    let resp = press(&fx, &list_url, &list, "Send reply", &typed).await;
+    let (list_url, list) = follow(&fx, &resp).await;
+    assert!(list.body.contains("Your reply was saved."));
+    let resp = press(&fx, &list_url, &list, "Resolve", &[]).await;
+    let (_, list) = follow(&fx, &resp).await;
+    assert!(list.body.contains(">Reopen</button>"), "{}", list.body);
+    let c = thread(stored(fx.addr, "pub", &id).await);
+    assert_eq!(c["status"], "resolved");
+    assert_eq!(c["replies"][1]["body"], "Thank you.");
+    assert_eq!(c["replies"][1]["author"], "you");
+    let user = c["replies"][1]["user"].as_str().unwrap();
+    assert!(user.starts_with("e-reader.") && user.ends_with("@reader"));
+}
+
+#[tokio::test]
+async fn the_comments_of_one_section_leave_answers_elsewhere_new() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let api = format!("/api/kb/pub/review/{id}/comments");
+    let c = website_post(&fx, &api, seed("On the whole document")).await;
+    let cid = c["id"].as_str().unwrap();
+    let answer = serde_json::json!({"author": "claude", "body": "Done."});
+    website_post(&fx, &format!("{api}/{cid}/replies"), answer).await;
+    let all = comments_url(&fx.reader, "pub", &id);
+    let home = r(&fx.reader, "/");
+    let section = get(&fx, &format!("{all}?s=2")).await;
+    assert_eq!(section.status, 200, "{section:?}");
+    assert!(!section.body.contains("On the whole document"));
+    let page = get(&fx, &home).await;
+    assert!(page.body.contains("My comments (1 new)"), "{}", page.body);
+    let page = get(&fx, &all).await;
+    assert!(page.body.contains(">NEW</b>"), "{}", page.body);
+    let page = get(&fx, &home).await;
+    assert!(!page.body.contains("New answers"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn all_answers_can_be_marked_as_seen_at_once() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    // Written on the website by the person the link reads as.
+    let api = format!("/api/kb/pub/review/{id}/comments");
+    let c = website_post(&fx, &api, seed("From the website")).await;
+    let cid = c["id"].as_str().unwrap();
+    let answer = serde_json::json!({"author": "claude", "body": "Done."});
+    website_post(&fx, &format!("{api}/{cid}/replies"), answer).await;
+    let url = r(&fx.reader, "/comments");
+    let mine = get(&fx, &url).await;
+    assert!(mine.body.contains("From the website"), "{}", mine.body);
+    assert!(mine.body.contains("<b>You</b>"), "{}", mine.body);
+    let resp = press(&fx, &url, &mine, "Mark all as seen", &[]).await;
+    let (_, mine) = follow(&fx, &resp).await;
+    assert!(mine.body.contains("From the website"), "still listed");
+    assert!(!mine.body.contains(">NEW</b>"), "{}", mine.body);
+    // Another link sees neither the thread nor the count.
+    let other = get(&fx, &r(&fx.commenter, "/comments")).await;
+    assert!(!other.body.contains("From the website"), "{}", other.body);
+}
+
+#[tokio::test]
+async fn somebody_elses_comment_can_be_answered_but_not_resolved() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let theirs = seed_comment(fx.addr, "pub", &id, seed("by the operator")).await;
+    let cid = theirs["id"].as_str().unwrap().to_string();
+    let url = comments_url(&fx.reader, "pub", &id);
+    let page = get(&fx, &url).await;
+    assert!(page.body.contains(">Send reply</button>"), "{}", page.body);
+    assert!(!page.body.contains(">Resolve</button>"), "{}", page.body);
+    let status = r(&fx.reader, &format!("/k/pub/d/{id}/comment/{cid}/status"));
+    let origin = [("Origin", "null")];
+    let resp = send_form(fx.addr, &status, READER_HOST, &origin, "to=resolved").await;
+    assert_eq!(resp, unknown_404(&fx).await);
+    let file = stored(fx.addr, "pub", &id).await;
+    assert_eq!(file["comments"][0]["status"], "open");
+}
+
+#[tokio::test]
+async fn a_section_comment_on_a_changed_document_keeps_the_text_and_offers_the_whole() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids.get("Long Read").unwrap().clone();
+    let url = format!("{}?s=2", comments_url(&fx.reader, "pub", &id));
+    let page = get(&fx, &url).await;
+    let file = fx.tmp.path().join("pub-src").join("long.html");
+    std::fs::write(file, long_html("another beginning")).unwrap();
+    let typed = [("text", "Kept words"), ("quote", "a passage")];
+    let refused = press(&fx, &url, &page, "Send comment", &typed).await;
+    assert_eq!(refused.resp.status, 409, "{refused:?}");
+    assert!(refused.resp.body.contains(">Kept words</textarea>"));
+    assert_eq!(stored_count(&fx, "pub", &id).await, 0);
+    let At { url, resp } = refused;
+    let again = press(&fx, &url, &resp, "Send comment", &typed).await;
+    sent_id(&again.resp);
+    let file = stored(fx.addr, "pub", &id).await;
+    assert_eq!(file["comments"][0]["anchor"]["kind"], "file");
+}
+
+#[tokio::test]
+async fn search_over_everything_stays_inside_the_grant_and_a_tag_cuts_the_list() {
+    let fx = boot_reading().await;
+    let all = get(&fx, &r(&fx.good, "/search?q=zebrafish")).await;
+    assert_eq!(all.status, 200, "{all:?}");
+    assert!(all.body.contains("<h2>pub</h2>"), "{}", all.body);
+    assert!(all.body.contains(">Alpha Report</a>"), "{}", all.body);
+    for foreign in ["CORPUS-MARKER", "Secret Doc", "memory-notes", "sessions"] {
+        assert!(!all.body.contains(foreign), "{foreign}: {}", all.body);
+    }
+    // Two granted corpora, each under its own heading.
+    let two = get(&fx, &r(&fx.reader, "/search?q=doc")).await;
+    assert!(two.body.contains("<h2>lib</h2>"), "{}", two.body);
+    assert!(two.body.contains("<h2>pub</h2>"), "{}", two.body);
+    let list = get(&fx, &r(&fx.good, "/k/pub/")).await;
+    assert!(
+        list.body.contains("?tag=ink\">ink (1)</a>"),
+        "{}",
+        list.body
+    );
+    let cut = get(&fx, &r(&fx.good, "/k/pub/?tag=ink")).await;
+    assert!(cut.body.contains("1 documents"), "{}", cut.body);
+    assert!(cut.body.contains(">Long Read</a>"), "{}", cut.body);
+}
+
+// ======================================================================
+// The reader inside another page's frame
+// ======================================================================
+
+/// The origin of an e-reader's own page that shows the reader in a frame.
+const FRAMING_PAGE: &str = "http://reader.local:8765";
+
+/// Budgets small enough for [`one_answer_of_every_kind`] to run into them.
+fn framing_opts(frame_ancestors: Vec<&'static str>) -> Opts {
+    Opts {
+        frame_ancestors,
+        fail_per_minute: 1,
+        comments_per_hour: 1,
+        spa: true,
+        ..Opts::default()
+    }
+}
+
+/// One answer of each common kind the reader gives, each with the status that
+/// proves it is that kind.
+async fn one_answer_of_every_kind(fx: &Fx) -> Vec<(&'static str, Resp)> {
+    let beta = fx.pub_ids.get("Beta Notes").unwrap();
+    let big = fx.pub_ids.get("Big Document").unwrap();
+    let doc = r(&fx.commenter, &format!("/k/pub/d/{beta}"));
+    let comment = comment_path(&fx.commenter, "pub", beta);
+    let bad = r(&format!("kbr_{}", "E".repeat(43)), "/");
+    let huge = format!("text={}", "a".repeat(70 * 1024));
+    let mut out = Vec::new();
+    for (what, status, path) in [
+        ("home", 200, r(&fx.good, "/")),
+        ("list", 200, r(&fx.good, "/k/pub/")),
+        ("search", 200, r(&fx.good, "/k/pub/search?q=beta")),
+        ("document", 200, doc.clone()),
+        ("stub", 200, r(&fx.good, &format!("/k/pub/d/{big}"))),
+        ("view change", 303, format!("{doc}?fs=5")),
+        ("unknown path", 404, "/nothing/here".to_string()),
+        ("health probe", 404, "/healthz".to_string()),
+        ("corpus outside the grant", 404, r(&fx.good, "/k/other/")),
+        ("bad token", 404, bad.clone()),
+        ("bad token over budget", 429, bad),
+    ] {
+        let resp = get(fx, &path).await;
+        assert_eq!(resp.status, status, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    for (what, status, origin, body) in [
+        ("foreign post", 404, "https://evil.example", form("x", "")),
+        ("comment too large", 413, "null", huge),
+        ("empty comment", 422, "null", form("", "")),
+        ("saved comment", 303, "null", form("first", "")),
+        ("comment over budget", 429, "null", form("second", "")),
+    ] {
+        let origin = [("Origin", origin)];
+        let resp = send_form(fx.addr, &comment, READER_HOST, &origin, &body).await;
+        assert_eq!(resp.status, status, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    for (what, method, path) in [
+        ("wrong method", "DELETE", doc.as_str()),
+        ("health probe by post", "POST", "/healthz"),
+    ] {
+        let resp = send(fx.addr, method, path, READER_HOST, &[]).await;
+        assert_eq!(resp.status, 404, "{what}: {resp:?}");
+        out.push((what, resp));
+    }
+    out
+}
+
+fn all_values<'a>(resp: &'a Resp, name: &str) -> Vec<&'a str> {
+    resp.headers
+        .iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn without_frame_ancestors_no_page_may_frame_any_reader_answer() {
+    let fx = boot(framing_opts(vec![])).await;
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+                  form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    for (what, resp) in one_answer_of_every_kind(&fx).await {
+        assert_eq!(
+            all_values(&resp, "content-security-policy"),
+            [policy],
+            "{what}"
+        );
+        assert_eq!(all_values(&resp, "x-frame-options"), ["DENY"], "{what}");
+    }
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_every_reader_answer_names_them_and_nothing_else_changes() {
+    let origins = vec![FRAMING_PAGE, "https://pages.example.com"];
+    let fx = boot(framing_opts(origins)).await;
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+                  form-action 'self'; base-uri 'none'; \
+                  frame-ancestors http://reader.local:8765 https://pages.example.com";
+    for (what, resp) in one_answer_of_every_kind(&fx).await {
+        assert_eq!(
+            all_values(&resp, "content-security-policy"),
+            [policy],
+            "{what}"
+        );
+        // It knows no origins: left in place it would still forbid the frame.
+        assert!(all_values(&resp, "x-frame-options").is_empty(), "{what}");
+        for (name, value) in [
+            ("x-content-type-options", "nosniff"),
+            ("referrer-policy", "no-referrer"),
+            ("cache-control", "private, no-store"),
+            ("x-robots-tag", "noindex, nofollow"),
+        ] {
+            assert_eq!(all_values(&resp, name), [value], "{what}: {name}");
+        }
+    }
+    // The operator's web app is not the reader: it still cannot be framed.
+    let app = send(fx.addr, "GET", "/", PARENT_HOST, &[]).await;
+    assert!(app.body.contains(SPA_MARKER), "{app:?}");
+    assert_eq!(
+        app.header("content-security-policy"),
+        Some("frame-ancestors 'none'")
+    );
+    assert_eq!(app.header("x-frame-options"), Some("DENY"));
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_every_refusal_is_still_the_same_404() {
+    let fx = boot(framing_opts(vec![FRAMING_PAGE])).await;
+    let answers = one_answer_of_every_kind(&fx).await;
+    let baseline = unknown_404(&fx).await;
+    for (what, resp) in answers.iter().filter(|(_, resp)| resp.status == 404) {
+        assert_eq!(resp, &baseline, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn with_frame_ancestors_the_text_size_is_a_cookie_a_browser_keeps_inside_a_frame() {
+    let fx = boot(framing_opts(vec![FRAMING_PAGE])).await;
+    let list = r(&fx.good, "/k/pub/");
+    let resp = get(&fx, &format!("{list}?fs=5")).await;
+    assert_eq!(resp.status, 303, "{resp:?}");
+    assert_eq!(
+        resp.header("set-cookie"),
+        Some("kbr_view=f5a0; Path=/r/; Max-Age=31536000; HttpOnly; Secure; SameSite=None")
+    );
+    let big = get_with_cookie(&fx, &list, "kbr_view=f5a0").await;
+    assert!(big.body.contains("class=\"f5\""), "{}", big.body);
+}
+
+#[tokio::test]
+async fn a_comment_sent_from_the_reader_inside_a_frame_is_saved() {
+    let fx = boot(Opts {
+        frame_ancestors: vec![FRAMING_PAGE],
+        ..Opts::default()
+    })
+    .await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let path = comment_path(&fx.commenter, "pub", &id);
+    // The form belongs to the reader's page in the frame, so a browser calls
+    // the post same-origin, whatever page is around it.
+    let own = format!("https://{READER_HOST}");
+    let from_the_frame = [
+        vec![("Origin", "null")],
+        vec![
+            ("Origin", "null"),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+        vec![
+            ("Origin", own.as_str()),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    ];
+    for (n, extra) in from_the_frame.iter().enumerate() {
+        let body = form(&format!("from the frame {n}"), "");
+        let resp = send_form(fx.addr, &path, READER_HOST, extra, &body).await;
+        let cid = sent_id(&resp);
+        let list = r(&fx.commenter, &format!("/k/pub/d/{id}/comments?sent={cid}"));
+        let page = get(&fx, &list).await;
+        assert!(page.body.contains(&format!("from the frame {n}")));
+    }
+    // A post that names a foreign origin or says cross-site is refused.
+    for extra in [
+        vec![("Origin", FRAMING_PAGE)],
+        vec![("Origin", "null"), ("Sec-Fetch-Site", "cross-site")],
+    ] {
+        let resp = send_form(fx.addr, &path, READER_HOST, &extra, &form("forged", "")).await;
+        assert_uniform_404(&resp, "a post by the framing page itself");
+    }
+    assert_eq!(stored_count(&fx, "pub", &id).await, from_the_frame.len());
+}
+
+#[tokio::test]
+async fn an_invalid_frame_ancestors_entry_leaves_the_reader_unmounted() {
+    for bad in [
+        vec!["http://reader.local:8765/"],
+        vec![FRAMING_PAGE, "https://*.example.com"],
+        vec!["http://reader.local; script-src http://evil.example"],
+        vec![FRAMING_PAGE; 5],
+    ] {
+        let fx = boot(Opts {
+            frame_ancestors: bad.clone(),
+            wait_for_index: false,
+            ..Opts::default()
+        })
+        .await;
+        let resp = get(&fx, &r(&fx.good, "/")).await;
+        assert_eq!(resp.status, 404, "{bad:?}: {resp:?}");
+        assert!(
+            resp.header("content-security-policy").is_none(),
+            "{bad:?}: the reader answered although its config is invalid: {resp:?}"
+        );
+    }
 }
 
 #[tokio::test]

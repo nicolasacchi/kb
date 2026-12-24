@@ -9,6 +9,8 @@ import { renderToString } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LaunchDialog, type LaunchDialogProps } from "./LaunchDialog";
+import { dropFocusIntent } from "../focusIntent";
+import { LiveTerminal } from "../focusTestKit";
 import { toast } from "../../lib/toast";
 import { setLaunchRenderers } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
@@ -180,15 +182,20 @@ describe("nothing is sent before the Launch click", () => {
     expect(loadRecentTermCwds()).toContain("/tmp/x");
   });
 
-  it("a launch failure toasts, shows an alert and stays on the confirm view", async () => {
+  it("a launch failure is said once, as an alert brought into view, and stays on the confirm view", async () => {
     launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
     const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
+    const into = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: into });
     const { onLaunched, onClose } = mount();
     type("/tmp/x");
     review();
     confirm();
     await waitFor(() => expect(screen.getByTestId("launch-error")).toBeTruthy());
-    expect(err).toHaveBeenCalled();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    expect(screen.getByRole("alert").textContent).toBe("boom: no runner");
+    expect(into.mock.contexts).toEqual([screen.getByTestId("launch-error")]);
+    expect(err).not.toHaveBeenCalled();
     expect(screen.getByTestId("launch-confirm-view")).toBeTruthy();
     expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(false);
     expect(onLaunched).not.toHaveBeenCalled();
@@ -286,7 +293,7 @@ describe("cwd validation parity with the server rule", () => {
 });
 
 describe("suggestions", () => {
-  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions and terms fetched", async () => {
+  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions, terms and the saved launches fetched", async () => {
     saveRecentTermCwd("bad-relative");
     saveRecentTermCwd("/recent");
     sessionRows = [
@@ -302,7 +309,7 @@ describe("suggestions", () => {
     });
     const opt = [...document.querySelectorAll("datalist option")].find((o) => o.getAttribute("value") === "/new");
     expect(opt?.getAttribute("label")).toBe("p");
-    for (const c of calls) expect(c.url.startsWith("/api/sessions") || c.url.startsWith("/api/terms")).toBe(true);
+    for (const c of calls) expect(c.url).toMatch(/^\/api\/(sessions|terms|term-launches)\b/);
     expect(posts()).toHaveLength(0);
   });
 });
@@ -536,6 +543,14 @@ describe("aria patterns", () => {
     expect(panel?.getAttribute("role")).toBe("tabpanel");
     expect(panel?.getAttribute("aria-labelledby")).toBe(tab.id);
   });
+
+  it("the New panel holds the form; the form itself carries no role (a form may not be a tabpanel)", () => {
+    mount();
+    const form = screen.getByTestId("launch-new-form");
+    expect(form.tagName).toBe("FORM");
+    expect(form.hasAttribute("role")).toBe(false);
+    expect(screen.getByRole("tabpanel", { name: "New" }).contains(form)).toBe(true);
+  });
 });
 
 describe("prefill error classes (HUBHOST)", () => {
@@ -583,14 +598,12 @@ describe("launch refusals (HUBHOST)", () => {
       status: 429,
       body: { type: "urn:example:anything", title: "Too many terminals", detail: "limit is 3" },
     };
-    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
     const { onLaunched, onClose } = mount();
     type("/tmp/x");
     review();
     confirm();
     const alert = await screen.findByTestId("launch-error");
     expect(alert.textContent).toBe("Too many terminals: limit is 3");
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("Too many terminals: limit is 3"));
     expect(screen.getByTestId("launch-confirm-view")).toBeTruthy();
     expect((screen.getByTestId("launch-confirm") as HTMLButtonElement).disabled).toBe(false);
     expect(onLaunched).not.toHaveBeenCalled();
@@ -598,7 +611,6 @@ describe("launch refusals (HUBHOST)", () => {
   });
 
   it("a bodiless failure keeps the status-line message", async () => {
-    vi.spyOn(toast, "err").mockImplementation(() => 0);
     launchReply = { status: 503, body: "not json" };
     mount();
     type("/tmp/x");
@@ -628,6 +640,31 @@ describe("phone Sheet detent (HUBHOST)", () => {
     expect(sheet().getAttribute("data-detent")).toBe("full");
     fireEvent.keyDown(handle, { key: "ArrowUp" });
     expect(sheet().getAttribute("data-detent")).toBe("full");
+  });
+
+  it("while the keyboard is up the sheet's layer knows the visual viewport and the focused field is brought into view", () => {
+    phone();
+    const vv = Object.assign(new EventTarget(), { height: 740, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", vv);
+    vi.stubGlobal("innerHeight", 740);
+    const into = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: into });
+    try {
+      mount();
+      const field = screen.getByTestId("launch-cwd");
+      act(() => field.focus());
+      const layer = document.getElementById("kb-launch-sheet")!.parentElement!;
+      expect(layer.hasAttribute("data-kb-keyboard")).toBe(false);
+      expect(into).not.toHaveBeenCalled();
+      Object.assign(vv, { height: 440, offsetTop: 30 });
+      act(() => void vv.dispatchEvent(new Event("resize")));
+      expect(layer.hasAttribute("data-kb-keyboard")).toBe(true);
+      expect(layer.style.getPropertyValue("--kb-term-vvh")).toBe("440px");
+      expect(layer.style.getPropertyValue("--kb-term-vvt")).toBe("30px");
+      expect(into.mock.contexts).toEqual([field]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
   });
 
   it("a drag-down release never ends at peek: it closes or stays full", () => {
@@ -706,14 +743,13 @@ describe("HUBPROMPT: the optional first prompt", () => {
     prompt("my-secret-token");
     expect(screen.getByTestId("launch-confirm-prompt").textContent).toBe("First prompt: 15 characters");
     // The field itself holds the value; nothing else in the view may echo it.
-    const echoed = Array.from(screen.getByTestId("launch-confirm-view").querySelectorAll("dl, p, small, span, code")).map((e) => e.textContent ?? "");
+    const echoed = Array.from(screen.getByTestId("launch-confirm-view").querySelectorAll("dl, p, small, span:not(:has(textarea)), code")).map((e) => e.textContent ?? "");
     expect(echoed.join("|")).not.toContain("my-secret-token");
     expect(document.title).not.toContain("my-secret-token");
   });
 
   it("a launch failure keeps the typed prompt and stashes nothing", async () => {
     launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
-    vi.spyOn(toast, "err").mockImplementation(() => 0);
     mount();
     toConfirm();
     prompt("echo hi");
@@ -723,17 +759,16 @@ describe("HUBPROMPT: the optional first prompt", () => {
     expect(takeFirstPrompt("t9")).toBeUndefined();
   });
 
-  it("the prompt text never reaches the toast or the console", async () => {
+  it("the prompt text never reaches the error or the console", async () => {
     launchReply = { status: 500, body: { title: "boom", detail: "no runner" } };
-    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     mount();
     toConfirm();
     prompt("echo hi");
     confirm();
-    await waitFor(() => expect(err).toHaveBeenCalled());
-    expect(JSON.stringify([err.mock.calls, log.mock.calls, warn.mock.calls])).not.toContain("echo hi");
+    const alert = await screen.findByTestId("launch-error");
+    expect(JSON.stringify([alert.textContent, log.mock.calls, warn.mock.calls])).not.toContain("echo hi");
   });
 });
 
@@ -967,5 +1002,41 @@ describe("FSR2: the Claude full-screen choice", () => {
     confirm();
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/w/a", resume_sid: "s9" });
+  });
+});
+
+describe("the keyboard goes into the launched terminal", () => {
+  afterEach(dropFocusIntent);
+  const launched = async (): Promise<void> => {
+    const { onLaunched, unmount } = mount();
+    type("/tmp/x");
+    review();
+    act(() => screen.getByTestId("launch-confirm").focus());
+    confirm(); // Enter or a click: both launch it
+    await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    unmount();
+  };
+
+  it("once its page shows it live, and no other terminal", async () => {
+    await launched();
+    render(
+      <>
+        <LiveTerminal id="other" />
+        <LiveTerminal id="t9" />
+      </>,
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("input-t9"));
+  });
+
+  it("a refused launch leaves nothing behind", async () => {
+    launchReply = { status: 409, body: { title: "Refused", detail: "no" } };
+    const { unmount } = mount();
+    type("/tmp/x");
+    review();
+    confirm();
+    await screen.findByTestId("launch-error");
+    unmount();
+    render(<LiveTerminal id="t9" />);
+    expect(document.activeElement).toBe(document.body);
   });
 });

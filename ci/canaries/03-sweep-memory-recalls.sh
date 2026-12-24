@@ -7,7 +7,7 @@
 # shellcheck shell=bash
 CANARY_DESC="memory_recalls dropped from SWEEP_TABLES"
 CANARY_FILES=(crates/kb-core/src/storage/sqlite.rs)
-CANARY_NEXTEST=(-p kb-core --lib -E 'test(cascade_cleanup_tables_are_pinned) | test(sweep_reclaims_orphan_capture_recalls_but_spares_live_serves)')
+CANARY_NEXTEST=(--lib -E 'test(cascade_cleanup_tables_are_pinned) | test(sweep_reclaims_orphan_capture_recalls_but_spares_live_serves)')
 CANARY_MUST_FAIL=(cascade_cleanup_tables_are_pinned sweep_reclaims_orphan_capture_recalls_but_spares_live_serves)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-core/src/storage/sqlite.rs \

@@ -130,8 +130,8 @@ pub struct KbConfig {
     pub dispatch: DispatchSection,
 
     /// Reader links: a second trust boundary for an e-ink reader (or any
-    /// other low-capability browser): read-only, plus one opt-in comment
-    /// write. Absent = off. See
+    /// other low-capability browser): read-only, plus opt-in comments and
+    /// reading state. Absent = off. See
     /// [`ReaderSection`] and docs/configuration.md `[reader]`.
     #[serde(default)]
     pub reader: ReaderSection,
@@ -145,13 +145,15 @@ pub struct KbConfig {
 
 /// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
 /// sanitised view of an explicit allowlist of corpora, reached by an
-/// unguessable link token in the URL path. Read-only, except for one opt-in
-/// write: a token granted comments may add comments in `comment_corpora`.
-/// OFF by default.
+/// unguessable link token in the URL path. Read-only, except for two opt-in
+/// grants: a token granted comments may comment and reply in
+/// `comment_corpora`; a token that reads as one of `reading_users` changes
+/// that user's reading state. OFF by default.
 ///
 /// This is a SECOND trust boundary beside the operator tier (invariant #4):
-/// a link token is a bearer capability that names corpora, not an identity,
-/// and it never reaches `/api`. `corpora` is the CEILING (an explicit
+/// a link token is a bearer capability that names corpora, not an identity
+/// (`reads_as` lends it one user's reading state and nothing else), and it
+/// never reaches `/api`. `corpora` is the CEILING (an explicit
 /// allowlist, never a deny list); each issued token narrows it further.
 ///
 /// Manual `Default` + container-level `#[serde(default)]` (not a derived
@@ -202,8 +204,20 @@ pub struct ReaderSection {
     /// `corpora`. Empty (the default) = no reader link can see or write a
     /// comment, whatever its record says.
     pub comment_corpora: Vec<String>,
-    /// Comments one token may add per hour.
+    /// Comments and replies one token may add per hour.
     pub comments_per_hour: u32,
+    /// Usernames a link may read as (`kb reader issue --reads-as`). Such a link
+    /// shows and changes what that user has read, in every corpus the token
+    /// names that records reading. Empty (the default) = no link does. See
+    /// [`crate::reader_tokens::reading_granted`].
+    pub reading_users: Vec<String>,
+    /// Origins (`http(s)://host[:port]`, at most
+    /// [`READER_MAX_FRAME_ANCESTORS`]) whose pages may show the reader in an
+    /// `<iframe>`, such as an e-reader's own page. Empty (the default) = no
+    /// page may. Any entry also makes the view cookie `Secure;
+    /// SameSite=None`: a browser neither keeps nor sends a `Lax` one inside a
+    /// frame on another site.
+    pub frame_ancestors: Vec<String>,
 }
 
 impl Default for ReaderSection {
@@ -223,12 +237,54 @@ impl Default for ReaderSection {
             acknowledge_capture_corpora: Vec::new(),
             comment_corpora: Vec::new(),
             comments_per_hour: 20,
+            reading_users: Vec::new(),
+            frame_ancestors: Vec::new(),
         }
     }
 }
 
 /// Hard ceiling for [`ReaderSection::max_expiry_days`], whatever is configured.
 pub const READER_MAX_EXPIRY_DAYS: u32 = 365;
+
+/// Most entries [`ReaderSection::frame_ancestors`] accepts.
+pub const READER_MAX_FRAME_ANCESTORS: usize = 4;
+
+/// Why `entry` cannot stand in `[reader] frame_ancestors`, or `None` when it
+/// is an exact origin. The accepted grammar holds no space, `;` or `,`, so an
+/// entry can be written into the reader's Content-Security-Policy as it is.
+fn frame_ancestor_refusal(entry: &str) -> Option<&'static str> {
+    if entry.contains('*') {
+        return Some("a wildcard is not accepted, write out each origin");
+    }
+    if entry.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Some("an origin is written in lower case");
+    }
+    let Some(rest) = entry
+        .strip_prefix("http://")
+        .or_else(|| entry.strip_prefix("https://"))
+    else {
+        return Some("an origin starts with http:// or https://");
+    };
+    if rest.contains(['/', '?', '#']) {
+        return Some("an origin has no path and no trailing slash");
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    let host_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
+    if host.is_empty() || !host.bytes().all(host_byte) {
+        return Some("the host must be made of letters, digits, dots and hyphens");
+    }
+    if let Some(port) = port {
+        // Compared with its own number, so `+80` and `080` are refused too.
+        let number = port.parse::<u16>().unwrap_or(0);
+        if number == 0 || number.to_string() != port {
+            return Some("the port must be a number between 1 and 65535");
+        }
+    }
+    None
+}
 
 impl ReaderSection {
     /// The expiry ceiling in days, clamped to [`READER_MAX_EXPIRY_DAYS`].
@@ -303,6 +359,11 @@ pub struct GuestSection {
     /// Corpora that are the `/capture` destination AND that the operator
     /// knowingly exposes anyway.
     pub acknowledge_capture_corpora: Vec<String>,
+    /// Absolute directories whose sessions in progress a key issued with
+    /// `--sessions` may follow (read only). Empty = the feature does not
+    /// exist. The last component of each entry is the project name the guest
+    /// sees.
+    pub session_roots: Vec<String>,
 }
 
 impl Default for GuestSection {
@@ -327,6 +388,7 @@ impl Default for GuestSection {
             drops_per_day: 50,
             poll_min_seconds: 300,
             acknowledge_capture_corpora: Vec::new(),
+            session_roots: Vec::new(),
         }
     }
 }
@@ -344,6 +406,69 @@ impl GuestSection {
     pub fn default_expiry_days(&self) -> u32 {
         self.default_expiry_days.clamp(1, self.max_expiry_days())
     }
+
+    /// `session_roots` as used: a trailing `/` dropped, and an entry that is
+    /// not a valid root (see [`session_root_problem`]) left out, so a value
+    /// the validator would refuse can never widen what a guest sees.
+    pub fn session_roots_clean(&self) -> Vec<String> {
+        self.session_roots
+            .iter()
+            .map(|r| r.trim_end_matches('/').to_string())
+            .filter(|r| session_root_problem(r).is_none())
+            .collect()
+    }
+
+    /// The project names a session-following key sees: the last component of
+    /// each valid root, in configured order.
+    pub fn session_projects(&self) -> Vec<String> {
+        self.session_roots_clean()
+            .iter()
+            .filter_map(|r| session_root_name(r))
+            .collect()
+    }
+
+    /// The project name whose root contains `cwd`, or `None`. `cwd` must be an
+    /// absolute path with no `..` component; the comparison is by path
+    /// COMPONENTS (`/a/kb2` is not under `/a/kb`). The longest matching root
+    /// wins, so the answer does not depend on configured order.
+    pub fn session_project_of(&self, cwd: &str) -> Option<String> {
+        use std::path::{Component, Path};
+        let p = Path::new(cwd);
+        if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return None;
+        }
+        self.session_roots_clean()
+            .into_iter()
+            .filter(|r| p.starts_with(r))
+            .max_by_key(|r| r.len())
+            .and_then(|r| session_root_name(&r))
+    }
+}
+
+/// The last component of a (clean) session root.
+fn session_root_name(root: &str) -> Option<String> {
+    root.rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+}
+
+/// Why `root` (trailing `/` already dropped) is not a usable session root, or
+/// `None`: it must be absolute, not `/`, with no empty, `.` or `..` component.
+pub fn session_root_problem(root: &str) -> Option<&'static str> {
+    if !root.starts_with('/') {
+        return Some("must be an absolute path");
+    }
+    if root.chars().any(char::is_control) {
+        return Some("must not contain a control character");
+    }
+    if root[1..]
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Some("must not contain an empty, `.` or `..` component");
+    }
+    None
 }
 
 impl KbConfig {
@@ -3610,6 +3735,35 @@ impl KbConfig {
                 "`comments_per_hour` must be between 1 and 600".to_string(),
             ));
         }
+        for (i, name) in r.reading_users.iter().enumerate() {
+            if !crate::identity::username_is_assignable(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/reading_users/{i}"),
+                    format!(
+                        "`{name}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
+                         already lowercase; names ending in `@reader` or `@guest` are reserved \
+                         for links)"
+                    ),
+                ));
+            }
+        }
+        if r.frame_ancestors.len() > READER_MAX_FRAME_ANCESTORS {
+            issues.push(ValidationIssue::hard(
+                "/reader/frame_ancestors",
+                format!("`frame_ancestors` takes at most {READER_MAX_FRAME_ANCESTORS} origins"),
+            ));
+        }
+        for (i, entry) in r.frame_ancestors.iter().enumerate() {
+            if let Some(why) = frame_ancestor_refusal(entry) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/frame_ancestors/{i}"),
+                    format!(
+                        "`{entry}` is not an exact origin for `frame_ancestors`: {why} (e.g. \
+                         http://reader.local:8765)"
+                    ),
+                ));
+            }
+        }
         if r.page_size == 0 || r.page_size > 200 {
             issues.push(ValidationIssue::hard(
                 "/reader/page_size",
@@ -3831,6 +3985,40 @@ impl KbConfig {
             "poll_min_seconds",
             "must be between 30 and 86400",
         );
+        let mut seen: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for (i, raw) in g.session_roots.iter().enumerate() {
+            let root = raw.trim_end_matches('/');
+            let ptr = format!("/guest/session_roots/{i}");
+            if let Some(why) = session_root_problem(root) {
+                issues.push(ValidationIssue::hard(
+                    ptr,
+                    format!("`{raw}` is not a usable session root: it {why}"),
+                ));
+                continue;
+            }
+            if seen.iter().any(|s| s == root) {
+                issues.push(ValidationIssue::hard(
+                    ptr,
+                    format!("`{raw}` is listed twice"),
+                ));
+                continue;
+            }
+            seen.push(root.to_string());
+            if let Some(name) = session_root_name(root) {
+                if names.contains(&name) {
+                    issues.push(ValidationIssue::hard(
+                        ptr,
+                        format!(
+                            "`{raw}` has the same last component (`{name}`) as another root: \
+                             the guest sees the project by that name alone"
+                        ),
+                    ));
+                } else {
+                    names.push(name);
+                }
+            }
+        }
     }
 }
 
@@ -4630,16 +4818,16 @@ mod tests {
         assert!(kb.project_slugs.is_empty());
 
         let aliased = r#"
-            [kb.memory-1000f]
+            [kb.memory-acme]
             path = "/tmp/m"
             memory_scope = "project"
-            project_slugs = ["morning", "acme-iac"]
+            project_slugs = ["storefront", "acme-iac"]
         "#;
         let c = KbConfig::from_toml_str(aliased).unwrap();
-        let kb = c.kb.get(&KbName::new("memory-1000f").unwrap()).unwrap();
+        let kb = c.kb.get(&KbName::new("memory-acme").unwrap()).unwrap();
         assert_eq!(
             kb.project_slugs,
-            vec!["morning".to_string(), "acme-iac".to_string()]
+            vec!["storefront".to_string(), "acme-iac".to_string()]
         );
     }
 
@@ -7021,6 +7209,97 @@ path = "/tmp/reader-gamma"
     }
 
     #[test]
+    fn reader_reading_users_are_off_by_default_and_take_plain_usernames_only() {
+        assert!(cfg("").reader.reading_users.is_empty());
+        let with = |users: &str| {
+            hard(&cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\nreading_users = {users}\n"
+            )))
+        };
+        assert!(with("[\"alice\"]").is_empty());
+        for bad in ["Alice", "", "a b", "phone.0a1b2c3d@reader", "x@guest"] {
+            let h = with(&format!("[\"alice\", \"{bad}\"]"));
+            assert!(
+                h.len() == 1 && h[0].starts_with("/reader/reading_users/1: "),
+                "`{bad}`: {h:?}"
+            );
+        }
+    }
+
+    fn with_frame_ancestors(entries: &[&str]) -> KbConfig {
+        cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nframe_ancestors = {entries:?}\n"
+        ))
+    }
+
+    #[test]
+    fn reader_frame_ancestors_accept_exact_origins_only() {
+        let good = with_frame_ancestors(&[
+            "http://reader.local:8765",
+            "https://pages.example.com",
+            "http://192.0.2.7:80",
+            "http://e-reader:65535",
+        ]);
+        assert!(hard(&good).is_empty(), "{:?}", hard(&good));
+        // Each entry with the word its own refusal must contain.
+        for (bad, why) in [
+            ("*", "wildcard"),
+            ("https://*.example.com", "wildcard"),
+            ("http://reader.local:*", "wildcard"),
+            ("http://Reader.local:8765", "lower case"),
+            ("HTTP://reader.local:8765", "lower case"),
+            ("", "starts with http"),
+            ("reader.local:8765", "starts with http"),
+            ("ftp://reader.local", "starts with http"),
+            ("'self'", "starts with http"),
+            (" http://reader.local", "starts with http"),
+            ("http://reader.local:8765/", "trailing slash"),
+            ("http://reader.local/page", "path"),
+            ("http://reader.local?x=1", "path"),
+            ("http://", "the host"),
+            ("http://:8765", "the host"),
+            ("http://a.example http://b.example", "path"),
+            ("http://a.example b.example", "the host"),
+            ("http://a.example; script-src x", "the host"),
+            ("http://a.example,b.example", "the host"),
+            ("http://user@a.example", "the host"),
+            ("http://[2001:db8::1]:80", "the host"),
+            ("http://reader.local:", "the port"),
+            ("http://reader.local:0", "the port"),
+            ("http://reader.local:+80", "the port"),
+            ("http://reader.local:080", "the port"),
+            ("http://reader.local:65536", "the port"),
+            ("http://reader.local:80; script-src x", "the port"),
+        ] {
+            let h = hard(&with_frame_ancestors(&["http://reader.local:8765", bad]));
+            assert_eq!(h.len(), 1, "`{bad}`: {h:?}");
+            assert!(
+                h[0].starts_with("/reader/frame_ancestors/1: ")
+                    && h[0].contains("`frame_ancestors`")
+                    && h[0].contains(why),
+                "`{bad}`: {h:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_frame_ancestors_are_at_most_four() {
+        let all = [
+            "http://a.example",
+            "http://b.example",
+            "http://c.example",
+            "http://d.example",
+            "http://e.example",
+        ];
+        assert!(hard(&with_frame_ancestors(&all[..4])).is_empty());
+        let h = hard(&with_frame_ancestors(&all));
+        assert!(
+            h.len() == 1 && h[0].starts_with("/reader/frame_ancestors: "),
+            "{h:?}"
+        );
+    }
+
+    #[test]
     fn reader_section_round_trips_through_toml() {
         let c = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
         let back: KbConfig = toml::from_str(&c.to_string_pretty().unwrap()).unwrap();
@@ -7499,6 +7778,77 @@ path = "/tmp/guest-gamma"
             "{ENABLED}corpora = [\"beta\"]\nmax_expiry_days = 90\ndefault_expiry_days = 90\nmax_read_bytes = 1024\nbytes_per_day = 1024\npoll_min_seconds = 30\n"
         ));
         assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn session_roots_default_empty_and_round_trip() {
+        assert!(cfg("[guest]\n").guest.session_roots.is_empty());
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/home/op/alpha/\", \"/home/op/beta\"]\n"
+        ));
+        assert!(hard(&c).is_empty(), "{:?}", hard(&c));
+        let back: KbConfig = toml::from_str(&c.to_string_pretty().unwrap()).unwrap();
+        assert_eq!(back.guest.session_roots, c.guest.session_roots);
+        // The trailing `/` is dropped.
+        assert_eq!(
+            back.guest.session_roots_clean(),
+            vec!["/home/op/alpha".to_string(), "/home/op/beta".to_string()]
+        );
+        assert_eq!(
+            back.guest.session_projects(),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+    }
+
+    #[test]
+    fn session_roots_hard_errors() {
+        for bad in [
+            "\"relative/dir\"",
+            "\"/\"",
+            "\"/home/op/../etc\"",
+            "\"/home/op/./alpha\"",
+            "\"/home//alpha\"",
+            "\"\"",
+        ] {
+            let c = cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\nsession_roots = [{bad}]\n"
+            ));
+            assert!(has(&c, "/guest/session_roots/0"), "{bad}: {:?}", hard(&c));
+        }
+        let dup = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/a/x/\"]\n"
+        ));
+        assert!(has(&dup, "/guest/session_roots/1"));
+        let same_name = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/b/x\"]\n"
+        ));
+        assert!(has(&same_name, "/guest/session_roots/1"));
+        let ok = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/b/y\"]\n"
+        ));
+        assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn a_cwd_is_under_a_root_only_by_whole_components() {
+        let c = cfg("[guest]\nsession_roots = [\"/a/kb\", \"/a/kb/inner\"]\n");
+        let of = |p: &str| c.guest.session_project_of(p);
+        assert_eq!(of("/a/kb").as_deref(), Some("kb"));
+        assert_eq!(of("/a/kb/").as_deref(), Some("kb"));
+        assert_eq!(of("/a/kb/src/x").as_deref(), Some("kb"));
+        // The longest root wins.
+        assert_eq!(of("/a/kb/inner/z").as_deref(), Some("inner"));
+        // A sibling that shares the prefix is NOT under the root.
+        assert_eq!(of("/a/kb2"), None);
+        assert_eq!(of("/a/kb2/x"), None);
+        assert_eq!(of("/a"), None);
+        // `..`, a relative path and an empty one are never inside.
+        assert_eq!(of("/a/kb/../other"), None);
+        assert_eq!(of("/a/other/../kb/x"), None);
+        assert_eq!(of("a/kb"), None);
+        assert_eq!(of(""), None);
+        // Nothing configured, nothing visible.
+        assert_eq!(cfg("[guest]\n").guest.session_project_of("/a/kb"), None);
     }
 
     #[test]

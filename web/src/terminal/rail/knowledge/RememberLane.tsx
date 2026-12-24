@@ -1,12 +1,13 @@
 // KNOWACT — the "Remember" composer of the Knowledge tab. Saves one memory
 // through the same route as `kb remember`, scoped to the terminal's project,
-// and states where it will land before the operator presses Save. The draft
-// lives in component state only. No terminal bytes, no confirm dialog.
+// and states where it will land before the operator presses Save. The unsent
+// text waits in `drafts.ts`. No terminal bytes, no confirm dialog.
 
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useKbs } from "../../../hooks/useKbs";
 import { toast } from "../../../lib/toast";
+import { useDraft, useSending } from "../../drafts";
 import { useTermRail } from "../context";
 import { useTermProject } from "../../useTermProject";
 import {
@@ -26,14 +27,14 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
   // server's cwd-hint GUESS: it must never be written into a permanent memory
   // nor drive a lookup, so a presumed terminal is treated as unbound (cwd
   // already supplies the project).
-  const { cwd, presumed } = useTermRail();
+  const { termId, cwd, presumed } = useTermRail();
   const sid = presumed ? undefined : boundSid;
   const tp = useTermProject();
   const kbsQ = useKbs();
   const [ackGlobal, setAckGlobal] = useState(false);
-  const [text, setText] = useState("");
-  const [summary, setSummary] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [text, setText] = useDraft(termId, "remember");
+  const [summary, setSummary] = useDraft(termId, "remember-summary");
+  const [busy, setBusy] = useSending(termId, "remember");
   const uid = useId();
 
   // Any answer other than a kb list is "not usable yet" (never a throw).
@@ -64,8 +65,8 @@ export function RememberLane({ sid: boundSid }: { sid: string | undefined }): Re
     setBusy(true);
     try {
       await rememberToKb(target.kb, rememberBody({ text, summary, sid, target }));
-      setText("");
-      setSummary("");
+      setText((now) => (now === text ? "" : now));
+      setSummary((now) => (now === summary ? "" : now));
       setAckGlobal(false);
       toast.ok("Memory saved");
     } catch (e) {

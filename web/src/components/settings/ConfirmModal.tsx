@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { useIsMobile } from "../../hooks/useIsMobile";
 
 // Type-the-name confirmation modal for destructive admin actions.
@@ -35,6 +36,18 @@ export default function ConfirmModal({
   const phone = useIsMobile();
   const [detent, setDetent] = useState<Detent>("peek");
   const tokenRef = useRef<HTMLInputElement | null>(null);
+  // The keyboard for the typed word may lie over the page: the sheet then ends where the visual viewport does
+  // (styles/phone/shell-overlays.css).
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useKeyboardInset(layerRef, phone);
+  // A phone on its side leaves less than the sheet's height: show the buttons, and the field above all.
+  const goRef = useRef<HTMLButtonElement | null>(null);
+  const keyboard = useKeyboardOpen();
+  useEffect(() => {
+    if (!keyboard) return;
+    goRef.current?.scrollIntoView?.({ block: "nearest" });
+    tokenRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [keyboard]);
 
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
@@ -87,6 +100,7 @@ export default function ConfirmModal({
           Cancel
         </button>
         <button
+          ref={goRef}
           type="button"
           className={`confirm__go ${danger ? "is-danger" : ""}`}
           disabled={!matches || busy}
@@ -100,25 +114,27 @@ export default function ConfirmModal({
 
   if (phone) {
     return (
-      <Sheet
-        open
-        slim
-        titleHidden
-        peek="fit"
-        full="fit"
-        detent={detent}
-        // A confirm has one height: only "closed" (a drag down, Esc, Back) dismisses.
-        onDetentChange={(d) => {
-          if (d === "closed") onClose();
-          else setDetent("peek");
-        }}
-        onClose={onClose}
-        title={title}
-        id="kb-confirm-sheet"
-        initialFocus={expectedToken !== undefined ? tokenRef : "panel"}
-      >
-        <div className={`confirm-sheet ${danger ? "confirm-sheet--danger" : ""}`}>{parts}</div>
-      </Sheet>
+      <div ref={layerRef} className="confirm-layer">
+        <Sheet
+          open
+          slim
+          titleHidden
+          peek="fit"
+          full="fit"
+          detent={detent}
+          // A confirm has one height: only "closed" (a drag down, Esc, Back) dismisses.
+          onDetentChange={(d) => {
+            if (d === "closed") onClose();
+            else setDetent("peek");
+          }}
+          onClose={onClose}
+          title={title}
+          id="kb-confirm-sheet"
+          initialFocus={expectedToken !== undefined ? tokenRef : "panel"}
+        >
+          <div className={`confirm-sheet ${danger ? "confirm-sheet--danger" : ""}`}>{parts}</div>
+        </Sheet>
+      </div>
     );
   }
 

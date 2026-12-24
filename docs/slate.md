@@ -235,7 +235,8 @@ Three client-side markers, all keyed on the session id, both files under
 
 - `slate-cursor-<sid>` — written by `open` (every mode) and by an
   UNFILTERED `delta` when `--since` is absent; an explicit `--since` never
-  touches it, and neither does a `--kinds`-filtered `delta`. No READ ever
+  touches it, and neither does a `--kinds`-filtered `delta`. `kb-recall.sh`
+  writes the same file from the `head_seq` of its own reads. No READ ever
   writes server-side; this is purely the client's own bookkeeping.
 - `slate-push-cursor-<sid>` — the cursor of a `--kinds`-filtered `delta`
   with no `--since` (the omp/OpenCode push). A filtered delta serves only a
@@ -253,10 +254,18 @@ HYBRID block (NOW/WARN/unacknowledged HAND in full, counts for the rest,
 ≤2 KB) after the memory index at session start and on `/compact`;
 `kb-recall.sh` appends the per-prompt DELTA (≤1.5 KB, only when the
 cursor is behind, opened by the untrusted-data frame) on every `UserPromptSubmit`, and advances the cursor
-to the response's `head_seq` whether or not it had anything to show.
-Both lanes are fail-open: a `timeout`-wrapped `kb slate …` call that
-fails or returns malformed JSON leaves the hook's output byte-identical
-to the no-slate case rather than ever blocking a prompt.
+to the response's `head_seq` whether or not it had anything to show. The
+delta is one lane of the hook's single `kb turn` call (`GET /api/turn`,
+`slate_since=<cursor>`); a session without a cursor gets the hybrid block
+there instead, once. `kb turn` prints first and then reports the head it
+served as the session's cursor, as `kb slate open` and `delta` do. With
+`KB_TURN=0`, or a `kb` or daemon too old for that call, the hook runs
+`kb slate delta` (or `kb slate open --hybrid`) itself.
+Both hooks are fail-open and time-boxed: a call that fails or returns
+malformed JSON never blocks a prompt and adds no slate text. When `kb turn`
+answers but its slate lane failed, one line says so
+(`kb: slate skipped (timeout)`), and the cursor stays, so the next prompt
+asks for the same posts again.
 
 ## Addressed asks and `wait`
 

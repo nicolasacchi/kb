@@ -228,18 +228,22 @@ why. These are rulings, not backlog.
   `kb share`, or a daemon of their own. Two narrow, opt-in carve-outs, knowingly
   made. The `[reader]` surface is a *second trust boundary* beside the
   operator tier, not an ACL inside it. When `[reader] enabled`, one dedicated
-  Host serves a sanitised, hand-rendered view (read-only, unless a token is
-  explicitly granted comments) of an explicit
+  Host serves a sanitised, hand-rendered view (documents in pages, keyword
+  search) of an explicit
   allowlist of corpora to anyone holding an unguessable link token (for a
-  browser that cannot run the SPA, such as an e-ink reader). A token names
-  corpora and nothing else: it is no identity, it never reaches `/api`, and
-  the surface is off by default; the one write it can be granted is adding a
-  comment. The `[guest]` surface is a *third* boundary, for an agent that
+  browser that cannot run the SPA, such as an e-ink reader). It is read-only
+  unless a token is granted one or both of two things: comments (add, reply,
+  resolve its own), and one listed user's reading state (the place, what is read
+  and unread, shared with the web app). A token is no identity, it never reaches
+  `/api`, and
+  the surface is off by default. The `[guest]` surface is a *third* boundary, for an agent that
   is not yours: one dedicated Host answers `/g/v1` to a `kbg_` bearer token,
   with text views of an allowlist of corpora and, if the key is granted it, a
-  drop box whose content stays inert until the operator promotes it. It is no
-  identity and never reaches `/api`, memory, sessions, the slate, dispatch or
-  the terminal. The one-tier rule for everything else stands
+  drop box whose content stays inert until the operator promotes it. A key may
+  also be granted a read-only view of the operator's sessions in progress, in
+  directories the operator lists (none by default). It is no identity and never
+  reaches `/api`, memory, past sessions, the slate or dispatch, and never writes
+  to a terminal. The one-tier rule for everything else stands
   ([reader](docs/configuration.md#reader), [guest](docs/configuration.md#guest),
   [guest-agents.md](docs/guest-agents.md)).
 - **No in-daemon visibility, ACLs or public mode — the corpus mount is the
@@ -248,8 +252,8 @@ why. These are rulings, not backlog.
   allowlisting edge, a deployment recipe rather than a daemon feature
   ([docs/public-mirror.md](docs/public-mirror.md)). The `[reader]` links and `[guest]` keys above
   are not a public mode: they are bearer links to a read-only view, they do
-  not make a corpus public, and a leaked link is as good as the file it opens
-  until it expires or is revoked.
+  not make a corpus public, and a leaked link is as good as the file it opens,
+  and as the grants it holds, until it expires or is revoked.
 - **The TUI is retired.** Removed after a per-tab parity check showed every
   panel already had a reader or CLI home; the accepted losses, recorded, are
   the watcher heatmap and the `$EDITOR` shortcut.
@@ -352,9 +356,5 @@ Commit conventions and provenance carry over unchanged: `feat(crate): summary
 model that drove a change when AI wrote it — kb's own session↔commit join works
 the same way going forward.
 
-On 2026-10-04 (v0.44) this repository was re-created from a rewritten history to
-remove private data that had been committed after 2026-09-22. History up to that
-date — including the tags `v0.43` and `kb-code-v7.6` … `kb-code-v8.0` — is
-unchanged; later commits carry new SHAs. Commit messages that cite a pull request
-as `nicolasacchi/kb-pre-v044#N` refer to the original repository, now a private
-archive, and pull request numbers in this repository start again from #1.
+Commit messages that cite a pull request with another repository prefix refer to
+an earlier private repository. Pull request numbers here start from #1.

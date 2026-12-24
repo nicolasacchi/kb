@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -117,7 +117,7 @@ test.describe("CONVRESEND desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 
   test("Paste prompt is one /paste with the full flattened prompt and no enter; excerpt and queue save", async ({ page }) => {
-    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
+    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, project: "demo" });
     await admit(page);
     const seen = await mockDaemon(page);
     await openConversation(page, false);
@@ -152,7 +152,7 @@ test.describe("CONVRESEND desktop 1280x720", () => {
   });
 
   test("a blocked session disables the paste buttons with one caption and sends nothing", async ({ page }) => {
-    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
+    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, project: "demo" });
     stats.setBlocked(true);
     await admit(page);
     await mockDaemon(page);
@@ -197,7 +197,7 @@ test.describe("CONVRESEND phone 390x844 coarse", () => {
     // Direct typing is on by default (PHIN3) and would mount a real input proxy ahead of the
     // stand-in below, so the refocus would land on that one. This test pins the stand-in.
     await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
-    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
+    const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, project: "demo" });
     await admit(page);
     await mockDaemon(page);
     await openConversation(page, true);

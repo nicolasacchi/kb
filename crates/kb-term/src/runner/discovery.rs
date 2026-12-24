@@ -2,9 +2,14 @@
 //!
 //! The runner has no database. [`list_sessions`] globs
 //! `<run-dir>/s/*.sock`; for each stem passing [`valid_id`] it reads the
-//! `@kb_*` user options and the pane facts. A socket that does not answer
-//! within 2 s is a stale entry (`{id, stale: true}`) and is NOT deleted
-//! here. Never exposes argv or env.
+//! `@kb_*` user options and the pane facts. A socket that is not answered
+//! (BPH-S1) is either GONE (tmux says no server is there: the row is filled
+//! from the terminal's launch and exit records and carries `ended`) or
+//! UNRESPONSIVE (no answer within 2 s, or an error nobody recognises: it may
+//! be alive, so it carries `unresponsive` and nothing else). Both stay
+//! `stale: true` for readers that predate the split, and nothing is deleted
+//! here. Terminals with no socket at all but a launch or exit record are
+//! listed as gone too. Never exposes argv or env.
 //!
 //! Starting a tmux client costs hundreds of ms on a loaded host, so one
 //! session is described by ONE process (a `;` chain, `description_argv`),
@@ -18,10 +23,15 @@ use serde::Serialize;
 
 use crate::runner::grid::OWNER_OPTION;
 use crate::runner::ids::valid_id;
+use crate::runner::kill::is_no_server_answer;
+use crate::runner::memory;
+use crate::runner::meta::{clean_label, clean_title};
 use crate::runner::persist::PASTE_ONLY_OPTION;
+use crate::runner::records;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerError};
+use crate::wire::TermMeta;
 
 /// One session as the list RPC reports it. All facts are `Option` because
 /// a stale socket answers nothing; non-stale entries fill them in.
@@ -60,12 +70,27 @@ pub struct SessionEntry {
     /// The terminal's renderer (`@kb_renderer`): `Some(Fullscreen)` only;
     /// absent means classic.
     pub renderer: Option<crate::wire::Renderer>,
+    /// The holder did not answer inside the probe window (BPH-S1): it may be
+    /// alive. `stale` is true as well, for readers that predate the split.
+    pub unresponsive: bool,
+    /// Why the terminal ended, for a terminal with no holder (BPH-S1).
+    pub ended: Option<crate::wire::EndedInfo>,
+    /// The cgroup memory of a live holder, filled by the listing only.
+    pub memory: Option<crate::wire::MemoryFacts>,
+    /// Label, pin and title; `None` when the holder has no pane to ask or
+    /// does not answer.
+    pub meta: Option<TermMeta>,
 }
 
 impl Serialize for SessionEntry {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = s.serialize_map(Some(15 + usize::from(self.renderer.is_some())))?;
+        let extras = usize::from(self.renderer.is_some())
+            + usize::from(self.unresponsive)
+            + usize::from(self.ended.is_some())
+            + usize::from(self.memory.is_some())
+            + 3 * usize::from(self.meta.is_some());
+        let mut map = s.serialize_map(Some(15 + extras))?;
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("harness", &self.harness)?;
         map.serialize_entry("cwd", &self.cwd)?;
@@ -83,6 +108,20 @@ impl Serialize for SessionEntry {
         map.serialize_entry("stale", &self.stale)?;
         if let Some(renderer) = &self.renderer {
             map.serialize_entry("renderer", renderer)?;
+        }
+        if self.unresponsive {
+            map.serialize_entry("unresponsive", &true)?;
+        }
+        if let Some(ended) = &self.ended {
+            map.serialize_entry("ended", ended)?;
+        }
+        if let Some(memory) = &self.memory {
+            map.serialize_entry("memory", memory)?;
+        }
+        if let Some(meta) = &self.meta {
+            map.serialize_entry("label", &meta.label)?;
+            map.serialize_entry("pinned", &meta.pinned)?;
+            map.serialize_entry("title", &meta.title)?;
         }
         map.end()
     }
@@ -116,13 +155,16 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         anchor_pid: entry.anchor_pid,
         stale: entry.stale,
         renderer: entry.renderer,
+        unresponsive: entry.unresponsive,
+        ended: entry.ended.clone(),
+        memory: entry.memory.clone(),
+        meta: entry.meta.clone(),
     }
 }
 
-/// Glob `<run-dir>/s/*.sock` and describe every holder.
-pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntry> {
-    let dir = runner.sessions_dir();
-    let Ok(rd) = std::fs::read_dir(&dir) else {
+/// The ids of every holder socket (`<run-dir>/s/*.sock`), sorted.
+pub(crate) fn session_ids<S: Supervisor>(runner: &Runner<S>) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(runner.sessions_dir()) else {
         return Vec::new();
     };
     let mut ids: Vec<String> = rd
@@ -133,11 +175,141 @@ pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntr
         .filter(|id| valid_id(id))
         .collect();
     ids.sort();
+    ids
+}
+
+/// Glob `<run-dir>/s/*.sock` and describe every holder, then add the
+/// terminals that have no holder at all but left a record (BPH-S1): a paused
+/// or killed terminal is listed as an `ended` row, never silently dropped.
+pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntry> {
+    let dir = runner.sessions_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name())
+        .filter_map(|n| n.into_string().ok())
+        .collect();
+    let mut ids: Vec<String> = names
+        .iter()
+        .filter_map(|n| n.strip_suffix(".sock").map(ToString::to_string))
+        .filter(|id| valid_id(id))
+        .collect();
+    ids.sort();
+    // Terminals with no socket: a directory that holds a launch or exit
+    // record. A directory with neither (an upload dir, say) is not a terminal.
+    let mut recorded: Vec<String> = names
+        .iter()
+        .filter(|n| valid_id(n) && ids.binary_search(n).is_err())
+        .filter(|n| {
+            let d = records::session_dir(&dir, n);
+            d.join(records::EXIT_FILE).is_file() || d.join(records::LAUNCH_FILE).is_file()
+        })
+        .cloned()
+        .collect();
+    recorded.sort();
+    let roots = runner.roots();
     let mut out = Vec::new();
     for id in ids {
-        out.push(describe(runner, &id).await.entry);
+        let mut entry = describe(runner, &id).await.entry;
+        if !entry.stale {
+            entry.memory = memory::row_facts(&roots, &id, entry.pane_pid);
+        }
+        out.push(entry);
+    }
+    for id in recorded {
+        out.push(gone_entry(&dir, &id));
     }
     out
+}
+
+/// The terminals that ended (BPH-S1): every directory with a record and no
+/// answering holder. Reads files and sockets-by-name only; no process is
+/// started, so the op is safe under any load.
+pub fn ended_rows<S: Supervisor>(runner: &Runner<S>) -> Vec<crate::wire::EndedRow> {
+    let dir = runner.sessions_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_id(n))
+        .filter(|n| {
+            records::session_dir(&dir, n)
+                .join(records::EXIT_FILE)
+                .is_file()
+        })
+        .collect();
+    ids.sort();
+    let mut rows = Vec::new();
+    for id in ids {
+        let Some(exit) = records::read_exit(&records::session_dir(&dir, &id)) else {
+            continue;
+        };
+        // A live holder with a `pausing` record is not an ended row yet.
+        if exit.info.state == crate::wire::ExitState::Pausing && runner.holder_socket(&id).exists()
+        {
+            continue;
+        }
+        let entry = gone_entry(&dir, &id);
+        rows.push(crate::wire::EndedRow {
+            harness: entry
+                .harness
+                .as_deref()
+                .and_then(crate::wire::Harness::parse),
+            cwd: entry.cwd,
+            started_unix: entry.started_unix,
+            resume_sid: entry.resume_sid,
+            renderer: entry.renderer,
+            ended: exit.info,
+            id,
+        });
+    }
+    rows
+}
+
+/// A terminal with no holder, described from its records (BPH-S1). The row
+/// is `stale` (older readers treat it as a leftover) and carries `ended`:
+/// its exit record, or `reason: unknown` when nothing was written (a holder
+/// that died before this runner version, or a record that was lost).
+pub(crate) fn gone_entry(sessions_dir: &Path, id: &str) -> SessionEntry {
+    let dir = records::session_dir(sessions_dir, id);
+    let launch = records::read_launch(&dir);
+    let exit = records::read_exit(&dir);
+    SessionEntry {
+        id: id.to_string(),
+        harness: launch.as_ref().map(|l| l.harness.clone()),
+        cwd: launch.as_ref().map(|l| l.cwd.clone()),
+        started_unix: launch.as_ref().map(|l| l.started_unix),
+        resume_sid: launch.as_ref().and_then(|l| l.resume_sid.clone()),
+        pane_pid: None,
+        pane_dead: false,
+        exit_code: None,
+        cols: None,
+        rows: None,
+        bracket_paste_flag: false,
+        grid_owner: None,
+        conf_version: 0,
+        anchor_pid: None,
+        stale: true,
+        renderer: launch
+            .as_ref()
+            .and_then(|l| l.renderer.as_deref())
+            .and_then(crate::wire::Renderer::parse)
+            .filter(|r| *r == crate::wire::Renderer::Fullscreen),
+        unresponsive: false,
+        ended: Some(exit.map(|r| r.info).unwrap_or_else(|| {
+            crate::wire::EndedInfo::new(
+                crate::wire::ExitState::Done,
+                crate::wire::EndReason::Unknown,
+                crate::wire::EndedBy::Unknown,
+            )
+        })),
+        memory: None,
+        meta: None,
+    }
 }
 
 /// What one holder answered about itself.
@@ -171,11 +343,17 @@ const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// text: `display-message` expands `#` and `%`.
 const FIELD_END: &str = "kb-term:end-of-field";
 
+/// [`FIELD_END`] on a line of its own: what stands between the last option
+/// and the pane facts.
+const LAST_FIELD_END: &str = "\nkb-term:end-of-field\n";
+
 /// The options a description reads, in the order it prints them. `@kb_cwd`
 /// is the one value with free text (a directory name may hold anything but
 /// NUL), so it comes last: the options before it are counted from the front
-/// and the pane facts are taken from the end, and no directory name can
-/// shift another field.
+/// and the pane facts start after the last [`LAST_FIELD_END`], so no
+/// directory name can shift another field. The label and the title are free
+/// text too, and they are part of the pane facts' one line: neither can
+/// stand on a line of its own.
 const DESCRIBED_OPTIONS: [&str; 9] = [
     "@kb_harness",
     "@kb_started",
@@ -222,6 +400,10 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
         anchor_pid: None,
         stale: true,
         renderer: None,
+        unresponsive: false,
+        ended: None,
+        memory: None,
+        meta: None,
     };
     let answer = runner
         .tmux
@@ -231,11 +413,24 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
     // options, so it is alive.
     let stdout = match answer {
         Ok(o) if o.ok || o.stdout.contains(FIELD_END) => o.stdout,
+        // tmux ANSWERED that no server is there (connection refused, socket
+        // inode left by a dead holder): the terminal is GONE. Its identity
+        // and cause come from the records it left.
+        Ok(o) if is_no_server_answer(&o.stderr) => {
+            return Description {
+                entry: gone_entry(&runner.sessions_dir(), id),
+                paste_only: false,
+            };
+        }
+        // No answer in time, a spawn failure, or an error nobody recognises:
+        // it proves nothing about the holder, which may well be alive. It is
+        // never reaped or resumed on this evidence.
         _ => {
+            entry.unresponsive = true;
             return Description {
                 entry,
                 paste_only: false,
-            }
+            };
         }
     };
     entry.stale = false;
@@ -269,17 +464,21 @@ fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
         .and_then(|s| crate::wire::Renderer::parse(&s))
         .filter(|r| *r == crate::wire::Renderer::Fullscreen);
     let paste_only = value().as_deref() == Some("1");
-    // What is left is `<cwd> FIELD_END <pane facts>`, split from the end.
-    if let Some((cwd, facts)) = fields.next().and_then(|rest| rest.rsplit_once(FIELD_END)) {
+    // What is left is `<cwd> LAST_FIELD_END <pane facts>`, split from the end.
+    if let Some((cwd, facts)) = fields
+        .next()
+        .and_then(|rest| rest.rsplit_once(LAST_FIELD_END))
+    {
         let cwd = cwd.trim();
         entry.cwd = (!cwd.is_empty()).then(|| cwd.to_string());
-        if let Some(f) = parse_pane_facts(facts.trim_start_matches('\n')) {
+        if let Some(f) = parse_pane_facts(facts) {
             entry.pane_pid = f.pane_pid;
             entry.pane_dead = f.pane_dead;
             entry.exit_code = f.exit_code;
             entry.cols = f.cols;
             entry.rows = f.rows;
             entry.bracket_paste_flag = f.bracket_paste_flag;
+            entry.meta = Some(f.meta);
         }
     }
     paste_only
@@ -288,8 +487,14 @@ fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
 /// The `display-message -p` format for the pane facts. TAB-separated:
 /// `#{pane_dead_status}` is EMPTY for a live pane, and a whitespace split
 /// collapses that empty field, shifting every later column (a live
-/// 120x40 pane read as 40x1).
-const PANE_FACTS_FORMAT: &str = "#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{window_width}\t#{window_height}\t#{bracket_paste_flag}";
+/// 120x40 pane read as 40x1). tmux prints the value of a variable as it is,
+/// so a label or a title that holds a format of its own stays text. The
+/// title is the program's and comes last: whatever it holds, it ends no
+/// other field.
+const PANE_FACTS_FORMAT: &str = "#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{window_width}\t#{window_height}\t#{bracket_paste_flag}\t#{host}\t#{@kb_pinned}\t#{@kb_label}\t#{pane_title}";
+
+/// How many fields [`PANE_FACTS_FORMAT`] prints.
+const PANE_FACTS: usize = 10;
 
 /// Parsed [`PANE_FACTS_FORMAT`] output.
 #[derive(Debug, PartialEq, Eq)]
@@ -300,29 +505,30 @@ struct PaneFacts {
     cols: Option<u16>,
     rows: Option<u16>,
     bracket_paste_flag: bool,
+    meta: TermMeta,
 }
 
-/// Parse one line of [`PANE_FACTS_FORMAT`] output. Fields are split on
-/// TAB and empty fields are kept, so a live pane's empty exit status
-/// cannot shift the grid columns.
+/// Parse [`PANE_FACTS_FORMAT`] output. Fields are split on TAB and empty
+/// fields are kept, so a live pane's empty exit status cannot shift the
+/// grid columns; everything after the ninth TAB is the title.
 fn parse_pane_facts(stdout: &str) -> Option<PaneFacts> {
-    let line = stdout.lines().next()?;
-    let parts: Vec<&str> = line.split('\t').collect();
-    if parts.len() < 5 {
+    let parts: Vec<&str> = stdout.splitn(PANE_FACTS, '\t').collect();
+    let [pid, dead, exit, cols, rows, paste, host, pinned, label, title] = parts[..] else {
         return None;
-    }
-    let pane_dead = parts[1] == "1";
+    };
+    let pane_dead = dead == "1";
     Some(PaneFacts {
-        pane_pid: parts[0].parse().ok(),
+        pane_pid: pid.parse().ok(),
         pane_dead,
-        exit_code: if pane_dead {
-            parts[2].parse().ok()
-        } else {
-            None
+        exit_code: if pane_dead { exit.parse().ok() } else { None },
+        cols: cols.parse().ok(),
+        rows: rows.parse().ok(),
+        bracket_paste_flag: paste == "1",
+        meta: TermMeta {
+            label: clean_label(label),
+            pinned: pinned == "1",
+            title: clean_title(title, host),
         },
-        cols: parts[3].parse().ok(),
-        rows: parts[4].parse().ok(),
-        bracket_paste_flag: parts.get(5) == Some(&"1"),
     })
 }
 
@@ -492,7 +698,8 @@ pub(crate) mod fake_host {
     pub(crate) const IDS: [&str; 3] = ["aaaa1111", "bbbb2222", "cccc3333"];
 
     /// The stand-in runs a `;` chain the way tmux does: every command in
-    /// turn, in one process. Its panes are 132x37 with bracketed paste on;
+    /// turn, in one process; a write changes nothing it answers. Its panes
+    /// are 132x37 with bracketed paste on, on a machine called `host-1`;
     /// an attached client draws one byte once its pty is raw, as tmux does,
     /// then records its raw input in `typed.bin`. While the
     /// file `down` exists no holder answers, and while `no-pane` exists a
@@ -500,6 +707,7 @@ pub(crate) mod fake_host {
     const SCRIPT: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> '__DIR__/calls.log'
 if [ -e '__DIR__/down' ]; then exit 1; fi
+if [ -e '__DIR__/gone' ]; then echo 'error connecting to x (Connection refused)' >&2; exit 1; fi
 case "$*" in
   *attach-session*) stty raw -echo; printf .; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
 esac
@@ -509,9 +717,11 @@ for word in "$@" ';'; do
   if [ "$word" != ';' ]; then cmd="$cmd $word"; continue; fi
   case "$cmd" in
 __OPTIONS__
+  ' set-option '*) ;;
   *'#{pane_pid}'*)
     if [ -e '__DIR__/no-pane' ]; then exit 1; fi
-    printf '4242\t0\t\t132\t37\t1\n' ;;
+    printf '4242\t0\t\t132\t37\t1\thost-1\t%s\t%s\t%s\n' '__PINNED__' '__LABEL__' '__TITLE__' ;;
+  *'#{@kb_pinned}'*) printf '%s\t%s\n' '__PINNED__' '__LABEL__' ;;
   *' #{window_width} #{window_height}') echo '132 37' ;;
   ' display-message -p #{bracket_paste_flag}') echo 1 ;;
   ' display-message -p '*) printf '%s\n' "${cmd# display-message -p }" ;;
@@ -528,18 +738,23 @@ exit 0
 
     impl FakeHost {
         /// A host whose holders all carry `options`; any other option reads
-        /// as unset (`show-options -gqv` prints nothing).
+        /// as unset (`show-options -gqv` prints nothing). `pane_title` is
+        /// the title of their panes, tmux's own default when not given.
         pub(crate) fn new(options: &[(&str, &str)]) -> Self {
             let dir = tempfile::tempdir().unwrap();
+            let value = |key: &str| options.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
             let answers: Vec<String> = options
                 .iter()
                 .map(|(k, v)| format!("  ' show-options -gqv {k}') printf '%s\\n' '{v}' ;;"))
                 .collect();
             let body = SCRIPT
                 .replace("__DIR__", &dir.path().display().to_string())
-                .replace("__OPTIONS__", &answers.join("\n"));
+                .replace("__OPTIONS__", &answers.join("\n"))
+                .replace("__PINNED__", value("@kb_pinned").unwrap_or_default())
+                .replace("__LABEL__", value("@kb_label").unwrap_or_default())
+                .replace("__TITLE__", value("pane_title").unwrap_or("host-1"));
             let script = dir.path().join("tmux.sh");
-            std::fs::write(&script, body).unwrap();
+            crate::write_script::write_script(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let sessions = dir.path().join("run").join("s");
             std::fs::create_dir_all(&sessions).unwrap();
@@ -569,6 +784,12 @@ exit 0
         /// From now on no holder answers.
         pub(crate) fn stop_answering(&self) {
             std::fs::write(self.dir.path().join("down"), b"").unwrap();
+        }
+
+        /// From now on tmux answers, for every holder, that no server is
+        /// there (a dead holder's leftover socket).
+        pub(crate) fn holders_are_gone(&self) {
+            std::fs::write(self.dir.path().join("gone"), b"").unwrap();
         }
 
         /// From now on no holder has a pane.
@@ -614,19 +835,20 @@ mod tests {
     /// `#{pane_dead_status}` field must not shift the grid columns.
     #[test]
     fn live_pane_facts_keep_the_grid_despite_the_empty_exit_status() {
-        let f = parse_pane_facts("23517\t0\t\t120\t40\t1\n").unwrap();
+        let f = parse_pane_facts("23517\t0\t\t120\t40\t1\thost-1\t\t\thost-1\n").unwrap();
         assert_eq!(f.pane_pid, Some(23517));
         assert!(!f.pane_dead);
         assert_eq!(f.exit_code, None);
         assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
         assert!(f.bracket_paste_flag);
-        let f = parse_pane_facts("23517\t0\t\t120\t40\t0\n").unwrap();
+        assert_eq!(f.meta, TermMeta::default(), "nothing set is known unset");
+        let f = parse_pane_facts("23517\t0\t\t120\t40\t0\thost-1\t\t\thost-1\n").unwrap();
         assert!(!f.bracket_paste_flag);
     }
 
     #[test]
     fn dead_pane_facts_parse_the_exit_status() {
-        let f = parse_pane_facts("23517\t1\t127\t120\t40\t0\n").unwrap();
+        let f = parse_pane_facts("23517\t1\t127\t120\t40\t0\thost-1\t\t\thost-1\n").unwrap();
         assert!(f.pane_dead);
         assert_eq!(f.exit_code, Some(127));
         assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
@@ -635,9 +857,29 @@ mod tests {
     #[test]
     fn pane_facts_format_is_tab_separated_and_garbage_is_none() {
         assert!(!PANE_FACTS_FORMAT.contains(' '));
-        assert_eq!(PANE_FACTS_FORMAT.matches('\t').count(), 5);
+        assert_eq!(PANE_FACTS_FORMAT.matches('\t').count(), PANE_FACTS - 1);
         assert_eq!(parse_pane_facts(""), None);
         assert_eq!(parse_pane_facts("1 2 3 4 5"), None);
+    }
+
+    /// The title is whatever the program wrote: a TAB or a line break in it
+    /// ends no other field, and is not in the listed title either.
+    #[test]
+    fn a_title_with_tabs_and_line_breaks_stays_one_title() {
+        let f = parse_pane_facts(
+            "7\t0\t\t120\t40\t1\thost-1\t1\tmy label\ta\tb\n9\t1\t3\u{202e}c \u{1b}\n",
+        )
+        .unwrap();
+        assert_eq!((f.pane_pid, f.pane_dead), (Some(7), false));
+        assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
+        assert_eq!(
+            f.meta,
+            TermMeta {
+                label: Some("my label".to_string()),
+                pinned: true,
+                title: Some("ab913c".to_string()),
+            }
+        );
     }
 
     /// The tmux fake answers the pane-facts query in tmux 3.7c's literal-TAB
@@ -707,6 +949,9 @@ mod tests {
             ("@kb_owner_grid", "kb-term"),
             ("@kb_renderer", "fullscreen"),
             ("@kb_paste_only", "1"),
+            ("@kb_label", "release"),
+            ("@kb_pinned", "1"),
+            ("pane_title", "fix the parser"),
         ]);
         let d = describe_session(&host.runner, IDS[1]).await.unwrap();
         assert_eq!(
@@ -728,6 +973,14 @@ mod tests {
                 anchor_pid: Some(99),
                 stale: false,
                 renderer: Some(crate::wire::Renderer::Fullscreen),
+                unresponsive: false,
+                ended: None,
+                memory: None,
+                meta: Some(TermMeta {
+                    label: Some("release".to_string()),
+                    pinned: true,
+                    title: Some("fix the parser".to_string()),
+                }),
             }
         );
         assert!(d.paste_only);
@@ -751,6 +1004,7 @@ mod tests {
         assert_eq!(d.entry.conf_version, 0);
         assert_eq!(d.entry.grid_owner, None);
         assert_eq!(d.entry.renderer, None);
+        assert_eq!(d.entry.meta, Some(TermMeta::default()));
         assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
 
         let bare = FakeHost::new(&[]);
@@ -773,6 +1027,28 @@ mod tests {
         assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
     }
 
+    /// A label or a title that spells the separator, or a format, is text
+    /// like any other.
+    #[tokio::test]
+    async fn a_label_or_title_named_like_the_separator_shifts_no_field() {
+        for text in [FIELD_END, "#{pane_pid} #(id)", "a;b \\ $HOME %H"] {
+            let host = FakeHost::new(&[
+                ("@kb_harness", "omp"),
+                ("@kb_cwd", "/work/proj"),
+                ("@kb_label", text),
+                ("pane_title", text),
+            ]);
+            let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+            assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+            assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+            assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
+            let meta = d.entry.meta.expect("a holder with a pane knows them");
+            assert_eq!(meta.label.as_deref(), Some(text));
+            assert_eq!(meta.title.as_deref(), Some(text));
+            assert!(!meta.pinned);
+        }
+    }
+
     /// A holder that prints its options and then fails on the pane facts is
     /// alive without a grid; one that prints nothing and fails is stale.
     #[tokio::test]
@@ -788,6 +1064,7 @@ mod tests {
         host.stop_answering();
         let d = describe_session(&host.runner, IDS[0]).await.unwrap();
         assert!(d.entry.stale && d.entry.harness.is_none());
+        assert_eq!(d.entry.meta, None, "not known, so absent from the row");
         assert_eq!(host.calls().len(), 2, "a silent holder is not asked twice");
     }
 
@@ -854,6 +1131,10 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
+            meta: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("argv"), "list items must not carry argv");
@@ -886,6 +1167,14 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
+            meta: Some(TermMeta {
+                label: Some("release".to_string()),
+                pinned: true,
+                title: None,
+            }),
         };
         let info = session_entry_info(&live);
         assert_eq!(info.id, "abcd1234");
@@ -893,6 +1182,10 @@ mod tests {
         assert_eq!(info.pane_pid, Some(4242));
         assert!(!info.stale);
         let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.contains(r#""label":"release","pinned":true,"title":null"#),
+            "{json}"
+        );
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info, "SessionInfo must round-trip");
         let stale = SessionEntry {
@@ -912,6 +1205,10 @@ mod tests {
             anchor_pid: None,
             stale: true,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
+            meta: None,
         };
         let info = session_entry_info(&stale);
         assert!(info.stale);
@@ -923,7 +1220,180 @@ mod tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"harness\":null"), "explicit null: {json}");
         assert!(json.contains("\"stale\":true"));
+        for key in ["label", "pinned", "title"] {
+            assert!(!json.contains(key), "{key} is not known: {json}");
+        }
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info, "stale SessionInfo must round-trip");
+    }
+
+    fn write_records(sdir: &std::path::Path, id: &str, reason: crate::wire::EndReason) {
+        let dir = sdir.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        records::write_launch(
+            &dir,
+            &records::LaunchRecord {
+                schema: records::LAUNCH_SCHEMA.to_string(),
+                harness: "omp".to_string(),
+                cwd: "/work/proj".to_string(),
+                started_unix: 1_700_000_000,
+                resume_sid: Some("sid-9".to_string()),
+                renderer: None,
+            },
+        )
+        .unwrap();
+        let mut info = crate::wire::EndedInfo::new(
+            crate::wire::ExitState::Done,
+            reason,
+            crate::wire::EndedBy::Host,
+        );
+        info.at_unix = Some(1_700_000_500);
+        assert!(records::create_exit_exclusive(&dir, &records::ExitRecord::new(info)).unwrap());
+    }
+
+    /// BPH-S1: tmux ANSWERING that no server is there is GONE (the row is
+    /// filled from the terminal's records and says why it ended), while a
+    /// holder that is merely silent is UNRESPONSIVE (it may be alive, so
+    /// nothing is claimed about it). Both stay `stale` for older readers.
+    #[tokio::test]
+    async fn a_dead_holder_is_gone_and_a_silent_one_is_unresponsive() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        write_records(
+            &host.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::OomKill,
+        );
+        host.holders_are_gone();
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert!(d.entry.stale && !d.entry.unresponsive);
+        assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+        assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+        assert_eq!(d.entry.resume_sid.as_deref(), Some("sid-9"));
+        let ended = d.entry.ended.expect("a gone row says why");
+        assert_eq!(ended.reason, crate::wire::EndReason::OomKill);
+        assert_eq!(ended.at_unix, Some(1_700_000_500));
+        // No record at all: still gone, never invented: reason unknown.
+        let d = describe_session(&host.runner, IDS[1]).await.unwrap();
+        assert!(d.entry.stale && !d.entry.unresponsive);
+        assert_eq!(
+            d.entry.ended.unwrap().reason,
+            crate::wire::EndReason::Unknown
+        );
+
+        let silent = FakeHost::new(&[("@kb_harness", "omp")]);
+        write_records(
+            &silent.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::OomKill,
+        );
+        silent.stop_answering();
+        let d = describe_session(&silent.runner, IDS[0]).await.unwrap();
+        assert!(d.entry.stale && d.entry.unresponsive);
+        assert!(
+            d.entry.ended.is_none(),
+            "a silent holder is not declared dead"
+        );
+        assert!(d.entry.harness.is_none());
+    }
+
+    /// The wire form: `unresponsive` and `ended` appear only when true, so a
+    /// live row is byte-identical to one from a runner that predates them.
+    #[tokio::test]
+    async fn the_new_row_fields_are_additive_on_the_wire() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        let live = describe(&host.runner, IDS[0]).await.entry;
+        let json = serde_json::to_string(&session_entry_info(&live)).unwrap();
+        for key in ["unresponsive", "ended", "memory"] {
+            assert!(!json.contains(key), "{key} must be absent: {json}");
+        }
+        let json = serde_json::to_string(&live).unwrap();
+        for key in ["unresponsive", "ended", "memory"] {
+            assert!(!json.contains(key), "{key} must be absent: {json}");
+        }
+        write_records(
+            &host.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::Signal,
+        );
+        host.holders_are_gone();
+        let gone = describe(&host.runner, IDS[0]).await.entry;
+        let info = session_entry_info(&gone);
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"stale\":true"), "{json}");
+        assert!(json.contains("\"reason\":\"signal\""), "{json}");
+        let back: crate::wire::SessionInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, info);
+    }
+
+    /// A terminal with no socket but a record is listed (as ended); a
+    /// directory with no record (an upload dir) is not a terminal.
+    #[tokio::test]
+    async fn the_listing_includes_ended_terminals_that_left_only_a_record() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        let sdir = host.runner.sessions_dir();
+        write_records(&sdir, "eeee5555", crate::wire::EndReason::PausedMemory);
+        std::fs::create_dir_all(sdir.join("ffff6666")).unwrap();
+        std::fs::write(sdir.join("ffff6666").join("upload.bin"), b"x").unwrap();
+        // Launch record only: a holder that vanished without an exit record.
+        std::fs::create_dir_all(sdir.join("gggg7777")).unwrap();
+        records::write_launch(
+            &sdir.join("gggg7777"),
+            &records::LaunchRecord {
+                schema: records::LAUNCH_SCHEMA.to_string(),
+                harness: "claude".to_string(),
+                cwd: "/w".to_string(),
+                started_unix: 5,
+                resume_sid: None,
+                renderer: None,
+            },
+        )
+        .unwrap();
+        let listed = list_sessions(&host.runner).await;
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec![IDS[0], IDS[1], IDS[2], "eeee5555", "gggg7777"]);
+        let paused = &listed[3];
+        assert!(paused.stale && !paused.unresponsive);
+        assert_eq!(
+            paused.ended.as_ref().unwrap().reason,
+            crate::wire::EndReason::PausedMemory
+        );
+        assert_eq!(paused.harness.as_deref(), Some("omp"));
+        let lost = &listed[4];
+        assert_eq!(
+            lost.ended.as_ref().unwrap().reason,
+            crate::wire::EndReason::Unknown
+        );
+        assert_eq!(lost.harness.as_deref(), Some("claude"));
+        // Live rows carry no `ended`.
+        assert!(listed[..3].iter().all(|e| e.ended.is_none() && !e.stale));
+    }
+
+    /// The `ended` op: only terminals with an exit record, read from files;
+    /// a live holder's `pausing` record is not an ended row yet. No process
+    /// is started.
+    #[tokio::test]
+    async fn the_ended_op_lists_exit_records_and_starts_no_process() {
+        let host = FakeHost::new(&[]);
+        let sdir = host.runner.sessions_dir();
+        write_records(&sdir, "eeee5555", crate::wire::EndReason::OomKill);
+        // A final record whose leftover socket still exists: ended.
+        write_records(&sdir, IDS[0], crate::wire::EndReason::Failed);
+        // A pausing record with a live socket: not yet.
+        let dir = sdir.join(IDS[1]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut info = crate::wire::EndedInfo::new(
+            crate::wire::ExitState::Pausing,
+            crate::wire::EndReason::PausedManual,
+            crate::wire::EndedBy::Operator,
+        );
+        info.at_unix = Some(3);
+        records::create_exit_exclusive(&dir, &records::ExitRecord::new(info)).unwrap();
+        let rows = ended_rows(&host.runner);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec![IDS[0], "eeee5555"]);
+        assert_eq!(rows[1].ended.reason, crate::wire::EndReason::OomKill);
+        assert_eq!(rows[1].harness, Some(crate::wire::Harness::Omp));
+        assert_eq!(rows[1].cwd.as_deref(), Some("/work/proj"));
+        assert!(host.calls().is_empty(), "{:?}", host.calls());
     }
 }

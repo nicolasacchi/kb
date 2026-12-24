@@ -20,7 +20,8 @@
 // tracker runs ahead of the twin and the check describes a different offset.
 // feed() is the ONLY way bytes enter the twin+tracker pair.
 //
-// buildSeed composes: serialize() body (50k scrollback desktop / 20k phone,
+// buildSeed composes: serialize() body (the newest `scrollback` history
+// lines, the caller's choice: 50k desktop, 20k phone, 2k after an unpark;
 // never excludeModes/excludeAltBuffer -- unverified for 0.14.0) + a
 // state-restore tail (DECSTBM, DECSC slot, live cursor/pending wrap, modes,
 // live pen last). The body is expected to contain exactly one
@@ -118,7 +119,7 @@ export function isQuiescent(twin: Twin, ground: GroundTracker, pending: number):
  * the twin has not parsed through the candidate offset yet (twin-behind).
  * REQUIRED, like isQuiescent -- no opt-out default.
  */
-export function quiescentReason(twin: Twin, ground: GroundTracker, pending: number): JoinPoint['reason'] {
+export function quiescentReason(twin: Twin, ground: GroundTracker, pending: number): NonNullable<JoinPoint['reason']> | null {
   // Fail closed on a non-numeric/negative `pending` (a JS caller that omits
   // it): only an explicit integer 0 asserts "twin parsed through".
   if (!Number.isSafeInteger(pending) || pending !== 0) return 'twin-behind';
@@ -133,19 +134,27 @@ export function assertQuiescent(twin: Twin, ground: GroundTracker, pending: numb
   if (reason !== null) throw new Error(`seed: refusing not quiescent join (reason: ${reason})`);
 }
 
+/** The final byte of the designation behind a charset map xterm holds: `B`
+ * (ASCII, no map), `0` (DEC line drawing), or null for any other. xterm keeps
+ * only the built map, so the set is recognised by what it does to `q`. */
+function designation(map: string | null): 'B' | '0' | null {
+  if (map === null) return 'B';
+  return (JSON.parse(map) as Record<string, string>).q === '\u2500' ? '0' : null;
+}
+
+/** Shifts that make G0..G3 the active set. */
+const SHIFTS = ['', '\x0e', `${ESC}n`, `${ESC}o`];
+
 /**
- * Fail-closed charset/glevel refusal (FXT6): a DEC-designation stream is a
- * REJECTED join class. xterm 6.0.0 buffers carry no savedGlevel and the
- * CharsetService keeps only built maps, so designations/glevel cannot be
- * re-emitted faithfully; buildSeed refuses with this typed error (code
- * `seed/charset-unsupported`) instead of silently dropping them. T7 surfaces
- * `code` on the join path; the matrix keeps DEC-charset streams out of the
- * quiescent family and pins the refusal here.
+ * Refusal of a character set the seed cannot restore (FXT6): one that is
+ * saved with the cursor or shifted in and is neither ASCII nor DEC line
+ * drawing. buildSeed throws this typed error (code
+ * `seed/charset-unsupported`) instead of silently dropping it.
  */
 export class SeedCharsetError extends Error {
   readonly code = 'seed/charset-unsupported';
   constructor() {
-    super('seed: non-default charset/glevel not supported');
+    super('seed: charset not supported');
     this.name = 'SeedCharsetError';
   }
 }
@@ -273,7 +282,8 @@ function modeSeq(n: number, on: boolean | string | number): string {
 export function buildSeed(
   twin: Twin,
   opts: {
-    scrollback: 50000 | 20000;
+    /** History lines above the screen to include, newest kept. */
+    scrollback: number;
     atOffset: number;
     skip?: TailItem[];
     /** Required (FXT6): the join-quiescence ground tracker, fed the exact
@@ -313,14 +323,12 @@ export function buildSeed(
   const altPart = strippedAlt.text;
   const withheldMouse = st.active === 'normal' ? strippedNormal.removed + strippedAlt.removed : 0;
 
-  // Charset/glevel fail-closed (typed, see SeedCharsetError): designations
-  // cannot be re-emitted from captured state (xterm keeps only the built
-  // maps, buffers carry no savedGlevel), so a non-default charset or nonzero
-  // live glevel is a hard error, never silently dropped. Rejected join
-  // class: matrix streams never set a DEC charset (pinned in seed tests).
-  if (st.glevel !== 0 || st.normal.savedCharset !== null || st.alt.savedCharset !== null) {
+  // A set that cannot be restored is a hard error (see SeedCharsetError).
+  if ([st.normal.savedCharset, st.alt.savedCharset, st.glevel === 0 ? null : st.charsetJson].some((map) => designation(map) === null)) {
     throw new SeedCharsetError();
   }
+  // DECSC saves the active set too.
+  const saveCursor = (bs: BufferState): string => (designation(bs.savedCharset) === '0' ? `${ESC}(0${ESC}7${ESC}(B` : `${ESC}7`);
 
   const tailFor = (bs: BufferState): string => {
     let s = '';
@@ -357,7 +365,7 @@ export function buildSeed(
         const sx = Math.min(bs.savedX, st.cols - 1);
         s += `${ESC}[${sy + 1};${sx + 1}H`;
         s += sgrEscape(sgrFromAttr(bs.savedAttr));
-        s += `${ESC}7`;
+        s += saveCursor(bs);
       }
     }
     // (iv) live cursor / pending wrap.
@@ -388,7 +396,7 @@ export function buildSeed(
     const ex = Math.min(st.normal.savedX, st.cols - 1);
     early += `${ESC}[?6l${ESC}[${ey + 1};${ex + 1}H`;
     early += sgrEscape(sgrFromAttr(st.normal.savedAttr));
-    early += `${ESC}7${ESC}[1;1H${ESC}[0m`;
+    early += `${saveCursor(st.normal)}${ESC}[1;1H${ESC}[0m`;
   }
   let appended = '';
   let out = early + normalPart;
@@ -437,6 +445,13 @@ export function buildSeed(
   }
   if (st.modes.originMode) appended += `${ESC}[?6h`;
   if (!skip.has('pen')) appended += sgrEscape(sgrFromAttr(st.pen));
+  // Line drawing after everything that prints. The active map stands for its
+  // slot: DECRC can activate one that is no longer designated there.
+  for (let g = 0; g < SHIFTS.length; g++) {
+    const map = g === st.glevel ? st.charsetJson : (st.charsetMaps[g] ?? null);
+    if (designation(map) === '0') appended += `${ESC}${'()*+'[g]}0`;
+  }
+  appended += SHIFTS[st.glevel];
 
   out += appended;
 

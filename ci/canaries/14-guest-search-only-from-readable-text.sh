@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 CANARY_DESC="the boundary search judge justifies every candidate (guest surface)"
 CANARY_FILES=(crates/kb-core/src/boundary_search.rs)
-CANARY_NEXTEST=(-p kb-server --test guest_surface -E 'test(a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling)')
+CANARY_NEXTEST=(--test guest_surface -E 'test(a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling)')
 CANARY_MUST_FAIL=(a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-core/src/boundary_search.rs \

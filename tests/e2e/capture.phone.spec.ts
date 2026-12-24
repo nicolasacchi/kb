@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // PHUI2 unit 0b - the phone case of capture.spec.ts, moved out unchanged (same describe titles, same

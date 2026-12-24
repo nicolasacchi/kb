@@ -561,7 +561,11 @@ describe("in the list", () => {
     mkTurn(1, { role: "assistant", items: [think, { item: "Prose", text: fence("bash", "npm test") }] }),
   ];
 
-  function list(value: ConvRunValue | null, provisional: string | null = null): ReactElement {
+  function list(
+    value: ConvRunValue | null,
+    provisional: string | null = null,
+    over: { onAtEnd?: (at: boolean) => void; followKey?: string } = {},
+  ): ReactElement {
     const g = groupTurns(turns);
     return (
       <ConvRunContext.Provider value={value}>
@@ -582,6 +586,7 @@ describe("in the list", () => {
               onPlace={() => undefined}
               onAtEnd={() => undefined}
               foldWork={false}
+              {...over}
             />
           </ConvHighlightContext.Provider>
         </ConvProvisionalContext.Provider>
@@ -617,6 +622,208 @@ describe("in the list", () => {
     const bare = render(list(null));
     expect(bare.container.querySelectorAll('[data-testid="convmd-codebox"]').length).toBe(2);
     expect(runBtn(bare.container)).toBeNull();
+  });
+
+  describe("at its end", () => {
+    // jsdom has no layout: the scroller's height is set by hand, its offset is clamped as in a browser.
+    const VIEW_H = 300;
+    const NAMES = ["clientHeight", "scrollHeight", "scrollTop"] as const;
+    const orig = NAMES.map((n) => [n, Object.getOwnPropertyDescriptor(Element.prototype, n)] as const);
+    let height = 1000;
+    let top = 0;
+    /** The height of a line of chrome above the list; the list has the rest. */
+    let chrome = 0;
+    let observers: Array<() => void> = [];
+    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop")!;
+    const atEnd = vi.fn();
+    const isScroller = (e: Element): boolean => e.getAttribute("data-testid") === "convview-scroll";
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+      height = 1000;
+      top = 0;
+      chrome = 0;
+      observers = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private readonly cb: () => void) {}
+          observe(el: Element): void {
+            if (isScroller(el)) observers.push(this.cb);
+          }
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      );
+      atEnd.mockReset();
+      const def = (name: (typeof NAMES)[number], get: () => number): void => {
+        Object.defineProperty(Element.prototype, name, {
+          configurable: true,
+          get(this: Element) {
+            return isScroller(this) ? get() : 0;
+          },
+          set(this: Element, v: number) {
+            if (name === "scrollTop" && isScroller(this)) top = Math.max(0, Math.min(v, height - (VIEW_H - chrome)));
+          },
+        });
+      };
+      Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return isScroller(this) ? chrome : 0;
+        },
+      });
+      def("clientHeight", () => VIEW_H - chrome);
+      def("scrollHeight", () => height);
+      def("scrollTop", () => top);
+    });
+    afterEach(() => {
+      cleanup();
+      for (const [n, d] of orig) if (d) Object.defineProperty(Element.prototype, n, d);
+      Object.defineProperty(HTMLElement.prototype, "offsetTop", offsetTop);
+      vi.unstubAllGlobals();
+    });
+    const scroller = (c: HTMLElement): HTMLElement => c.querySelector<HTMLElement>('[data-testid="convview-scroll"]')!;
+    /**
+     * The banner above the list goes. A browser takes a list that is taller now back to its end before an
+     * observer hears of it, and fires a scroll event only when the offset changed.
+     */
+    function dropChrome(c: HTMLElement): void {
+      const before = top;
+      chrome = 0;
+      top = Math.max(0, Math.min(top, height - VIEW_H));
+      act(() => {
+        for (const cb of observers) cb();
+      });
+      if (top !== before) fireEvent.scroll(scroller(c));
+    }
+
+    const frames = (): void => pass(100);
+    const exec = fakeExec();
+    /** The list after a poll of the live tail, with what the block's command has to show. */
+    const polled = (n: number, entries: ConvExecValue["entries"] = exec.entries): ReactElement =>
+      list({ ...fakeRun(), exec: { ...exec, entries } }, null, { onAtEnd: atEnd, followKey: `poll ${n}` });
+    const DONE: ConvExecEntry = {
+      k: "done",
+      shell: "bash",
+      reply: { state: "exited", exit_code: 0, signal: null, output: "ok\n", truncated: false, duration_ms: 12 },
+    };
+
+    it("the output of Run here that lands under the fold is reported, and the next poll does not scroll past it", () => {
+      const { rerender } = render(polled(1));
+      frames();
+      expect(top).toBe(700);
+      expect(atEnd.mock.calls).toEqual([[true]]);
+      height = 1200;
+      rerender(polled(1, new Map([[`${turns[1].id}\nbash\nnpm test`, DONE]])));
+      frames();
+      expect(atEnd).toHaveBeenLastCalledWith(false);
+      rerender(polled(2, new Map([[`${turns[1].id}\nbash\nnpm test`, DONE]])));
+      frames();
+      expect(top).toBe(700);
+    });
+
+    it("anything else that grows the list does not stop the following", () => {
+      const { rerender } = render(polled(1));
+      frames();
+      height = 1200;
+      rerender(polled(1));
+      frames();
+      expect(atEnd.mock.calls).toEqual([[true]]);
+      rerender(polled(2));
+      frames();
+      expect(top).toBe(900);
+    });
+
+    it.each(["convmd-run", "convmd-exec"])("an armed %s keeps its place while turns arrive; disarmed, the list follows again", (id) => {
+      const { container, rerender } = render(polled(1));
+      frames();
+      fireEvent.click(container.querySelector(`[data-testid="${id}"]`)!);
+      height = 1040;
+      frames();
+      expect(atEnd).toHaveBeenLastCalledWith(false);
+      height = 1200;
+      rerender(polled(2));
+      frames();
+      expect(container.querySelector(`[data-testid="${id}"]`)!.textContent).toBe("Confirm");
+      expect(top).toBe(700);
+      height = 1160;
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      frames();
+      expect(top).toBe(860);
+      expect(atEnd).toHaveBeenLastCalledWith(true);
+    });
+
+    it("a reader who scrolls up while a button is armed is not taken back to the end", () => {
+      const { container } = render(polled(1));
+      frames();
+      fireEvent.click(hereBtn(container)!);
+      height = 1040;
+      top = 200;
+      fireEvent.scroll(scroller(container));
+      frames();
+      height = 1000;
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      frames();
+      expect(top).toBe(200);
+    });
+
+    it("the banner that goes while a button is armed moves the list, and does not stop the following", () => {
+      chrome = 30;
+      const { container, rerender } = render(polled(1));
+      frames();
+      expect(top).toBe(730);
+      fireEvent.click(hereBtn(container)!);
+      height = 1040;
+      frames();
+      dropChrome(container);
+      expect(top).toBe(700);
+      frames();
+      height = 1200;
+      rerender(polled(2));
+      frames();
+      expect(top).toBe(700);
+      height = 1160;
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      frames();
+      expect(top).toBe(860);
+    });
+
+    it.each([
+      ["at its end", 730],
+      ["just above its end", 720],
+      ["far from its end", 400],
+    ])("the banner that goes leaves the text of a held list where it is on the screen: %s", (_where, at) => {
+      chrome = 30;
+      const { container } = render(polled(1));
+      frames();
+      fireEvent.click(hereBtn(container)!);
+      top = at;
+      fireEvent.scroll(scroller(container));
+      frames();
+      dropChrome(container);
+      expect(top).toBe(at - 30);
+      frames();
+      expect(top).toBe(at - 30);
+    });
+
+    it("a write of the list that moved nothing does not swallow the reader's next scroll", () => {
+      chrome = 30;
+      height = 270;
+      const { container } = render(polled(1));
+      frames();
+      fireEvent.click(hereBtn(container)!);
+      height = 310;
+      // The list is at its top: there is nothing to take back, and no event.
+      dropChrome(container);
+      expect(top).toBe(0);
+      height = 800;
+      top = 100;
+      fireEvent.scroll(scroller(container));
+      frames();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      frames();
+      expect(top).toBe(100);
+    });
   });
 });
 

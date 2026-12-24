@@ -1,7 +1,15 @@
 // PHUI-TERM - the phone terminal's ONE title bar (45 px: 44 plus a hairline). It replaces the old three rows
 // (title and verbs, the End/switcher row, the state caption row).
 //
-//   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [Read] [More] | [Hide panel]
+//   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [reading] [More] | [Hide panel]
+//
+// The reading slot is ONE button: the Conversation view where the terminal has a conversation to read (Read
+// mode is a row of the More sheet there), else Read mode. A fifth icon would leave the name no room on a
+// 360 px phone.
+//
+// The name is the terminal's automatic name when it has one (TERMUI: the same name the desktop bar leads
+// with, the hub and the switcher show), else its project, else the harness. With an automatic name the
+// project is not shown here at all: it is in the hub.
 //
 // Everything a verb used to put here is either one of the four icon buttons or a row of the More sheet. There is
 // no text button. Every icon-only control carries a stable `aria-label` AND `title`, and names itself on a long
@@ -16,6 +24,8 @@ import { Icon } from "@kb/ui/icons";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { StatusChips } from "../StatusChips";
 import type { StatusChip } from "../statusChips";
+import type { RunState } from "../hub/runState";
+import { focusTerminal, isLeaveKey } from "../barFocus";
 import { IconBtn } from "./IconBtn";
 
 /** How long the tap-for-status line stays. */
@@ -26,8 +36,12 @@ export const CTX_WARN_PCT = 80;
 export interface PhoneTitleBarProps {
   harness: string;
   project?: string | undefined;
+  /** The terminal's automatic name (never the fallback): shown in the project's place. */
+  name?: string | undefined;
   phase: string;
   chips: StatusChip[];
+  /** The terminal's row reading, null when there is none (`useTermTitle`). */
+  run?: RunState | null;
   /** The bound session is blocked on the operator (live-status beat, never terminal bytes). */
   needsYou?: boolean;
   /** The live row says the agent is working (otherwise a live terminal is idle). */
@@ -44,18 +58,28 @@ export interface PhoneTitleBarProps {
   binding?: ReactNode;
   mode: "watch" | "read";
   onMode: (m: "watch" | "read") => void;
+  /** The terminal's Conversation view; absent = none to read, and the slot is Read mode. */
+  conversation?: { open: boolean; toggle: () => void } | undefined;
   moreOpen: boolean;
   onMore: () => void;
   moreRef?: Ref<HTMLButtonElement>;
   onClose?: (() => void) | undefined;
 }
 
-/** The mark for a phase: needs wins on a live terminal, an ended one is ended, everything else is idle/working. */
-export function markFor(phase: string, needsYou: boolean, working: boolean): StateMarkState {
-  if (phase === "ended" || phase === "expired") return "ended";
-  if (phase === "live" && needsYou) return "needs";
-  if (phase === "live" && working) return "working";
-  return "idle";
+/**
+ * The ONE state a title bar shows, on the desktop, on the phone and in the full screen reader. Ended and the
+ * connection phases are the stream's own (`phase`): a terminal that refused us asks nothing, and a lapsed login
+ * ends nothing. On a live terminal the shared row's run state (`run`) decides, the same reading the rows and the
+ * rail marks show, with two exceptions: the panel's blocked signal (`needsYou`) is fresher than the row, and
+ * `working` speaks when there is no row. A row that says "ended" wins over both: the page was opened after the
+ * program ended (its screen still streams), and one that died while it asked leaves its question behind. A
+ * stale row says nothing here (`useTermTitle`).
+ */
+export function markFor(phase: string, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
+  if (phase === "ended") return "ended";
+  if (phase !== "live") return "idle";
+  if (needsYou && run !== "ended") return "needs";
+  return run ?? (working ? "working" : "idle");
 }
 
 /** The pure context-bar reading: a clamped width and whether it has crossed the warn line. */
@@ -72,7 +96,7 @@ const keepFocus = {
 };
 
 export function PhoneTitleBar(props: PhoneTitleBarProps) {
-  const { harness, project, phase, chips, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
+  const { harness, project, phase, chips, run = null, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
   const [status, setStatus] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -94,47 +118,60 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
       setStatus(false);
     }, STATUS_LINE_MS);
   };
-  const name = project || harness;
+  const own = props.name || project;
+  const name = own || harness;
   const model = chips.find((c) => c.id === "model")?.label;
-  // The second line: what the name does not already say. Without a project the name IS the harness.
-  const line = [project ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
+  // The second line: what the name does not already say. Without a name or a project the name IS the harness.
+  const line = [own ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
-  const mark = markFor(phase, needsYou, working);
+  const mark = markFor(phase, needsYou, working, run);
   return (
-    <div className="kb-term-phone__bar kb-term-phone__tb" data-testid="kb-term-phone-bar">
+    <div
+      className="kb-term-phone__bar kb-term-phone__tb"
+      data-testid="kb-term-phone-bar"
+      // F6 on the title bar goes back to the terminal's input, when direct typing has one (barFocus.ts).
+      onKeyDown={(e) => {
+        if (isLeaveKey(e) && focusTerminal(e.currentTarget.closest('[data-testid="kb-terminal"]'))) e.preventDefault();
+      }}
+    >
       <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
         <StateMark state={mark} />
       </span>
-      {/* The whole block is ONE control (a tap shows the status line): it is 44 px tall and as wide as the room
-          allows, so it is a real touch target, and a keyboard or screen-reader user reaches it as a button. */}
-      <div
-        className="kb-term-phone__nameblock"
-        data-testid="kb-term-phone-name"
-        role="button"
-        tabIndex={0}
-        aria-expanded={status}
-        {...keepFocus}
-        onClick={toggleStatus}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          toggleStatus();
-        }}
-      >
-        <span className="kb-term-phone__title" data-testid="kb-term-phone-title">
-          {name}
-        </span>
-        <span className="kb-term-phone__line">
-          <span className="kb-term-phone__linetext" data-testid="kb-term-phone-line">
-            {line}
+      {/* The terminal's name is the page's heading. It stands around the button, never in it: a button's content
+          has no roles of its own. `contents`: the name block stays the bar's own flex item. */}
+      <div role="heading" aria-level={1} aria-label={name} style={{ display: "contents" }}>
+        {/* The whole block is ONE control (a tap shows the status line): it is 44 px tall and as wide as the room
+            allows, so it is a real touch target, and a keyboard or screen-reader user reaches it as a button. */}
+        <div
+          className="kb-term-phone__nameblock"
+          data-testid="kb-term-phone-name"
+          role="button"
+          tabIndex={0}
+          aria-expanded={status}
+          {...keepFocus}
+          onClick={toggleStatus}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            toggleStatus();
+          }}
+        >
+          {/* dir="auto": a right-to-left name is cut at its end, not at its beginning. */}
+          <span className="kb-term-phone__title" data-testid="kb-term-phone-title" dir="auto">
+            {name}
           </span>
-          {props.binding}
-        </span>
-        {ctx ? (
-          <span className="kb-term-phone__ctx" data-testid="kb-term-phone-ctx" data-warn={ctx.warn ? "1" : undefined} aria-hidden="true">
-            <span className="kb-term-phone__ctx-fill" style={{ width: `${ctx.width}%` }} />
+          <span className="kb-term-phone__line">
+            <span className="kb-term-phone__linetext" data-testid="kb-term-phone-line">
+              {line}
+            </span>
+            {props.binding}
           </span>
-        ) : null}
+          {ctx ? (
+            <span className="kb-term-phone__ctx" data-testid="kb-term-phone-ctx" data-warn={ctx.warn ? "1" : undefined} aria-hidden="true">
+              <span className="kb-term-phone__ctx-fill" style={{ width: `${ctx.width}%` }} />
+            </span>
+          ) : null}
+        </div>
       </div>
       <span className="kb-term__sr" data-testid="kb-term-caption">
         {caption ?? phase}
@@ -144,15 +181,27 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
           {props.switcher}
         </span>
       ) : null}
-      <IconBtn
-        className="kb-term-phone__ib"
-        testId="kb-term-phone-mode"
-        label="Read mode"
-        icon={<Icon.BookOpen aria-hidden="true" />}
-        aria-pressed={props.mode === "read"}
-        {...keepFocus}
-        onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
-      />
+      {props.conversation ? (
+        <IconBtn
+          className="kb-term-phone__ib"
+          testId="kb-term-phone-conv-btn"
+          label="Conversation"
+          icon={<Icon.Comment aria-hidden="true" />}
+          aria-pressed={props.conversation.open}
+          {...keepFocus}
+          onClick={props.conversation.toggle}
+        />
+      ) : (
+        <IconBtn
+          className="kb-term-phone__ib"
+          testId="kb-term-phone-mode"
+          label="Read mode"
+          icon={<Icon.BookOpen aria-hidden="true" />}
+          aria-pressed={props.mode === "read"}
+          {...keepFocus}
+          onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
+        />
+      )}
       <IconBtn
         ref={props.moreRef}
         className="kb-term-phone__ib kb-term-phone__more"

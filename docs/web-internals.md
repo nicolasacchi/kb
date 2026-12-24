@@ -82,13 +82,15 @@ else comes from the daemon over HTTP + SSE.
 | `useDocs` | `(kb, query: DocsQueryParams, pageSize=200) → {rows, total, isLoading, hasMore, error, loadMore, refresh}` | `GET /docs` (paged, debounced, AbortController) |
 | `useSearch` | `(q, mode, kb?) → {hits, ms, embedMs, cacheHit, loading, error}` | `GET /search` (150ms debounce) |
 | `useReview` | `(kb, artifactId) → {file, loading, error, staleCommentIds, …}` — one mutation per action (`addComment`, `resolveComment`, `editComment`, …) plus `setVerdict` | `GET/POST /review/{id}` + `comments.updated`, `comment.anchor_stale/_resolved` SSE |
-| `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
+| `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` — the furthest point and the state as the daemon answers them (`read_pct`, `read_state` on the caller's own open rows), never computed from the newest visit's scroll | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
+| `useReadMark` | `(kb, id, live) → {state, mark, toggle} \| null` — the read state of the open document and the one action on it; also binds `x`. Key `["readingProgress", kb, "doc", id]`. A mark is undone from its toast | `GET …/artifacts/{id}/reading?lite=true`, `PUT …/artifacts/{id}/mark` |
+| `useLiveReading` | the percentage and summary of this session, from `kb:reading`; `furthestPct` in `lib/reading.ts` follows the daemon's `place_after_visit`, so the number on screen is the one the next answer gives | the frame's messages |
 | `useStaleAnchors` | `() → StaleAnchor[]` (oldest-first) | `GET /api/anchors/stale` + anchor SSE |
 | `useMetrics` | `(enabled = false) → {requestsLastSec, requestsTotal, storageDepth, storageCapacity, routes[], lastTickAt}` | `metrics.tick` SSE |
 | `useDaemonStatus` | `() → {phase, inFlight, openErrors, openComments, authSuspect, daemons[]}` | `sse.subscribe` (aggregated) |
 | `useArtifactHost` | `useArtifactHostSuffix() → string`; `useIdentity() → Identity\|null` | `GET /api/identity` (cached) |
 | `useUrl` | `() → {params: URLSearchParams, set(key, value\|null), navigate}` | React Router (URL state) |
-| `useDocumentTitle` | `(title, opts?: {bare?: boolean}) → void` — the only writer of `document.title` (the Terminals hub and the terminal page route through it too). Sets `<title> · kb` (`kb` alone for an empty title); `{bare: true}` uses the title verbatim with no ` · kb` suffix (the terminal page's `<harness> · <dir> — terminal`). Prefixed `(n) ` when the attention count is above zero. The count is `setAttentionCount` (sessions blocked on the operator, from live-status) plus `setExtraAttention` (terminals that finished a turn and were not opened since, from the terminal notify host); the same total drives the installed-app badge where the Badging API exists. Restores `kb` on unmount. | — |
+| `useDocumentTitle` | `(title, opts?: {bare?: boolean}) → void` — the only writer of `document.title` (the Terminals hub and the terminal page route through it too). Sets `<title> · kb` (`kb` alone for an empty title); `{bare: true}` uses the title verbatim with no ` · kb` suffix (the terminal page's `<name> · <harness> — terminal` when the terminal has an automatic name, else `<harness> · <dir> — terminal`). Prefixed `(n) ` when the attention count is above zero. The count is `setAttentionCount` (sessions blocked on the operator, from live-status) plus `setExtraAttention` (terminals that finished a turn and were not opened since, from the terminal notify host); the same total drives the installed-app badge where the Badging API exists. Restores `kb` on unmount. | — |
 | `usePillState` | `() → {side, collapsed, toggleSide, toggleCollapsed}` — no caller now | localStorage `kb:pill` |
 | `useSlates` | `() → {slates, attention, loading, error}` — the list + the nav chip share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
 | `useSlateBoard` | `(slug, topic?) → {board, loading, error}` — key `["slate", slug]` (`["slate", slug, topic]` when filtered), `staleTime: Infinity`. | `GET /api/slates/{slug}?view=board` |
@@ -138,9 +140,10 @@ RFC-7807 `application/problem+json` into readable `Error`s;
 - *Write (other):* `recomputeAtlas`, `reclusterAtlas` (both 202 + `run`,
   completion via SSE).
 
-**`history.ts`** — `recordOpen` → `{visit_id, scroll_y}`,
-`recordScroll` (404 → false), `recordSearch`, `fetchHistory`. Best-effort
-/ observational: errors are logged and swallowed.
+**`history.ts`** — `recordOpen` → `{visit_id, scroll_y, reading?, place?}`,
+`recordScroll` (404 → false), `recordReading`, `recordSearch`, `fetchHistory`.
+Best-effort / observational: errors are logged and swallowed. `putReadMark`
+(`reading.ts`) throws instead: a press that did nothing must say so.
 
 **`prefs.ts`** — `Theme`/theme family/`Density` + `loadPrefs`/`savePrefs`/
 `applyPrefs` (sets CSS vars + `data-theme`) + `patchSettingsDebounced`
@@ -211,7 +214,21 @@ back), `kb:read`, `kb:reading-seed`. Inbound: `cm:probe`, `cm:focus`,
 `cm:compose`, `cm:exit-annotate`, `cm:selection`, `cm:selection-clear`,
 `cm:selection-pull`, `open-artifact`, `pm:page`, `kb-probe`, `kb:scroll`,
 `kb:toc`, `kb:section`, `kb:link-hover`, `kb:link-clear`, `kb:link-open`,
-`kb:key`, `kb:reading`.
+`kb:key`, `kb:reading`, `kb:resumed`.
+
+**Continue at the place.** `history/open` answers `place`, where the person
+stopped in the web app or on the reader. Once the frame has sent its headings
+(`kb:toc`), `ArtifactPane` posts `kb:scroll-to-id` with `resume: true` for
+`place.section_id`. The frame ignores that when the reader has already scrolled
+or the section is on the first half screen, and answers `kb:resumed` only when
+the page moved; the pane then offers "From the start" (`kb:scroll-to` with
+`y: 0`). Every more specific wish wins over the place: `?sec=`, `?turn=`, a
+return along the reading flow, a scroll offset to restore. A document that is
+read and whose place is its last section, or at 95% or more, opens at the start.
+`kb:reading` carries `reached_end`: the end of the document was in view after
+scrolling there, or, where nothing was scrolled (a document of one screen),
+after half the reading time, at most 20 s. Opening a one-screen document
+therefore does not make it read.
 
 **SSE.** Never open `EventSource` or stream `/api/events` from tab code —
 use the `sse` singleton (invariant #24: the SharedWorker owns the

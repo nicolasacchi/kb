@@ -13,11 +13,13 @@
 //! `index.start` / `index.file` / `index.complete` per file so the SSE
 //! consumer (TUI / SPA) sees granular progress.
 
-use crate::embed::Embedder;
+use crate::embed::{cap_embed_input, Embedder};
+use crate::enrich::LinkNames;
 use crate::events::EventBus;
 use crate::ids::{ArtifactId, RunId, SourceSlug};
 use crate::parser;
 use crate::storage::schema::Doc;
+use crate::storage::sqlite::FollowUpRow;
 use crate::storage::StorageHandle;
 use crate::types::{ChangeKind, KbName};
 use crate::watcher::is_skipped;
@@ -37,6 +39,11 @@ pub type EmbedderHandle = Option<Arc<Mutex<Embedder>>>;
 /// Quarantine threshold per discussion topic 10 (skip+log+continue;
 /// quarantine after 3 consecutive failures with the same content hash).
 pub const QUARANTINE_THRESHOLD: u32 = 3;
+
+/// How often a document's follow-up work is taken up again before the document
+/// is given up on. With the first try that makes [`QUARANTINE_THRESHOLD`]
+/// failures in a row for the same bytes.
+const FOLLOW_UP_RETRIES: u32 = QUARANTINE_THRESHOLD - 1;
 
 /// Cap on chunk rows embedded per document (SQ5 chunk pass, below).
 /// 2026-08-21 ci-host incident, defect 2: with the embed-input cap already in
@@ -179,6 +186,8 @@ pub enum RecheckTrigger {
 /// dropped (daemon shutdown, kb restart/reload) the task ends without
 /// re-checking, so it cannot outlive the kb it belongs to by more than the
 /// instant it takes to notice. Returns the number of deletes it pushed.
+/// `process_delete` ignores them if the root was replaced or went away since
+/// the walk ([`IngestSink::seeing`]).
 fn schedule_recent_recheck(
     sink: &IngestSink,
     recent: Vec<PathBuf>,
@@ -199,6 +208,7 @@ fn schedule_recent_recheck(
             _ = wait => {}
             _ = sink.tx.closed() => return 0,
         }
+        let sink = sink.seeing_again();
         let n = reverify_recent(&sink, &recent).await;
         if n > 0 {
             tracing::info!(
@@ -209,6 +219,85 @@ fn schedule_recent_recheck(
         }
         n
     }))
+}
+
+/// A source root and the directory it was last seen to be.
+///
+/// An unmount leaves the mount point in place, so the path alone does not show
+/// that the files went away with their disk. Device and inode do; the device
+/// alone misses a bind mount.
+#[derive(Debug, Clone)]
+pub(crate) struct RootDevice {
+    pub(crate) path: PathBuf,
+    /// Device and inode, see [`fs_id`].
+    pub(crate) id: Option<(u64, u64)>,
+    /// When a sink started to send what it saw there ([`IngestSink::seeing`]).
+    pub(crate) at: Instant,
+}
+
+impl RootDevice {
+    pub(crate) fn of(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            id: fs_id(path),
+            at: Instant::now(),
+        }
+    }
+
+    /// Is the path another directory than it was, or gone?
+    pub(crate) fn moved(&self) -> bool {
+        fs_id(&self.path) != self.id
+    }
+}
+
+/// Device and inode of `path`. `None` when it cannot be stat'ed, and always
+/// off unix.
+#[cfg(unix)]
+pub(crate) fn fs_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn fs_id(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether reconcile holds back the deletes of a corpus because its files went
+/// missing in a way that does not look like deleting (see [`LostRoot`]).
+///
+/// It outlives the pass that set it: while a disk or a backup is copied back,
+/// a later pass finds fewer files missing and would delete the rest. The
+/// marker file carries it over a daemon restart.
+#[derive(Default)]
+struct DeleteHold {
+    held: bool,
+    marker: Option<PathBuf>,
+}
+
+impl DeleteHold {
+    fn set(&mut self, held: bool) {
+        if held == self.held {
+            return;
+        }
+        self.held = held;
+        let Some(marker) = &self.marker else {
+            return;
+        };
+        let written = if held {
+            crate::fsx::write_atomic_private(marker, b"")
+        } else {
+            std::fs::remove_file(marker).map_err(Into::into)
+        };
+        if let Err(e) = written {
+            tracing::warn!(
+                marker = %marker.display(),
+                held,
+                error = %e,
+                "reconcile: could not store whether deletes are held; a daemon restart forgets it",
+            );
+        }
+    }
 }
 
 /// Bound on the per-kb ingest channel (G7). The indexer drains one item at a
@@ -237,12 +326,23 @@ const INGEST_BATCH_MAX_DOCS: usize = 32;
 /// could. 8 MB comfortably covers 32 average corpus artifacts (typically a
 /// few KB to a few hundred KB each per the research corpus) while still
 /// bounding the pathological case.
-const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Most mtime heals held back for one shared commit. A `git checkout` or a
 /// restore touches thousands of files at once and re-emits every one; they
 /// are collected until the queue runs dry or this many are waiting.
 const MTIME_HEAL_BATCH_MAX: usize = 1024;
+
+/// How long a corpus goes between orphan sweeps. Every delete cascades on its
+/// own; the sweep only reclaims rows an older binary or a lost event left
+/// behind, and it reads eleven tables to find them.
+const ORPHAN_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Is the orphan sweep due at `now`? `last` is empty until the first sweep
+/// after boot.
+fn sweep_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= ORPHAN_SWEEP_INTERVAL)
+}
 
 /// One unit of indexer ingest work, delivered over the per-kb back-pressured
 /// mpsc channel (G7). Replaces the broadcast `watch.*` envelope the indexer
@@ -270,6 +370,12 @@ pub struct WatchWork {
     /// the map has to bring the comments back. `false` for every genuine
     /// delete (file vanished → the row AND its user data go).
     pub keep_user_data: bool,
+    /// For a `Deleted` unit: the source root when the file was found missing.
+    /// The unit can wait long in the queue, and an unmount meanwhile makes a
+    /// file that was only being replaced look deleted.
+    pub(crate) seen_on: Option<Arc<RootDevice>>,
+    /// For a `Moved` unit: the renames, of files or whole folders.
+    pub(crate) renames: Vec<crate::follow::Rename>,
 }
 
 /// The filesystem change a [`WatchWork`] represents.
@@ -278,6 +384,9 @@ pub enum WatchKind {
     Created,
     Modified,
     Deleted,
+    /// The renames of one watcher flush, sent ahead of the new paths' own
+    /// `Created` units. See [`WatchWork::renames`]; `path` is the first target.
+    Moved,
 }
 
 impl WatchKind {
@@ -287,7 +396,8 @@ impl WatchKind {
         match self {
             WatchKind::Created => "watch.create",
             WatchKind::Modified => "watch.modify",
-            WatchKind::Deleted => "watch.delete",
+            // A rename has always shown as a delete and a create.
+            WatchKind::Deleted | WatchKind::Moved => "watch.delete",
         }
     }
 }
@@ -331,6 +441,14 @@ pub struct IngestSink {
     /// [`crate::watcher::DEFAULT_DEBOUNCE_MS`]; production installs the
     /// resolved value via [`Self::with_debounce`].
     debounce: std::time::Duration,
+    /// When this corpus's last successful orphan sweep ran. Shared by every clone;
+    /// a new sink (boot, config restart) starts empty, so it sweeps once.
+    last_sweep: Arc<Mutex<Option<Instant>>>,
+    /// See [`WatchWork::seen_on`]; stamped on everything this sink sends.
+    seen_on: Option<Arc<RootDevice>>,
+    /// Shared by all clones, and locked for a whole reconcile pass so that two
+    /// passes never decide on each other's half-done state.
+    hold: Arc<tokio::sync::Mutex<DeleteHold>>,
 }
 
 impl IngestSink {
@@ -342,7 +460,38 @@ impl IngestSink {
             extensions: crate::extmap::ExtensionMap::default(),
             gate: crate::exclusions::IngestGate::default(),
             debounce: std::time::Duration::from_millis(crate::watcher::DEFAULT_DEBOUNCE_MS),
+            last_sweep: Arc::new(Mutex::new(None)),
+            seen_on: None,
+            hold: Arc::default(),
         }
+    }
+
+    /// Mark what this sink sends as seen from now on, while `root` was the
+    /// source root.
+    pub(crate) fn seeing(mut self, mut root: RootDevice) -> Self {
+        root.at = Instant::now();
+        self.seen_on = Some(Arc::new(root));
+        self
+    }
+
+    /// The same sink and root for what is seen missing only now. With the old
+    /// time stamp the indexer would trust a search for moved files that ran
+    /// before the file went.
+    fn seeing_again(&self) -> Self {
+        match self.seen_on.as_deref() {
+            Some(root) => self.clone().seeing(root.clone()),
+            None => self.clone(),
+        }
+    }
+
+    /// Keep the state of held deletes in `marker` across restarts. A marker
+    /// that cannot be checked counts as held.
+    pub fn with_delete_hold(mut self, marker: PathBuf) -> Self {
+        self.hold = Arc::new(tokio::sync::Mutex::new(DeleteHold {
+            held: marker.try_exists().unwrap_or(true),
+            marker: Some(marker),
+        }));
+        self
     }
 
     /// FUINDEX — install the watcher debounce this kb runs with.
@@ -419,6 +568,8 @@ impl IngestSink {
                 force,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: self.seen_on.clone(),
+                renames: Vec::new(),
             })
             .await;
     }
@@ -439,6 +590,8 @@ impl IngestSink {
                 force: false,
                 re_embed: false,
                 keep_user_data: true,
+                seen_on: self.seen_on.clone(),
+                renames: Vec::new(),
             })
             .await;
     }
@@ -452,6 +605,29 @@ impl IngestSink {
         self.blocking_send_with(kind, path, force, false);
     }
 
+    /// Sync push of the renames of one watcher flush. The bus sees a
+    /// `watch.delete` for the old path of each file, as for any other rename.
+    pub(crate) fn blocking_send_renames(&self, renames: Vec<crate::follow::Rename>) {
+        let Some(first) = renames.first() else {
+            return;
+        };
+        let path = first.to.clone();
+        for rename in &renames {
+            if !rename.to.is_dir() {
+                self.mirror(WatchKind::Moved, &rename.from, false, false);
+            }
+        }
+        let _ = self.tx.blocking_send(WatchWork {
+            kind: WatchKind::Moved,
+            path,
+            force: false,
+            re_embed: false,
+            keep_user_data: false,
+            seen_on: self.seen_on.clone(),
+            renames,
+        });
+    }
+
     /// `blocking_send` plus the perf-04 re-embed hatch. `re_embed` is only
     /// meaningful with `force` (the operator reindex walk); other producers
     /// pass false.
@@ -463,6 +639,8 @@ impl IngestSink {
             force,
             re_embed,
             keep_user_data: false,
+            seen_on: self.seen_on.clone(),
+            renames: Vec::new(),
         });
     }
 }
@@ -513,6 +691,8 @@ async fn bridge_watch_to_ingest(
                         // an exclusion-shaped delete (only the reconciler
                         // produces those, via the sink directly).
                         keep_user_data: false,
+                        seen_on: None,
+                        renames: Vec::new(),
                     })
                     .await
                     .is_err()
@@ -699,6 +879,28 @@ pub fn walk_send_reindex(
     )
 }
 
+/// Every file under `root` that belongs in the index, without sending any.
+pub(crate) fn walk_paths(
+    root: &Path,
+    extensions: &crate::extmap::ExtensionMap,
+    gate: &crate::exclusions::IngestGate,
+) -> HashSet<PathBuf> {
+    walk_core(
+        root,
+        &gate.skip_patterns(),
+        false,
+        None,
+        extensions,
+        gate,
+        RecentClock {
+            now: SystemTime::now(),
+            window: std::time::Duration::ZERO,
+        },
+        |_| {},
+    )
+    .seen_paths
+}
+
 /// Shared walk body for [`walk_emit_modify`] / [`walk_send_work`]. Walks
 /// `source_root`, applies `is_indexable` + `skip_patterns` + the G5
 /// producer-side mtime dedup, records EVERY surviving file in `seen_paths`
@@ -831,6 +1033,12 @@ fn walk_core(
 /// `KbStats::doc_count`.
 #[derive(Debug, Clone, Copy)]
 pub struct ReconcileSummary {
+    /// Set when the pass deleted no vanished file because the source root
+    /// itself looks lost. The caller warns when this changes, so a root that
+    /// stays lost does not log on every pass.
+    pub held_by: Option<LostRoot>,
+    /// Rows kept for that reason although their file was not found.
+    pub rows_held: u64,
     /// Wall-clock unix seconds when the pass completed.
     pub completed_at: i64,
     /// Indexable files seen on disk this pass. NOTE: since G5 this is the
@@ -845,11 +1053,74 @@ pub struct ReconcileSummary {
     pub duration_ms: u64,
 }
 
+/// Why a reconcile pass took missing files for lost, not for deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostRoot {
+    /// The root does not exist or cannot be listed.
+    Missing,
+    /// The root is there but holds no indexable file. An unmounted disk leaves
+    /// its mount point exactly like this.
+    Empty,
+    /// More files are missing than one pass deletes on its own
+    /// ([`needs_confirmation`]), or some still are after a pass was held.
+    Partial,
+}
+
+impl LostRoot {
+    /// The value on the wire (`KbStats::last_reconcile_held_by`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LostRoot::Missing => "root_missing",
+            LostRoot::Empty => "root_empty",
+            LostRoot::Partial => "files_missing",
+        }
+    }
+}
+
+/// Are so many files `missing` that the operator has to confirm the deletes? A
+/// renamed root that one new file recreated looks like this, and so does a disk
+/// that is only partly copied back.
+///
+/// Compared with the files `on_disk`, not with the rows: the files of a renamed
+/// folder are on disk at once but get their rows one by one, and the answer must
+/// not depend on how far that is. A small corpus has too few files for that
+/// comparison, so it is protected only while no document has its file left.
+fn needs_confirmation(missing: usize, on_disk: usize, any_document_left: bool) -> bool {
+    (missing > 10 && missing > on_disk) || (missing >= 3 && !any_document_left)
+}
+
+/// Can `root` be opened and listed as a directory?
+async fn root_is_readable(root: &Path) -> bool {
+    match tokio::fs::read_dir(root).await {
+        Ok(mut dir) => dir.next_entry().await.is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Judge `root` after a walk that found the files in `walked`. `None` means
+/// that one of them, a de-mapped file (`unmapped`) or an excluded one (paths
+/// relative to the root) is still there.
+async fn lost_root(
+    root: &Path,
+    walked: &HashSet<PathBuf>,
+    unmapped: &[PathBuf],
+    excluded: &[String],
+) -> Option<LostRoot> {
+    if !root_is_readable(root).await {
+        return Some(LostRoot::Missing);
+    }
+    let there = |p: &Path| matches!(p.try_exists(), Ok(true));
+    let any_left = walked.iter().any(|p| there(p))
+        || unmapped.iter().any(|p| there(p))
+        || excluded.iter().any(|rel| there(&root.join(rel)));
+    (!any_left).then_some(LostRoot::Empty)
+}
+
 /// OL FX1 — remove duplicate document rows (one artifact id stored twice by
-/// an older binary), keeping the newest per id. Shared by [`reconcile`] and
-/// the `POST …/reindex` route so both repair paths run the same call; a clean
-/// table costs one narrow `id` scan. Best-effort: a failure is logged and
-/// leaves the table as it was. Returns the number of rows removed.
+/// an older binary), keeping the newest per id. A [`reconcile`] pass, the one
+/// of `POST …/reindex` included, runs it when its own listing shows a
+/// duplicate; a clean table costs one narrow `id` scan. Best-effort: a failure
+/// is logged and leaves the table as it was. Returns the number of rows removed.
 pub async fn heal_duplicate_rows(storage: &StorageHandle, kb: &str, from: &str) -> u64 {
     match storage.dedupe_docs().await {
         Ok(0) => 0,
@@ -866,6 +1137,25 @@ pub async fn heal_duplicate_rows(storage: &StorageHandle, kb: &str, from: &str) 
             0
         }
     }
+}
+
+/// The rows the reconcile pass works on: `(id, path, mtime)`, one per document.
+/// Duplicate rows are spotted in the listing itself, so a clean corpus is
+/// scanned once per pass; only a corpus that has some is repaired and listed
+/// again.
+async fn list_healed_rows(
+    storage: &StorageHandle,
+    kb: &str,
+) -> crate::Result<Vec<(String, String, Option<i64>)>> {
+    let rows = storage.list_reconcile_rows().await?;
+    let has_duplicate = {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(rows.len());
+        !rows.iter().all(|(id, _, _)| seen.insert(id.as_str()))
+    };
+    if has_duplicate && heal_duplicate_rows(storage, kb, "reconcile").await > 0 {
+        return storage.list_reconcile_rows().await;
+    }
+    Ok(rows)
 }
 
 /// OL ERR1 — dismiss every open error row whose path lives under one of
@@ -937,6 +1227,12 @@ pub async fn resolve_vanished_errors(
 /// Per CLAUDE.md's W1 invariant the reconciler is the "self-healing"
 /// layer; without delete propagation it isn't.
 ///
+/// A pass that finds the source root missing or empty, or most of its files
+/// missing, deletes nothing and sweeps nothing (see [`LostRoot`]): a delete
+/// takes comments, history, pins and memory links along, and an unmounted disk
+/// looks the same. Later passes hold too, until no file is missing or
+/// [`reconcile_accepting_deletes`] runs.
+///
 /// The walk runs in `spawn_blocking` for the same reason as
 /// `walk_emit_modify`; the storage query is awaited on the caller's
 /// runtime.
@@ -949,15 +1245,21 @@ pub async fn reconcile(
     source_root: PathBuf,
     skip_patterns: Vec<String>,
 ) -> ReconcileSummary {
-    let delay = recent_recheck_delay_for(sink.debounce());
-    reconcile_with_recheck(
-        sink,
-        storage,
-        source_root,
-        skip_patterns,
-        RecheckTrigger::After(delay),
-    )
-    .await
+    let recheck = RecheckTrigger::After(recent_recheck_delay_for(sink.debounce()));
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, false).await
+}
+
+/// [`reconcile`] after the operator confirmed that the missing files were
+/// deleted: this one pass deletes them, however many. A root that is missing
+/// altogether still holds.
+pub async fn reconcile_accepting_deletes(
+    sink: IngestSink,
+    storage: StorageHandle,
+    source_root: PathBuf,
+    skip_patterns: Vec<String>,
+) -> ReconcileSummary {
+    let recheck = RecheckTrigger::After(recent_recheck_delay_for(sink.debounce()));
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, true).await
 }
 
 /// [`reconcile`] with the FXLIVEFS recent-file re-check trigger injectable
@@ -970,6 +1272,19 @@ pub async fn reconcile_with_recheck(
     skip_patterns: Vec<String>,
     recheck: RecheckTrigger,
 ) -> ReconcileSummary {
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, false).await
+}
+
+async fn reconcile_pass(
+    sink: IngestSink,
+    storage: StorageHandle,
+    source_root: PathBuf,
+    skip_patterns: Vec<String>,
+    recheck: RecheckTrigger,
+    accept_deletes: bool,
+) -> ReconcileSummary {
+    let hold = Arc::clone(&sink.hold);
+    let mut hold = hold.lock().await;
     let started = std::time::Instant::now();
     let kb_name = sink.kb().clone();
 
@@ -981,12 +1296,11 @@ pub async fn reconcile_with_recheck(
     let canonical_root = tokio::fs::canonicalize(&source_root)
         .await
         .unwrap_or_else(|_| source_root.clone());
+    // Taken before the walk: every delete of this pass and of its re-check is
+    // tied to the root the walk saw.
+    let sink = sink.seeing(RootDevice::of(&canonical_root));
 
-    // OL FX1 — heal duplicate rows (one artifact id stored twice by an
-    // older binary) before the rows drive the walk.
-    heal_duplicate_rows(&storage, kb_name.as_str(), "reconcile").await;
-
-    // Fetch known rows UP FRONT: their mtimes drive the G5 producer-side
+    // Fetch known rows UP FRONT, duplicates healed: their mtimes drive the G5
     // dedup in the walk, and the SAME list drives the delete pass below. On
     // a storage error we can neither dedup nor delete — fall back to a full
     // emit (no mtime map, so the safety net still re-asserts existence) and
@@ -998,7 +1312,7 @@ pub async fn reconcile_with_recheck(
     // body-excerpt/atlas + an in-memory sort it never uses). This trims
     // the per-tick occupancy of the single-writer storage actor, which the
     // periodic reconcile loop otherwise contends against live search reads.
-    let docs = match storage.list_reconcile_rows().await {
+    let docs = match list_healed_rows(&storage, kb_name.as_str()).await {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(
@@ -1020,6 +1334,8 @@ pub async fn reconcile_with_recheck(
             });
             let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck.clone());
             return ReconcileSummary {
+                held_by: hold.held.then_some(LostRoot::Partial),
+                rows_held: 0,
                 completed_at: now_unix(),
                 files_walked: walk.seen_paths.len() as u64,
                 deletes_emitted: 0,
@@ -1063,16 +1379,17 @@ pub async fn reconcile_with_recheck(
         seen_paths: HashSet::new(),
         recent_paths: Vec::new(),
     });
-    let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck);
+    let _ = schedule_recent_recheck(&sink, walk.recent_paths, recheck);
+    let seen_paths = Arc::new(walk.seen_paths);
 
-    // R2 — snapshot the live lance doc-id set for the orphan sweep BEFORE the
-    // delete loop consumes `docs` (reconcile already holds the full list, so
-    // the sweep costs no extra lance scan).
-    let live_ids: HashSet<String> = docs.iter().map(|(id, _, _)| id.clone()).collect();
-
-    let mut deletes = 0usize;
-    for (_id, doc_path, _mtime) in docs {
-        let path = PathBuf::from(&doc_path);
+    // Every row is stat'ed before the root is judged and before anything is
+    // sent, so a root that goes away in the middle of the pass is noticed.
+    let mut unmapped: Vec<PathBuf> = Vec::new();
+    let mut vanished: Vec<PathBuf> = Vec::new();
+    let mut any_document_left = false;
+    let mut unknown = 0usize;
+    for (_id, doc_path, _mtime) in &docs {
+        let path = PathBuf::from(doc_path);
         // Only reconcile rows whose path lives under THIS kb's source
         // root — multi-kb daemons share the storage actor by kb_name,
         // but `list_reconcile_rows` returns every doc for the kb regardless
@@ -1082,7 +1399,8 @@ pub async fn reconcile_with_recheck(
         if !path.starts_with(&canonical_root) {
             continue;
         }
-        if walk.seen_paths.contains(&path) {
+        if seen_paths.contains(&path) {
+            any_document_left = true;
             continue;
         }
         // The file is not in `seen_paths` (which only collects files that
@@ -1104,7 +1422,8 @@ pub async fn reconcile_with_recheck(
         //     re-including must bring them back — Full here would permanently
         //     destroy non-re-derivable comments).
         //   - vanished               → a real delete: the Full cascade reaps
-        //     everything, user data included (the file is gone for good).
+        //     everything, user data included (the file is gone for good),
+        //     unless the pass is held (below).
         // Both delete arms route the synthetic delete through the sink: it
         // mirrors `watch.delete` to the bus (observability + the reconcile-
         // delete test) AND pushes onto the back-pressured ingest channel for
@@ -1114,21 +1433,85 @@ pub async fn reconcile_with_recheck(
                 if sink.extensions().is_indexable(&path)
                     && !sink.gate().is_excluded(&path, &canonical_root) =>
             {
-                continue
+                any_document_left = true;
             }
-            Err(_) => continue,
+            Err(_) => unknown += 1,
+            // de-mapped or excluded but still on disk → KeepUserData
             Ok(true) => {
-                // de-mapped or excluded but still on disk → KeepUserData
-                sink.send_unmapped_delete(path).await;
-                deletes += 1;
+                any_document_left = true;
+                unmapped.push(path);
             }
-            Ok(false) => {
-                // vanished → Full cascade
-                sink.send(WatchKind::Deleted, path, false).await;
-                deletes += 1;
-            }
+            // vanished → Full cascade
+            Ok(false) => vanished.push(path),
         }
     }
+
+    // Held rows stay as they are. Dropping them with KeepUserData would still
+    // lose pins, memory links and session rows and re-embed the whole corpus
+    // when the disk is back, while keeping the rows of files that were really
+    // deleted only leaves stale search hits.
+    let excluded = sink.gate().excluded_snapshot();
+    let lost = lost_root(&canonical_root, &seen_paths, &unmapped, &excluded).await;
+    // The walk above has sent the new path of a moved file, and the indexer
+    // carries the document over when it gets there.
+    if !vanished.is_empty() && lost.is_none() {
+        any_document_left |= crate::follow::drop_followed(
+            &storage,
+            &canonical_root,
+            &mut vanished,
+            Arc::clone(&seen_paths),
+        )
+        .await;
+    }
+    // A row that could not be stat'ed may be missing too, so it does not end a
+    // hold.
+    let none_missing = vanished.is_empty() && !(hold.held && unknown > 0);
+    let held_by = if docs.is_empty() {
+        None
+    } else if lost == Some(LostRoot::Missing) {
+        lost
+    } else if none_missing || accept_deletes {
+        None
+    } else if lost.is_some() {
+        lost
+    } else if hold.held || needs_confirmation(vanished.len(), seen_paths.len(), any_document_left) {
+        Some(LostRoot::Partial)
+    } else {
+        None
+    };
+    hold.set(held_by.is_some());
+    let mut rows_held = 0usize;
+    if held_by.is_some() {
+        rows_held = vanished.len();
+        vanished.clear();
+    }
+    if held_by == Some(LostRoot::Missing) {
+        unmapped.clear();
+    }
+
+    let deletes = unmapped.len() + vanished.len();
+    for path in unmapped {
+        sink.send_unmapped_delete(path).await;
+    }
+    let sink = if vanished.is_empty() {
+        sink
+    } else {
+        // The watcher may hold the rename of one of these files for as long as
+        // its debounce. It knows where an edited file went; this pass does not,
+        // so its delete has to queue behind that. Not at shutdown: nobody takes
+        // the delete any more.
+        tokio::select! {
+            _ = tokio::time::sleep(sink.debounce().saturating_mul(2)) => {}
+            _ = sink.tx.closed() => {}
+        }
+        sink.seeing_again()
+    };
+    for path in vanished {
+        sink.send(WatchKind::Deleted, path, false).await;
+    }
+
+    // After the deletes. A lost root has no seen path, so nothing is sent then.
+    resend_follow_ups(&sink, &storage, &canonical_root, &seen_paths).await;
 
     // R2 — orphan backstop. After the existing delete pass, prune sqlite
     // dependents (edges / corkboard / pinned_memories / history +
@@ -1138,31 +1521,77 @@ pub async fn reconcile_with_recheck(
     // intentional tombstone. X2 — the exempt set is the gate's excluded
     // rel-path snapshot, so an excluded doc's KEPT history rows (the
     // KeepUserData cascade left them for re-include) are never swept as
-    // orphans. Cheap when clean (one DISTINCT scan + a set diff per table);
-    // logs only when it reaps.
-    let exempt = sink.gate().excluded_snapshot();
-    match crate::cascade::sweep_orphans(&storage, live_ids, &exempt).await {
-        Ok(report) if report.total_rows > 0 => {
-            tracing::info!(
-                kb = %kb_name,
-                rows = report.total_rows,
-                "reconcile: swept orphaned sqlite dependents",
-            );
-        }
-        Ok(_) => {}
-        Err(e) => {
-            tracing::warn!(kb = %kb_name, error = %e, "reconcile: orphan sweep failed");
+    // orphans. A clean sweep still reads every one of those tables, so it runs
+    // once after boot and then once a day ([`ORPHAN_SWEEP_INTERVAL`]); a
+    // failed one is tried again on the next pass. Logs only when it reaps.
+    // Skipped while the root looks lost or deletes are held: an id without a
+    // row may belong to a file out of reach. It then stays due.
+    let sweep_at = Instant::now();
+    let last_sweep = *sink.last_sweep.lock().unwrap_or_else(|e| e.into_inner());
+    if lost.is_none() && !hold.held && sweep_due(last_sweep, sweep_at) {
+        // This list is older than the walk, so the sweep adds the ids stored
+        // at that moment before it deletes anything.
+        let live_ids: HashSet<String> = docs.into_iter().map(|(id, _, _)| id).collect();
+        match crate::cascade::sweep_orphans(&storage, live_ids, &excluded).await {
+            Ok(report) => {
+                *sink.last_sweep.lock().unwrap_or_else(|e| e.into_inner()) = Some(sweep_at);
+                if report.total_rows > 0 {
+                    tracing::info!(
+                        kb = %kb_name,
+                        rows = report.total_rows,
+                        "reconcile: swept orphaned sqlite dependents",
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(kb = %kb_name, error = %e, "reconcile: orphan sweep failed");
+            }
         }
     }
 
-    // OL ERR1 — open error rows for files that no longer exist close here.
-    resolve_vanished_errors(&storage, &kb_name, &[&canonical_root, &source_root]).await;
+    // OL ERR1 — open error rows for files that no longer exist close here,
+    // unless documents are held: their neighbours are out of reach too.
+    if !hold.held {
+        resolve_vanished_errors(&storage, &kb_name, &[&canonical_root, &source_root]).await;
+    }
 
     ReconcileSummary {
+        held_by,
+        rows_held: rows_held as u64,
         completed_at: now_unix(),
-        files_walked: walk.seen_paths.len() as u64,
+        files_walked: seen_paths.len() as u64,
         deletes_emitted: deletes as u64,
         duration_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+/// Queue the documents whose follow-up work is owed and in nobody's hands: a
+/// step of it failed, or the source was paused when the daemon started. The
+/// walk passes them over, because their files did not change. Normally one read
+/// of an empty table.
+async fn resend_follow_ups(
+    sink: &IngestSink,
+    storage: &StorageHandle,
+    canonical_root: &Path,
+    seen_paths: &HashSet<PathBuf>,
+) {
+    if sink.gate().paused() {
+        return;
+    }
+    let rows = match storage.follow_ups_waiting().await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(kb = %sink.kb(), error = %e, "reconcile: follow_ups_waiting failed");
+            return;
+        }
+    };
+    for row in rows {
+        let path = canonical_root.join(&row.rel_path);
+        // A file the walk did not see is gone, unmapped or excluded: its
+        // document leaves the index, and what it owes leaves with it.
+        if seen_paths.contains(&path) {
+            sink.send(WatchKind::Modified, path, true).await;
+        }
     }
 }
 
@@ -1361,7 +1790,7 @@ pub async fn run_with_ingest(
     // dedup pre-gate's heal can compare disk vs stored instead of firing a
     // `touch_mtimes` write on every duplicate emission (the restart-with-
     // backlog storm; see `IndexedMeta`).
-    match storage.list_content_hashes().await {
+    let stored_known = match storage.list_content_hashes().await {
         Ok(rows) => {
             let mut guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
             for (id, hash, mtime) in rows {
@@ -1378,6 +1807,7 @@ pub async fn run_with_ingest(
                 cached = guard.len(),
                 "indexer: pre-populated content-hash cache from lance",
             );
+            true
         }
         Err(e) => {
             tracing::warn!(
@@ -1385,8 +1815,27 @@ pub async fn run_with_ingest(
                 error = %e,
                 "indexer: list_content_hashes failed; startup re-embed unavoidable this run",
             );
+            false
         }
-    }
+    };
+
+    // The hashes above say "unchanged" for a document an earlier run stored and
+    // then did not get to finish. Those are known by name, and only they run
+    // again.
+    let mut resumed = resume_follow_ups(
+        &kb_name,
+        &source_slug,
+        &source_root,
+        &storage,
+        &bus,
+        &quarantine_dir,
+        &indexed_hashes,
+        stored_known,
+        chunked,
+        &extensions,
+        &gate,
+    )
+    .await;
 
     // G7 — drain the per-kb ingest channel. `recv()` returns `None` only when
     // EVERY sender (watcher sink, reconciler, route sinks) has dropped, i.e.
@@ -1394,80 +1843,125 @@ pub async fn run_with_ingest(
     // kb-filter (the channel is per-kb), no Lagged→re-walk escalation (nothing
     // to recover — the bounded channel blocks producers instead of dropping).
     let mut mtime_heals: Vec<(String, i64)> = Vec::new();
-    while let Some(work) = rx.recv().await {
-        tracing::debug!(
-            kb = %kb_name,
-            kind = ?work.kind,
-            path = %work.path.display(),
-            "indexer recv",
-        );
-        match work.kind {
-            // `force = true` bypasses the byte-identical early return — set
-            // by the operator reindex walk — so parse, edges, anchors, and
-            // coderefs re-run. It does not re-embed when hash, model, and
-            // dim match (`re_embed` is the hatch). Live watcher events +
-            // reconciler walks omit force.
-            WatchKind::Created | WatchKind::Modified => {
+    // Without a review dir (test shims) nobody could say whether a new path
+    // has comments of its own. There the old row of a renamed file waits for
+    // reconcile.
+    let mut follower = review_dir.clone().map(|dir| {
+        crate::follow::MoveFollower::new(
+            crate::relocate::RelocateCtx {
+                storage: storage.clone(),
+                source_root: source_root.clone(),
+                review_dir: dir,
+                review_lock: review_lock.clone(),
+                pending: crate::relocate::shared_pending(),
+                dedup: Some(indexed_hashes.clone()),
+                extensions: extensions.clone(),
+                kb: kb_name.clone(),
+            },
+            gate.clone(),
+            bus.clone(),
+        )
+    });
+    loop {
+        let (batch, single) = if resumed.is_empty() {
+            let Some(work) = rx.recv().await else {
+                break;
+            };
+            tracing::debug!(
+                kb = %kb_name,
+                kind = ?work.kind,
+                path = %work.path.display(),
+                "indexer recv",
+            );
+            match work.kind {
                 // GC-B7 — opportunistically grow `work` into a batch of
                 // same-kind pending items so their storage upserts share one
                 // Lance commit. `drain_ingest_batch` never blocks (try_recv
                 // only), so a live-watcher trickle still indexes one file at
                 // a time with no added latency; only a genuine backlog
                 // benefits.
-                let (batch, trailing_delete) = drain_ingest_batch(work, &mut rx);
-                process_ingest_batch(
-                    batch,
-                    &kb_name,
-                    &source_slug,
-                    &source_root,
-                    &storage,
-                    &bus,
-                    &quarantine_dir,
-                    embedder.as_ref(),
-                    review_dir.as_deref(),
-                    anchor_state.clone(),
-                    indexed_hashes.clone(),
-                    &artifact_host_suffix,
-                    versions_mode,
-                    &metrics,
-                    chunked,
-                    &extensions,
-                    &gate,
-                    &mut mtime_heals,
-                )
-                .await;
-                // A `Deleted` item that ended the drain runs AFTER the batch
-                // it was drained alongside, preserving the original recv
-                // FIFO order (a create-then-delete-same-path pair must still
-                // delete last).
-                if let Some(del) = trailing_delete {
+                WatchKind::Created | WatchKind::Modified => drain_ingest_batch(work, &mut rx),
+                WatchKind::Deleted | WatchKind::Moved => (Vec::new(), Some(work)),
+            }
+        } else {
+            let rest = resumed.split_off(resumed.len().min(INGEST_BATCH_MAX_DOCS));
+            (std::mem::replace(&mut resumed, rest), None)
+        };
+        // `force = true` bypasses the byte-identical early return — set by the
+        // operator reindex walk and for resumed work — so parse, edges,
+        // anchors, and coderefs re-run. It does not re-embed when hash, model,
+        // and dim match (`re_embed` is the hatch). Live watcher events +
+        // reconciler walks omit force.
+        if !batch.is_empty() {
+            if let Some(follower) = follower.as_mut() {
+                for left in follower.before_index(&batch).await {
                     process_delete(
                         &kb_name,
                         &source_slug,
                         &source_root,
                         &storage,
                         &bus,
-                        &del.path,
+                        &left.path,
                         indexed_hashes.clone(),
                         review_dir.as_deref(),
                         review_lock.as_deref(),
-                        del.keep_user_data,
+                        left.keep_user_data,
+                        None,
                     )
                     .await;
                 }
             }
-            WatchKind::Deleted => {
+            process_ingest_batch(
+                batch,
+                &kb_name,
+                &source_slug,
+                &source_root,
+                &storage,
+                &bus,
+                &quarantine_dir,
+                embedder.as_ref(),
+                review_dir.as_deref(),
+                anchor_state.clone(),
+                indexed_hashes.clone(),
+                &artifact_host_suffix,
+                versions_mode,
+                &metrics,
+                chunked,
+                &extensions,
+                &gate,
+                &mut mtime_heals,
+            )
+            .await;
+        }
+        // A `Deleted` or `Moved` item that ended the drain runs AFTER the batch
+        // it was drained alongside, preserving the original recv FIFO order (a
+        // create-then-delete-same-path pair must still delete last).
+        if let Some(work) = single {
+            let moved = work.kind == WatchKind::Moved;
+            let mut deletes = match follower.as_mut() {
+                Some(follower) if moved => follower.follow(&work.renames).await,
+                Some(follower) => follower.before_delete(&work).await,
+                None => Vec::new(),
+            };
+            if !moved {
+                deletes.push(crate::follow::Leftover {
+                    path: work.path,
+                    keep_user_data: work.keep_user_data,
+                });
+            }
+            for delete in deletes {
                 process_delete(
                     &kb_name,
                     &source_slug,
                     &source_root,
                     &storage,
                     &bus,
-                    &work.path,
+                    &delete.path,
                     indexed_hashes.clone(),
                     review_dir.as_deref(),
                     review_lock.as_deref(),
-                    work.keep_user_data,
+                    delete.keep_user_data,
+                    work.seen_on.as_deref(),
                 )
                 .await;
             }
@@ -1475,6 +1969,216 @@ pub async fn run_with_ingest(
         if rx.is_empty() || mtime_heals.len() >= MTIME_HEAL_BATCH_MAX {
             flush_mtime_heals(&mut mtime_heals, &kb_name, &storage, &indexed_hashes).await;
         }
+    }
+}
+
+/// The documents an earlier run of the daemon stored without finishing their
+/// follow-up work, as work to run first. They take the path of a forced
+/// reindex: read, parse, copy the stored vectors, store, run every hook. A stop
+/// or a crash leaves at most the batch in hand here.
+///
+/// A row whose document was never stored is dropped: nothing is owed for it,
+/// and the walk meets the file as new. A document whose file is gone, unmapped
+/// or excluded is left alone: the reconcile delete pass removes it, and its row
+/// with it. One that stopped the daemon on every try is given up on.
+#[allow(clippy::too_many_arguments)]
+async fn resume_follow_ups(
+    kb_name: &KbName,
+    source_slug: &SourceSlug,
+    source_root: &Path,
+    storage: &StorageHandle,
+    bus: &EventBus,
+    quarantine_dir: &Path,
+    indexed_hashes: &DedupCache,
+    // `indexed_hashes` holds every stored document. `false` = it could not be
+    // read, so a missing id proves nothing.
+    stored_known: bool,
+    chunked: bool,
+    extensions: &crate::extmap::ExtensionMap,
+    gate: &crate::exclusions::IngestGate,
+) -> Vec<WatchWork> {
+    let taken = match storage.follow_ups_take().await {
+        Ok(taken) => taken,
+        Err(e) => {
+            tracing::warn!(kb = %kb_name, error = %e, "indexer: follow_ups_take failed");
+            return Vec::new();
+        }
+    };
+    let root = crate::paths::canonical_abs(source_root);
+    if taken.check_due && stored_known {
+        owe_half_indexed(kb_name, &root, storage, indexed_hashes).await;
+    }
+    if gate.paused() {
+        // Everything found is waiting now; the first reconcile pass after the
+        // source is resumed takes it up.
+        return Vec::new();
+    }
+    let mut work = Vec::new();
+    for row in taken.rows {
+        let is_stored = !stored_known
+            || indexed_hashes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&row.artifact_id);
+        if !is_stored {
+            // The passages are stored before the document (see
+            // `commit_prepared_batch`).
+            if chunked {
+                if let Err(e) = storage
+                    .upsert_chunks(row.artifact_id.clone(), Vec::new())
+                    .await
+                {
+                    tracing::warn!(kb = %kb_name, error = %e, "upsert_chunks failed (non-fatal)");
+                }
+            }
+            if let Err(e) = storage.follow_up_forget(row.artifact_id).await {
+                tracing::warn!(kb = %kb_name, error = %e, "follow_up_forget failed");
+            }
+            continue;
+        }
+        let path = root.join(&row.rel_path);
+        if !extensions.is_indexable(&path)
+            || gate.is_excluded_rel(&row.rel_path)
+            || !matches!(path.try_exists(), Ok(true))
+        {
+            continue;
+        }
+        if row.retries >= FOLLOW_UP_RETRIES {
+            give_up_follow_up(
+                kb_name,
+                source_slug,
+                storage,
+                bus,
+                quarantine_dir,
+                &path,
+                &row.artifact_id,
+                &row.content_hash,
+                "the daemon stopped every time it worked on this document",
+            )
+            .await;
+            continue;
+        }
+        work.push(WatchWork {
+            kind: WatchKind::Modified,
+            path,
+            force: true,
+            re_embed: false,
+            keep_user_data: false,
+            renames: Vec::new(),
+            seen_on: None,
+        });
+    }
+    if !work.is_empty() {
+        tracing::info!(
+            kb = %kb_name,
+            documents = work.len(),
+            "finishing documents an earlier run stored but did not complete",
+        );
+    }
+    work
+}
+
+/// Once per volume: find the documents a binary without `index_follow_ups` left
+/// half done, and owe them. They are left to the reconcile passes and not run
+/// at once, because nothing bounds how many there are.
+async fn owe_half_indexed(
+    kb_name: &KbName,
+    canonical_root: &Path,
+    storage: &StorageHandle,
+    indexed_hashes: &DedupCache,
+) {
+    let nothing_stored = indexed_hashes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty();
+    let rows = if nothing_stored {
+        Vec::new()
+    } else {
+        match storage.list_reconcile_rows().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(
+                    kb = %kb_name,
+                    error = %e,
+                    "indexer: the check for half indexed documents waits for the next start",
+                );
+                return;
+            }
+        }
+    };
+    let stored: Vec<FollowUpRow> = {
+        let known = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
+        rows.into_iter()
+            .filter_map(|(artifact_id, path, _mtime)| {
+                let content_hash = known.get(&artifact_id)?.content_hash.clone();
+                let rel_path = crate::paths::doc_rel_path_from_canonical(&path, canonical_root);
+                (!rel_path.is_empty()).then_some(FollowUpRow {
+                    artifact_id,
+                    rel_path,
+                    content_hash,
+                    retries: 0,
+                })
+            })
+            .collect()
+    };
+    match storage.follow_ups_add_unfinished(stored).await {
+        Ok(0) => {}
+        Ok(found) => tracing::info!(
+            kb = %kb_name,
+            documents = found,
+            "found documents an older version left half indexed; reconcile finishes them",
+        ),
+        Err(e) => {
+            tracing::warn!(kb = %kb_name, error = %e, "indexer: follow_ups_add_unfinished failed")
+        }
+    }
+}
+
+/// Stop trying to finish a stored document. It ends where every document ends
+/// that fails [`QUARANTINE_THRESHOLD`] times on the same bytes: an open error
+/// that counts as quarantined, and a copy in the quarantine folder. New bytes,
+/// a reindex or a quarantine restore start over.
+#[allow(clippy::too_many_arguments)]
+async fn give_up_follow_up(
+    kb_name: &KbName,
+    source_slug: &SourceSlug,
+    storage: &StorageHandle,
+    bus: &EventBus,
+    quarantine_dir: &Path,
+    path: &Path,
+    artifact_id: &str,
+    content_hash: &str,
+    reason: &str,
+) {
+    let message = format!(
+        "follow-up: the document is stored, but its links, references or session data \
+         are not complete: {reason}"
+    );
+    // The tries before this one left no error of their own, so the count that
+    // means "quarantined" is made up here.
+    for _ in 0..QUARANTINE_THRESHOLD {
+        let _ = record_failure(
+            kb_name,
+            source_slug,
+            storage,
+            bus,
+            quarantine_dir,
+            path,
+            "storage",
+            message.clone(),
+            Some(content_hash.to_string()),
+        )
+        .await;
+        let recorded = storage
+            .retry_count_for_path_hash(path.to_path_buf(), content_hash.to_string())
+            .await
+            .unwrap_or(0);
+        if recorded + 1 >= QUARANTINE_THRESHOLD {
+            break;
+        }
+    }
+    if let Err(e) = storage.follow_up_forget(artifact_id.to_string()).await {
+        tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "follow_up_forget failed");
     }
 }
 
@@ -1556,20 +2260,45 @@ fn identity_for(path: &Path, source_root: &Path, bytes: &[u8]) -> (ArtifactId, S
 /// commits. `try_recv` never blocks — an empty channel just ends the batch
 /// at whatever's already queued, so a slow live-watcher trickle (the common
 /// case) still indexes one file at a time with no added latency; only a
-/// genuine backlog (bulk cold-import, catch-up reconcile) benefits. Stops
-/// at a `Deleted` item WITHOUT reordering it ahead of the batch — FIFO recv
-/// order stays intact (a create-then-delete-same-path pair must still
+/// genuine backlog (bulk cold-import, catch-up reconcile) benefits. Stops at a
+/// `Deleted` or `Moved` item WITHOUT reordering it ahead of the batch — FIFO
+/// recv order stays intact (a create-then-delete-same-path pair must still
 /// delete last); the caller runs it right after the batch it's returned
 /// alongside.
+///
+/// Several events for one path become one item: the file is read when the item
+/// is processed, so a second pass would only index the same bytes again. The
+/// merged item keeps every request made for the path (`force`, `re_embed`, and
+/// `Created` over `Modified`). The pulls are bounded too, so a writer that
+/// keeps repeating one path cannot hold the batch open.
 fn drain_ingest_batch(
     first: WatchWork,
     rx: &mut mpsc::Receiver<WatchWork>,
 ) -> (Vec<WatchWork>, Option<WatchWork>) {
+    use std::collections::hash_map::Entry;
+    let mut position: HashMap<PathBuf, usize> = HashMap::new();
+    position.insert(first.path.clone(), 0);
     let mut batch = vec![first];
-    while batch.len() < INGEST_BATCH_MAX_DOCS {
+    for _ in 0..INGEST_QUEUE_CAPACITY {
+        if batch.len() >= INGEST_BATCH_MAX_DOCS {
+            break;
+        }
         match rx.try_recv() {
             Ok(next) if matches!(next.kind, WatchKind::Created | WatchKind::Modified) => {
-                batch.push(next);
+                match position.entry(next.path.clone()) {
+                    Entry::Occupied(at) => {
+                        let queued = &mut batch[*at.get()];
+                        queued.force |= next.force;
+                        queued.re_embed |= next.re_embed;
+                        if next.kind == WatchKind::Created {
+                            queued.kind = WatchKind::Created;
+                        }
+                    }
+                    Entry::Vacant(slot) => {
+                        slot.insert(batch.len());
+                        batch.push(next);
+                    }
+                }
             }
             Ok(next) => return (batch, Some(next)),
             Err(_) => break,
@@ -1578,13 +2307,172 @@ fn drain_ingest_batch(
     (batch, None)
 }
 
+/// A file read once, for both the unchanged-file check and the index pass: the
+/// two then speak about the same bytes, and a large file is not read twice.
+struct Preread {
+    /// The resolved path the bytes came from, already checked to lie inside
+    /// the corpus. This is the path the row is stored under.
+    canonical: PathBuf,
+    bytes: Vec<u8>,
+    /// Taken from the open file before its bytes. If the file is written in
+    /// between, the stored mtime is the older one and the next reconcile pass
+    /// looks again; the other order could hide the write for good.
+    metadata: Option<std::fs::Metadata>,
+    artifact_id: ArtifactId,
+    content_hash: String,
+    rel_path: String,
+}
+
+/// Read and hash `canonical` on the blocking pool. The caller has resolved the
+/// path ([`crate::paths::canonical_in_root`]); nothing here resolves the
+/// original one again.
+async fn read_source(canonical: PathBuf, source_root: &Path) -> std::io::Result<Preread> {
+    let source_root = source_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut file = std::fs::File::open(&canonical)?;
+        let metadata = file.metadata().ok();
+        let mut bytes = Vec::with_capacity(metadata.as_ref().map_or(0, |m| m.len() as usize));
+        file.read_to_end(&mut bytes)?;
+        let (artifact_id, content_hash, rel_path) = identity_for(&canonical, &source_root, &bytes);
+        Ok(Preread {
+            canonical,
+            bytes,
+            metadata,
+            artifact_id,
+            content_hash,
+            rel_path,
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+}
+
+/// Modification time in whole unix seconds, the resolution rows store.
+fn mtime_secs(metadata: &std::fs::Metadata) -> Option<i64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
+/// One source file, parsed.
+struct ParsedSource {
+    /// The file's text as it is on disk.
+    raw: Arc<String>,
+    /// The HTML the document is read from: `raw` itself (the same buffer) for
+    /// an HTML source, the rendered page for Markdown.
+    html: Arc<String>,
+    fields: parser::Fields,
+    session_parse: Option<crate::sessions::SessionParse>,
+}
+
+/// The CPU half of [`prepare_doc`]: bytes to indexed fields. Synchronous and
+/// free of storage, so it runs on the blocking pool, where a panic in a parser
+/// is one failed document instead of a dead indexer task.
+fn parse_source(
+    bytes: Vec<u8>,
+    path: &Path,
+    use_markdown: bool,
+    mtime_unix: i64,
+) -> Result<ParsedSource, std::str::Utf8Error> {
+    let raw = Arc::new(String::from_utf8(bytes).map_err(|e| e.utf8_error())?);
+    #[cfg(test)]
+    assert!(!raw.contains(tests::PARSER_PANIC), "planted parser panic");
+
+    // Markdown sources render to an HTML fragment ONCE here (the same
+    // `render_fragment` the serve path wraps), so `extract` and the link-edge
+    // pass both see the rendered HTML; the flat frontmatter overrides
+    // the metadata facets. HTML sources pass through untouched.
+    let (mut fields, html) = if use_markdown {
+        let (fields, rendered) = parser::extract_markdown(&raw);
+        (fields, Arc::new(rendered))
+    } else {
+        (parser::extract(&raw), Arc::clone(&raw))
+    };
+
+    // R1 — a session transcript's parsed <body> is raw, multi-MB JSONL: it
+    // retrieves badly for itself and would bury `kb recollect`. Replace the
+    // index's view of the body + excerpt with a deterministic INSIGHT DIGEST
+    // built from the already-parsed session activity. EVERY indexed view
+    // derives from these two fields — the doc-vector embed, the BM25 `body`
+    // column (`doc.body`), the SQ5 chunk source, and
+    // the `body_text_excerpt` — so this single substitution covers them all.
+    // The raw transcript on disk is untouched (invariant #27); only what the
+    // index matches against changes. (R4 enriches the digest with extracted
+    // research queries via the same shared parse.)
+    // The parse is kept alive past the digest and lent to the enrichment
+    // ctx, so the session-capture hook reuses it instead of JSON-
+    // parsing the same multi-MB transcript a second time per capture.
+    // (`parse_session_html_full`'s filename-derived fields strip any
+    // directory prefix themselves, so passing `file_name()` here and
+    // `rel_path` in the hook's fallback yields the same result.)
+    let mut session_parse: Option<crate::sessions::SessionParse> = None;
+    if fields.kb_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY) {
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let parse = crate::sessions::parse_session_html_full(&html, filename, mtime_unix);
+        let digest = crate::sessions::session_digest(&parse);
+        if !digest.trim().is_empty() {
+            fields.body_text_excerpt = crate::sessions::session_digest_excerpt(&parse);
+            fields.body = digest;
+            // `fields.code` is LEFT AS THE PARSER SET IT, then CAPPED —
+            // it is no longer overwritten to empty (operator decision,
+            // 2026-07-21): `code` is the FULL-TEXT BM25 evidence lane for a
+            // session — every exact token that ever appeared anywhere in it
+            // should be findable — while `body`/embed/SQ5-chunks/excerpt
+            // (above) stay the R1 digest, the small high-signal
+            // ranking-rationale surface. The parser's `code_blocks` selector
+            // (`pre code, pre`, parser.rs) is a document-wide CSS sweep, not
+            // a `<body>`-scoped walk: it skips a `<pre>` under a
+            // `<script>`/`<style>`/`<template>`/`<noscript>` ancestor (the
+            // same skip as `body_text`), but a `hidden` attribute and a
+            // `<section>`/`<details>` ancestor are invisible to it. So
+            // `fields.code` ALREADY holds both the main
+            // transcript `<pre>` AND every sidecar-text tail block's
+            // `<details><pre>` (`sessions::SIDECAR_TEXT_BLOCK_ID`, present
+            // only when the capture walked `agent-*.jsonl` sidecars) —
+            // empirically pinned by
+            // `parser::tests::code_field_includes_both_main_transcript_and_sidecar_text_pre_blocks`.
+            //
+            // W0.6 amendment (2026-07-22): the first ship left the MAIN
+            // transcript portion completely uncapped (only the sidecar-text
+            // block's own `SIDECAR_TEXT_AGENT_CAP_BYTES`/
+            // `SIDECAR_TEXT_TOTAL_CAP_BYTES` budgets applied) — on the live
+            // 916-row sessions corpus that let the corpus-wide sum of `code`
+            // bytes exceed Arrow's `i32::MAX` (~2.147 GB) ceiling, panicking
+            // `lance`'s `interleave_bytes` (`arrow-select`'s
+            // `interleave.rs`) on `kb reindex`/every `recollect` call. `code`
+            // is now capped WHOLE (main transcript + sidecar-text combined,
+            // one guard, `sessions::truncate_code_field`) to
+            // `sessions::SESSION_CODE_FIELD_CAP_BYTES` (32 KiB) — see that
+            // constant's doc comment for the corpus-wide sizing arithmetic.
+            // `code` carries no embedding weight (the embed reads
+            // only `fields.body`), so this only affects BM25 exact-token
+            // reach on `code` (`code` is one of `FTS_COLUMNS`), never vector
+            // relevance.
+            fields.code = crate::sessions::truncate_code_field(&fields.code);
+        }
+        session_parse = Some(parse);
+    }
+    Ok(ParsedSource {
+        raw,
+        html,
+        fields,
+        session_parse,
+    })
+}
+
 /// GC-B7 — one file's worth of parsed/embedded state, ready for a batched
-/// `storage.upsert_docs` call. Produced by `prepare_doc` (read → parse →
-/// embed — everything the drain-batching loop can safely do BEFORE the
-/// storage commit); consumed by `finish_indexed_doc` (chunks → enrichment →
-/// events → dedup-cache — everything that assumes the doc's row already
-/// exists). Splitting the old `index_file` pipeline here is what lets N
-/// files share ONE Lance commit instead of N.
+/// storage commit. Produced by `prepare_doc` (read → parse → embed —
+/// everything the drain-batching loop can safely do BEFORE the storage
+/// commit); stored by `commit_prepared_batch`; consumed by
+/// `finish_indexed_doc` (enrichment → events → dedup-cache — everything that
+/// assumes the doc's row already exists). Splitting the old `index_file`
+/// pipeline here is what lets N files share ONE Lance commit instead of N.
 struct PreparedDoc {
     path: PathBuf,
     run_id: RunId,
@@ -1593,8 +2481,9 @@ struct PreparedDoc {
     artifact_id: ArtifactId,
     content_hash: String,
     rel_path: String,
-    html: String,
-    raw: String,
+    /// The same buffer as `raw` for an HTML source.
+    html: Arc<String>,
+    raw: Arc<String>,
     session_parse: Option<crate::sessions::SessionParse>,
     doc: Doc,
     chunk_docs: Vec<crate::storage::schema::ChunkDoc>,
@@ -1615,21 +2504,25 @@ struct PreparedDoc {
     /// Model that produced `doc.embedding`, when this pass can name it.
     /// `None` when the upsert writes a null vector (no embedder, or the
     /// quarantine gate skipped the embed). Recorded beside the vector only
-    /// after the upsert commits — see `finish_indexed_doc`.
+    /// after the upsert commits — see `StorageMsg::UpsertDocs`.
     embedding_model: Option<String>,
     /// What `doc_embedding_model` held for this artifact when `prepare_doc`
     /// looked (it reads it anyway, for the reuse decision). `None` = the
     /// lookup FAILED (unknown: always write); `Some(None)` = no row;
-    /// `Some(Some(m))` = recorded model. `finish_indexed_doc` skips the
-    /// per-doc record/clear round trip when it would change nothing.
+    /// `Some(Some(m))` = recorded model. A record or clear that would change
+    /// nothing is left out of the commit.
     stored_embedding_model: Option<Option<String>>,
+    /// An earlier run stored these same bytes and did not finish the follow-up
+    /// work. Set when the batch is committed.
+    retried: bool,
+    /// Steps of this run that failed and are worth another try.
+    failed_steps: Vec<String>,
 }
 
 /// Does recording `new` over `stored` change anything? `stored == None` is
 /// "lookup failed" and always writes; otherwise an unchanged value (same
-/// model, or no model on both sides) needs no actor round trip. A reindex of
-/// a whole corpus used to pay one write-lock DELETE per doc for the
-/// no-embedder case.
+/// model, or no model on both sides) needs no write. A reindex of a whole
+/// corpus used to pay one write-lock DELETE per doc for the no-embedder case.
 fn embedding_model_write_needed(new: Option<&str>, stored: Option<&Option<String>>) -> bool {
     let Some(stored) = stored else {
         return true;
@@ -1652,6 +2545,8 @@ async fn finish_run_tail(
     path: &Path,
     started: Instant,
     ok: bool,
+    // The stored document whose follow-up work this run finished.
+    followed_up: Option<&ArtifactId>,
 ) {
     let elapsed_ms = started.elapsed().as_millis() as u64;
     // TM-track — per-file index wall time (read→parse→embed→upsert→enrich).
@@ -1670,9 +2565,22 @@ async fn finish_run_tail(
             "ok": ok,
         }),
     );
-    let _ = storage
-        .finish_run(run_id.clone(), ok_count, err_count, unix_now())
-        .await;
+    let closed = match followed_up {
+        Some(id) => {
+            let id = id.as_str().to_string();
+            storage
+                .finish_indexed_run(run_id.clone(), id, unix_now())
+                .await
+        }
+        None => {
+            storage
+                .finish_run(run_id.clone(), ok_count, err_count, unix_now())
+                .await
+        }
+    };
+    if let Err(e) = closed {
+        tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "closing the index run failed");
+    }
     bus.emit(
         "index.complete",
         json!({
@@ -1968,6 +2876,8 @@ async fn retry_edge_errors_on_unchanged(
         raw_source: raw,
         versions_mode: crate::vcs::VersionsMode::Off,
         session_parse: None,
+        session_view: None,
+        link_names: None,
     };
     let (attempts, result) = retry_bounded(
         EDGE_RETRY_ATTEMPTS,
@@ -2036,17 +2946,19 @@ async fn process_ingest_batch(
         // A path that leads out of the corpus is not corpus content, however
         // the event got here (a linked directory under the watcher, a route
         // nudge). Drop it before anything below opens the file.
-        if matches!(
-            crate::paths::canonical_in_root(&work.path, source_root),
-            Ok(None)
-        ) {
-            tracing::warn!(
-                kb = %kb_name,
-                path = %work.path.display(),
-                "not indexed: the path leads outside the corpus folder",
-            );
-            continue;
-        }
+        let canonical = match crate::paths::canonical_in_root(&work.path, source_root) {
+            Ok(Some(canonical)) => Some(canonical),
+            Ok(None) => {
+                tracing::warn!(
+                    kb = %kb_name,
+                    path = %work.path.display(),
+                    "not indexed: the path leads outside the corpus folder",
+                );
+                continue;
+            }
+            // Vanished or unreadable: `prepare_doc` looks again and decides.
+            Err(_) => None,
+        };
         let change_kind = if work.kind == WatchKind::Created {
             ChangeKind::Created
         } else {
@@ -2061,82 +2973,78 @@ async fn process_ingest_batch(
         // each unchanged file would still spin up a sqlite run row and a
         // full `index.start`/`index.file`/`index.complete` triple. Reading +
         // hashing here and bailing on a confirmed hit BEFORE `begin_run`
-        // makes a no-op pass truly silent.
-        if !work.force {
-            if let Ok(bytes) = tokio::fs::read(&work.path).await {
-                let (artifact_id, content_hash, rel_path) =
-                    identity_for(&work.path, source_root, &bytes);
-                let (unchanged, stored_mtime) = {
-                    let guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.get(artifact_id.as_str()) {
-                        Some(cached) if cached.content_hash == content_hash => {
-                            (true, cached.mtime_unix)
-                        }
-                        _ => (false, None),
+        // makes a no-op pass truly silent. A changed file hands what was read
+        // on to `prepare_doc`. A failed read hands on nothing: that function
+        // reads again and records the failure.
+        let preread = match canonical {
+            Some(canonical) if !work.force => read_source(canonical, source_root).await.ok(),
+            _ => None,
+        };
+        if let Some(read) = &preread {
+            let (unchanged, stored_mtime) = {
+                let guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.get(read.artifact_id.as_str()) {
+                    Some(cached) if cached.content_hash == read.content_hash => {
+                        (true, cached.mtime_unix)
                     }
-                };
-                if unchanged {
-                    // Heal a stale stored mtime before bailing — see the
-                    // original rationale (a `git checkout`-touched-but-
-                    // unchanged file re-emits `watch.modify` forever
-                    // otherwise). v0.24 SC1: heal ONLY when the on-disk
-                    // mtime actually differs from the STORED one. This used
-                    // to fire unconditionally on every dedup-skip, turning
-                    // each duplicate emission of an unchanged file (restart
-                    // initial-walk, reconcile ticks over a live backlog,
-                    // overflow rescans) into a full-table-scan lance UPDATE
-                    // + one manifest commit, serialized on the single-writer
-                    // actor ahead of real ingest — the restart-with-backlog
-                    // quadratic storm (20k corpus: drain collapsed to
-                    // ~1 doc/s, manifests 269→1,994, 2 GB RSS in the scale
-                    // lab). Duplicates carry an unchanged mtime, so this
-                    // compare makes them write-free; a genuine touch still
-                    // heals exactly once (self-limiting, as before), in one
-                    // commit with the other files touched around it.
-                    if let Some(disk_mtime) = tokio::fs::metadata(&work.path)
-                        .await
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                    {
-                        if stored_mtime != Some(disk_mtime) {
-                            mtime_heals.push((artifact_id.as_str().to_string(), disk_mtime));
-                        }
-                    }
-                    // ops-06 — beside the mtime heal, before continue. Only a
-                    // NULL-hash `"io"` row is dismissed. Storage/edge/delete
-                    // NULL-hash rows and hashed quarantine / embed-gate rows
-                    // stay until a real success. `force` never reaches this arm.
-                    dismiss_null_hash_open_errors(
-                        storage,
-                        bus,
-                        kb_name,
-                        &work.path,
-                        &mut null_hash_errors,
-                    )
-                    .await;
-                    // A failed edge write is retried here (bounded), not just
-                    // left for a content change that may never come.
-                    retry_edge_errors_on_unchanged(
-                        storage,
-                        bus,
-                        kb_name,
-                        source_slug,
-                        source_root,
-                        quarantine_dir,
-                        &work.path,
-                        &bytes,
-                        &artifact_id,
-                        &rel_path,
-                        &content_hash,
-                        artifact_host_suffix,
-                        extensions,
-                        &mut null_hash_errors,
-                    )
-                    .await;
-                    continue;
+                    _ => (false, None),
                 }
+            };
+            if unchanged {
+                // Heal a stale stored mtime before bailing — see the
+                // original rationale (a `git checkout`-touched-but-
+                // unchanged file re-emits `watch.modify` forever
+                // otherwise). v0.24 SC1: heal ONLY when the on-disk
+                // mtime actually differs from the STORED one. This used
+                // to fire unconditionally on every dedup-skip, turning
+                // each duplicate emission of an unchanged file (restart
+                // initial-walk, reconcile ticks over a live backlog,
+                // overflow rescans) into a full-table-scan lance UPDATE
+                // + one manifest commit, serialized on the single-writer
+                // actor ahead of real ingest — the restart-with-backlog
+                // quadratic storm (20k corpus: drain collapsed to
+                // ~1 doc/s, manifests 269→1,994, 2 GB RSS in the scale
+                // lab). Duplicates carry an unchanged mtime, so this
+                // compare makes them write-free; a genuine touch still
+                // heals exactly once (self-limiting, as before), in one
+                // commit with the other files touched around it.
+                if let Some(disk_mtime) = read.metadata.as_ref().and_then(mtime_secs) {
+                    if stored_mtime != Some(disk_mtime) {
+                        mtime_heals.push((read.artifact_id.as_str().to_string(), disk_mtime));
+                    }
+                }
+                // ops-06 — beside the mtime heal, before continue. Only a
+                // NULL-hash `"io"` row is dismissed. Storage/edge/delete
+                // NULL-hash rows and hashed quarantine / embed-gate rows
+                // stay until a real success. `force` never reaches this arm.
+                dismiss_null_hash_open_errors(
+                    storage,
+                    bus,
+                    kb_name,
+                    &work.path,
+                    &mut null_hash_errors,
+                )
+                .await;
+                // A failed edge write is retried here (bounded), not just
+                // left for a content change that may never come.
+                retry_edge_errors_on_unchanged(
+                    storage,
+                    bus,
+                    kb_name,
+                    source_slug,
+                    source_root,
+                    quarantine_dir,
+                    &work.path,
+                    &read.bytes,
+                    &read.artifact_id,
+                    &read.rel_path,
+                    &read.content_hash,
+                    artifact_host_suffix,
+                    extensions,
+                    &mut null_hash_errors,
+                )
+                .await;
+                continue;
             }
         }
 
@@ -2177,6 +3085,7 @@ async fn process_ingest_batch(
             chunked,
             extensions,
             gate,
+            preread,
         )
         .await
         {
@@ -2219,14 +3128,14 @@ async fn process_ingest_batch(
                 // covers the common case): nothing to upsert, but the file
                 // WAS successfully considered, so the run finishes `ok`.
                 finish_run_tail(
-                    bus, storage, kb_name, metrics, &run_id, &work.path, started, true,
+                    bus, storage, kb_name, metrics, &run_id, &work.path, started, true, None,
                 )
                 .await;
             }
             Err(()) => {
                 // `prepare_doc` already called `record_failure` internally.
                 finish_run_tail(
-                    bus, storage, kb_name, metrics, &run_id, &work.path, started, false,
+                    bus, storage, kb_name, metrics, &run_id, &work.path, started, false, None,
                 )
                 .await;
             }
@@ -2255,15 +3164,132 @@ async fn process_ingest_batch(
     }
 }
 
-/// GC-B7 — commit a whole prepared batch in ONE Lance `merge_insert`
-/// (`storage::lance::Storage::upsert_docs`, previously wired but unused by
-/// this path — see the 2026-07-11 scale-test report). `merge_insert` is a
-/// single atomic commit, so a failure doesn't tell us WHICH doc was the
-/// problem (e.g. a stray schema/dim mismatch on one embedding); the bisect
-/// fallback below retries singularly so one bad doc can't sink the rest of
-/// the batch. That's the rare path — a healthy corpus never hits it — so
-/// the extra per-doc round trips there are an acceptable cost for full
-/// error isolation.
+/// Store a prepared batch and return the documents that are stored now, in
+/// order. `finish_indexed_doc` must follow for each of them. A stop may come at
+/// any point in between, and then a later start has to be able to finish them:
+///
+/// 1. `index_follow_ups` notes, in one write for the batch, that the work is
+///    owed. If that cannot be written, nothing is stored: a stored row without
+///    the note would look complete for ever.
+/// 2. The passage vectors, before the document row. They are the expensive
+///    part, and once the row's hash is stored nobody would make them again. A
+///    search drops passages without a document, so an early one is harmless.
+/// 3. GC-B7 — all documents in ONE Lance `merge_insert`
+///    (`storage::lance::Storage::upsert_docs`), with the models of their
+///    vectors. `merge_insert` is a single atomic commit, so a failure doesn't
+///    tell us WHICH doc was the problem (e.g. a stray schema/dim mismatch on
+///    one embedding); the fallback retries singularly so one bad doc can't sink
+///    the rest of the batch. That's the rare path — a healthy corpus never hits
+///    it — so the extra per-doc round trips there are an acceptable cost for
+///    full error isolation. The note of a document that fails here stays: its
+///    passages may no longer fit its old row.
+#[allow(clippy::too_many_arguments)]
+async fn commit_prepared_batch(
+    mut batch: Vec<PreparedDoc>,
+    kb_name: &KbName,
+    source_slug: &SourceSlug,
+    storage: &StorageHandle,
+    bus: &EventBus,
+    quarantine_dir: &Path,
+    metrics: &crate::metrics::PipelineMetrics,
+    chunked: bool,
+) -> Vec<PreparedDoc> {
+    let owed: Vec<FollowUpRow> = batch
+        .iter()
+        .map(|p| FollowUpRow {
+            artifact_id: p.artifact_id.as_str().to_string(),
+            rel_path: p.rel_path.clone(),
+            content_hash: p.content_hash.clone(),
+            retries: 0,
+        })
+        .collect();
+    let not_stored = |p: PreparedDoc, message: String| async move {
+        let _ = record_failure(
+            kb_name,
+            source_slug,
+            storage,
+            bus,
+            quarantine_dir,
+            &p.path,
+            "storage",
+            message,
+            Some(p.content_hash.clone()),
+        )
+        .await;
+        finish_run_tail(
+            bus, storage, kb_name, metrics, &p.run_id, &p.path, p.started, false, None,
+        )
+        .await;
+    };
+    let retried: HashSet<String> = match storage.follow_ups_open(owed).await {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(e) => {
+            for p in batch {
+                not_stored(p, format!("upsert: follow-up note: {e}")).await;
+            }
+            return Vec::new();
+        }
+    };
+
+    for p in &mut batch {
+        let id = p.artifact_id.as_str();
+        p.retried = retried.contains(id);
+        // SQ5 — sync the doc's passage chunks. Gate on `chunked` (NOT on
+        // chunk_docs being non-empty): when chunking is on but a chunk-embed
+        // failed (or the doc is body-less), chunk_docs is empty and the empty
+        // replace clears the doc's STALE chunks — otherwise old passages would
+        // linger and surface in search. Non-fatal: until it is tried again,
+        // search uses the doc-level vector arm.
+        if chunked {
+            let chunk_docs = std::mem::take(&mut p.chunk_docs);
+            if let Err(e) = storage.upsert_chunks(id.to_string(), chunk_docs).await {
+                tracing::warn!(kb = %kb_name, error = %e, "upsert_chunks failed (non-fatal)");
+                p.failed_steps.push(format!("upsert_chunks: {e}"));
+            }
+        }
+    }
+
+    let models_of = |docs: &[PreparedDoc]| -> Vec<(String, Option<String>)> {
+        docs.iter()
+            .filter(|p| {
+                embedding_model_write_needed(
+                    p.embedding_model.as_deref(),
+                    p.stored_embedding_model.as_ref(),
+                )
+            })
+            .map(|p| {
+                (
+                    p.artifact_id.as_str().to_string(),
+                    p.embedding_model.clone(),
+                )
+            })
+            .collect()
+    };
+    let docs: Vec<Doc> = batch.iter().map(|p| p.doc.clone()).collect();
+    if storage.index_docs(docs, models_of(&batch)).await.is_ok() {
+        return batch;
+    }
+
+    let mut stored = Vec::with_capacity(batch.len());
+    for p in batch {
+        let models = models_of(std::slice::from_ref(&p));
+        match storage.index_docs(vec![p.doc.clone()], models).await {
+            Ok(()) => stored.push(p),
+            Err(e) => {
+                if chunked {
+                    let id = p.artifact_id.as_str().to_string();
+                    if let Err(e) = storage.upsert_chunks(id, Vec::new()).await {
+                        tracing::warn!(kb = %kb_name, error = %e, "upsert_chunks failed (non-fatal)");
+                    }
+                }
+                not_stored(p, format!("upsert: {e}")).await;
+            }
+        }
+    }
+    stored
+}
+
+/// Store a prepared batch, then do the follow-up work of each document.
 #[allow(clippy::too_many_arguments)]
 async fn flush_prepared_batch(
     batch: Vec<PreparedDoc>,
@@ -2281,70 +3307,38 @@ async fn flush_prepared_batch(
     metrics: &crate::metrics::PipelineMetrics,
     chunked: bool,
 ) {
-    let docs: Vec<Doc> = batch.iter().map(|p| p.doc.clone()).collect();
-    if storage.upsert_docs(docs).await.is_ok() {
-        for p in batch {
-            finish_indexed_doc(
-                p,
-                kb_name,
-                source_slug,
-                source_root,
-                storage,
-                bus,
-                quarantine_dir,
-                review_dir,
-                anchor_state.clone(),
-                indexed_hashes.clone(),
-                artifact_host_suffix,
-                versions_mode,
-                metrics,
-                chunked,
-            )
-            .await;
-        }
-        return;
-    }
-
-    for p in batch {
-        match storage.upsert_doc(p.doc.clone()).await {
-            Ok(()) => {
-                finish_indexed_doc(
-                    p,
-                    kb_name,
-                    source_slug,
-                    source_root,
-                    storage,
-                    bus,
-                    quarantine_dir,
-                    review_dir,
-                    anchor_state.clone(),
-                    indexed_hashes.clone(),
-                    artifact_host_suffix,
-                    versions_mode,
-                    metrics,
-                    chunked,
-                )
-                .await;
-            }
-            Err(e) => {
-                let _ = record_failure(
-                    kb_name,
-                    source_slug,
-                    storage,
-                    bus,
-                    quarantine_dir,
-                    &p.path,
-                    "storage",
-                    format!("upsert: {e}"),
-                    Some(p.content_hash.clone()),
-                )
-                .await;
-                finish_run_tail(
-                    bus, storage, kb_name, metrics, &p.run_id, &p.path, p.started, false,
-                )
-                .await;
-            }
-        }
+    let stored = commit_prepared_batch(
+        batch,
+        kb_name,
+        source_slug,
+        storage,
+        bus,
+        quarantine_dir,
+        metrics,
+        chunked,
+    )
+    .await;
+    // Every row of the batch is stored by now, so one list of link targets
+    // serves all of them, links between two of its notes included.
+    let link_names = LinkNames::new();
+    for p in stored {
+        finish_indexed_doc(
+            p,
+            kb_name,
+            source_slug,
+            source_root,
+            storage,
+            bus,
+            quarantine_dir,
+            review_dir,
+            anchor_state.clone(),
+            indexed_hashes.clone(),
+            artifact_host_suffix,
+            versions_mode,
+            metrics,
+            &link_names,
+        )
+        .await;
     }
 }
 
@@ -2388,18 +3382,18 @@ fn cap_chunks_to(
     (chunks, total)
 }
 
-/// perf-04 — chunk side of the lock-step reuse decision.
+/// perf-04 — chunk side of the reuse decision.
 ///
 /// `NotChunked`: the chunk path is off, so there is no chunk vector to
 /// diverge from the doc vector. `Aligned`: every parsed chunk has a stored
-/// vector of the resolved dim at the same idx and text. `Unusable`: chunking
-/// is on and the stored chunk vectors cannot be copied onto the parsed
-/// chunks — the doc vector must not be copied either.
+/// vector of the resolved dim for the same text. `Partial`: chunking is on
+/// and at least one parsed chunk must be embedded, so the doc vector may be
+/// copied only when the stored model is known to be the live one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChunkReuse {
     NotChunked,
     Aligned,
-    Unusable,
+    Partial,
 }
 
 /// LEGACY sidecar beside the per-kb quarantine directory. The producer-model
@@ -2547,35 +3541,6 @@ async fn stored_embedding_model_checked(
         .ok()
 }
 
-async fn record_embedding_model(
-    storage: &StorageHandle,
-    quarantine_dir: &Path,
-    artifact_id: &str,
-    model: &str,
-) {
-    let model = model.trim();
-    if artifact_id.is_empty() || model.is_empty() {
-        return;
-    }
-    ensure_embedding_sidecar_imported(storage, quarantine_dir).await;
-    if let Err(e) = storage
-        .embedding_model_set(artifact_id.to_string(), Some(model.to_string()))
-        .await
-    {
-        tracing::warn!(error = %e, "failed to record embedding model");
-    }
-}
-
-async fn clear_embedding_model(storage: &StorageHandle, quarantine_dir: &Path, artifact_id: &str) {
-    ensure_embedding_sidecar_imported(storage, quarantine_dir).await;
-    if let Err(e) = storage
-        .embedding_model_set(artifact_id.to_string(), None)
-        .await
-    {
-        tracing::warn!(error = %e, "failed to clear embedding model");
-    }
-}
-
 type EmbedderIdentityCache =
     HashMap<usize, (std::sync::Weak<Mutex<Embedder>>, &'static str, usize)>;
 
@@ -2613,8 +3578,8 @@ fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
 struct EmbeddingReuseQuery<'a> {
     /// Explicit re-embed hatch. Wins over an unchanged input.
     re_embed: bool,
-    /// Same file bytes as the last index, or changed bytes with the same
-    /// parsed body as the stored row (see [`embed_input_unchanged`]). Not
+    /// Same file bytes as the last index, or changed bytes whose embedder
+    /// input is that of the stored row (see [`embed_input_unchanged`]). Not
     /// proof that the stored vector was made from that text: after a parser
     /// or digest change a plain reindex writes the new body and keeps the
     /// old vector, and later metadata-only edits keep it too. `re_embed` is
@@ -2637,9 +3602,14 @@ struct EmbeddingReuseQuery<'a> {
     chunks: ChunkReuse,
 }
 
-/// Whether an index pass may copy stored vectors instead of calling the
-/// embedder. Doc and chunk vectors are lock-step: if either side cannot be
-/// reused, neither is (`ChunkReuse::Unusable`, or a missing doc vector).
+/// Whether an index pass may copy the stored doc vector instead of calling the
+/// embedder.
+///
+/// The rule for one document: all its vectors come from ONE model. When the
+/// stored model's name equals the live one, each vector may be copied or made
+/// anew on its own. When the stored model is unknown and only inferred from the
+/// dim, a copy next to a fresh vector could mix two models, so either every
+/// vector is copied or none is (`ChunkReuse::Partial` refuses).
 fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
     if q.re_embed || !q.input_unchanged {
         return false;
@@ -2655,7 +3625,7 @@ fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
     }
     match q.chunks {
         ChunkReuse::NotChunked | ChunkReuse::Aligned => true,
-        ChunkReuse::Unusable => false,
+        ChunkReuse::Partial => q.stored_model == Some(model),
     }
 }
 
@@ -2687,37 +3657,33 @@ fn resolved_model_matches_stored(
         == 1
 }
 
-fn classify_chunk_reuse(
+/// Match parsed chunks to stored vectors by text: the vector was made from
+/// exactly the text stored beside it, so equal text means an equal vector
+/// wherever the chunk now sits. Returns the copied vectors by chunk idx and the
+/// positions in `parsed` that have none.
+fn split_chunk_reuse(
     parsed: &[crate::chunk::Chunk],
     stored: &[crate::storage::schema::ChunkDoc],
     dim: usize,
-) -> ChunkReuse {
-    if parsed.len() != stored.len() {
-        return ChunkReuse::Unusable;
-    }
-    let mut by_idx: HashMap<u32, &crate::storage::schema::ChunkDoc> = HashMap::new();
-    for chunk in stored {
-        if by_idx.insert(chunk.chunk_idx, chunk).is_some() {
-            return ChunkReuse::Unusable;
+) -> (HashMap<u32, Vec<f32>>, Vec<usize>) {
+    let by_text: HashMap<&str, &Vec<f32>> = stored
+        .iter()
+        .filter_map(|c| {
+            let vector = c.embedding.as_ref().filter(|v| v.len() == dim)?;
+            Some((c.text.as_str(), vector))
+        })
+        .collect();
+    let mut reused = HashMap::with_capacity(parsed.len());
+    let mut misses = Vec::new();
+    for (position, chunk) in parsed.iter().enumerate() {
+        match by_text.get(chunk.text.as_str()) {
+            Some(vector) => {
+                reused.insert(chunk.idx, (*vector).clone());
+            }
+            None => misses.push(position),
         }
     }
-    for parsed_chunk in parsed {
-        let Some(stored_chunk) = by_idx.remove(&parsed_chunk.idx) else {
-            return ChunkReuse::Unusable;
-        };
-        if stored_chunk.text != parsed_chunk.text {
-            return ChunkReuse::Unusable;
-        }
-        match stored_chunk.embedding.as_ref() {
-            Some(vector) if vector.len() == dim => {}
-            _ => return ChunkReuse::Unusable,
-        }
-    }
-    if by_idx.is_empty() {
-        ChunkReuse::Aligned
-    } else {
-        ChunkReuse::Unusable
-    }
+    (reused, misses)
 }
 
 fn passage_chunks(fields: &parser::Fields) -> (Vec<crate::chunk::Chunk>, usize) {
@@ -2730,34 +3696,13 @@ fn passage_chunks(fields: &parser::Fields) -> (Vec<crate::chunk::Chunk>, usize) 
     cap_chunks_to(chunks, MAX_CHUNKS_PER_DOC)
 }
 
-fn copy_chunk_vectors(
-    artifact_id: &ArtifactId,
-    parsed: &[crate::chunk::Chunk],
-    stored: &[crate::storage::schema::ChunkDoc],
-) -> Vec<crate::storage::schema::ChunkDoc> {
-    parsed
-        .iter()
-        .map(|chunk| {
-            let embedding = stored
-                .iter()
-                .find(|stored_chunk| stored_chunk.chunk_idx == chunk.idx)
-                .and_then(|stored_chunk| stored_chunk.embedding.clone());
-            crate::storage::schema::ChunkDoc {
-                chunk_id: format!("{}#{}", artifact_id.as_str(), chunk.idx),
-                doc_id: artifact_id.as_str().to_string(),
-                chunk_idx: chunk.idx,
-                text: chunk.text.clone(),
-                embedding,
-            }
-        })
-        .collect()
-}
-
-/// Whether the stored row's body, the only text the doc vector is made from,
-/// equals the freshly parsed one. A metadata-only edit (salience, tags,
-/// status) changes the file's hash but not this. A storage error or a missing
-/// row reads as "changed" and falls through to a real embed. Chunk texts also
-/// carry the title and headings; [`classify_chunk_reuse`] compares those.
+/// Whether the embedder would be given the same text as when the stored doc
+/// vector was made. That text is the row's body up to the input cap, so the
+/// capped texts are compared: an edit past the cap changes nothing the model
+/// sees. A metadata-only edit (salience, tags, status) changes the file's hash
+/// but not this either. A storage error or a missing row reads as "changed"
+/// and falls through to a real embed. Chunk texts also carry the title and
+/// headings; [`split_chunk_reuse`] compares those.
 async fn embed_input_unchanged(
     storage: &StorageHandle,
     artifact_id: &ArtifactId,
@@ -2766,64 +3711,109 @@ async fn embed_input_unchanged(
     storage
         .get_bodies_by_ids(vec![artifact_id.as_str().to_string()])
         .await
-        .is_ok_and(|rows| rows.first().is_some_and(|(_, stored)| stored == body))
+        .is_ok_and(|rows| {
+            rows.first()
+                .is_some_and(|(_, stored)| cap_embed_input(stored) == cap_embed_input(body))
+        })
+}
+
+/// What [`stored_vectors`] needs to know about the document being indexed.
+struct ReuseInputs<'a> {
+    body: &'a str,
+    /// Parsed passage chunks; `None` when chunking is off.
+    chunks: Option<&'a [crate::chunk::Chunk]>,
+    /// The live embedder.
+    model: &'a str,
+    dim: usize,
+    re_embed: bool,
+    /// The file's bytes are those of the last index (a forced reindex).
+    same_bytes: bool,
+    /// The dedup cache knows the document, so there is a row to read.
+    previously_indexed: bool,
+    stored_model: Option<&'a str>,
+}
+
+/// Vectors an index pass takes over from the stored row.
+#[derive(Default)]
+struct StoredVectors {
+    /// `None` = the document must be embedded.
+    doc: Option<Vec<f32>>,
+    /// By chunk idx.
+    chunks: HashMap<u32, Vec<f32>>,
+    /// Positions of the parsed chunks that must be embedded.
+    chunk_misses: Vec<usize>,
 }
 
 /// Relocate's preserve-embedding path copies the stored vector onto the
-/// upsert instead of re-embedding. This is that copy for a reindex whose
-/// embed input is unchanged: both the doc vector and the chunk vectors, or
-/// neither. A storage miss falls through to a real embed.
-#[allow(clippy::too_many_arguments)]
-async fn try_preserve_embeddings(
+/// upsert instead of re-embedding. This is that copy for a reindex: the doc
+/// vector when its input is unchanged, and the chunk vectors whose text is
+/// unchanged, under the one-model rule of [`reuse_stored_embedding`]. A storage
+/// miss falls through to a real embed.
+async fn stored_vectors(
     storage: &StorageHandle,
     artifact_id: &ArtifactId,
-    parsed: &[crate::chunk::Chunk],
-    chunked: bool,
-    resolved_model: &str,
-    resolved_dim: usize,
-    re_embed: bool,
-    input_unchanged: bool,
-    stored_model: Option<&str>,
-) -> Option<(Vec<f32>, Vec<crate::storage::schema::ChunkDoc>)> {
-    if re_embed || !input_unchanged {
-        return None;
+    q: &ReuseInputs<'_>,
+) -> StoredVectors {
+    let nothing = || StoredVectors {
+        chunk_misses: (0..q.chunks.map_or(0, |c| c.len())).collect(),
+        ..StoredVectors::default()
+    };
+    if q.re_embed || !q.previously_indexed {
+        return nothing();
     }
-    let doc_vec = storage
-        .embedding_by_id(artifact_id.as_str().to_string())
-        .await
-        .ok()
-        .flatten()?;
-    let stored_chunks = if chunked {
-        storage
-            .list_chunks_for_doc(artifact_id.as_str().to_string())
+    let stored_model = q.stored_model.map(str::trim).filter(|s| !s.is_empty());
+    let same_model = stored_model == Some(q.model);
+    let mut input_unchanged =
+        q.same_bytes || embed_input_unchanged(storage, artifact_id, q.body).await;
+    if !input_unchanged && (q.chunks.is_none() || !same_model) {
+        return nothing();
+    }
+    let (chunks, chunk_misses) = match q.chunks {
+        Some(parsed) => {
+            let stored = storage
+                .list_chunks_for_doc(artifact_id.as_str().to_string())
+                .await
+                .unwrap_or_default();
+            split_chunk_reuse(parsed, &stored, q.dim)
+        }
+        None => (HashMap::new(), Vec::new()),
+    };
+    // Same bytes with other chunk texts: the parser changed since. Then the
+    // body has to be compared before its vector is trusted.
+    if q.same_bytes && !chunk_misses.is_empty() {
+        input_unchanged = embed_input_unchanged(storage, artifact_id, q.body).await;
+    }
+    let mut doc = None;
+    if input_unchanged {
+        let stored = storage
+            .embedding_by_id(artifact_id.as_str().to_string())
             .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let chunks = if chunked {
-        classify_chunk_reuse(parsed, &stored_chunks, resolved_dim)
-    } else {
-        ChunkReuse::NotChunked
-    };
-    let reuse = reuse_stored_embedding(&EmbeddingReuseQuery {
-        re_embed,
-        input_unchanged,
-        resolved_model: Some(resolved_model),
-        resolved_dim: Some(resolved_dim),
-        stored_model: stored_model.map(str::trim).filter(|s| !s.is_empty()),
-        stored_doc_dim: Some(doc_vec.len()),
-        chunks,
-    });
-    if !reuse {
-        return None;
+            .ok()
+            .flatten();
+        doc = stored.filter(|v| {
+            reuse_stored_embedding(&EmbeddingReuseQuery {
+                re_embed: q.re_embed,
+                input_unchanged,
+                resolved_model: Some(q.model),
+                resolved_dim: Some(q.dim),
+                stored_model,
+                stored_doc_dim: Some(v.len()),
+                chunks: match (q.chunks, chunk_misses.is_empty()) {
+                    (None, _) => ChunkReuse::NotChunked,
+                    (Some(_), true) => ChunkReuse::Aligned,
+                    (Some(_), false) => ChunkReuse::Partial,
+                },
+            })
+        });
     }
-    let chunk_docs = if chunked {
-        copy_chunk_vectors(artifact_id, parsed, &stored_chunks)
-    } else {
-        Vec::new()
-    };
-    Some((doc_vec, chunk_docs))
+    if doc.is_none() && !same_model {
+        return nothing();
+    }
+    StoredVectors {
+        doc,
+        chunks,
+        chunk_misses,
+    }
 }
 
 /// GC-B7 — phase 1 of the (former `index_file`) pipeline: read → parse →
@@ -2832,9 +3822,9 @@ async fn try_preserve_embeddings(
 /// there's a doc ready to upsert, `Ok(None)` on the in-band dedup-gate
 /// no-op, and `Err(())` on a genuine failure (already recorded via
 /// `record_failure` internally — the caller only needs to know pass/fail
-/// for its own `finish_run_tail`). `finish_indexed_doc` is phase 2: chunks →
-/// enrichment → events → dedup-cache, everything that assumes the row
-/// already exists in Lance.
+/// for its own `finish_run_tail`). `commit_prepared_batch` stores what this
+/// returns, and `finish_indexed_doc` is phase 2: enrichment → events →
+/// dedup-cache, everything that assumes the row already exists in Lance.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_doc(
     kb_name: &KbName,
@@ -2858,34 +3848,53 @@ async fn prepare_doc(
     extensions: &crate::extmap::ExtensionMap,
     // X2 — the shared ingest gate, checked FIRST (below).
     gate: &crate::exclusions::IngestGate,
+    // What the pre-gate already read and hashed for this path. `None` = this
+    // function resolves and reads the file itself.
+    preread: Option<Preread>,
 ) -> Result<Option<PreparedDoc>, ()> {
     // X2/D6 — the per-item enforcement backstop, at the very TOP (before the
     // read): an excluded file, or ANY file of a paused source, exits through
     // the existing `Ok(None)` skip arm — the run finishes ok, nothing is
     // parsed/embedded/upserted. This is what makes a producer-side race
     // harmless: an event already in the ingest channel when the exclusion /
-    // pause landed still can't re-enter the index.
-    if gate.paused() || gate.is_excluded(path, source_root) {
+    // pause landed still can't re-enter the index. Bytes the pre-gate has read
+    // are judged by the path they were read from as well.
+    let read_excluded = |read: &Preread| gate.is_excluded_rel(&read.rel_path);
+    if gate.paused()
+        || gate.is_excluded(path, source_root)
+        || preread.as_ref().is_some_and(read_excluded)
+    {
         return Ok(None);
     }
 
     // The row stored below names the file that the edit, replace and purge
     // routes later act on, so it may only ever name a file inside the corpus.
-    // The path is resolved ONCE and everything below reads and stores that
-    // result: a link swapped in between cannot separate what was checked
-    // from what is indexed.
+    // The path is resolved ONCE, here or in the pre-gate, and everything below
+    // uses the bytes and the path that came of it: a link swapped in between
+    // cannot separate what was checked from what is indexed.
     //
-    // Read. M5: `tokio::fs::read` so a slow filesystem (NFS, FUSE) doesn't
+    // Read. M5: on the blocking pool, so a slow filesystem (NFS, FUSE) doesn't
     // block the runtime thread that's also serving HTTP / SSE. The
     // reconciler can fan out hundreds of these per pass.
-    let read = match crate::paths::canonical_in_root(path, source_root) {
-        Ok(Some(canonical)) => tokio::fs::read(&canonical)
-            .await
-            .map(|bytes| (canonical, bytes)),
-        Ok(None) => return Ok(None),
-        Err(e) => Err(e),
+    let read = match preread {
+        Some(read) => Ok(read),
+        None => match crate::paths::canonical_in_root(path, source_root) {
+            Ok(Some(canonical)) => read_source(canonical, source_root).await,
+            Ok(None) => return Ok(None),
+            Err(e) => Err(e),
+        },
     };
-    let (canonical, bytes) = match read {
+    // Identity is the source-relative path (stable across content
+    // edits); the content hash is kept separately, only for change /
+    // retry detection.
+    let Preread {
+        canonical,
+        bytes,
+        metadata,
+        artifact_id,
+        content_hash,
+        rel_path,
+    } = match read {
         Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // OL ERR1 — ENOENT during ingest is the rename/delete race (the
@@ -2921,18 +3930,12 @@ async fn prepare_doc(
         }
     };
 
-    // Identity is the source-relative path (stable across content
-    // edits); the content hash is kept separately, only for change /
-    // retry detection.
-    let (artifact_id, content_hash, rel_path) = identity_for(&canonical, source_root, &bytes);
-
     // Content-hash dedup gate (in-band). `process_ingest_batch`'s PRE-gate
     // already short-circuits the common unchanged-file case before this
     // function is even called (so reconcile no-ops emit nothing); this
     // in-band copy remains the backstop for the paths that reach here
-    // anyway — a genuinely-changed file whose bytes happened to revert between the
-    // pre-gate read and here, and any future caller that skips the
-    // pre-gate. A `watch.modify` for byte-identical
+    // anyway — a file the pre-gate could not read, and any future caller
+    // that skips the pre-gate. A `watch.modify` for byte-identical
     // content (mtime touch, editor save with no diff, perm change that
     // crossed `ModifyKind::Metadata`) used to fire a full reindex +
     // `artifact.indexed`. The SPA detail view remounts its cross-origin
@@ -2981,19 +3984,12 @@ async fn prepare_doc(
         return Ok(None);
     }
 
-    // Stat for size_kb / mtime / btime. M5: async — same NFS rationale
-    // as the read above.
-    let metadata = tokio::fs::metadata(&canonical).await.ok();
+    // size_kb / mtime / btime come from the file the bytes were read from.
     let size_kb = metadata
         .as_ref()
         .map(|m| (m.len() / 1024) as u32)
         .unwrap_or(0);
-    let mtime_unix = metadata
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let mtime_unix = metadata.as_ref().and_then(mtime_secs).unwrap_or(0);
     // v0.15 — filesystem birth time. `Metadata::created()` returns Err
     // on filesystems that don't track btime (some network mounts); we
     // store None there so the column round-trips truthfully.
@@ -3002,29 +3998,6 @@ async fn prepare_doc(
         .and_then(|m| m.created().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64);
-
-    // Parse. Markdown sources render to an HTML fragment ONCE here (the same
-    // `render_fragment` the serve path wraps), so `extract` and the link-edge
-    // pass below both see the rendered HTML; the flat frontmatter overrides
-    // the metadata facets. HTML sources pass through untouched.
-    let raw = match std::str::from_utf8(&bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = record_failure(
-                kb_name,
-                source_slug,
-                storage,
-                bus,
-                quarantine_dir,
-                path,
-                "parse",
-                format!("not valid utf-8: {e}"),
-                Some(content_hash),
-            )
-            .await;
-            return Err(());
-        }
-    };
 
     // X1 — pick the parse pipeline from the resolved extension map, NOT the
     // hardcoded `is_markdown` gate: a config-mapped extension (e.g. `.txt` →
@@ -3037,81 +4010,51 @@ async fn prepare_doc(
         extensions.pipeline(path),
         Some(crate::extmap::Pipeline::Markdown)
     );
-    let md_html_owned: String;
-    let (mut fields, html): (parser::Fields, &str) = if use_markdown {
-        let (f, rendered) = parser::extract_markdown(raw);
-        md_html_owned = rendered;
-        (f, md_html_owned.as_str())
-    } else {
-        (parser::extract(raw), raw)
-    };
-
-    // R1 — a session transcript's parsed <body> is raw, multi-MB JSONL: it
-    // retrieves badly for itself and would bury `kb recollect`. Replace the
-    // index's view of the body + excerpt with a deterministic INSIGHT DIGEST
-    // built from the already-parsed session activity. EVERY indexed view
-    // derives from these two fields — the doc-vector embed (`embed_body`
-    // below), the BM25 `body` column (`doc.body`), the SQ5 chunk source, and
-    // the `body_text_excerpt` — so this single substitution covers them all.
-    // The raw transcript on disk is untouched (invariant #27); only what the
-    // index matches against changes. (R4 enriches the digest with extracted
-    // research queries via the same shared parse.)
-    // The parse is kept alive past the digest and lent to the enrichment
-    // ctx below, so the session-capture hook reuses it instead of JSON-
-    // parsing the same multi-MB transcript a second time per capture.
-    // (`parse_session_html_full`'s filename-derived fields strip any
-    // directory prefix themselves, so passing `file_name()` here and
-    // `rel_path` in the hook's fallback yields the same result.)
-    let mut session_parse: Option<crate::sessions::SessionParse> = None;
-    if fields.kb_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY) {
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let parse = crate::sessions::parse_session_html_full(html, filename, mtime_unix);
-        let digest = crate::sessions::session_digest(&parse);
-        if !digest.trim().is_empty() {
-            fields.body_text_excerpt = crate::sessions::session_digest_excerpt(&parse);
-            fields.body = digest;
-            // `fields.code` is LEFT AS THE PARSER SET IT, then CAPPED —
-            // it is no longer overwritten to empty (operator decision,
-            // 2026-07-21): `code` is the FULL-TEXT BM25 evidence lane for a
-            // session — every exact token that ever appeared anywhere in it
-            // should be findable — while `body`/embed/SQ5-chunks/excerpt
-            // (above) stay the R1 digest, the small high-signal
-            // ranking-rationale surface. The parser's `code_blocks` selector
-            // (`pre code, pre`, parser.rs) is a document-wide CSS sweep, not
-            // a `<body>`-scoped walk: it skips a `<pre>` under a
-            // `<script>`/`<style>`/`<template>`/`<noscript>` ancestor (the
-            // same skip as `body_text`), but a `hidden` attribute and a
-            // `<section>`/`<details>` ancestor are invisible to it. So
-            // `fields.code` ALREADY holds both the main
-            // transcript `<pre>` AND every sidecar-text tail block's
-            // `<details><pre>` (`sessions::SIDECAR_TEXT_BLOCK_ID`, present
-            // only when the capture walked `agent-*.jsonl` sidecars) —
-            // empirically pinned by
-            // `parser::tests::code_field_includes_both_main_transcript_and_sidecar_text_pre_blocks`.
-            //
-            // W0.6 amendment (2026-07-22): the first ship left the MAIN
-            // transcript portion completely uncapped (only the sidecar-text
-            // block's own `SIDECAR_TEXT_AGENT_CAP_BYTES`/
-            // `SIDECAR_TEXT_TOTAL_CAP_BYTES` budgets applied) — on the live
-            // 916-row sessions corpus that let the corpus-wide sum of `code`
-            // bytes exceed Arrow's `i32::MAX` (~2.147 GB) ceiling, panicking
-            // `lance`'s `interleave_bytes` (`arrow-select`'s
-            // `interleave.rs`) on `kb reindex`/every `recollect` call. `code`
-            // is now capped WHOLE (main transcript + sidecar-text combined,
-            // one guard, `sessions::truncate_code_field`) to
-            // `sessions::SESSION_CODE_FIELD_CAP_BYTES` (32 KiB) — see that
-            // constant's doc comment for the corpus-wide sizing arithmetic.
-            // `code` carries no embedding weight (`embed_body` below reads
-            // only `fields.body`), so this only affects BM25 exact-token
-            // reach on `code` (`code` is one of `FTS_COLUMNS`), never vector
-            // relevance.
-            fields.code = crate::sessions::truncate_code_field(&fields.code);
+    // Parsing a long transcript is seconds of CPU, so it runs on the blocking
+    // pool; a panic there comes back as an error and is recorded like any
+    // other failed parse.
+    let parse_path = path.to_path_buf();
+    let parsed = tokio::task::spawn_blocking(move || {
+        parse_source(bytes, &parse_path, use_markdown, mtime_unix)
+    })
+    .await
+    .map_err(|e| format!("parser failed: {e}"))
+    .and_then(|r| r.map_err(|e| format!("not valid utf-8: {e}")));
+    let ParsedSource {
+        raw,
+        html,
+        fields,
+        session_parse,
+    } = match parsed {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            let _ = record_failure(
+                kb_name,
+                source_slug,
+                storage,
+                bus,
+                quarantine_dir,
+                path,
+                "parse",
+                message,
+                Some(content_hash),
+            )
+            .await;
+            if hash_matches {
+                // These bytes are stored, so an earlier version could parse
+                // them, and no hook will run to count this try. Without the
+                // count every reconcile pass would take the document up again.
+                let id = artifact_id.as_str().to_string();
+                let tries = storage.follow_up_retry(id.clone()).await.unwrap_or(0);
+                if tries >= QUARANTINE_THRESHOLD {
+                    if let Err(e) = storage.follow_up_forget(id).await {
+                        tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "follow_up_forget failed");
+                    }
+                }
+            }
+            return Err(());
         }
-        session_parse = Some(parse);
-    }
+    };
 
     // Quarantine gate (2026-08-21 ci-host incident): before this fix, a doc
     // already quarantined `QUARANTINE_THRESHOLD` times at this exact
@@ -3163,49 +4106,49 @@ async fn prepare_doc(
     };
 
     // perf-04 — parse always runs here. When the embed input is unchanged,
-    // copy the stored doc vector and the stored chunk vectors together
-    // (relocate's preserve-embedding path) and do not call the embedder. That
-    // is a force reindex of the same bytes, and also a metadata-only edit:
-    // the hash differs, the parsed body does not. Re-embedding the latter
+    // copy the stored vectors (relocate's preserve-embedding path) and do not
+    // call the embedder. That is a force reindex of the same bytes, and also a
+    // metadata-only edit: the hash differs, the parsed body does not (a body
+    // edit still copies the chunks it did not touch). Re-embedding the latter
     // made N quick salience patches wait for N serial embeds, and recall kept
     // the old salience until the queue drained. The lookup is skipped for a
     // doc the dedup cache does not know, so a cold import pays nothing.
     // `re_embed` skips the copy. A copy does not emit `index.embedding` — that
     // event is the inference signal the TUI sums — and does not record embed
-    // latency. Doc and chunk vectors are lock-step: `try_preserve_embeddings`
-    // returns both or neither.
+    // latency. Which vectors may be copied: `stored_vectors`.
     let resolved = embedder.map(embedder_identity);
     let stored_model_checked =
         stored_embedding_model_checked(storage, quarantine_dir, artifact_id.as_str()).await;
-    let stored_model_name: Option<String> = stored_model_checked.clone().flatten();
-    let input_unchanged = !re_embed
-        && resolved.is_some()
-        && (hash_matches
-            || (previously_indexed
-                && embed_input_unchanged(storage, &artifact_id, &fields.body).await));
-    let preserved = match (input_unchanged, resolved) {
-        (true, Some((model, dim))) => {
-            let parsed = if chunked {
-                passage_chunks(&fields).0
-            } else {
-                Vec::new()
-            };
-            try_preserve_embeddings(
+    // SQ5 — passage chunks (opt-in via `chunked`), with their number before
+    // the per-document cap.
+    let passages = (chunked && resolved.is_some()).then(|| passage_chunks(&fields));
+    let mut stored = match resolved {
+        Some((model, dim)) => {
+            stored_vectors(
                 storage,
                 &artifact_id,
-                &parsed,
-                chunked,
-                model,
-                dim,
-                re_embed,
-                input_unchanged,
-                stored_model_name.as_deref(),
+                &ReuseInputs {
+                    body: &fields.body,
+                    chunks: passages.as_ref().map(|(chunks, _)| chunks.as_slice()),
+                    model,
+                    dim,
+                    re_embed,
+                    same_bytes: hash_matches,
+                    previously_indexed,
+                    stored_model: stored_model_checked.as_ref().and_then(|m| m.as_deref()),
+                },
             )
             .await
         }
-        _ => None,
+        None => StoredVectors::default(),
     };
-    if preserved.is_some() {
+    let all_stored = stored.doc.is_some() && stored.chunk_misses.is_empty();
+    if embed_gated && !all_stored {
+        // Something is left to embed and this document may not be: store no
+        // vector at all, as for a quarantined document without a stored row.
+        stored = StoredVectors::default();
+    }
+    if all_stored {
         tracing::debug!(
             kb = %kb_name,
             path = %path.to_string_lossy(),
@@ -3221,8 +4164,8 @@ async fn prepare_doc(
     // (stable, per-kb) model_name, then do the embed on a blocking thread —
     // splitting the two can't mismatch model_name vs the result because the
     // model never changes for a given embedder.
-    let embedding = if let Some((doc_vec, _)) = &preserved {
-        Some(doc_vec.clone())
+    let embedding = if let Some(doc_vec) = stored.doc.take() {
+        Some(doc_vec)
     } else if embed_gated {
         None
     } else if let Some(emb) = embedder {
@@ -3250,7 +4193,8 @@ async fn prepare_doc(
         // latency fix; see crate::embed::QueryLaneGuard).
         yield_to_pending_queries(model).await;
         let emb = Arc::clone(emb);
-        let embed_body = fields.body.clone();
+        // Only what the model is given: a body can be megabytes.
+        let embed_body = cap_embed_input(&fields.body).to_string();
         // TM-track — index-side embed latency (distinct from the query-side
         // `search.embed_ms` in kb-server). Recorded regardless of outcome; a
         // failed embed still consumed time.
@@ -3304,21 +4248,11 @@ async fn prepare_doc(
     // falls back to the doc-level vector arm. Built here while the
     // embedder is hot; the doc-level embedding above is kept regardless
     // (atlas reads it). Gated by the SAME `embed_gated` computed above the
-    // doc-level embed — an already-quarantined doc skips this pass too.
-    let mut chunk_docs: Vec<crate::storage::schema::ChunkDoc> = match (chunked, embedder) {
-        (true, Some(emb)) if !embed_gated && preserved.is_none() => {
-            let title_for_chunk = fields
-                .title
-                .clone()
-                .or_else(|| fields.h1.clone())
-                .unwrap_or_default();
-            let chunks = crate::chunk::chunk_document_default(
-                &title_for_chunk,
-                &fields.headings,
-                &fields.body,
-            );
-            let (chunks, total_chunks) = cap_chunks_to(chunks, MAX_CHUNKS_PER_DOC);
-            if total_chunks > MAX_CHUNKS_PER_DOC {
+    // doc-level embed — an already-quarantined doc skips this pass too. Only
+    // the chunks without a stored vector are embedded.
+    let chunk_docs: Vec<crate::storage::schema::ChunkDoc> = match (passages, embedder) {
+        (Some((chunks, total_chunks)), Some(emb)) if !embed_gated || all_stored => {
+            if total_chunks > MAX_CHUNKS_PER_DOC && !all_stored {
                 bus.emit(
                     "index.chunks_capped",
                     json!({
@@ -3337,68 +4271,62 @@ async fn prepare_doc(
                     "chunk list exceeds MAX_CHUNKS_PER_DOC; truncated to the first N chunks (chunk-0 kept)",
                 );
             }
-            if chunks.is_empty() {
-                Vec::new()
-            } else {
-                let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
-                let model = {
-                    let guard = emb.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.model_name()
-                };
-                // Query-priority lane: embed the chunk vectors in small
-                // mini-batches, yielding the shared embedder between them
-                // whenever a latency-sensitive query is waiting on the same
-                // model. A single embed_batch over ALL chunks would hold the
-                // mutex for the whole document — the reindex-vs-query
-                // contention behind the 2026-07-03 recall stalls. A query now
-                // waits at most one mini-batch (crate::embed::QueryLaneGuard +
-                // INDEX_EMBED_MINI_BATCH).
-                let mut all_vecs: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
-                let mut embed_ok = true;
-                for mini in texts.chunks(crate::embed::INDEX_EMBED_MINI_BATCH) {
-                    yield_to_pending_queries(model).await;
-                    let emb = Arc::clone(emb);
-                    let mini_texts = mini.to_vec();
-                    let embedded = tokio::task::spawn_blocking(move || {
-                        let mut guard = emb.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.embed_batch(&mini_texts)
-                    })
-                    .await;
-                    match embedded {
-                        Ok(Ok(vecs)) if vecs.len() == mini.len() => all_vecs.extend(vecs),
-                        _ => {
-                            embed_ok = false;
-                            break;
-                        }
+            let model = embedder_identity(emb).0;
+            let mut vectors = stored.chunks;
+            let mut embed_ok = true;
+            // Query-priority lane: embed the chunk vectors in small
+            // mini-batches, yielding the shared embedder between them
+            // whenever a latency-sensitive query is waiting on the same
+            // model. A single embed_batch over ALL chunks would hold the
+            // mutex for the whole document — the reindex-vs-query
+            // contention behind the 2026-07-03 recall stalls. A query now
+            // waits at most one mini-batch (crate::embed::QueryLaneGuard +
+            // INDEX_EMBED_MINI_BATCH).
+            for mini in stored
+                .chunk_misses
+                .chunks(crate::embed::INDEX_EMBED_MINI_BATCH)
+            {
+                yield_to_pending_queries(model).await;
+                let emb = Arc::clone(emb);
+                let mini_texts: Vec<String> =
+                    mini.iter().map(|&at| chunks[at].text.clone()).collect();
+                let embedded = tokio::task::spawn_blocking(move || {
+                    let mut guard = emb.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.embed_batch(&mini_texts)
+                })
+                .await;
+                match embedded {
+                    Ok(Ok(vecs)) if vecs.len() == mini.len() => {
+                        vectors.extend(mini.iter().map(|&at| chunks[at].idx).zip(vecs));
+                    }
+                    _ => {
+                        embed_ok = false;
+                        break;
                     }
                 }
-                if embed_ok && all_vecs.len() == chunks.len() {
-                    chunks
-                        .iter()
-                        .zip(all_vecs)
-                        .map(|(c, v)| crate::storage::schema::ChunkDoc {
-                            chunk_id: format!("{}#{}", artifact_id.as_str(), c.idx),
-                            doc_id: artifact_id.as_str().to_string(),
-                            chunk_idx: c.idx,
-                            text: c.text.clone(),
-                            embedding: Some(v),
-                        })
-                        .collect()
-                } else {
-                    tracing::warn!(
-                        kb = %kb_name,
-                        path = %path.to_string_lossy(),
-                        "chunk embed failed; skipping chunks (doc-vector search unaffected)"
-                    );
-                    Vec::new()
-                }
+            }
+            if embed_ok {
+                chunks
+                    .into_iter()
+                    .map(|c| crate::storage::schema::ChunkDoc {
+                        chunk_id: format!("{}#{}", artifact_id.as_str(), c.idx),
+                        doc_id: artifact_id.as_str().to_string(),
+                        chunk_idx: c.idx,
+                        embedding: vectors.remove(&c.idx),
+                        text: c.text,
+                    })
+                    .collect()
+            } else {
+                tracing::warn!(
+                    kb = %kb_name,
+                    path = %path.to_string_lossy(),
+                    "chunk embed failed; skipping chunks (doc-vector search unaffected)"
+                );
+                Vec::new()
             }
         }
         _ => Vec::new(),
     };
-    if let Some((_, copied)) = &preserved {
-        chunk_docs = copied.clone();
-    }
 
     let doc = Doc {
         id: artifact_id.as_str().to_string(),
@@ -3413,7 +4341,7 @@ async fn prepare_doc(
                 .unwrap_or("untitled")
                 .to_string()
         }),
-        body: fields.body.clone(),
+        body: fields.body,
         headings: fields.headings,
         code: fields.code,
         prompt: fields.prompt,
@@ -3500,8 +4428,8 @@ async fn prepare_doc(
         artifact_id,
         content_hash,
         rel_path,
-        html: html.to_string(),
-        raw: raw.to_string(),
+        html,
+        raw,
         session_parse,
         doc,
         chunk_docs,
@@ -3512,15 +4440,22 @@ async fn prepare_doc(
         embed_gated,
         embedding_model,
         stored_embedding_model: stored_model_checked,
+        retried: false,
+        failed_steps: Vec::new(),
     }))
 }
 
 /// GC-B7 — phase 2 of the (former `index_file`) pipeline, run AFTER the
 /// doc's row already exists in Lance (batched or singular — the caller
-/// doesn't distinguish): chunk sync, enrichment hooks, anchor
-/// re-resolution, the `artifact.indexed` event, and the dedup-cache
-/// insert. Ends in the same `finish_run_tail(ok=true)` every other exit
-/// path uses.
+/// doesn't distinguish): enrichment hooks, anchor re-resolution, the
+/// `artifact.indexed` event, and the dedup-cache insert. Ends in the same
+/// `finish_run_tail(ok=true)` every other exit path uses.
+///
+/// Running it again for the same bytes gives the same rows, because a stop can
+/// come anywhere in it. When every step is done, the document's
+/// `index_follow_ups` row goes with the run row. When one failed, the row stays
+/// for the next reconcile pass, and after [`FOLLOW_UP_RETRIES`] of those the
+/// document is given up on.
 #[allow(clippy::too_many_arguments)]
 async fn finish_indexed_doc(
     p: PreparedDoc,
@@ -3536,7 +4471,7 @@ async fn finish_indexed_doc(
     artifact_host_suffix: &str,
     versions_mode: crate::vcs::VersionsMode,
     metrics: &crate::metrics::PipelineMetrics,
-    chunked: bool,
+    link_names: &LinkNames,
 ) {
     let PreparedDoc {
         path,
@@ -3550,42 +4485,36 @@ async fn finish_indexed_doc(
         raw,
         session_parse,
         doc: _doc,
-        chunk_docs,
+        chunk_docs: _,
         enrich_category,
         enrich_mtime_unix,
         seed_global,
         seed_linked_kbs,
         embed_gated,
-        embedding_model,
-        stored_embedding_model,
+        embedding_model: _,
+        stored_embedding_model: _,
+        retried,
+        mut failed_steps,
     } = p;
-    if embedding_model_write_needed(embedding_model.as_deref(), stored_embedding_model.as_ref()) {
-        match &embedding_model {
-            Some(model) => {
-                record_embedding_model(storage, quarantine_dir, artifact_id.as_str(), model).await
-            }
-            None => clear_embedding_model(storage, quarantine_dir, artifact_id.as_str()).await,
-        }
-    }
     let path = path.as_path();
-    let html = html.as_str();
-    let raw = raw.as_str();
-
-    // SQ5 — sync the doc's passage chunks (after the doc upsert, so the
-    // row exists for chunk_vector_query's resolve step). Gate on `chunked`
-    // (NOT on chunk_docs being non-empty): when chunking is on but a
-    // chunk-embed failed (or the doc is body-less), chunk_docs is empty and
-    // the empty replace clears the doc's STALE chunks — otherwise old
-    // passages would linger and surface in search. Non-fatal: a failure
-    // leaves search on the doc-level vector arm.
-    if chunked {
-        if let Err(e) = storage
-            .upsert_chunks(artifact_id.as_str().to_string(), chunk_docs)
+    // Another try is counted before it is made, so that work which stops the
+    // daemon every time comes to an end too.
+    let retries = if retried {
+        match storage
+            .follow_up_retry(artifact_id.as_str().to_string())
             .await
         {
-            tracing::warn!(kb = %kb_name, error = %e, "upsert_chunks failed (non-fatal)");
+            Ok(retries) => retries,
+            Err(e) => {
+                tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "follow_up_retry failed");
+                0
+            }
         }
-    }
+    } else {
+        0
+    };
+    let is_memory_session =
+        enrich_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY);
 
     // v0.33 X2 — stable first-indexed timestamp (sqlite `doc_first_seen`).
     // INSERT OR IGNORE so reindex never rewrites it. Only on the full
@@ -3602,56 +4531,7 @@ async fn finish_indexed_doc(
                 error = %e,
                 "first_seen_insert_ignore failed (non-fatal)"
             );
-        }
-    }
-
-    // X2 — post-upsert enrichment. The three enrichers (session capture,
-    // memory-link seed, edge recording) are now EnrichmentHook impls
-    // (crate::enrich) run in registration order. Each is best-effort and
-    // self-handles its own errors (tracing / record_failure), so behaviour
-    // + emitted events stay byte-identical to the pre-X2 inline blocks; the
-    // registry-level warn is a safety net for future hooks that return Err.
-    // The next sessions-shaped feature is one new impl + one `default_hooks`
-    // line instead of another inline branch here. Writes go through the
-    // StorageHandle (single-writer-per-kb).
-    {
-        let enrich_ctx = crate::enrich::EnrichCtx {
-            kb_name,
-            source_slug,
-            storage,
-            bus,
-            quarantine_dir,
-            source_root,
-            path,
-            artifact_id: &artifact_id,
-            rel_path: rel_path.as_str(),
-            html,
-            artifact_host_suffix,
-            kb_category: enrich_category.as_deref(),
-            mtime_unix: enrich_mtime_unix,
-            // DCB W1.A (R4) — ONE wall-clock read per doc-finish, threaded
-            // down so no hook reaches for a live clock itself.
-            now_unix: now_unix(),
-            seed_global,
-            seed_linked_kbs: seed_linked_kbs.as_slice(),
-            content_hash: content_hash.as_str(),
-            raw_source: raw,
-            versions_mode,
-            session_parse: session_parse.as_ref(),
-        };
-        for hook in crate::enrich::default_hooks() {
-            if !hook.interested(&enrich_ctx) {
-                continue;
-            }
-            if let Err(e) = hook.enrich(&enrich_ctx).await {
-                tracing::warn!(
-                    kb = %kb_name,
-                    hook = hook.name(),
-                    path = %path.display(),
-                    error = %e,
-                    "enrichment hook returned error (skipped)",
-                );
-            }
+            failed_steps.push(format!("first_seen_insert_ignore: {e}"));
         }
     }
 
@@ -3664,6 +4544,10 @@ async fn finish_indexed_doc(
     // lingered in the Errors tab even though the indexer was happily
     // re-indexing the file every reconcile. Successful indexing is
     // itself the proof that no open error applies — clear them all.
+    //
+    // The row is stored by now, so this runs BEFORE the enrichment below: what
+    // a hook records there (a failed edge write) is news of this pass and must
+    // stay open.
     //
     // 2026-08-21 ci-host incident hotfix: EXCEPT when this doc's embed was
     // quarantine-gated (`embed_gated`, `prepare_doc`). A gated doc still
@@ -3695,6 +4579,87 @@ async fn finish_indexed_doc(
                 error = %e,
                 "clear_errors_for_path failed (non-fatal)"
             ),
+        }
+    }
+
+    // X2 — post-upsert enrichment. The three enrichers (session capture,
+    // memory-link seed, edge recording) are now EnrichmentHook impls
+    // (crate::enrich) run in registration order. An `Err` is a read or write
+    // that failed: it never stops the hooks after it, and it keeps the
+    // document's follow-up work open.
+    // The next sessions-shaped feature is one new impl + one `default_hooks`
+    // line instead of another inline branch here. Writes go through the
+    // StorageHandle (single-writer-per-kb).
+    //
+    // A capture's transcript is interpreted ONCE, off the async workers, and
+    // lent to the recall ledger and to the comment anchors below.
+    let session_view = if is_memory_session {
+        match crate::enrich::interpret_capture(Arc::clone(&html)).await {
+            Ok(view) => Some(view),
+            Err(message) => {
+                // No content hash: the document itself is indexed, so this
+                // must not count towards quarantine.
+                let _ = record_failure(
+                    kb_name,
+                    source_slug,
+                    storage,
+                    bus,
+                    quarantine_dir,
+                    path,
+                    "parse",
+                    message,
+                    None,
+                )
+                .await;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let html = html.as_str();
+    let raw = raw.as_str();
+    {
+        let enrich_ctx = crate::enrich::EnrichCtx {
+            kb_name,
+            source_slug,
+            storage,
+            bus,
+            quarantine_dir,
+            source_root,
+            path,
+            artifact_id: &artifact_id,
+            rel_path: rel_path.as_str(),
+            html,
+            artifact_host_suffix,
+            kb_category: enrich_category.as_deref(),
+            mtime_unix: enrich_mtime_unix,
+            // DCB W1.A (R4) — ONE wall-clock read per doc-finish, threaded
+            // down so no hook reaches for a live clock itself.
+            now_unix: now_unix(),
+            seed_global,
+            seed_linked_kbs: seed_linked_kbs.as_slice(),
+            content_hash: content_hash.as_str(),
+            raw_source: raw,
+            versions_mode,
+            session_parse: session_parse.as_ref(),
+            session_view: session_view.as_ref(),
+            link_names: Some(link_names),
+        };
+        for hook in crate::enrich::default_hooks() {
+            if !hook.interested(&enrich_ctx) {
+                continue;
+            }
+            if let Err(e) = hook.enrich(&enrich_ctx).await {
+                tracing::warn!(
+                    kb = %kb_name,
+                    hook = hook.name(),
+                    path = %path.display(),
+                    error = %e,
+                    "enrichment hook failed; it is tried again",
+                );
+                failed_steps.push(format!("{}: {e}", hook.name()));
+            }
         }
     }
 
@@ -3730,9 +4695,8 @@ async fn finish_indexed_doc(
             // the end of the enclosing `if let` block before any does.
             let mut anchor_dom: Option<scraper::Html> = None;
             // M2 / memo R2 — the SAME sharing trick, for `memory-session`
-            // captures: a `SessionView` built once (`session_view_for_
-            // capture_html`) and reused across every comment on this
-            // document, so a turn-anchored review thread doesn't re-run the
+            // captures: the `SessionView` built above is reused across every
+            // comment on this document, so a review thread doesn't re-run the
             // whole session-view/1 engine per comment. `is_memory_session`
             // gates the WHOLE resolution rule per doc (indexer.rs's
             // `enrich_category` is the same value the enrich hooks already
@@ -3740,18 +4704,20 @@ async fn finish_indexed_doc(
             // why the raw-HTML resolver can never find a `t-<uuid12>`/
             // `#ses-outcome` id or rendered prose in the escaped `<pre>`
             // bytes it parses.
-            let is_memory_session =
-                enrich_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY);
-            let mut session_anchor_view: Option<crate::sessions::view::SessionView> = None;
             for comment in file.comments.iter().filter(|c| c.is_open()) {
                 let key = (artifact_id.as_str().to_string(), comment.id.clone());
-                let resolution = if is_memory_session {
-                    let view = session_anchor_view.get_or_insert_with(|| {
-                        crate::sessions::view::session_view_for_capture_html(html)
-                    });
-                    crate::sessions::view::resolve_capture_anchor(view, html, &comment.anchor)
-                } else {
-                    crate::review::fuzzy_resolve_anchor_with(&mut anchor_dom, html, &comment.anchor)
+                let resolution = match (is_memory_session, &session_view) {
+                    (true, Some(view)) => {
+                        crate::sessions::view::resolve_capture_anchor(view, html, &comment.anchor)
+                    }
+                    // The transcript could not be interpreted, so nothing is
+                    // known about the anchor: its state stays as it was.
+                    (true, None) => continue,
+                    (false, _) => crate::review::fuzzy_resolve_anchor_with(
+                        &mut anchor_dom,
+                        html,
+                        &comment.anchor,
+                    ),
                 };
                 let was_stale = anchor_state
                     .lock()
@@ -3905,12 +4871,44 @@ async fn finish_indexed_doc(
         .insert(
             artifact_id.as_str().to_string(),
             IndexedMeta {
-                content_hash,
+                content_hash: content_hash.clone(),
                 mtime_unix: Some(enrich_mtime_unix),
             },
         );
 
-    finish_run_tail(bus, storage, kb_name, metrics, &run_id, path, started, true).await;
+    let done = failed_steps.is_empty();
+    if !done {
+        let id = artifact_id.as_str();
+        if retries >= FOLLOW_UP_RETRIES {
+            give_up_follow_up(
+                kb_name,
+                source_slug,
+                storage,
+                bus,
+                quarantine_dir,
+                path,
+                id,
+                &content_hash,
+                &failed_steps.join("; "),
+            )
+            .await;
+        } else if let Err(e) = storage.follow_up_defer(id.to_string()).await {
+            // The next start takes it up.
+            tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "follow_up_defer failed");
+        }
+    }
+    finish_run_tail(
+        bus,
+        storage,
+        kb_name,
+        metrics,
+        &run_id,
+        path,
+        started,
+        true,
+        done.then_some(&artifact_id),
+    )
+    .await;
 }
 
 // X2 — `pub(crate)` so the edge-record EnrichmentHook (crate::enrich) can
@@ -3981,6 +4979,7 @@ async fn process_delete(
     // still on disk), keep the `.review` sidecar + reading history; the index
     // row still goes. `false` (a genuine delete) runs the Full cascade.
     keep_user_data: bool,
+    seen_on: Option<&RootDevice>,
 ) {
     process_delete_inner(
         kb_name,
@@ -3993,6 +4992,7 @@ async fn process_delete(
         review_dir,
         review_lock,
         keep_user_data,
+        seen_on,
         Some(crate::relocate::shared_pending()),
     )
     .await;
@@ -4025,6 +5025,7 @@ pub async fn process_delete_for_test(
         review_dir,
         review_lock,
         keep_user_data,
+        None,
         pending,
     )
     .await;
@@ -4057,6 +5058,8 @@ async fn process_delete_inner(
     // still on disk), keep the `.review` sidecar + reading history; the index
     // row still goes. `false` (a genuine delete) runs the Full cascade.
     keep_user_data: bool,
+    // See [`WatchWork::seen_on`].
+    seen_on: Option<&RootDevice>,
     pending_moves: Option<Arc<crate::relocate::PendingMoves>>,
 ) {
     // Match the CANONICAL path `index_file` stored (invariant #24): on a
@@ -4081,7 +5084,15 @@ async fn process_delete_inner(
     // A Debounced Deleted for the old path of a just-renamed artifact must
     // NOT cascade the migrated state. Checked before the try_exists recreate
     // gate so a completed rename (old path gone) is still suppressed.
-    if crate::relocate::should_suppress_delete(storage, pending_moves.as_deref(), path, source_root)
+    // A delete that keeps the comments cannot harm them, and suppressing it
+    // would leave a row that a later pass deletes with its comments.
+    if !keep_user_data
+        && crate::relocate::should_suppress_delete(
+            storage,
+            pending_moves.as_deref(),
+            path,
+            source_root,
+        )
         .await
     {
         tracing::info!(
@@ -4127,6 +5138,43 @@ async fn process_delete_inner(
              skipping the cascade so the review sidecar survives",
         );
         return;
+    }
+
+    // With the root gone or replaced (an empty mount point, a renamed root
+    // whose watch keeps reporting the old paths) every path under it is
+    // missing, so this says nothing about the one file. The next reconcile
+    // pass decides. An empty root is fine if it is still the same directory:
+    // the last file of a corpus can be deleted.
+    if !keep_user_data
+        && (seen_on.is_some_and(RootDevice::moved)
+            || (!source_root.as_os_str().is_empty() && !root_is_readable(source_root).await))
+    {
+        tracing::info!(
+            kb = %kb_name,
+            path = %path.display(),
+            artifact = %artifact_id.as_str(),
+            "delete event ignored: the source root is missing, replaced or cannot be read",
+        );
+        return;
+    }
+
+    // Comments without a document were kept on purpose: the file was renamed to
+    // a name that is not indexed, or over a document with comments of its own.
+    // A second delete for the same path, for example from a reconcile pass that
+    // ran meanwhile, must not take them.
+    if !keep_user_data {
+        let cached = indexed_hashes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(artifact_id.as_str());
+        if !cached
+            && matches!(
+                storage.get_by_id(artifact_id.as_str().to_string()).await,
+                Ok(None)
+            )
+        {
+            return;
+        }
     }
 
     // R2 — ONE systematic cascade replaces the pre-R2 ad-hoc sequence
@@ -4264,6 +5312,9 @@ mod tests {
     use std::time::Duration;
     use tempfile::tempdir;
     use tokio::time::timeout;
+
+    /// A source holding this makes `parse_source` panic.
+    pub(super) const PARSER_PANIC: &str = "kb-test-planted-parser-panic";
 
     // --- SQ5 — per-doc chunk-count cap --------------------------------------
 
@@ -4981,6 +6032,1089 @@ mod tests {
         );
     }
 
+    /// A corpus in `<tmp>/src` with a running indexer. Its first file,
+    /// `doc.html`, carries everything a Full cascade takes away.
+    struct RootFixture {
+        bus: Arc<EventBus>,
+        storage: StorageHandle,
+        kb: KbName,
+        slug: SourceSlug,
+        tmp: tempfile::TempDir,
+        src: PathBuf,
+        review_dir: PathBuf,
+        sink: IngestSink,
+    }
+
+    impl RootFixture {
+        /// `others` are the files besides `doc.html`.
+        async fn new(others: &[&str]) -> Self {
+            let (bus, storage, kb, _slug, tmp) = setup().await;
+            let src = std::fs::canonicalize(tmp.path()).unwrap().join("src");
+            std::fs::create_dir(&src).unwrap();
+            let slug = SourceSlug::from_path(&src);
+            storage
+                .upsert_source(slug.clone(), src.clone(), unix_now())
+                .await
+                .unwrap();
+            let state = tmp.path().join("state");
+            let review_dir = state.join(".review");
+            std::fs::create_dir_all(&review_dir).unwrap();
+
+            let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+            tokio::spawn(run_with_ingest(
+                kb.clone(),
+                slug.clone(),
+                storage.clone(),
+                bus.clone(),
+                tmp.path().join("quarantine"),
+                rx,
+                None,
+                Some(review_dir.clone()),
+                None,
+                crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+                crate::vcs::VersionsMode::Off,
+                Arc::new(crate::metrics::PipelineMetrics::disabled()),
+                false,
+                crate::extmap::ExtensionMap::default(),
+                crate::exclusions::IngestGate::default(),
+                empty_dedup_cache(),
+            ));
+            let sink = IngestSink::new(tx, bus.clone(), kb.clone())
+                .with_debounce(Duration::from_millis(80))
+                .with_delete_hold(state.join(".deletes-held"));
+            let mut events = bus.subscribe();
+            for name in std::iter::once(&"doc.html").chain(others) {
+                let path = src.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(
+                    &path,
+                    format!("<html><title>{name}</title><body>x</body></html>"),
+                )
+                .unwrap();
+                sink.send(WatchKind::Created, path, false).await;
+                assert!(wait_event_for_path(&mut events, "artifact.indexed", name, SEC5).await);
+            }
+
+            let id = ArtifactId::from_path("doc.html").as_str().to_string();
+            write_comment(&review_dir, &kb, "doc.html");
+            let blobs = state.join(".attachments").join(&id);
+            std::fs::create_dir_all(&blobs).unwrap();
+            std::fs::write(blobs.join("a_1"), "blob").unwrap();
+            storage
+                .history_record_open(id.clone(), unix_now(), None, "operator".into())
+                .await
+                .unwrap();
+            storage.pinned_memory_add(id, unix_now()).await.unwrap();
+            Self {
+                bus,
+                storage,
+                kb,
+                slug,
+                tmp,
+                src,
+                review_dir,
+                sink,
+            }
+        }
+
+        /// `doc.html` and 19 more.
+        async fn with_20_files() -> Self {
+            let names: Vec<String> = (1..20).map(|i| format!("f{i:02}.html")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            Self::new(&names).await
+        }
+
+        /// Forget the state in memory, as a daemon restart does.
+        fn restart(&mut self) {
+            let marker = self.review_dir.with_file_name(".deletes-held");
+            self.sink = self.sink.clone().with_delete_hold(marker);
+        }
+
+        async fn pass(&self) -> ReconcileSummary {
+            self.pass_with(false).await
+        }
+
+        /// One reconcile pass whose recent-file re-check never fires.
+        async fn pass_with(&self, accept_deletes: bool) -> ReconcileSummary {
+            reconcile_pass(
+                self.sink.clone(),
+                self.storage.clone(),
+                self.src.clone(),
+                Vec::new(),
+                RecheckTrigger::Notified(Arc::new(tokio::sync::Notify::new())),
+                accept_deletes,
+            )
+            .await
+        }
+
+        /// Wait until the indexer is through with everything sent so far, which
+        /// can be a dozen cascades.
+        async fn settle(&self) {
+            let wait = Duration::from_secs(30);
+            let mut events = self.bus.subscribe();
+            let last = self.src.join("last.html");
+            // New content each time, or a second call would index nothing.
+            static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::fs::write(&last, format!("<html><title>Last {call}</title></html>")).unwrap();
+            self.sink.send(WatchKind::Created, last, false).await;
+            assert!(wait_event_for_path(&mut events, "artifact.indexed", "last.html", wait).await);
+        }
+
+        async fn has_row(&self, name: &str) -> bool {
+            let id = ArtifactId::from_path(name).as_str().to_string();
+            self.storage.get_by_id(id).await.unwrap().is_some()
+        }
+
+        async fn has_history(&self, id: &str) -> bool {
+            self.storage
+                .history_opens_in_window(0, i64::MAX, 100)
+                .await
+                .unwrap()
+                .iter()
+                .any(|h| h.artifact_id.as_deref() == Some(id))
+        }
+
+        /// What is left of `doc.html`.
+        async fn left(&self) -> [bool; 5] {
+            self.state_of("doc.html").await
+        }
+
+        /// What `name` has: row, comments, attachments, reading history, pin.
+        async fn state_of(&self, name: &str) -> [bool; 5] {
+            let id = ArtifactId::from_path(name).as_str().to_string();
+            let blobs = self.review_dir.with_file_name(".attachments").join(&id);
+            [
+                self.has_row(name).await,
+                self.review_dir.join(format!("{id}.json")).exists(),
+                blobs.join("a_1").exists(),
+                self.has_history(&id).await,
+                self.storage
+                    .pinned_memories_set()
+                    .await
+                    .unwrap()
+                    .contains(&id),
+            ]
+        }
+
+        /// The document whose comment `name` shows, see [`write_comment`].
+        fn comment_of(&self, name: &str) -> Option<String> {
+            let id = ArtifactId::from_path(name);
+            let file = self.review_dir.join(format!("{}.json", id.as_str()));
+            let review = crate::review::load(&file).unwrap()?;
+            Some(review.comments[0].body.clone())
+        }
+
+        fn watch(&self) -> crate::watcher::Watcher {
+            use crate::watcher::{Watcher, WatcherConfig};
+            Watcher::start(
+                WatcherConfig::new(self.kb.clone(), vec![self.src.clone()])
+                    .with_debounce(Duration::from_millis(80)),
+                self.sink.clone(),
+            )
+            .unwrap()
+        }
+
+        /// Rename files on disk, then report the renames as one watcher flush
+        /// does: the pairs first, then each new path.
+        async fn rename(&self, pairs: &[(&str, &str)]) {
+            let pairs: Vec<_> = pairs
+                .iter()
+                .map(|(from, to)| (self.src.join(from), self.src.join(to)))
+                .collect();
+            for (from, to) in &pairs {
+                std::fs::rename(from, to).unwrap();
+            }
+            self.report_renames(pairs).await;
+        }
+
+        async fn report_renames(&self, pairs: Vec<(PathBuf, PathBuf)>) {
+            let renames = pairs
+                .into_iter()
+                .map(|(from, to)| crate::follow::Rename::seen(from, to))
+                .collect();
+            self.send_renames(renames).await;
+        }
+
+        async fn send_renames(&self, renames: Vec<crate::follow::Rename>) {
+            let targets: Vec<_> = renames.iter().map(|r| r.to.clone()).collect();
+            let sink = self.sink.clone();
+            tokio::task::spawn_blocking(move || sink.blocking_send_renames(renames))
+                .await
+                .unwrap();
+            for to in targets {
+                if is_indexable(&to) {
+                    self.sink.send(WatchKind::Created, to, false).await;
+                }
+            }
+            self.settle().await;
+        }
+
+        /// How often the pipeline ran for `name`: a parse, and an embed where
+        /// a model is configured.
+        fn index_runs(&self, name: &str) -> usize {
+            self.bus
+                .snapshot_since(0)
+                .iter()
+                .filter(|e| {
+                    e.type_ == "index.file"
+                        && e.payload["path"].as_str().unwrap_or("").ends_with(name)
+                })
+                .count()
+        }
+    }
+
+    /// Store one comment for `name` whose text is `name`.
+    fn write_comment(review_dir: &Path, kb: &KbName, name: &str) {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        let id = ArtifactId::from_path(name).as_str().to_string();
+        let mut review = ReviewFile::empty_skeleton(kb, &id, name);
+        review.comments.push(Comment {
+            id: "c0".into(),
+            status: CommentStatus::Open,
+            file: id.clone(),
+            file_label: "main".into(),
+            anchor: Anchor::Section {
+                id: "s1".into(),
+                tag: Some("section".into()),
+                snippet: None,
+            },
+            author: Author::You,
+            body: name.into(),
+            created_at: chrono::Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: None,
+            tags: Vec::new(),
+            private: false,
+        });
+        let file = review_dir.join(format!("{id}.json"));
+        crate::review::save_atomic(&file, &review, None).unwrap();
+    }
+
+    /// `mv` in a running corpus: everything follows the file, old links lead to
+    /// it, and nothing is indexed again.
+    #[tokio::test]
+    async fn file_renamed_by_hand_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("doc.html"), fx.src.join("renamed.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "renamed.html", SEC5).await);
+        fx.settle().await;
+
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        let (_, rel) = crate::relocate::moves_lookup(&fx.storage, "doc.html")
+            .await
+            .unwrap()
+            .expect("the old path resolves");
+        assert_eq!(rel, "renamed.html");
+        assert_eq!(fx.index_runs("renamed.html"), 0, "the content is the same");
+    }
+
+    /// The same for a folder with everything below it.
+    #[tokio::test]
+    async fn folder_renamed_by_hand_takes_everything_along() {
+        let fx = RootFixture::new(&["old/a.html", "old/sub/b.html"]).await;
+        for name in ["old/a.html", "old/sub/b.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("old"), fx.src.join("new")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "b.html", SEC5).await);
+        fx.settle().await;
+
+        for (old, new) in [
+            ("old/a.html", "new/a.html"),
+            ("old/sub/b.html", "new/sub/b.html"),
+        ] {
+            assert!(fx.has_row(new).await && !fx.has_row(old).await, "{new}");
+            assert_eq!(fx.comment_of(new).as_deref(), Some(old));
+            assert_eq!(fx.comment_of(old), None);
+            assert_eq!(fx.index_runs(new), 0, "{new}");
+        }
+        assert_eq!(fx.left().await, [true; 5], "a file outside the folder");
+    }
+
+    /// Nobody saw the move. The walk at the next start finds the file by its
+    /// content.
+    #[tokio::test]
+    async fn file_moved_while_the_daemon_is_stopped_is_recognized() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        std::fs::create_dir(fx.src.join("sub")).unwrap();
+        std::fs::rename(fx.src.join("doc.html"), fx.src.join("sub/moved.html")).unwrap();
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "moved.html", SEC5).await);
+        fx.settle().await;
+        assert_eq!(fx.state_of("sub/moved.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Every file of a corpus moved unseen, for example by a checkout. None of
+    /// them is missing, so the pass neither deletes nor holds.
+    #[tokio::test]
+    async fn moved_corpus_is_followed_and_not_held() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::create_dir(fx.src.join("new")).unwrap();
+        for entry in std::fs::read_dir(&fx.src).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                let to = fx.src.join("new").join(entry.file_name());
+                std::fs::rename(entry.path(), to).unwrap();
+            }
+        }
+        let summary = fx.pass().await;
+        assert_eq!(summary.held_by, None);
+        assert_eq!(summary.deletes_emitted, 0);
+        fx.settle().await;
+        assert_eq!(fx.state_of("new/doc.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        assert!(fx.has_row("new/f19.html").await && !fx.has_row("f19.html").await);
+    }
+
+    /// The walk of a pass sends new files to the indexer, which may store one
+    /// before the pass judges what is missing. That one does not vouch for the
+    /// others. A document that was followed meanwhile does.
+    #[tokio::test]
+    async fn row_stored_during_a_pass_is_no_document_that_was_left() {
+        let fx = RootFixture::new(&["a.html", "b.html", "c.html"]).await;
+        let path = |name: &str| fx.src.join(name);
+        for name in ["doc.html", "a.html", "b.html"] {
+            std::fs::remove_file(path(name)).unwrap();
+        }
+        let mut events = fx.bus.subscribe();
+        let new = path("new.html");
+        std::fs::write(&new, "<html><title>New</title><body>x</body></html>").unwrap();
+        fx.sink.send(WatchKind::Created, new.clone(), false).await;
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "new.html", SEC5).await);
+
+        let gone = ["doc.html", "a.html", "b.html"].map(path).to_vec();
+        let mut vanished = gone.clone();
+        let seen = Arc::new(HashSet::from([new.clone()]));
+        let left = crate::follow::drop_followed(&fx.storage, &fx.src, &mut vanished, seen).await;
+        assert!(!left);
+        assert_eq!(vanished, gone);
+
+        fx.rename(&[("c.html", "moved.html")]).await;
+        vanished.push(path("c.html"));
+        let seen = Arc::new(HashSet::from([new, path("moved.html")]));
+        let left = crate::follow::drop_followed(&fx.storage, &fx.src, &mut vanished, seen).await;
+        assert!(left);
+        assert_eq!(vanished, gone);
+    }
+
+    /// Two new files with the content of the missing one: nobody can say which
+    /// it is, so it counts as deleted and neither gets its comments.
+    #[tokio::test]
+    async fn two_candidates_are_not_a_move() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        for copy in ["x.html", "y.html"] {
+            std::fs::copy(fx.src.join("doc.html"), fx.src.join(copy)).unwrap();
+        }
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.deletes_emitted, 1);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        for copy in ["x.html", "y.html"] {
+            let only_a_row = [true, false, false, false, false];
+            assert_eq!(fx.state_of(copy).await, only_a_row, "{copy}");
+        }
+    }
+
+    /// An editor saves by renaming a temporary file over the original.
+    #[tokio::test]
+    async fn save_through_a_temporary_file_keeps_everything() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        let staged = fx.src.join("doc.html.tmp");
+        std::fs::write(&staged, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        std::fs::rename(&staged, fx.src.join("doc.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "doc.html", SEC5).await);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [true; 5]);
+    }
+
+    /// An editor renames the original to a backup and writes a new file under
+    /// the old name. The document is the one that kept its name.
+    #[tokio::test]
+    async fn backup_rename_leaves_everything_with_the_name() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (doc, backup) = (fx.src.join("doc.html"), fx.src.join("backup.html"));
+        std::fs::rename(&doc, &backup).unwrap();
+        std::fs::write(&doc, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        fx.report_renames(vec![(doc, backup)]).await;
+        assert_eq!(fx.left().await, [true; 5]);
+        assert_eq!(fx.comment_of("backup.html"), None);
+    }
+
+    /// Renamed over a document with comments: that one keeps them, and the
+    /// others stay on disk under their old path.
+    #[tokio::test]
+    async fn rename_over_a_commented_document_mixes_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        fx.rename(&[("doc.html", "other.html")]).await;
+        assert_eq!(fx.comment_of("other.html").as_deref(), Some("other.html"));
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("doc.html"));
+        let row_and_pin_gone = [false, true, true, true, false];
+        assert_eq!(fx.left().await, row_and_pin_gone);
+        assert!(fx.has_row("other.html").await);
+    }
+
+    /// `mv doc old; mv other doc` in one flush. Both names exist afterwards or
+    /// did before, so only the content shows who went where.
+    #[tokio::test]
+    async fn rotated_names_keep_the_comments_with_their_content() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        fx.rename(&[("doc.html", "old.html"), ("other.html", "doc.html")])
+            .await;
+        assert_eq!(fx.comment_of("old.html").as_deref(), Some("doc.html"));
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("other.html"));
+        assert!(!fx.has_row("other.html").await);
+    }
+
+    /// `mv c3 c4; mv c2 c3; mv c1 c2` reported in two flushes. In the first one
+    /// `c2` is occupied and nothing in it says by whom.
+    #[tokio::test]
+    async fn renumbering_over_two_flushes_keeps_the_comments_with_their_content() {
+        let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+        for name in ["c1.html", "c2.html", "c3.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let pairs: Vec<_> = [(3, 4), (2, 3), (1, 2)]
+            .map(|(from, to)| {
+                let name = |n: i32| fx.src.join(format!("c{n}.html"));
+                (name(from), name(to))
+            })
+            .into();
+        for (from, to) in &pairs {
+            std::fs::rename(from, to).unwrap();
+        }
+        fx.report_renames(pairs[..2].to_vec()).await;
+        fx.report_renames(pairs[2..].to_vec()).await;
+
+        for (now, before) in [("c4", "c3"), ("c3", "c2"), ("c2", "c1")] {
+            let comment = fx.comment_of(&format!("{now}.html"));
+            assert_eq!(comment, Some(format!("{before}.html")), "{now}");
+        }
+        assert_eq!(fx.comment_of("c1.html"), None);
+        assert!(!fx.has_row("c1.html").await);
+    }
+
+    /// `rm c1; mv c2 c1; mv c3 c2`, all with comments. `c1` is really gone, so
+    /// its comments make room instead of holding up all the others.
+    #[tokio::test]
+    async fn renumbering_downwards_replaces_the_deleted_first_document() {
+        let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+        for name in ["c1.html", "c2.html", "c3.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        std::fs::remove_file(fx.src.join("c1.html")).unwrap();
+        fx.rename(&[("c2.html", "c1.html"), ("c3.html", "c2.html")])
+            .await;
+
+        assert_eq!(fx.comment_of("c1.html").as_deref(), Some("c2.html"));
+        assert_eq!(fx.comment_of("c2.html").as_deref(), Some("c3.html"));
+        assert_eq!(fx.comment_of("c3.html"), None);
+        assert!(!fx.has_row("c3.html").await);
+    }
+
+    /// A renumbering over a document whose file still exists under another name:
+    /// a backup copy, or a place no event has reported yet. Its comments stay.
+    #[tokio::test]
+    async fn renumbering_never_deletes_the_comments_of_a_file_that_exists() {
+        for one_flush in [true, false] {
+            let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+            for name in ["c1.html", "c2.html", "c3.html"] {
+                write_comment(&fx.review_dir, &fx.kb, name);
+            }
+            let backup = [("c1.html", "c1.html.bak")];
+            let rest = [("c2.html", "c1.html"), ("c3.html", "c2.html")];
+            if one_flush {
+                fx.rename(&[backup[0], rest[0], rest[1]]).await;
+            } else {
+                fx.rename(&backup).await;
+                fx.rename(&rest).await;
+            }
+            let mut left: Vec<String> = std::fs::read_dir(&fx.review_dir)
+                .unwrap()
+                .filter_map(|e| crate::review::load(&e.unwrap().path()).ok().flatten())
+                .flat_map(|r| r.comments.into_iter().map(|c| c.body))
+                .filter(|body| body != "doc.html")
+                .collect();
+            left.sort();
+            assert_eq!(
+                left,
+                ["c1.html", "c2.html", "c3.html"],
+                "one flush: {one_flush}"
+            );
+        }
+    }
+
+    /// The document at the new path was renamed as well, but its rename is
+    /// reported a flush later (the watcher merges `mv b tmp; mv tmp d`).
+    #[tokio::test]
+    async fn renumbering_waits_for_a_document_whose_rename_is_not_reported_yet() {
+        let fx = RootFixture::new(&["c2.html", "c3.html", "c4.html"]).await;
+        for name in ["c2.html", "c3.html", "c4.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let at = |name: &str| fx.src.join(name);
+        std::fs::rename(at("c2.html"), at("tmp.html")).unwrap();
+        std::fs::rename(at("c3.html"), at("c2.html")).unwrap();
+        std::fs::rename(at("c4.html"), at("c3.html")).unwrap();
+        std::fs::rename(at("tmp.html"), at("c4.html")).unwrap();
+        fx.report_renames(vec![(at("c2.html"), at("c4.html"))])
+            .await;
+        fx.report_renames(vec![
+            (at("c3.html"), at("c2.html")),
+            (at("c4.html"), at("c3.html")),
+        ])
+        .await;
+        let kept: Vec<_> = ["c2.html", "c3.html", "c4.html"]
+            .iter()
+            .filter_map(|name| fx.comment_of(name))
+            .collect();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+    }
+
+    /// A reconcile pass that ran during the rename has a delete of its own in
+    /// the queue. It finds no document any more and must leave the comments.
+    #[tokio::test]
+    async fn a_second_delete_leaves_comments_that_were_kept() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "doc.html.bak")]).await;
+        let kept = fx.left().await;
+        assert_eq!(kept, [false, true, true, true, false]);
+        fx.sink
+            .send(WatchKind::Deleted, fx.src.join("doc.html"), false)
+            .await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, kept);
+    }
+
+    /// `mv doc z; mv z doc; mv doc doc.bak`. The first move makes a delete of
+    /// `doc.html` suspicious for a while; the last one still has to take the row
+    /// out, or the next pass deletes it with its comments.
+    #[tokio::test]
+    async fn renamed_back_and_then_away_keeps_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "z.html")]).await;
+        fx.rename(&[("z.html", "doc.html")]).await;
+        fx.rename(&[("doc.html", "doc.html.bak")]).await;
+        assert!(!fx.has_row("doc.html").await);
+        fx.pass().await;
+        fx.settle().await;
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("doc.html"));
+    }
+
+    /// `mv a b; mv b c` in two flushes, and an edit, all before the indexer gets
+    /// to the first. `b` is gone by then, and only the second rename shows that
+    /// the document still exists.
+    #[tokio::test]
+    async fn renamed_twice_under_a_backlog_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let [a, b, c] = ["doc.html", "b.html", "c.html"].map(|n| fx.src.join(n));
+        std::fs::rename(&a, &b).unwrap();
+        std::fs::rename(&b, &c).unwrap();
+        std::fs::write(&c, "<html><title>doc</title><body>v2</body></html>").unwrap();
+
+        fx.report_renames(vec![(a, b.clone())]).await;
+        assert_eq!(fx.left().await, [true; 5], "nothing says it was deleted");
+        fx.report_renames(vec![(b, c)]).await;
+        assert_eq!(fx.state_of("c.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// `mv a b; rm b` under the same backlog: the delete names `b`, the document
+    /// is still stored as `a`.
+    #[tokio::test]
+    async fn renamed_and_deleted_under_a_backlog_leaves_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (a, b) = (fx.src.join("doc.html"), fx.src.join("b.html"));
+        std::fs::remove_file(&a).unwrap();
+        fx.report_renames(vec![(a, b.clone())]).await;
+        fx.sink.send(WatchKind::Deleted, b, false).await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Two names swapped. The state cannot follow both, so none of it moves and
+    /// each name keeps what it had.
+    #[tokio::test]
+    async fn swapped_names_move_nothing_and_lose_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        let (doc, other) = (fx.src.join("doc.html"), fx.src.join("other.html"));
+        let aside = fx.tmp.path().join("aside");
+        std::fs::rename(&doc, &aside).unwrap();
+        std::fs::rename(&other, &doc).unwrap();
+        std::fs::rename(&aside, &other).unwrap();
+        fx.report_renames(vec![(doc.clone(), other.clone()), (other, doc)])
+            .await;
+
+        assert_eq!(fx.left().await, [true; 5]);
+        assert!(fx.has_row("other.html").await);
+        for name in ["doc.html", "other.html"] {
+            assert_eq!(fx.comment_of(name).as_deref(), Some(name));
+            let moved = crate::relocate::moves_lookup(&fx.storage, name).await;
+            assert_eq!(moved.unwrap(), None);
+        }
+    }
+
+    /// Renamed, and a new file made under the old name while the indexer was
+    /// still busy with something else. The state belongs to the renamed file.
+    #[tokio::test]
+    async fn new_file_at_the_old_name_does_not_get_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (doc, old) = (fx.src.join("doc.html"), fx.src.join("old.html"));
+        std::fs::rename(&doc, &old).unwrap();
+        let reported = crate::follow::Rename::seen(doc.clone(), old);
+        std::fs::write(&doc, "<html><title>new</title><body>new</body></html>").unwrap();
+        fx.send_renames(vec![reported]).await;
+        fx.sink.send(WatchKind::Created, doc, false).await;
+        fx.settle().await;
+
+        assert_eq!(fx.state_of("old.html").await, [true; 5]);
+        let only_a_row = [true, false, false, false, false];
+        assert_eq!(fx.left().await, only_a_row);
+    }
+
+    /// `mv a b; rm b`: the delete right after the rename is a real one.
+    #[tokio::test]
+    async fn delete_right_after_a_rename_removes_everything() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "renamed.html")]).await;
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        let renamed = fx.src.join("renamed.html");
+        std::fs::remove_file(&renamed).unwrap();
+        fx.sink.send(WatchKind::Deleted, renamed, false).await;
+        fx.settle().await;
+        assert_eq!(fx.state_of("renamed.html").await, [false; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// A pass finds the old path of a renamed and edited file missing while the
+    /// watcher still holds the rename. Only the rename shows where it went.
+    #[tokio::test]
+    async fn pass_does_not_overtake_a_rename_the_watcher_still_holds() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (from, to) = (fx.src.join("doc.html"), fx.src.join("renamed.html"));
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&to, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        // The pass waits for twice the debounce, far longer than the report
+        // below takes.
+        let sink = fx.sink.clone().with_debounce(Duration::from_secs(1));
+        let never = RecheckTrigger::Notified(Arc::new(tokio::sync::Notify::new()));
+        let pass =
+            reconcile_with_recheck(sink, fx.storage.clone(), fx.src.clone(), Vec::new(), never);
+        let report = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fx.report_renames(vec![(from, to)]).await;
+        };
+        tokio::join!(pass, report);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        assert_eq!(fx.comment_of("renamed.html").as_deref(), Some("doc.html"));
+    }
+
+    /// Renamed and edited before the watcher reported either.
+    #[tokio::test]
+    async fn rename_with_an_edit_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (from, to) = (fx.src.join("doc.html"), fx.src.join("renamed.html"));
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&to, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        fx.report_renames(vec![(from, to)]).await;
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        assert_eq!(fx.index_runs("renamed.html"), 1, "the edit is indexed");
+    }
+
+    /// A name that is not indexed takes the document out of the index. The file
+    /// is still there, so its comments wait for the name to come back.
+    #[tokio::test]
+    async fn rename_to_an_unindexed_name_and_back_keeps_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "doc.html~")]).await;
+        assert_eq!(fx.left().await, [false, true, true, true, false]);
+        fx.rename(&[("doc.html~", "doc.html")]).await;
+        assert_eq!(fx.left().await, [true, true, true, true, false]);
+    }
+
+    /// Moved out of the corpus: gone, like any other delete.
+    #[tokio::test]
+    async fn file_moved_out_of_the_corpus_is_deleted() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("doc.html"), fx.tmp.path().join("doc.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// A renamed (or unmounted) source root makes every path under it missing.
+    /// Neither the reconcile pass nor a late watcher event may delete then.
+    #[tokio::test]
+    async fn renamed_root_keeps_every_document_until_it_is_back() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        assert_eq!(fx.left().await, [true; 5], "setup");
+        let away = fx.tmp.path().join("away");
+        std::fs::rename(&fx.src, &away).unwrap();
+
+        let gone = fx.pass().await;
+        assert_eq!(gone.deletes_emitted, 0);
+        assert_eq!(gone.held_by, Some(LostRoot::Missing));
+        assert_eq!(gone.rows_held, 2);
+        process_delete_for_test(
+            &fx.kb,
+            &fx.slug,
+            &fx.src,
+            &fx.storage,
+            &fx.bus,
+            &fx.src.join("doc.html"),
+            empty_dedup_cache(),
+            Some(&fx.review_dir),
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(fx.left().await, [true; 5], "while the root is away");
+
+        std::fs::rename(&away, &fx.src).unwrap();
+        let back = fx.pass().await;
+        assert_eq!(back.deletes_emitted, 0);
+        assert_eq!(back.held_by, None);
+        assert_eq!(fx.left().await, [true; 5], "after the root came back");
+        assert!(fx.has_row("other.html").await);
+    }
+
+    /// An unmounted disk leaves an empty mount point. Two passes over it,
+    /// because a second one would sweep what a first one had unlinked. The
+    /// orphan row shows that the sweep really rests and then runs again.
+    #[tokio::test]
+    async fn emptied_root_keeps_every_document_across_passes() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let orphan = ArtifactId::from_path("never-indexed.html")
+            .as_str()
+            .to_string();
+        fx.storage
+            .history_record_open(orphan.clone(), unix_now(), None, "operator".into())
+            .await
+            .unwrap();
+        let away = fx.tmp.path().join("away");
+        std::fs::rename(&fx.src, &away).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+
+        for pass in 1..=2 {
+            let empty = fx.pass().await;
+            assert_eq!(empty.files_walked, 0, "pass {pass}");
+            assert_eq!(empty.deletes_emitted, 0, "pass {pass}");
+            assert_eq!(empty.held_by, Some(LostRoot::Empty), "pass {pass}");
+            assert_eq!(empty.rows_held, 2, "pass {pass}");
+            assert_eq!(fx.left().await, [true; 5], "pass {pass}");
+            assert!(fx.has_history(&orphan).await, "no sweep in pass {pass}");
+        }
+
+        for name in ["doc.html", "other.html"] {
+            std::fs::rename(away.join(name), fx.src.join(name)).unwrap();
+        }
+        let refilled = fx.pass().await;
+        assert_eq!(refilled.files_walked, 2);
+        assert_eq!(refilled.deletes_emitted, 0);
+        assert_eq!(refilled.held_by, None);
+        assert_eq!(fx.left().await, [true; 5], "after the files came back");
+        assert!(fx.has_row("other.html").await);
+        assert!(!fx.has_history(&orphan).await, "the sweep runs again");
+    }
+
+    /// One file deleted unseen from a corpus that still has others goes with
+    /// everything tied to it.
+    #[tokio::test]
+    async fn single_missed_delete_still_removes_everything() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+
+        let summary = fx.pass().await;
+        assert_eq!(summary.deletes_emitted, 1);
+        assert_eq!(summary.held_by, None);
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5]);
+        assert!(fx.has_row("other.html").await, "the other file stays");
+    }
+
+    /// The last file of a corpus deleted while the watcher looks on: the event
+    /// is proof enough, although it leaves the root empty.
+    #[tokio::test]
+    async fn last_file_deleted_live_still_removes_everything() {
+        use crate::watcher::{Watcher, WatcherConfig};
+
+        let fx = RootFixture::new(&[]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = Watcher::start(
+            WatcherConfig::new(fx.kb.clone(), vec![fx.src.clone()])
+                .with_debounce(Duration::from_millis(80)),
+            fx.sink.clone(),
+        )
+        .unwrap();
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5]);
+        let after = fx.pass().await;
+        assert_eq!(after.held_by, None, "an empty corpus is not a lost one");
+    }
+
+    /// A delete can wait behind a full queue. If the disk is unmounted before
+    /// its turn, the missing file proves nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queued_delete_is_ignored_once_the_root_is_another_directory() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut root = RootDevice::of(&fx.src);
+        root.id = root.id.map(|(dev, ino)| (dev, ino.wrapping_add(1)));
+        let doc = fx.src.join("doc.html");
+        std::fs::remove_file(&doc).unwrap();
+        fx.sink
+            .clone()
+            .seeing(root)
+            .send(WatchKind::Deleted, doc.clone(), false)
+            .await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, [true; 5]);
+
+        let mut events = fx.bus.subscribe();
+        fx.sink
+            .clone()
+            .seeing(RootDevice::of(&fx.src))
+            .send(WatchKind::Deleted, doc, false)
+            .await;
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5], "same root: a real delete");
+    }
+
+    /// The re-check runs seconds after the walk. A disk unmounted in between
+    /// makes every fresh file look deleted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recheck_deletes_nothing_once_the_root_is_another_directory() {
+        let fx = RootFixture::new(&[]).await;
+        std::fs::write(
+            fx.src.join("fresh.html"),
+            "<html><title>Fresh</title><body>x</body></html>",
+        )
+        .unwrap();
+        let mut events = fx.bus.subscribe();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let _ = reconcile_with_recheck(
+            fx.sink.clone(),
+            fx.storage.clone(),
+            fx.src.clone(),
+            Vec::new(),
+            RecheckTrigger::Notified(release.clone()),
+        )
+        .await;
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "fresh.html", SEC5).await);
+
+        std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        release.notify_one();
+        assert!(wait_event_for_path(&mut events, "watch.delete", "fresh.html", SEC5).await);
+        fx.settle().await;
+        assert!(fx.has_row("fresh.html").await, "the delete is ignored");
+    }
+
+    /// 11 of 20 files gone while nobody looked: kept until the operator says
+    /// that they were deleted, then gone with everything tied to them.
+    #[tokio::test]
+    async fn mass_delete_waits_for_the_operator() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        for i in 1..=10 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+
+        let held = fx.pass().await;
+        assert_eq!(held.deletes_emitted, 0);
+        assert_eq!(held.held_by, Some(LostRoot::Partial));
+        assert_eq!(held.rows_held, 11);
+        assert_eq!(fx.left().await, [true; 5]);
+
+        let accepted = fx.pass_with(true).await;
+        assert_eq!(accepted.deletes_emitted, 11);
+        assert_eq!(accepted.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        assert!(fx.has_row("f11.html").await, "a file that is there stays");
+
+        // One shot: the next loss is held again.
+        for i in 11..=19 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+        std::fs::remove_file(fx.src.join("last.html")).unwrap();
+        let again = fx.pass().await;
+        assert_eq!(again.deletes_emitted, 0);
+        assert_eq!(again.held_by, Some(LostRoot::Empty));
+    }
+
+    /// An emptied corpus is released the same way.
+    #[tokio::test]
+    async fn emptied_corpus_is_deleted_once_the_operator_accepts() {
+        let fx = RootFixture::new(&[]).await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.held_by, Some(LostRoot::Empty));
+        let accepted = fx.pass_with(true).await;
+        assert_eq!(accepted.deletes_emitted, 1);
+        assert_eq!(accepted.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Half of the files is not a mass delete.
+    #[tokio::test]
+    async fn half_of_the_files_is_deleted_without_asking() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        for i in 1..=9 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+        let summary = fx.pass().await;
+        assert_eq!(summary.deletes_emitted, 10);
+        assert_eq!(summary.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// While files are copied back, fewer and fewer are missing. A pass past
+    /// the half mark must not delete the rest, not even after a restart.
+    #[tokio::test]
+    async fn refill_past_the_half_mark_is_still_held() {
+        let mut fx = RootFixture::with_20_files().await;
+        let away = fx.tmp.path().join("away");
+        std::fs::rename(&fx.src, &away).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        assert_eq!(fx.pass().await.held_by, Some(LostRoot::Empty));
+
+        for i in 1..=15 {
+            let name = format!("f{i:02}.html");
+            std::fs::rename(away.join(&name), fx.src.join(&name)).unwrap();
+        }
+        for restarted in [false, true] {
+            if restarted {
+                fx.restart();
+            }
+            let partial = fx.pass().await;
+            assert_eq!(partial.deletes_emitted, 0, "restarted: {restarted}");
+            assert_eq!(partial.held_by, Some(LostRoot::Partial));
+            assert_eq!(partial.rows_held, 5);
+        }
+        assert_eq!(fx.left().await, [true; 5]);
+
+        for entry in std::fs::read_dir(&away).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), fx.src.join(entry.file_name())).unwrap();
+        }
+        assert_eq!(fx.pass().await.held_by, None);
+        assert_eq!(fx.left().await, [true; 5]);
+
+        // The hold ended with the last file, so a single delete counts again.
+        fx.restart();
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.deletes_emitted, 1);
+    }
+
+    /// A session capture or a memory write recreates a renamed root with one
+    /// new file in it.
+    #[tokio::test]
+    async fn recreated_root_with_one_new_file_is_held() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        fx.settle().await;
+
+        let summary = fx.pass().await;
+        assert_eq!(summary.files_walked, 1);
+        assert_eq!(summary.deletes_emitted, 0);
+        assert_eq!(summary.held_by, Some(LostRoot::Partial));
+        assert_eq!(fx.left().await, [true; 5]);
+    }
+
+    /// A renamed folder: its files are missing under the old paths and on disk
+    /// under the new ones. That is no loss, however many of them have rows yet.
+    #[test]
+    fn a_renamed_folder_needs_no_confirmation() {
+        assert!(!needs_confirmation(300, 320, true));
+        assert!(needs_confirmation(300, 299, true));
+    }
+
+    /// Too small for the limit above: held only if no document has its file
+    /// left, and not for one or two.
+    #[tokio::test]
+    async fn small_corpus_is_held_when_none_of_its_files_is_left() {
+        let eight = ["a", "b", "c", "d", "e", "f", "g"].map(|n| format!("{n}.html"));
+        let eight = eight.each_ref().map(String::as_str);
+        for (others, held) in [(&eight[..], true), (&["a.html"][..], false)] {
+            let fx = RootFixture::new(others).await;
+            std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+            std::fs::create_dir(&fx.src).unwrap();
+            std::fs::write(
+                fx.src.join("new.html"),
+                "<html><title>New</title><body>x</body></html>",
+            )
+            .unwrap();
+
+            let rows = others.len() + 1;
+            let summary = fx.pass().await;
+            assert_eq!(summary.files_walked, 1);
+            if held {
+                assert_eq!(summary.held_by, Some(LostRoot::Partial), "{rows} rows");
+                assert_eq!(summary.deletes_emitted, 0, "{rows} rows");
+                assert_eq!(fx.left().await, [true; 5]);
+            } else {
+                assert_eq!(summary.held_by, None, "{rows} rows");
+                assert_eq!(summary.deletes_emitted, 2, "{rows} rows");
+            }
+        }
+    }
+
+    /// The root is judged after the walk, so files the walk saw do not vouch
+    /// for a root that went away since.
+    #[tokio::test]
+    async fn lost_root_is_judged_after_the_walk() {
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let file = src.join("a.html");
+        std::fs::write(&file, "x").unwrap();
+        let walked = HashSet::from([file.clone()]);
+        let excluded = ["excluded.html".to_string()];
+
+        assert_eq!(lost_root(&src, &walked, &[], &[]).await, None);
+        std::fs::remove_file(&file).unwrap();
+        let empty = lost_root(&src, &walked, &[], &excluded).await;
+        assert_eq!(empty, Some(LostRoot::Empty));
+        let other = src.join("excluded.html");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(lost_root(&src, &walked, &[], &excluded).await, None);
+        let unmapped = [other];
+        assert_eq!(lost_root(&src, &walked, &unmapped, &[]).await, None);
+        std::fs::remove_dir_all(&src).unwrap();
+        let missing = lost_root(&src, &walked, &[], &[]).await;
+        assert_eq!(missing, Some(LostRoot::Missing));
+        std::fs::write(&src, "a file, not a directory").unwrap();
+        let missing = lost_root(&src, &walked, &[], &[]).await;
+        assert_eq!(missing, Some(LostRoot::Missing));
+    }
+
     #[tokio::test]
     async fn reconcile_emits_synthetic_delete_for_vanished_file() {
         // K2 regression: the W1 reconciler used to call walk_emit_modify
@@ -5023,6 +7157,13 @@ mod tests {
             "<html><title>Vanishing</title><body>x</body></html>",
         )
         .unwrap();
+        // A second file that stays: a root with no file left deletes nothing.
+        let staying = tmp.path().join("staying.html");
+        std::fs::write(
+            &staying,
+            "<html><title>Staying</title><body>y</body></html>",
+        )
+        .unwrap();
 
         // Drive an initial indexing via reconcile (it emits modify + the
         // indexer picks it up).
@@ -5040,23 +7181,24 @@ mod tests {
         )
         .await;
 
+        // Both files, in whatever order the walk sent them.
         let saw_indexed = timeout(Duration::from_secs(5), async {
-            loop {
+            let mut missing = vec!["vanishing.html", "staying.html"];
+            while !missing.is_empty() {
                 match rx.recv().await {
                     Ok(env) if env.type_ == "artifact.indexed" => {
                         let path = env.payload["path"].as_str().unwrap_or("");
-                        if path.ends_with("vanishing.html") {
-                            return true;
-                        }
+                        missing.retain(|name| !path.ends_with(name));
                     }
                     Ok(_) => continue,
                     Err(_) => return false,
                 }
             }
+            true
         })
         .await
         .unwrap_or(false);
-        assert!(saw_indexed, "initial reconcile should index the file");
+        assert!(saw_indexed, "initial reconcile should index both files");
 
         // Now delete the file behind the watcher's back, then reconcile
         // again — must emit a synthetic watch.delete.
@@ -5070,7 +7212,7 @@ mod tests {
             Vec::new(),
         )
         .await;
-        assert_eq!(summary.files_walked, 0, "no on-disk files left");
+        assert_eq!(summary.files_walked, 1, "only the staying file is left");
         assert_eq!(
             summary.deletes_emitted, 1,
             "vanished file must produce one synthetic delete"
@@ -5096,6 +7238,22 @@ mod tests {
             saw_delete,
             "reconcile must emit a synthetic watch.delete for the unlinked file"
         );
+        assert!(
+            wait_event_for_path(&mut rx2, "artifact.removed", "vanishing.html", SEC5).await,
+            "the vanished file's row must go"
+        );
+        let staying_key = crate::paths::canonical_abs(&staying)
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            storage
+                .get_by_source_path(staying_key)
+                .await
+                .unwrap()
+                .is_some(),
+            "the staying file keeps its row"
+        );
+        assert_eq!(storage.count_rows().await.unwrap(), 1);
     }
 
     // Portability regression (P2): when the source root is a SYMLINK to the
@@ -5142,6 +7300,13 @@ mod tests {
             "<html><title>Linked</title><body>x</body></html>",
         )
         .unwrap();
+        // A second file that stays: a root with no file left deletes nothing.
+        let staying = link.join("staying.html");
+        std::fs::write(
+            &staying,
+            "<html><title>Staying</title><body>y</body></html>",
+        )
+        .unwrap();
 
         let mut rx = bus.subscribe();
         let (tx1, _rx1) = mpsc::channel(INGEST_QUEUE_CAPACITY);
@@ -5152,28 +7317,27 @@ mod tests {
             Vec::new(),
         )
         .await;
+        // Both files, in whatever order the walk sent them.
         let saw_indexed = timeout(Duration::from_secs(5), async {
-            loop {
+            let mut missing = vec!["page.html", "staying.html"];
+            while !missing.is_empty() {
                 match rx.recv().await {
                     Ok(env) if env.type_ == "artifact.indexed" => {
-                        if env.payload["path"]
-                            .as_str()
-                            .unwrap_or("")
-                            .ends_with("page.html")
-                        {
-                            return true;
-                        }
+                        let path = env.payload["path"].as_str().unwrap_or("");
+                        missing.retain(|name| !path.ends_with(name));
                     }
                     Ok(_) => continue,
                     Err(_) => return false,
                 }
             }
+            true
         })
         .await
         .unwrap_or(false);
-        assert!(saw_indexed, "file under a symlinked root should index");
+        assert!(saw_indexed, "files under a symlinked root should index");
 
         std::fs::remove_file(&html_path).unwrap();
+        let mut rx2 = bus.subscribe();
         let (tx2, _rx2) = mpsc::channel(INGEST_QUEUE_CAPACITY);
         let summary = reconcile(
             IngestSink::new(tx2, bus.clone(), kb.clone()),
@@ -5185,6 +7349,21 @@ mod tests {
         assert_eq!(
             summary.deletes_emitted, 1,
             "vanished file under a symlinked root must still emit one delete"
+        );
+        assert!(
+            wait_event_for_path(&mut rx2, "artifact.removed", "page.html", SEC5).await,
+            "the vanished file's row must go"
+        );
+        let staying_key = crate::paths::canonical_abs(&staying)
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            storage
+                .get_by_source_path(staying_key)
+                .await
+                .unwrap()
+                .is_some(),
+            "the staying file keeps its row"
         );
     }
 
@@ -5920,6 +8099,98 @@ mod tests {
         let _ = timeout(SEC5, indexer).await;
     }
 
+    /// The comments of a folder's files follow it to its new name and back.
+    #[tokio::test]
+    async fn folder_rename_and_back_keeps_the_review_sidecar() {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        use crate::watcher::{Watcher, WatcherConfig};
+        use chrono::Utc;
+
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let review_dir = tmp.path().join(".review");
+        std::fs::create_dir_all(&review_dir).unwrap();
+
+        let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let indexer = tokio::spawn(run_with_ingest(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            rx,
+            None,
+            Some(review_dir.clone()),
+            Some(Arc::new(tokio::sync::Mutex::new(()))),
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            Arc::new(crate::metrics::PipelineMetrics::disabled()),
+            false,
+            crate::extmap::ExtensionMap::default(),
+            crate::exclusions::IngestGate::default(),
+            empty_dedup_cache(),
+        ));
+
+        let old_dir = tmp.path().join("old");
+        let new_dir = tmp.path().join("new");
+        let loaded = |id: &crate::ids::ArtifactId| {
+            crate::review::load(&review_dir.join(format!("{}.json", id.as_str()))).unwrap()
+        };
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::write(old_dir.join("a.html"), "<html><body>a</body></html>").unwrap();
+        let old_id = crate::ids::ArtifactId::from_path("old/a.html");
+        let new_id = crate::ids::ArtifactId::from_path("new/a.html");
+
+        let mut rx_bus = bus.subscribe();
+        let watcher = Watcher::start(
+            WatcherConfig::new(kb.clone(), vec![tmp.path().to_path_buf()])
+                .with_debounce(Duration::from_millis(80)),
+            IngestSink::new(tx, bus.clone(), kb.clone()),
+        )
+        .unwrap();
+        wait_for_indexed(&mut rx_bus, old_id.as_str()).await;
+
+        let mut review = ReviewFile::empty_skeleton(&kb, old_id.as_str(), "a");
+        review.comments.push(Comment {
+            id: "c0".into(),
+            status: CommentStatus::Open,
+            file: old_id.as_str().to_string(),
+            file_label: "main".into(),
+            anchor: Anchor::Section {
+                id: "s1".into(),
+                tag: Some("section".into()),
+                snippet: None,
+            },
+            author: Author::You,
+            body: "keep me".into(),
+            created_at: Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: None,
+            tags: Vec::new(),
+            private: false,
+        });
+        let review_path = review_dir.join(format!("{}.json", old_id.as_str()));
+        crate::review::save_atomic(&review_path, &review, None).unwrap();
+
+        std::fs::rename(&old_dir, &new_dir).unwrap();
+        wait_for_indexed(&mut rx_bus, new_id.as_str()).await;
+        let there = loaded(&new_id).expect("the comments follow the folder");
+        assert_eq!(there.comments[0].body, "keep me");
+        assert_eq!(there.artifact.id, new_id.as_str());
+        assert!(loaded(&old_id).is_none(), "nothing stays under the old id");
+
+        std::fs::rename(&new_dir, &old_dir).unwrap();
+        wait_for_indexed(&mut rx_bus, old_id.as_str()).await;
+        let kept = loaded(&old_id).expect("the comments must survive the rename and back");
+        assert_eq!(kept.comments.len(), 1);
+        assert_eq!(kept.comments[0].body, "keep me");
+
+        drop(watcher);
+        let _ = timeout(SEC5, indexer).await;
+    }
+
     async fn setup() -> (
         Arc<EventBus>,
         StorageHandle,
@@ -6208,6 +8479,7 @@ mod tests {
                 false,
                 &crate::extmap::ExtensionMap::default(),
                 &crate::exclusions::IngestGate::default(),
+                None,
             )
             .await;
             assert!(matches!(prepared, Ok(None)), "{}", p.display());
@@ -6343,9 +8615,10 @@ mod tests {
         // Second pass: idempotent (row already gone) AND the orphan sweep
         // exempts the excluded doc's kept history (the gate snapshot feeds
         // `sweep_orphans`; without it the history row is a sweep candidate
-        // since its id no longer exists in lance).
+        // since its id no longer exists in lance). A fresh sink, as after a
+        // restart, or the sweep would not be due again today.
         let s2 = reconcile(
-            sink.clone(),
+            IngestSink::new(tx.clone(), bus.clone(), kb.clone()).with_gate(gate.clone()),
             storage.clone(),
             tmp.path().to_path_buf(),
             Vec::new(),
@@ -7397,14 +9670,23 @@ mod tests {
         };
         assert_eq!(embedder_calls(&ambiguous), 1);
 
-        let lockstep = EmbeddingReuseQuery {
-            chunks: ChunkReuse::Unusable,
+        let some_chunks_missing = EmbeddingReuseQuery {
+            chunks: ChunkReuse::Partial,
             ..unchanged
         };
         assert_eq!(
-            embedder_calls(&lockstep),
+            embedder_calls(&some_chunks_missing),
+            0,
+            "a named, equal model lets the doc vector stay while chunks are embedded"
+        );
+        let unproven_with_missing_chunks = EmbeddingReuseQuery {
+            stored_model: None,
+            ..some_chunks_missing
+        };
+        assert_eq!(
+            embedder_calls(&unproven_with_missing_chunks),
             1,
-            "if chunk vectors cannot be reused, the doc vector must not be either"
+            "an inferred model must not sit beside freshly made vectors"
         );
         let both = EmbeddingReuseQuery {
             chunks: ChunkReuse::Aligned,
@@ -7416,6 +9698,14 @@ mod tests {
             "aligned chunk vectors reuse in lock-step with the doc vector"
         );
     }
+
+    /// Record or clear the model of a stored vector, as the commit of a batch
+    /// does.
+    async fn record_embedding_model(storage: &StorageHandle, id: &str, model: Option<&str>) {
+        let row = (id.to_string(), model.map(str::to_string));
+        storage.index_docs(Vec::new(), vec![row]).await.unwrap();
+    }
+
     /// The stored model name (sqlite `doc_embedding_model`) gates reuse. A
     /// present name that differs does not reuse; a missing name still reuses
     /// when the hash and a unique dim match.
@@ -7443,7 +9733,7 @@ mod tests {
             "missing model name + matching hash and unique dim must reuse"
         );
 
-        record_embedding_model(&storage, &dir, "art-swap", "jina-embeddings-v2-base-code").await;
+        record_embedding_model(&storage, "art-swap", Some("jina-embeddings-v2-base-code")).await;
         let stored = stored_embedding_model(&storage, &dir, "art-swap").await;
         assert_eq!(stored.as_deref(), Some("jina-embeddings-v2-base-code"));
         let mismatch = EmbeddingReuseQuery {
@@ -7458,7 +9748,7 @@ mod tests {
             "a stored model name that differs must not reuse the vector"
         );
 
-        record_embedding_model(&storage, &dir, "art-same", "bge-base-en-v1.5").await;
+        record_embedding_model(&storage, "art-same", Some("bge-base-en-v1.5")).await;
         let same = stored_embedding_model(&storage, &dir, "art-same").await;
         let matched = EmbeddingReuseQuery {
             stored_model: same.as_deref(),
@@ -7469,7 +9759,7 @@ mod tests {
             "a stored model name that matches must reuse when hash and dim match"
         );
 
-        clear_embedding_model(&storage, &dir, "art-same").await;
+        record_embedding_model(&storage, "art-same", None).await;
         assert!(stored_embedding_model(&storage, &dir, "art-same")
             .await
             .is_none());
@@ -7502,9 +9792,9 @@ mod tests {
         assert!(PathBuf::from(migrated).exists());
 
         // A sqlite row recorded after the import is never clobbered by it.
-        record_embedding_model(&storage, &dir, "legacy-b", "jina-embeddings-v2-base-code").await;
+        record_embedding_model(&storage, "legacy-b", Some("jina-embeddings-v2-base-code")).await;
         for i in 0..50 {
-            record_embedding_model(&storage, &dir, &format!("doc-{i}"), "bge-small-en-v1.5").await;
+            record_embedding_model(&storage, &format!("doc-{i}"), Some("bge-small-en-v1.5")).await;
         }
         assert!(
             !sidecar.exists(),
@@ -7657,6 +9947,8 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -7708,6 +10000,8 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -7842,6 +10136,8 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -7874,6 +10170,8 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -7935,6 +10233,8 @@ mod tests {
             force: false,
             re_embed: false,
             keep_user_data: false,
+            seen_on: None,
+            renames: Vec::new(),
         })
         .await
         .unwrap();
@@ -7969,6 +10269,8 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -8007,6 +10309,8 @@ mod tests {
             force: false,
             re_embed: false,
             keep_user_data: false,
+            seen_on: None,
+            renames: Vec::new(),
         })
         .await
         .unwrap();
@@ -8065,6 +10369,8 @@ mod tests {
                         force: false,
                         re_embed: false,
                         keep_user_data: false,
+                        seen_on: None,
+                        renames: Vec::new(),
                     })
                     .await
                     .unwrap();
@@ -8175,6 +10481,7 @@ mod tests {
                 false,
                 &extensions,
                 &crate::exclusions::IngestGate::default(),
+                None,
             )
             .await
             .expect("prepare_doc must succeed for a healthy file")
@@ -8462,6 +10769,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed for an already-quarantined-but-readable file")
@@ -8625,6 +10933,7 @@ done
                         chunked,
                         extensions,
                         &crate::exclusions::IngestGate::default(),
+                        None,
                     )
                     .await
                     .expect("prepare_doc must succeed")
@@ -10514,6 +12823,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed")
@@ -10604,6 +12914,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed")
@@ -10902,6 +13213,1058 @@ done
             storage.index_generation() > g0,
             "a repair bumps the generation"
         );
+    }
+
+    // --- one read, one parse, one listing per document or batch -------------
+
+    /// What [`setup`] returns.
+    type Rig = (
+        Arc<EventBus>,
+        StorageHandle,
+        KbName,
+        SourceSlug,
+        tempfile::TempDir,
+    );
+
+    /// [`setup`] with every storage message counted.
+    async fn tapped_setup() -> (Rig, Arc<crate::storage::actor::MessageTap>) {
+        let tmp = tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = crate::storage::actor::MessageTap::attach(&sqlite);
+        let storage = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        let slug = SourceSlug::from_path(tmp.path());
+        storage
+            .upsert_source(slug.clone(), tmp.path().to_path_buf(), unix_now())
+            .await
+            .unwrap();
+        let bus = Arc::new(EventBus::default());
+        let kb = KbName::new("smoke").unwrap();
+        ((bus, storage, kb, slug, tmp), tap)
+    }
+
+    fn queued(kind: WatchKind, path: impl Into<PathBuf>) -> WatchWork {
+        WatchWork {
+            kind,
+            path: path.into(),
+            force: false,
+            re_embed: false,
+            keep_user_data: false,
+            renames: Vec::new(),
+            seen_on: None,
+        }
+    }
+
+    /// Run the indexer over `work` until it is done and return the events it
+    /// published. The queue is filled before the indexer starts, so the batches
+    /// are the same on every run.
+    async fn ingest(
+        rig: &Rig,
+        work: Vec<WatchWork>,
+        embedder: EmbedderHandle,
+        chunked: bool,
+        review_dir: Option<PathBuf>,
+    ) -> Vec<crate::types::Envelope> {
+        let (bus, storage, kb, slug, tmp) = rig;
+        let mut events = bus.subscribe();
+        let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        for item in work {
+            tx.try_send(item).unwrap();
+        }
+        drop(tx);
+        let indexer = tokio::spawn(run_with_ingest(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            rx,
+            embedder,
+            review_dir,
+            None,
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            Arc::new(crate::metrics::PipelineMetrics::disabled()),
+            chunked,
+            crate::extmap::ExtensionMap::default(),
+            crate::exclusions::IngestGate::default(),
+            empty_dedup_cache(),
+        ));
+        timeout(Duration::from_secs(60), indexer)
+            .await
+            .expect("the indexer did not finish its queue")
+            .expect("the indexer task died");
+        let mut out = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            out.push(event);
+        }
+        out
+    }
+
+    fn count_events(events: &[crate::types::Envelope], type_: &str) -> usize {
+        events.iter().filter(|e| e.type_ == type_).count()
+    }
+
+    #[cfg(unix)]
+    fn counting_embedder(dir: &Path) -> Arc<Mutex<Embedder>> {
+        use std::os::unix::fs::PermissionsExt;
+        // Same env-lock discipline as `quarantined_doc_skips_embed_and_still_indexes`.
+        let _env_guard = crate::embed_ipc::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let script = dir.join("counting-embedder.sh");
+        std::fs::write(&script, COUNTING_EMBEDDER).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("KB_EMBEDDER_BIN", &script);
+        let embedder = Embedder::spawn_ipc("bge-small-en-v1.5", dir.to_path_buf(), 19).unwrap();
+        std::env::remove_var("KB_EMBEDDER_BIN");
+        Arc::new(Mutex::new(embedder))
+    }
+
+    #[test]
+    fn drain_merges_repeated_events_for_one_path() {
+        let (tx, mut rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let forced = |mut item: WatchWork| {
+            item.force = true;
+            item
+        };
+        let re_embedded = |mut item: WatchWork| {
+            item.re_embed = true;
+            item
+        };
+        for item in [
+            queued(WatchKind::Modified, "/c/b.md"),
+            forced(queued(WatchKind::Created, "/c/a.md")),
+            re_embedded(queued(WatchKind::Modified, "/c/a.md")),
+            queued(WatchKind::Deleted, "/c/a.md"),
+            queued(WatchKind::Modified, "/c/c.md"),
+        ] {
+            tx.try_send(item).unwrap();
+        }
+
+        let first = queued(WatchKind::Modified, "/c/a.md");
+        let (batch, trailing) = drain_ingest_batch(first, &mut rx);
+        let seen: Vec<_> = batch
+            .iter()
+            .map(|w| (w.path.to_str().unwrap(), w.kind, w.force, w.re_embed))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("/c/a.md", WatchKind::Created, true, true),
+                ("/c/b.md", WatchKind::Modified, false, false),
+            ],
+            "one item per path, first seen first, with every request kept"
+        );
+        let trailing = trailing.expect("the delete ends the batch");
+        assert_eq!(
+            (trailing.kind, trailing.path.as_path()),
+            (WatchKind::Deleted, Path::new("/c/a.md")),
+            "the delete still runs after the writes queued before it"
+        );
+        assert_eq!(rx.try_recv().unwrap().path, Path::new("/c/c.md"));
+    }
+
+    #[test]
+    fn drain_counts_paths_not_events_and_still_ends() {
+        let (tx, mut rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let first = || queued(WatchKind::Modified, "/c/0.md");
+        for _ in 0..INGEST_BATCH_MAX_DOCS * 2 {
+            tx.try_send(first()).unwrap();
+        }
+        for i in 1..=INGEST_BATCH_MAX_DOCS {
+            tx.try_send(queued(WatchKind::Modified, format!("/c/{i}.md")))
+                .unwrap();
+        }
+        let (batch, trailing) = drain_ingest_batch(first(), &mut rx);
+        assert!(trailing.is_none());
+        assert_eq!(batch.len(), INGEST_BATCH_MAX_DOCS, "repeats use no slot");
+
+        // A full queue of repeats: the batch ends after a bounded number of
+        // pulls and leaves nothing behind that it did not merge.
+        while rx.try_recv().is_ok() {}
+        for _ in 0..INGEST_QUEUE_CAPACITY {
+            tx.try_send(first()).unwrap();
+        }
+        let (batch, _) = drain_ingest_batch(first(), &mut rx);
+        assert_eq!(batch.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_queued_events_for_one_file_are_one_pass_and_one_embed() {
+        let rig = setup().await;
+        let path = rig.4.path().join("twice.html");
+        std::fs::write(&path, "<html><title>Twice</title><body>once</body></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &path),
+                queued(WatchKind::Modified, &path),
+            ],
+            Some(counting_embedder(rig.4.path())),
+            false,
+            None,
+        )
+        .await;
+        for type_ in ["index.start", "index.embedding", "artifact.indexed"] {
+            assert_eq!(count_events(&events, type_), 1, "{type_}");
+        }
+        let indexed = events
+            .iter()
+            .find(|e| e.type_ == "artifact.indexed")
+            .unwrap();
+        assert_eq!(indexed.payload["change_kind"], json!(ChangeKind::Created));
+    }
+
+    #[test]
+    fn the_orphan_sweep_is_due_once_after_boot_and_then_daily() {
+        let now = Instant::now();
+        assert!(sweep_due(None, now));
+        assert!(!sweep_due(Some(now), now));
+        assert!(!sweep_due(
+            Some(now),
+            now + ORPHAN_SWEEP_INTERVAL - Duration::from_secs(1)
+        ));
+        assert!(sweep_due(Some(now), now + ORPHAN_SWEEP_INTERVAL));
+    }
+
+    /// A clean corpus costs one listing per pass; the sweep runs on the first
+    /// pass only, and again after a restart (a new sink).
+    #[tokio::test]
+    async fn a_second_clean_reconcile_lists_once_and_does_not_sweep() {
+        let ((bus, storage, kb, _slug, tmp), tap) = tapped_setup().await;
+        // A folder without a document could be an unmounted disk: no pass
+        // sweeps then. An old file is not looked at a second time.
+        let root = tmp.path().join("corpus");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("page.html"), "<title>Page</title>").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("page.html"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let sink = IngestSink::new(tx.clone(), bus.clone(), kb.clone());
+        let restarted = IngestSink::new(tx, bus, kb);
+        let mut upkeep = Vec::new();
+        for sink in [sink.clone(), sink, restarted] {
+            tap.take();
+            reconcile(sink, storage.clone(), root.clone(), Vec::new()).await;
+            upkeep.push(
+                tap.take()
+                    .into_iter()
+                    .filter(|c| *c == crate::storage::actor::MessageClass::Upkeep)
+                    .count(),
+            );
+        }
+        assert_eq!(upkeep, [2, 1, 2], "listing plus sweep, listing, both again");
+    }
+
+    /// The bytes that passed the unchanged-file check are the bytes that are
+    /// stored. The path is swapped for a link out of the corpus in between: the
+    /// row holds what was checked, and nothing reads through the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_swapped_after_the_check_is_not_read_again() {
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let root = tmp.path().join("corpus");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside.html");
+        std::fs::write(&outside, "<html><title>Outside</title></html>").unwrap();
+        let path = root.join("doc.html");
+        std::fs::write(&path, "<html><title>Inside</title></html>").unwrap();
+        let canonical = crate::paths::canonical_in_root(&path, &root)
+            .unwrap()
+            .unwrap();
+        let checked = read_source(canonical.clone(), &root).await.unwrap();
+        let excluded_read = read_source(canonical.clone(), &root).await.unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+
+        let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+        let open_gate = crate::exclusions::IngestGate::default();
+        let closed_gate = crate::exclusions::IngestGate::default();
+        closed_gate.add_excluded("doc.html");
+        let mut titles = Vec::new();
+        for (preread, gate) in [
+            (Some(checked), &open_gate),
+            (None, &open_gate),
+            (Some(excluded_read), &closed_gate),
+        ] {
+            let prepared = prepare_doc(
+                &kb,
+                &slug,
+                &root,
+                &storage,
+                &bus,
+                &tmp.path().join("quarantine"),
+                &path,
+                ChangeKind::Created,
+                false,
+                false,
+                None,
+                &run_id,
+                empty_dedup_cache(),
+                &crate::metrics::PipelineMetrics::disabled(),
+                false,
+                &crate::extmap::ExtensionMap::default(),
+                gate,
+                preread,
+            )
+            .await
+            .expect("no failure is recorded");
+            titles.push(prepared.map(|p| (p.doc.title, p.doc.path)));
+        }
+        let title = "Inside".to_string();
+        let stored_path = canonical.to_string_lossy().to_string();
+        assert_eq!(
+            titles,
+            [Some((title, stored_path)), None, None],
+            "the checked bytes, a refused link, and an exclusion that wins over a finished read"
+        );
+    }
+
+    /// A panic in a parser is that document's failure, with the hash that
+    /// counts towards quarantine; the documents queued behind it are indexed.
+    #[tokio::test]
+    async fn a_parser_panic_is_recorded_and_the_queue_goes_on() {
+        let rig = setup().await;
+        let broken = rig.4.path().join("broken.html");
+        std::fs::write(&broken, format!("<html><p>{PARSER_PANIC}</p></html>")).unwrap();
+        let good = rig.4.path().join("good.html");
+        std::fs::write(&good, "<html><title>Good</title></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &broken),
+                queued(WatchKind::Created, &good),
+            ],
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 1);
+        assert_eq!(count_events(&events, "index.complete"), 2);
+        let docs = rig.1.list_docs(10).await.unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].title, "Good");
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0].kind.as_str(), &open[0].path), ("parse", &broken));
+        assert!(open[0].content_hash.is_some(), "it counts as a retry");
+    }
+
+    /// A pass dismisses the errors of earlier passes, not the edge write that
+    /// failed in this one: the open row is what gets the write tried again.
+    #[tokio::test]
+    async fn a_failed_edge_write_stays_open_after_its_own_pass() {
+        let rig = setup().await;
+        {
+            let conn = rusqlite::Connection::open(rig.4.path().join("index.db")).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            conn.execute_batch("DROP TABLE edges").unwrap();
+        }
+        let path = rig.4.path().join("doc.html");
+        std::fs::write(&path, "<html><title>Doc</title></html>").unwrap();
+        // The second start queues nothing: it takes the document up by itself.
+        for work in [vec![queued(WatchKind::Created, &path)], Vec::new()] {
+            let events = ingest(&rig, work, None, false, None).await;
+            assert_eq!(count_events(&events, "artifact.indexed"), 1);
+            let open = rig.1.list_open_errors().await.unwrap();
+            assert_eq!(open.len(), 1, "{open:?}");
+            assert!(is_edge_write_error(&open[0]), "{open:?}");
+        }
+    }
+
+    // --- a stop between storing documents and finishing them ----------------
+
+    /// Index `names` in one batch as far as the commit, and stop there.
+    async fn stop_at_commit(rig: &Rig, names: &[&str], embedder: EmbedderHandle, chunked: bool) {
+        let (bus, storage, kb, slug, tmp) = rig;
+        let quarantine = tmp.path().join("quarantine");
+        let metrics = crate::metrics::PipelineMetrics::disabled();
+        let mut batch = Vec::new();
+        for name in names {
+            let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+            let prepared = prepare_doc(
+                kb,
+                slug,
+                tmp.path(),
+                storage,
+                bus,
+                &quarantine,
+                &tmp.path().join(name),
+                ChangeKind::Created,
+                false,
+                false,
+                embedder.as_ref(),
+                &run_id,
+                empty_dedup_cache(),
+                &metrics,
+                chunked,
+                &crate::extmap::ExtensionMap::default(),
+                &crate::exclusions::IngestGate::default(),
+                None,
+            )
+            .await
+            .expect("no failure is recorded")
+            .expect("the file is new");
+            batch.push(prepared);
+        }
+        let stored = commit_prepared_batch(
+            batch,
+            kb,
+            slug,
+            storage,
+            bus,
+            &quarantine,
+            &metrics,
+            chunked,
+        )
+        .await;
+        assert_eq!(stored.len(), names.len());
+    }
+
+    /// The names of the documents that still owe follow-up work.
+    async fn owed(rig: &Rig) -> Vec<String> {
+        let taken = rig.1.follow_ups_take().await.unwrap();
+        taken.rows.into_iter().map(|r| r.rel_path).collect()
+    }
+
+    /// Run one reconcile pass over the rig's folder and return the work it
+    /// queued.
+    async fn reconcile_work(rig: &Rig, gate: &crate::exclusions::IngestGate) -> Vec<WatchWork> {
+        let (bus, storage, kb, _slug, tmp) = rig;
+        let (tx, mut rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let sink = IngestSink::new(tx, bus.clone(), kb.clone()).with_gate(gate.clone());
+        reconcile(sink, storage.clone(), tmp.path().to_path_buf(), Vec::new()).await;
+        let mut work = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            work.push(item);
+        }
+        work
+    }
+
+    fn id_of(name: &str) -> String {
+        ArtifactId::from_path(name).as_str().to_string()
+    }
+
+    /// Links, code references per page, the session row and its recall rows.
+    type Derived = (
+        Vec<(String, String)>,
+        Vec<Vec<crate::storage::sqlite::CodeRefRow>>,
+        Option<crate::storage::sqlite::SessionRow>,
+        Vec<crate::storage::sqlite::MemoryRecallRow>,
+    );
+
+    /// Everything the hooks derive from the corpus of
+    /// `a_stop_after_the_commit_is_finished_by_the_next_start`.
+    async fn derived(rig: &Rig) -> Derived {
+        let mut links = rig.1.link_pairs().await.unwrap();
+        links.sort();
+        let mut refs = Vec::new();
+        for name in ["a.md", "b.html"] {
+            let doc = rig.1.code_refs_of(id_of(name)).await.unwrap();
+            refs.push(doc.map(|d| d.refs).unwrap_or_default());
+        }
+        let sid = "sess-cut".to_string();
+        let session = rig.1.sessions_get(sid.clone()).await.unwrap();
+        let recalls = rig.1.memory_recalls_for_session(sid).await.unwrap();
+        (links, refs, session, recalls)
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_the_commit_is_finished_by_the_next_start() {
+        const NAMES: [&str; 3] = ["a.md", "b.html", "cap.html"];
+        let whole = setup().await;
+        let cut = setup().await;
+        for rig in [&whole, &cut] {
+            let write = |name: &str, text: &str| {
+                std::fs::write(rig.4.path().join(name), text).unwrap();
+            };
+            write("a.md", "# A\n\nsee [[b]] and `src/lib.rs:12`\n");
+            write(
+                "b.html",
+                "<html><title>B</title><body><p><a href=\"a.md\">a</a> \
+                 <code>src/main.rs</code></p></body></html>",
+            );
+            write("cap.html", &recall_capture_html("sess-cut", "go"));
+        }
+        let work = NAMES
+            .map(|name| queued(WatchKind::Created, whole.4.path().join(name)))
+            .to_vec();
+        ingest(&whole, work, None, false, None).await;
+        let want = derived(&whole).await;
+        assert_eq!(want.0.len(), 2, "each page links to the other: {want:?}");
+        assert!(want.1.iter().all(|refs| refs.len() == 1), "{want:?}");
+        assert!(want.2.is_some() && want.3.len() == 1, "{want:?}");
+
+        stop_at_commit(&cut, &NAMES, None, false).await;
+        assert_eq!(cut.1.count_rows().await.unwrap(), 3);
+        let nothing: Derived = (Vec::new(), vec![Vec::new(), Vec::new()], None, Vec::new());
+        assert_eq!(derived(&cut).await, nothing);
+
+        let events = ingest(&cut, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 3);
+        assert_eq!(derived(&cut).await, want);
+        assert_eq!(cut.1.count_rows().await.unwrap(), 3);
+
+        let events = ingest(&cut, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0, "done is done");
+        assert!(owed(&cut).await.is_empty());
+        assert!(owed(&whole).await.is_empty());
+    }
+
+    /// The document and its passages were embedded before the stop, so the
+    /// start after it embeds nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_document_taken_up_again_keeps_its_vectors() {
+        let rig = setup().await;
+        let embedder = counting_embedder(rig.4.path());
+        let body: Vec<String> = (0..600).map(|i| format!("w{i}")).collect();
+        let body = body.join(" ");
+        let page = format!("<html><title>T</title><body><p>{body}</p></body></html>");
+        std::fs::write(rig.4.path().join("long.html"), page).unwrap();
+
+        stop_at_commit(&rig, &["long.html"], Some(embedder.clone()), true).await;
+        let stored = numbers_of(&rig, "long.html").await;
+        assert_eq!(stored, (1.0, vec![2.0, 3.0, 4.0, 5.0]));
+
+        let events = ingest(&rig, Vec::new(), Some(embedder), true, None).await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 1);
+        assert_eq!(count_events(&events, "index.embedding"), 0);
+        assert_eq!(numbers_of(&rig, "long.html").await, stored);
+        assert!(owed(&rig).await.is_empty());
+    }
+
+    /// A start over a finished corpus asks three things: the sources, the
+    /// stored hashes, and whether any work is owed.
+    #[tokio::test]
+    async fn a_clean_start_asks_once_for_unfinished_work() {
+        let (rig, tap) = tapped_setup().await;
+        let path = rig.4.path().join("doc.html");
+        std::fs::write(&path, "<html><title>Doc</title></html>").unwrap();
+        let work = vec![queued(WatchKind::Created, &path)];
+        ingest(&rig, work, None, false, None).await;
+        tap.take();
+        ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(tap.take().len(), 3);
+    }
+
+    /// A step that fails every time is tried [`QUARANTINE_THRESHOLD`] times,
+    /// then the document is in quarantine and nothing runs for it any more.
+    #[tokio::test]
+    async fn a_hook_that_always_fails_ends_in_quarantine() {
+        let rig = setup().await;
+        {
+            let conn = rusqlite::Connection::open(rig.4.path().join("index.db")).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            conn.execute_batch("DROP TABLE edges").unwrap();
+        }
+        let path = rig.4.path().join("doc.html");
+        std::fs::write(&path, "<html><title>Doc</title></html>").unwrap();
+        let mut work = vec![queued(WatchKind::Created, &path)];
+        let copy = rig.4.path().join("quarantine/doc.html");
+        for _ in 0..QUARANTINE_THRESHOLD {
+            assert!(!copy.exists());
+            let events = ingest(&rig, std::mem::take(&mut work), None, false, None).await;
+            assert_eq!(count_events(&events, "artifact.indexed"), 1);
+        }
+        assert!(copy.exists());
+        let open = rig.1.list_open_errors().await.unwrap();
+        let given_up: Vec<_> = open.iter().filter(|e| e.content_hash.is_some()).collect();
+        assert_eq!(given_up.len(), 1, "{open:?}");
+        assert!(given_up[0].retry_count + 1 >= QUARANTINE_THRESHOLD);
+        assert!(given_up[0].message.contains("edge-record"), "{open:?}");
+
+        let events = ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0);
+        // This rig keeps its quarantine inside the corpus, where the walk would
+        // meet the copy as a new file.
+        std::fs::remove_file(&copy).unwrap();
+        let open_gate = crate::exclusions::IngestGate::default();
+        assert!(reconcile_work(&rig, &open_gate).await.is_empty());
+    }
+
+    /// Work that ends the daemon leaves no error behind. The tries are counted
+    /// before they are made, so the start after the last one gives up.
+    #[tokio::test]
+    async fn work_that_stops_the_daemon_every_time_is_not_tried_for_ever() {
+        let rig = setup().await;
+        let page = "<html><title>Doc</title></html>";
+        std::fs::write(rig.4.path().join("doc.html"), page).unwrap();
+        stop_at_commit(&rig, &["doc.html"], None, false).await;
+        for _ in 0..FOLLOW_UP_RETRIES {
+            rig.1.follow_up_retry(id_of("doc.html")).await.unwrap();
+        }
+        let events = ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0);
+        assert!(owed(&rig).await.is_empty());
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(open[0].retry_count + 1 >= QUARANTINE_THRESHOLD);
+    }
+
+    /// Bytes an earlier version stored and this one cannot parse never reach a
+    /// hook. Those tries count as well.
+    #[tokio::test]
+    async fn stored_bytes_that_no_longer_parse_are_not_tried_for_ever() {
+        let rig = setup().await;
+        let page = format!("<html><p>{PARSER_PANIC}</p></html>");
+        let path = rig.4.path().join("broken.html");
+        std::fs::write(&path, &page).unwrap();
+        let hash = ArtifactId::from_html_bytes(page.as_bytes());
+        let mut doc = Doc::placeholder(id_of("broken.html"), path.to_string_lossy());
+        doc.content_hash = Some(hash.as_str().to_string());
+        rig.1.upsert_doc(doc).await.unwrap();
+        let row = FollowUpRow {
+            artifact_id: id_of("broken.html"),
+            rel_path: "broken.html".into(),
+            content_hash: hash.as_str().to_string(),
+            retries: 0,
+        };
+        rig.1.follow_ups_open(vec![row]).await.unwrap();
+
+        // The start makes the first try. The delete between the other two keeps
+        // them from being merged into one.
+        let mut again = queued(WatchKind::Modified, &path);
+        again.force = true;
+        let other = queued(WatchKind::Deleted, rig.4.path().join("other.html"));
+        let work = vec![again.clone(), other, again];
+        let events = ingest(&rig, work, None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 3);
+        assert!(owed(&rig).await.is_empty());
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(open[0].retry_count + 1 >= QUARANTINE_THRESHOLD);
+
+        let events = ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_document_that_is_deleted_leaves_nothing_behind() {
+        let rig = setup().await;
+        // Without one that stays, the pass would take the folder for an
+        // unmounted disk and delete nothing.
+        let stays = rig.4.path().join("stays.html");
+        std::fs::write(&stays, "<html><title>Stays</title></html>").unwrap();
+        let work = vec![queued(WatchKind::Created, &stays)];
+        ingest(&rig, work, None, false, None).await;
+        let path = rig.4.path().join("gone.html");
+        std::fs::write(&path, "<html><title>Gone</title></html>").unwrap();
+        stop_at_commit(&rig, &["gone.html"], None, false).await;
+        std::fs::remove_file(&path).unwrap();
+        // A second one never got as far as its own row.
+        let never_stored = FollowUpRow {
+            artifact_id: id_of("never.html"),
+            rel_path: "never.html".into(),
+            content_hash: "0123456789ab".into(),
+            retries: 0,
+        };
+        rig.1.follow_ups_open(vec![never_stored]).await.unwrap();
+
+        let events = ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0);
+        assert_eq!(owed(&rig).await, ["gone.html"], "its row is still there");
+
+        let work = reconcile_work(&rig, &crate::exclusions::IngestGate::default()).await;
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].kind, WatchKind::Deleted);
+        ingest(&rig, work, None, false, None).await;
+        assert!(owed(&rig).await.is_empty());
+        assert_eq!(rig.1.count_rows().await.unwrap(), 1, "the one that stays");
+        let refs = rig.1.code_refs_of(id_of("gone.html")).await.unwrap();
+        assert!(refs.is_none());
+        assert!(rig.1.list_open_errors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_document_that_moves_is_finished_under_its_new_name() {
+        let rig = setup().await;
+        let target = rig.4.path().join("target.html");
+        std::fs::write(&target, "<html><title>Target</title></html>").unwrap();
+        let work = vec![queued(WatchKind::Created, &target)];
+        ingest(&rig, work, None, false, None).await;
+        let page = "<html><body><a href=\"target.html\">t</a></body></html>";
+        std::fs::write(rig.4.path().join("old.html"), page).unwrap();
+        stop_at_commit(&rig, &["old.html"], None, false).await;
+
+        let ctx = crate::relocate::RelocateCtx {
+            storage: rig.1.clone(),
+            source_root: rig.4.path().to_path_buf(),
+            review_dir: rig.4.path().join(".review"),
+            review_lock: None,
+            pending: crate::relocate::shared_pending(),
+            dedup: None,
+            extensions: crate::extmap::ExtensionMap::default(),
+            kb: rig.2.clone(),
+        };
+        crate::relocate::relocate_doc(&ctx, "old.html", "new.html")
+            .await
+            .unwrap();
+        assert_eq!(owed(&rig).await, ["new.html"]);
+
+        ingest(&rig, Vec::new(), None, false, None).await;
+        assert!(owed(&rig).await.is_empty());
+        let links = rig.1.link_pairs().await.unwrap();
+        assert_eq!(links, [(id_of("new.html"), id_of("target.html"))]);
+        let old = rig.1.code_refs_of(id_of("old.html")).await.unwrap();
+        assert!(old.is_none(), "nothing is written under the old id");
+    }
+
+    /// Nothing is indexed while the source is paused, at the start or later.
+    /// The first reconcile pass after that queues the document, although its
+    /// file did not change.
+    #[tokio::test]
+    async fn unfinished_work_of_a_paused_source_waits_for_a_reconcile() {
+        let rig = setup().await;
+        let page = "<html><title>Doc</title></html>";
+        std::fs::write(rig.4.path().join("doc.html"), page).unwrap();
+        stop_at_commit(&rig, &["doc.html"], None, false).await;
+        let gate = crate::exclusions::IngestGate::default();
+        gate.set_paused(true);
+        let (bus, storage, kb, slug, tmp) = &rig;
+        let (tx, indexer) = spawn_gated_indexer(bus, storage, kb, slug, tmp, gate.clone());
+        drop(tx);
+        timeout(Duration::from_secs(60), indexer)
+            .await
+            .expect("the indexer did not stop")
+            .expect("the indexer task died");
+        assert!(reconcile_work(&rig, &gate).await.is_empty());
+
+        gate.set_paused(false);
+        let work = reconcile_work(&rig, &gate).await;
+        assert_eq!(work.len(), 1, "{work:?}");
+        assert!(work[0].force);
+        ingest(&rig, work, None, false, None).await;
+        assert!(reconcile_work(&rig, &gate).await.is_empty());
+        let refs = rig.1.code_refs_of(id_of("doc.html")).await.unwrap();
+        assert!(refs.is_some());
+    }
+
+    /// Damage from a binary that kept no record: one document was never
+    /// finished, one was finished for older bytes, two are fine, and one of
+    /// those has no code-reference header because it predates them. The first
+    /// start owes the first two, and only that start looks.
+    #[tokio::test]
+    async fn documents_an_older_version_left_half_indexed_are_found_once() {
+        let rig = setup().await;
+        let mut work = Vec::new();
+        for name in ["never.html", "stale.html", "fine.html", "early.html"] {
+            let path = rig.4.path().join(name);
+            std::fs::write(&path, format!("<html><title>{name}</title></html>")).unwrap();
+            work.push(queued(WatchKind::Created, path));
+        }
+        ingest(&rig, work, None, false, None).await;
+        let change = |sql: &str, params: &[String]| {
+            let conn = rusqlite::Connection::open(rig.4.path().join("index.db")).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            let changed = conn.execute(sql, rusqlite::params_from_iter(params));
+            assert_eq!(changed.unwrap(), 1, "{sql}");
+        };
+        let unseen = "DELETE FROM doc_first_seen WHERE artifact_id = ?1";
+        change(unseen, &[id_of("never.html")]);
+        change(
+            "UPDATE code_refs_docs SET doc_hash = 'before' WHERE artifact_id = ?1",
+            &[id_of("stale.html")],
+        );
+        change(
+            "DELETE FROM code_refs_docs WHERE artifact_id = ?1",
+            &[id_of("early.html")],
+        );
+        change("INSERT INTO index_follow_ups_check (id) VALUES (1)", &[]);
+
+        ingest(&rig, Vec::new(), None, false, None).await;
+        let gate = crate::exclusions::IngestGate::default();
+        let work = reconcile_work(&rig, &gate).await;
+        let mut names: Vec<_> = work
+            .iter()
+            .map(|w| w.path.file_name().unwrap().to_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["never.html", "stale.html"]);
+        ingest(&rig, work, None, false, None).await;
+        assert!(reconcile_work(&rig, &gate).await.is_empty());
+
+        change(unseen, &[id_of("never.html")]);
+        ingest(&rig, Vec::new(), None, false, None).await;
+        assert!(owed(&rig).await.is_empty(), "the check runs once");
+    }
+
+    /// A capture in which one memory was injected, so its recall ledger has a
+    /// row, with `prompt` as the user's turn.
+    fn recall_capture_html(session: &str, prompt: &str) -> String {
+        let jsonl = concat!(
+            r#"{"sessionId":"SESSION","parentUuid":null,"isSidechain":false,"attachment":{"type":"hook_additional_context","content":["Relevant memories from kb (recall - these persist across sessions):\n- ingest retry cap (2026-05-02)  [notes]  (id 4c1d9a77bb21)"],"hookName":"UserPromptSubmit","toolUseID":"UserPromptSubmit","hookEvent":"UserPromptSubmit"},"type":"attachment","uuid":"33000001-0000-4000-8000-000000000001","timestamp":"2026-06-04T09:00:05.000Z"}"#,
+            "\n",
+            r#"{"sessionId":"SESSION","isSidechain":false,"type":"user","message":{"role":"user","content":"PROMPT"},"uuid":"33000002-0000-4000-8000-000000000002","parentUuid":"33000001-0000-4000-8000-000000000001","timestamp":"2026-06-04T09:00:25.000Z"}"#,
+            "\n",
+        )
+        .replace("SESSION", session)
+        .replace("PROMPT", prompt);
+        format!(
+            "<html><head><meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><h1>s</h1><pre>{}</pre></body></html>",
+            escape_for_pre(&jsonl)
+        )
+    }
+
+    /// Two open comments on `rel`'s capture, one on `section` and one on a turn
+    /// that does not exist. Returns the review directory.
+    fn comment_on_capture(rig: &Rig, rel: &str, section: &str) -> PathBuf {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        let dir = rig.4.path().join(".review");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = ArtifactId::from_path(rel);
+        let mut review = ReviewFile::empty_skeleton(&rig.2, id.as_str(), "capture");
+        for (comment, anchor) in [("c_live", section), ("c_gone", "t-000000000000")] {
+            review.comments.push(Comment {
+                id: comment.into(),
+                status: CommentStatus::Open,
+                file: id.as_str().to_string(),
+                file_label: "main".into(),
+                anchor: Anchor::Section {
+                    id: anchor.into(),
+                    tag: None,
+                    snippet: None,
+                },
+                author: Author::You,
+                body: "look here".into(),
+                created_at: chrono::Utc::now(),
+                edited_at: None,
+                replies: vec![],
+                choices: vec![],
+                attachments: vec![],
+                user: None,
+                tags: Vec::new(),
+                private: false,
+            });
+        }
+        let file = dir.join(format!("{}.json", id.as_str()));
+        crate::review::save_atomic(&file, &review, None).unwrap();
+        dir
+    }
+
+    /// The recall ledger and the comment anchors read one interpretation of a
+    /// capture, and both still get their answer from it.
+    #[tokio::test]
+    async fn a_capture_is_interpreted_once_for_all_its_readers() {
+        let rig = setup().await;
+        let html = recall_capture_html("sess-one-view", "go");
+        let view = crate::sessions::view::session_view_for_capture_html(&html);
+        let turn = view.turns.last().expect("a turn").id.clone();
+        let review_dir = comment_on_capture(&rig, "one-view.html", &turn);
+        let path = rig.4.path().join("one-view.html");
+        std::fs::write(&path, &html).unwrap();
+        let events = ingest(
+            &rig,
+            vec![queued(WatchKind::Created, &path)],
+            None,
+            false,
+            Some(review_dir),
+        )
+        .await;
+
+        let interpretations = crate::enrich::INTERPRETED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|h| h.contains("sess-one-view"))
+            .count();
+        assert_eq!(interpretations, 1);
+
+        let sid = "sess-one-view".to_string();
+        assert!(rig.1.sessions_get(sid.clone()).await.unwrap().is_some());
+        let recalls = rig.1.memory_recalls_for_session(sid).await.unwrap();
+        assert_eq!(recalls.len(), 1);
+        assert_eq!(recalls[0].memory_id, "4c1d9a77bb21");
+        let stale: Vec<_> = events
+            .iter()
+            .filter(|e| e.type_ == "comment.anchor_stale")
+            .map(|e| e.payload["comment_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(stale, ["c_gone"], "only the turn that is not there");
+    }
+
+    /// A transcript the interpreter cannot read is still indexed. Nothing is
+    /// claimed about its anchors, the failure stays visible, and the queue goes
+    /// on.
+    #[tokio::test]
+    async fn an_interpreter_panic_leaves_the_capture_indexed_and_is_recorded() {
+        let rig = setup().await;
+        let review_dir = comment_on_capture(&rig, "odd.html", "t-111111111111");
+        let odd = rig.4.path().join("odd.html");
+        let html = recall_capture_html("sess-odd", crate::enrich::INTERPRETER_PANIC);
+        std::fs::write(&odd, html).unwrap();
+        let good = rig.4.path().join("good.html");
+        std::fs::write(&good, "<html><title>Good</title></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &odd),
+                queued(WatchKind::Created, &good),
+            ],
+            None,
+            false,
+            Some(review_dir),
+        )
+        .await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 2);
+        assert_eq!(count_events(&events, "comment.anchor_stale"), 0);
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0].kind.as_str(), &open[0].path), ("parse", &odd));
+        assert!(
+            open[0].content_hash.is_none(),
+            "an indexed document must not move towards quarantine"
+        );
+    }
+
+    /// Ten notes that link to each other, indexed in one batch, list the corpus
+    /// once and still find one another.
+    #[tokio::test]
+    async fn a_batch_of_linking_notes_lists_the_corpus_once() {
+        const NOTES: usize = 10;
+        let (rig, tap) = tapped_setup().await;
+        let mut work = Vec::new();
+        for i in 0..NOTES {
+            let path = rig.4.path().join(format!("n{i}.md"));
+            let next = (i + 1) % NOTES;
+            std::fs::write(&path, format!("# Note {i}\n\nsee [[n{next}]]\n")).unwrap();
+            work.push(queued(WatchKind::Created, path));
+        }
+        ingest(&rig, work, None, false, None).await;
+        let listings = tap
+            .take()
+            .into_iter()
+            .filter(|c| *c == crate::storage::actor::MessageClass::Listing)
+            .count();
+        assert_eq!(listings, 1);
+
+        let id = |i: usize| {
+            ArtifactId::from_path(&format!("n{i}.md"))
+                .as_str()
+                .to_string()
+        };
+        let mut want: Vec<_> = (0..NOTES).map(|i| (id(i), id((i + 1) % NOTES))).collect();
+        want.sort();
+        let mut got = rig.1.link_pairs().await.unwrap();
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    /// Index the file named by `item` and return what is then stored for it:
+    /// the number the fake embedder gave its doc vector and those of its chunk
+    /// vectors, in reading order. The numbers count embedded texts, so a copied
+    /// vector keeps its old one.
+    #[cfg(unix)]
+    async fn stored_numbers(
+        rig: &Rig,
+        embedder: &Arc<Mutex<Embedder>>,
+        item: WatchWork,
+        chunked: bool,
+    ) -> (f32, Vec<f32>) {
+        let name = item.path.file_name().unwrap().to_str().unwrap().to_string();
+        ingest(rig, vec![item], Some(embedder.clone()), chunked, None).await;
+        numbers_of(rig, &name).await
+    }
+
+    /// What [`stored_numbers`] returns, for a document that is stored already.
+    #[cfg(unix)]
+    async fn numbers_of(rig: &Rig, name: &str) -> (f32, Vec<f32>) {
+        let id = id_of(name);
+        let doc = rig.1.embedding_by_id(id.clone()).await.unwrap().unwrap();
+        let mut chunks = rig.1.list_chunks_for_doc(id).await.unwrap();
+        chunks.sort_by_key(|c| c.chunk_idx);
+        let chunks = chunks
+            .iter()
+            .map(|c| c.embedding.as_ref().unwrap()[0])
+            .collect();
+        (doc[0], chunks)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_appended_paragraph_embeds_only_the_passages_it_changed() {
+        let rig = setup().await;
+        let embedder = counting_embedder(rig.4.path());
+        let path = rig.4.path().join("long.html");
+        let write = |words: usize| {
+            let body: Vec<String> = (0..words).map(|i| format!("w{i}")).collect();
+            let body = body.join(" ");
+            let page = format!("<html><title>T</title><body><p>{body}</p></body></html>");
+            std::fs::write(&path, page).unwrap();
+        };
+        let edit = || queued(WatchKind::Modified, &path);
+
+        // The title passage and three windows of the body.
+        write(600);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(stored, (1.0, vec![2.0, 3.0, 4.0, 5.0]));
+
+        write(650);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(
+            stored,
+            (6.0, vec![2.0, 3.0, 4.0, 7.0]),
+            "the document and its last window are new, the rest is copied"
+        );
+
+        // Vectors of another model must not sit beside new ones.
+        let id = ArtifactId::from_path("long.html");
+        record_embedding_model(&rig.1, id.as_str(), Some("bge-base-en-v1.5")).await;
+        write(660);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(stored, (8.0, vec![9.0, 10.0, 11.0, 12.0]));
+
+        let mut again = edit();
+        again.force = true;
+        let stored = stored_numbers(&rig, &embedder, again.clone(), true).await;
+        assert_eq!(
+            stored,
+            (8.0, vec![9.0, 10.0, 11.0, 12.0]),
+            "a plain reindex embeds nothing"
+        );
+        again.re_embed = true;
+        let stored = stored_numbers(&rig, &embedder, again, true).await;
+        assert_eq!(stored, (13.0, vec![14.0, 15.0, 16.0, 17.0]));
+    }
+
+    /// The model reads a bounded prefix of the body, so an edit behind it
+    /// refreshes the row and keeps the vector.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_edit_past_the_embed_cap_keeps_the_vector() {
+        let rig = setup().await;
+        let embedder = counting_embedder(rig.4.path());
+        let path = rig.4.path().join("huge.html");
+        let write = |head: &str, tail: &str| {
+            let filler = "word ".repeat(crate::embed::EMBED_INPUT_CAP_BYTES / 4);
+            let page = format!("<html><body><p>{head} {filler}{tail}</p></body></html>");
+            std::fs::write(&path, page).unwrap();
+        };
+        let edit = || queued(WatchKind::Modified, &path);
+
+        write("alpha", "one");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 1.0);
+        write("alpha", "two");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 1.0, "the model would have read the same text");
+        let id = ArtifactId::from_path("huge.html").as_str().to_string();
+        let bodies = rig.1.get_bodies_by_ids(vec![id]).await.unwrap();
+        assert!(bodies[0].1.trim_end().ends_with("two"), "the row is new");
+        write("beta", "two");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 2.0);
     }
 
     /// OL ERR1 — a file that vanishes between the event and the read (ENOENT)

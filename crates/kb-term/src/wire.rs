@@ -498,6 +498,11 @@ pub enum ControlMessage {
         profile: Profile,
         /// Resume coordinates, if any.
         resume: Option<ResumeInfo>,
+        /// Most history lines a full join sends; absent = all the profile
+        /// holds. A tap from before the field closes the connection on it
+        /// (see `runner::stream::answered_tap`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
     /// Close a viewer session.
     ViewerClose {
@@ -694,6 +699,17 @@ pub enum Request {
         /// for `fullscreen`. Claude only, and never with `handoff_from`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
+        /// Reuse this terminal id for a RESUME launch (BPH-S1): a paused or
+        /// ended terminal comes back under the id it had, so everything keyed
+        /// on the id (pins, labels, deep links) survives. Accepted only with
+        /// `resume_sid`, and only when no holder with that id exists;
+        /// absent means the runner mints a fresh id. The request carries
+        /// the id as its own session id (no numeric envelope id on the same
+        /// line, see the module note). A runner that predates the field
+        /// answers `bad-request`, so callers read `capabilities` from
+        /// `ping` first and send it only when `launch_id` is listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -702,6 +718,60 @@ pub enum Request {
         /// Grace in seconds before the forced path runs (`None` means the default).
         #[serde(default)]
         grace_secs: Option<u64>,
+    },
+    /// Remove the leftovers of a stale entry, and nothing else (BPH-A4). The
+    /// runner runs the kill's holder probe: when no server answers it reaps the
+    /// socket, the session dir and the systemd units exactly as a kill of a
+    /// stale entry does; when the holder answers it refuses with `not-stale`
+    /// and touches nothing. It never sends a key and never stops a holder. A
+    /// runner that predates the op answers `bad-request` (unknown variant
+    /// `reap`), which a caller must treat as a refusal, never as a cue to
+    /// fall back to `kill`.
+    Reap {
+        /// Session id.
+        id: String,
+    },
+    /// Sample host memory pressure and every terminal's cgroup (BPH-S1).
+    /// Without `detail_ids` the op reads only procfs and cgroupfs and starts
+    /// no process; with it, the listed terminals are also asked for their tmux
+    /// facts (last input, foreground command, panes, composer), one process
+    /// each. A runner that predates the op answers `bad-request`.
+    Memory {
+        /// Terminals to add the tmux-derived facts for (absent: none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail_ids: Option<Vec<String>>,
+    },
+    /// List the terminals that ended (BPH-S1): every `s/<id>/` that holds an
+    /// exit record or a launch record and has no live holder. Reads files
+    /// only: it starts no tmux client and no process.
+    Ended {},
+    /// The guarded graceful pause (BPH-S1): a guarded `kill`. Under the
+    /// per-id lock the host-side guards are checked twice, a
+    /// `state:"pausing"` exit record is created (first writer wins), late
+    /// input is refused as `pausing`, the profile exit steps run, the
+    /// whole holder is stopped and the record is finalised. A failed guard
+    /// answers a typed `aborted:<guard>` error and changes nothing. The
+    /// terminal's directory, launch record and exit record are KEPT.
+    Pause {
+        /// Session id.
+        id: String,
+        /// `paused_memory` or `paused_manual`; nothing else is accepted.
+        reason: EndReason,
+        /// `policy` or `operator`; nothing else is accepted.
+        by: EndedBy,
+        /// Grace in seconds before the forced path runs (clamped 0..=60).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_secs: Option<u64>,
+        /// The guards to re-verify (absent: all of them, strictest values).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<PauseGuards>,
+        /// How long the session was idle, recorded for the exit record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_secs: Option<u64>,
+        /// The harness session id to resume with (a plain token), recorded
+        /// in the exit record so the runner side can resume on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_sid: Option<String>,
     },
     /// Resize the session grid.
     Resize {
@@ -786,6 +856,32 @@ pub enum Request {
     Exists {
         /// Session id.
         id: String,
+    },
+    /// Write what the operator puts on a session: a label and a pin. They
+    /// are options of its holder, so they live as long as the session does.
+    /// An absent field is left as it is; the runner answers [`MetaData`],
+    /// both values as they are afterwards. An older runner answers
+    /// `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label. The runner removes control and text-direction
+        /// characters, trims it and cuts it at 40 characters; nothing left
+        /// clears the label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
+    /// Search one text in the screen and the scroll-back of every session,
+    /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
+    /// [`SearchData`], which says how many sessions it did not get to. An
+    /// older runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// A plain text, compared without regard to case: 2 to 200
+        /// characters, no control character.
+        text: String,
     },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
@@ -920,7 +1016,7 @@ pub enum Request {
     /// Which harness session each terminal hosts, as the RUNNER can attest
     /// it (DISPREBIND): for every listed terminal the runner reads the
     /// harness's own per-process record and answers [`TermSessionEntry`]s.
-    /// Claude only; every other terminal carries `session_id: null`.
+    /// Claude and omp (OMPATTEST); every other terminal carries `session_id: null`.
     /// READ-ONLY, no arguments. An older runner answers `bad-request`
     /// (unknown variant `term_sessions`).
     TermSessions {},
@@ -1009,6 +1105,10 @@ pub enum Request {
         /// Newest marker sequence the client applied (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. It
+        /// counts with `from` too: a resume may still end in a full join.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
 }
 
@@ -1021,6 +1121,10 @@ pub const RUNNER_OPS: &[&str] = &[
     "list",
     "launch",
     "kill",
+    "reap",
+    "memory",
+    "ended",
+    "pause",
     "resize",
     "ping",
     "paste",
@@ -1032,6 +1136,8 @@ pub const RUNNER_OPS: &[&str] = &[
     "release_size",
     "grid",
     "exists",
+    "set_meta",
+    "search",
     "viewer_open",
     "viewer_close",
     "media",
@@ -1050,6 +1156,14 @@ pub const RUNNER_OPS: &[&str] = &[
     "typed",
     "stream",
 ];
+
+/// What a newer runner can do beyond the base op set, listed on the `ping`
+/// reply as `capabilities` (BPH-S1). A caller reads this before sending
+/// anything an older runner would refuse: `launch_id` (a `launch` may carry
+/// `id`), `memory`, `ended` and `pause` (the ops of that name), and
+/// `exit_records` (the listing carries `ended` and `unresponsive`). An older
+/// runner answers `ping` without the key, which reads as "none of these".
+pub const RUNNER_CAPABILITIES: &[&str] = &["launch_id", "memory", "ended", "pause", "exit_records"];
 
 /// The runner ops the Files tab's Changes and Recent views need beyond the
 /// base set. `kb doctor --hooks` checks that a local runner lists both; the
@@ -1134,6 +1248,47 @@ pub struct GridData {
 pub struct ExistsData {
     /// Whether the session's holder socket is there.
     pub exists: bool,
+}
+
+/// Success payload for `set_meta` (`{"label": ..., "pinned": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaData {
+    /// The label, if any.
+    pub label: Option<String>,
+    /// Whether the session is pinned.
+    pub pinned: bool,
+}
+
+/// Success payload for `search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchData {
+    /// The sessions with at least one hit, by id.
+    pub terms: Vec<SearchTerm>,
+    /// How many sessions were searched to the end.
+    pub searched: u32,
+    /// How many were not: they did not answer, or the time was up.
+    pub skipped: u32,
+}
+
+/// The hits of one session in a [`SearchData`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchTerm {
+    /// Session id.
+    pub id: String,
+    /// At most five lines that hold the text, newest first.
+    pub hits: Vec<SearchHit>,
+    /// Whether older lines hold it too.
+    pub more: bool,
+}
+
+/// One line that holds the searched text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// The line, cut to 240 characters around the match.
+    pub text: String,
+    /// How many lines above the last line with text it is (0: it is that
+    /// line).
+    pub from_end: u32,
 }
 
 /// Empty success payload (`{}` for keys / enter / release / resize).
@@ -1462,6 +1617,430 @@ pub struct SessionInfo {
     /// `fullscreen` terminal, absent means classic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// The holder did not answer inside the probe window (BPH-S1): it may
+    /// well be alive, so it is never offered Remove or Resume. `stale`
+    /// stays true for it, exactly as before; absent means it answered or
+    /// is gone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unresponsive: bool,
+    /// Present for a terminal with no holder (BPH-S1): why it ended, from
+    /// its exit record, or `reason: unknown` when nothing was recorded.
+    /// Such a row also carries `stale: true`, so an older daemon still
+    /// treats it as a leftover it can reap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<EndedInfo>,
+    /// Present for a live holder whose cgroup could be read (BPH-S1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryFacts>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. The three fields are
+/// absent from a row when they are not known (a stale socket, an older
+/// runner); `null` and `false` mean known and not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (`@kb_label`, at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it (`@kb_pinned`).
+    pub pinned: bool,
+    /// The title the program set on its own terminal, cleaned and at most
+    /// 120 characters; `null` when it set none.
+    pub title: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Why a terminal ended (BPH-S1). The ONLY word a client branches on:
+/// `paused_*` is written only by the runner's own pause op, `oom_kill`
+/// only from a systemd fact (the unit's result), never inferred. A value
+/// from a newer runner reads as `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// The session ended on its own.
+    Exited,
+    /// Paused by the memory policy.
+    PausedMemory,
+    /// Paused by the operator.
+    PausedManual,
+    /// The kernel or systemd-oomd killed the holder.
+    OomKill,
+    /// The holder died of a signal.
+    Signal,
+    /// The holder unit failed (exit code, timeout, resources).
+    Failed,
+    /// Nothing was recorded, or a value this build does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl EndReason {
+    /// The snake_case wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndReason::Exited => "exited",
+            EndReason::PausedMemory => "paused_memory",
+            EndReason::PausedManual => "paused_manual",
+            EndReason::OomKill => "oom_kill",
+            EndReason::Signal => "signal",
+            EndReason::Failed => "failed",
+            EndReason::Unknown => "unknown",
+        }
+    }
+
+    /// Whether this is one of the two pause reasons.
+    pub fn is_pause(self) -> bool {
+        matches!(self, EndReason::PausedMemory | EndReason::PausedManual)
+    }
+}
+
+/// Who ended a terminal (BPH-S1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    /// The daemon's memory policy.
+    Policy,
+    /// The operator.
+    Operator,
+    /// The host (the kernel, systemd, systemd-oomd).
+    Host,
+    /// The session exited itself.
+    SelfExit,
+    /// Not known, or a value this build does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// How far an exit record got (BPH-S1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitState {
+    /// A pause is under way: the record is durable, the holder may still
+    /// be stopping.
+    Pausing,
+    /// Final.
+    Done,
+    /// A value this build does not know (read as final).
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Memory facts at the moment a terminal ended (BPH-S1). Every field is
+/// best effort and absent when it could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndMemory {
+    /// The highest the unit's memory reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_bytes: Option<u64>,
+    /// Memory in use when it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_bytes: Option<u64>,
+    /// Anonymous memory when it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anon_bytes: Option<u64>,
+    /// Swapped-out memory when it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_bytes: Option<u64>,
+}
+
+/// Why and how a terminal ended (BPH-S1): the wire form of the exit
+/// record (`kb-term-exit/1`) without its schema string. Additive only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedInfo {
+    /// How far the record got.
+    #[serde(default)]
+    pub state: ExitState,
+    /// Why it ended.
+    #[serde(default)]
+    pub reason: EndReason,
+    /// Who ended it.
+    #[serde(default)]
+    pub by: EndedBy,
+    /// When (unix seconds); absent when nothing was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_unix: Option<i64>,
+    /// The exit status of the holder process, when it exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<i32>,
+    /// The signal that killed the holder (name or number as systemd
+    /// reports it), when it was killed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    /// Whether the graceful exit failed and the stop was forced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced: Option<bool>,
+    /// The systemd service result (`oom-kill`, `signal`, `exit-code`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Memory facts at that moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<EndMemory>,
+    /// For a pause: an estimate of the memory it freed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freed_bytes_est: Option<u64>,
+    /// For a pause: how long the session had been idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_secs: Option<u64>,
+    /// For a pause: whether the working directory had uncommitted changes
+    /// (best effort, never blocks the pause).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_cwd: Option<bool>,
+    /// For a pause: the harness session id to resume with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_sid: Option<String>,
+}
+
+impl EndedInfo {
+    /// A record with only its three required facts.
+    pub fn new(state: ExitState, reason: EndReason, by: EndedBy) -> Self {
+        EndedInfo {
+            state,
+            reason,
+            by,
+            at_unix: None,
+            exit_status: None,
+            signal: None,
+            forced: None,
+            result: None,
+            memory: None,
+            freed_bytes_est: None,
+            idle_secs: None,
+            dirty_cwd: None,
+            resume_sid: None,
+        }
+    }
+}
+
+/// A live terminal's memory, read from its cgroup (BPH-S1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryFacts {
+    /// `memory.current`.
+    pub current_bytes: u64,
+    /// `anon` from `memory.stat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anon_bytes: Option<u64>,
+    /// `file` from `memory.stat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_bytes: Option<u64>,
+    /// `shmem` from `memory.stat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shmem_bytes: Option<u64>,
+    /// `memory.swap.current`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_bytes: Option<u64>,
+    /// `memory.peak`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_bytes: Option<u64>,
+    /// `oom_kill` from `memory.events`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u64>,
+    /// `pids.current`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pids: Option<u64>,
+}
+
+/// One PSI line pair (`some` and `full`) of a `memory.pressure` file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Psi {
+    /// `some avg10`.
+    pub some_avg10: f64,
+    /// `some avg60`.
+    pub some_avg60: f64,
+    /// `full avg10`.
+    pub full_avg10: f64,
+    /// `full avg60`.
+    pub full_avg60: f64,
+}
+
+/// Host memory as the `memory` op reports it (BPH-S1).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostMemory {
+    /// `/sys/fs/cgroup/user.slice/memory.pressure`: the metric systemd-oomd
+    /// acts on. Absent when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_slice: Option<Psi>,
+    /// `/proc/pressure/memory` (display only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Psi>,
+    /// `MemTotal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_total_bytes: Option<u64>,
+    /// `MemAvailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_available_bytes: Option<u64>,
+    /// `SwapTotal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_total_bytes: Option<u64>,
+    /// `SwapFree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_free_bytes: Option<u64>,
+    /// Swap in use, in percent (absent without swap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_used_pct: Option<f64>,
+}
+
+/// The facts of one terminal's cgroup (BPH-S1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TermCgroup {
+    /// Memory.
+    pub memory: MemoryFacts,
+    /// `memory.pressure` `some avg10` of the unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_some_avg10: Option<f64>,
+    /// `memory.pressure` `full avg10` of the unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_full_avg10: Option<f64>,
+    /// `usage_usec` from `cpu.stat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_usage_usec: Option<u64>,
+}
+
+/// The tmux-derived facts of one terminal (BPH-S1), read only on request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermTmuxFacts {
+    /// Unix time of the last input a client sent (tmux session activity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_input_unix: Option<i64>,
+    /// The pane's foreground command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_command: Option<String>,
+    /// How many panes the window has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<u32>,
+    /// Whether the input line holds no typed text; absent when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_empty: Option<bool>,
+}
+
+/// One terminal in a `memory` reply (BPH-S1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TermMemory {
+    /// Session id.
+    pub id: String,
+    /// The harness, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    /// Whether the harness table allows the automatic pause.
+    pub pause_auto: bool,
+    /// Unix start time, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_unix: Option<i64>,
+    /// The cgroup facts, or null when they could not be read (no
+    /// permission, no systemd unit, a vanished holder).
+    pub facts: Option<TermCgroup>,
+    /// Registered viewers plus reserved stream slots.
+    pub viewers: u32,
+    /// A pause is under way.
+    pub pausing: bool,
+    /// The tmux-derived facts, when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<TermTmuxFacts>,
+}
+
+/// The `memory` op's reply (BPH-S1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryReport {
+    /// Sample time (unix seconds).
+    pub at_unix: i64,
+    /// Host memory and pressure.
+    pub host: HostMemory,
+    /// Live terminals.
+    pub terms: Vec<TermMemory>,
+}
+
+/// The guards a `pause` re-verifies (BPH-S1). Every guard defaults to ON
+/// with its strictest value; a caller that does not send them gets all of
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseGuards {
+    /// Abort when any viewer or stream is attached.
+    #[serde(default = "guard_on")]
+    pub check_viewers: bool,
+    /// Abort when a client sent input within `input_quiet_secs`.
+    #[serde(default = "guard_on")]
+    pub check_input: bool,
+    /// Seconds of input quiet required (default 300).
+    #[serde(default = "default_input_quiet")]
+    pub input_quiet_secs: u64,
+    /// Abort when the unit used more than `cpu_max_permille` of one core
+    /// over the sample gap.
+    #[serde(default = "guard_on")]
+    pub check_cpu: bool,
+    /// The CPU ceiling in thousandths of one core (default 20 = 2%).
+    #[serde(default = "default_cpu_permille")]
+    pub cpu_max_permille: u32,
+    /// Seconds between the two samples (default 5, clamped 1..=30).
+    #[serde(default = "default_sample_gap")]
+    pub sample_gap_secs: u64,
+    /// Abort unless the pane's foreground command is the harness.
+    #[serde(default = "guard_on")]
+    pub check_foreground: bool,
+    /// Abort unless the input line is empty (and unreadable is a veto).
+    #[serde(default = "guard_on")]
+    pub check_composer: bool,
+}
+
+fn guard_on() -> bool {
+    true
+}
+fn default_input_quiet() -> u64 {
+    300
+}
+fn default_cpu_permille() -> u32 {
+    20
+}
+fn default_sample_gap() -> u64 {
+    5
+}
+
+impl Default for PauseGuards {
+    fn default() -> Self {
+        PauseGuards {
+            check_viewers: true,
+            check_input: true,
+            input_quiet_secs: default_input_quiet(),
+            check_cpu: true,
+            cpu_max_permille: default_cpu_permille(),
+            sample_gap_secs: default_sample_gap(),
+            check_foreground: true,
+            check_composer: true,
+        }
+    }
+}
+
+/// The `ended` op's reply row (BPH-S1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedRow {
+    /// Session id.
+    pub id: String,
+    /// The harness, from the launch record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    /// The working directory, from the launch record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Unix start time, from the launch record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_unix: Option<i64>,
+    /// The harness session id the launch resumed, from the launch record.
+    /// Always on the wire (`null` when none), as runner-pause-v1.json pins.
+    #[serde(default)]
+    pub resume_sid: Option<String>,
+    /// The renderer, from the launch record (`fullscreen` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<Renderer>,
+    /// Why it ended.
+    pub ended: EndedInfo,
 }
 
 #[cfg(test)]
@@ -1560,6 +2139,25 @@ mod handoff_wire_tests {
         let json = serde_json::to_string(&full).unwrap();
         assert!(json.contains(r#""renderer":"fullscreen""#), "{json}");
         assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), full);
+    }
+
+    /// The label, pin and title of a row are known together or absent
+    /// together: a row from an older runner has none of the three keys, and
+    /// a row that knows them carries an unset one as `null` or `false`.
+    #[test]
+    fn session_info_meta_is_absent_when_unknown_and_explicit_when_unset() {
+        let old = r#"{"id":"abc","harness":"claude","cwd":"/w","started_unix":1,"resume_sid":null,"pane_pid":2,"cols":120,"rows":40,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":1,"anchor_pid":null,"stale":false}"#;
+        let mut info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(info.meta, None);
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
+
+        info.meta = Some(TermMeta::default());
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.ends_with(r#","label":null,"pinned":false,"title":null}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), info);
     }
 }
 
@@ -1743,5 +2341,107 @@ mod runner_ops_tests {
             src.contains(&expect),
             "kb-cli doctor/term_files.rs must contain `{expect}`"
         );
+    }
+}
+
+#[cfg(test)]
+mod bph_s1_wire_tests {
+    use super::*;
+
+    /// A launch without `id` parses (every old caller), and `None` is omitted
+    /// on serialise so an old runner never sees the key.
+    #[test]
+    fn launch_id_is_optional_and_omitted_when_none() {
+        let base = r#"{"op":"launch","harness":"claude","argv":null,"resume_sid":null,"cwd":"/w"}"#;
+        let old: Request = serde_json::from_str(base).unwrap();
+        match &old {
+            Request::Launch { id, .. } => assert_eq!(*id, None),
+            other => panic!("expected launch, got {other:?}"),
+        }
+        assert!(!serde_json::to_string(&old).unwrap().contains("\"id\""));
+        let with: Request = serde_json::from_str(
+            r#"{"op":"launch","harness":"claude","argv":null,"resume_sid":"s1","cwd":"/w","id":"abcd1234"}"#,
+        )
+        .unwrap();
+        match &with {
+            Request::Launch { id, .. } => assert_eq!(id.as_deref(), Some("abcd1234")),
+            other => panic!("expected launch, got {other:?}"),
+        }
+        let back: Request = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
+    }
+
+    #[test]
+    fn the_new_requests_have_exact_wire_forms() {
+        let m: Request = serde_json::from_str(r#"{"op":"memory"}"#).unwrap();
+        assert_eq!(m, Request::Memory { detail_ids: None });
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"op":"memory"}"#);
+        let e: Request = serde_json::from_str(r#"{"op":"ended"}"#).unwrap();
+        assert_eq!(e, Request::Ended {});
+        let p: Request = serde_json::from_str(
+            r#"{"op":"pause","id":"abcd1234","reason":"paused_memory","by":"policy"}"#,
+        )
+        .unwrap();
+        match p {
+            Request::Pause {
+                reason,
+                by,
+                guards,
+                grace_secs,
+                ..
+            } => {
+                assert_eq!(reason, EndReason::PausedMemory);
+                assert_eq!(by, EndedBy::Policy);
+                assert!(guards.is_none() && grace_secs.is_none());
+            }
+            other => panic!("expected pause, got {other:?}"),
+        }
+        // A misspelled sibling is still rejected on the request itself.
+        assert!(serde_json::from_str::<Request>(
+            r#"{"op":"pause","id":"abcd1234","reason":"paused_memory","by":"policy","gaurds":{}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn pause_guards_default_to_everything_on_and_reject_unknown_keys() {
+        let g: PauseGuards = serde_json::from_str("{}").unwrap();
+        assert_eq!(g, PauseGuards::default());
+        assert!(g.check_viewers && g.check_input && g.check_cpu);
+        assert!(g.check_foreground && g.check_composer);
+        assert_eq!(
+            (g.input_quiet_secs, g.cpu_max_permille, g.sample_gap_secs),
+            (300, 20, 5)
+        );
+        assert!(serde_json::from_str::<PauseGuards>(r#"{"check_nothing":true}"#).is_err());
+    }
+
+    #[test]
+    fn an_end_reason_from_a_newer_runner_reads_as_unknown() {
+        let r: EndReason = serde_json::from_str("\"cosmic_ray\"").unwrap();
+        assert_eq!(r, EndReason::Unknown);
+        for r in [
+            EndReason::Exited,
+            EndReason::PausedMemory,
+            EndReason::PausedManual,
+            EndReason::OomKill,
+            EndReason::Signal,
+            EndReason::Failed,
+        ] {
+            assert_eq!(
+                serde_json::to_string(&r).unwrap(),
+                format!("\"{}\"", r.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_name_every_new_op() {
+        for op in ["memory", "ended", "pause"] {
+            assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
+        }
+        for cap in ["launch_id", "memory", "ended", "pause", "exit_records"] {
+            assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
+        }
     }
 }

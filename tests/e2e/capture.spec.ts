@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,40 @@ import { PORT } from "./helpers";
 const BASE = `http://127.0.0.1:${PORT}`;
 const FIXTURE_DIR = mkdtempSync(join(tmpdir(), "kb-e2e-capture-"));
 
+/** Collect the paths of `watch.create` events in canon from now on. Only the
+ *  live watcher sends that type for a new file. A reconcile pass sends
+ *  `watch.modify`, so it cannot stand in for the watcher here. */
+async function collectWatchCreates(): Promise<{ paths: string[]; stop: () => void }> {
+  const ac = new AbortController();
+  const res = await fetch(`${BASE}/api/events?types=watch.create&filter=kb:canon`, {
+    signal: ac.signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`event stream failed: ${res.status}`);
+  const reader = res.body.getReader();
+  const paths: string[] = [];
+  void (async () => {
+    const dec = new TextDecoder();
+    let buf = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const path = JSON.parse(line.slice(5)).payload?.path;
+          if (path) paths.push(path);
+        }
+      }
+    } catch {
+      // stopped
+    }
+  })();
+  return { paths, stop: () => ac.abort() };
+}
+
 async function openCmdk(page: Page): Promise<void> {
   // Click the topbar button rather than press Ctrl+K — Playwright's
   // synthetic keystroke doesn't reliably reach window-level keydown
@@ -40,61 +74,33 @@ async function openCaptureSheet(page: Page): Promise<void> {
 
 test.describe("quick capture (U6)", () => {
   test.beforeAll(async () => {
-    // The poll below deliberately waits out the 60s reconcile backstop —
-    // but Playwright's DEFAULT hook budget is also 60s, so the one case
-    // the wait exists for (live watch missed the write) timed the hook
-    // out before its own 75s deadline could fire. Give the hook headroom.
-    test.setTimeout(120_000);
-    // Prime the kb's `capture/` folder once, before either timed assertion
-    // below. The FIRST write into a not-yet-existing subdirectory can race
-    // notify's recursive watch registration on Linux (a well-known inotify
-    // limitation — a file created in the same instant as its new parent
-    // directory can be missed by the live watch); kb-core's periodic
-    // reconcile pass is the documented backstop for exactly this case
-    // (config.rs `DEFAULT_RECONCILE_SECS` = 60s, "reconcile is the
-    // correctness backstop regardless of live delivery"). Eating that
-    // worst-case wait ONCE here, off the UI, means both real assertions
-    // below land in an already-watched folder and pick up via the fast
-    // live path — matching the plan's called-out "e2e flake on index
-    // latency → poll with generous timeout" risk without paying it twice.
-    // Title-Case to match every other canon fixture's title casing — the
-    // server's title sort is byte-order (case-sensitive: uppercase sorts
-    // before lowercase), while spa-views.spec.ts's sort assertions verify
-    // against JS's locale-aware `localeCompare`. A leading-lowercase title
-    // is the one shape where those two orderings can disagree, which would
-    // otherwise leak this fixture into an unrelated spec's ordering check
-    // (both algorithms agree once the leading case matches the corpus).
+    // The structure snapshots of phone2-desktop-dom.spec.ts, which runs later
+    // on the same corpus, count this document. Title Case like every other
+    // fixture: the server sorts titles by byte, spa-views.spec.ts by locale.
     const form = new FormData();
     form.append(
       "files",
-      new Blob(
-        ["# Capture Warmup\n\nPrimes the capture/ folder's watch.\n"],
-        { type: "text/markdown" },
-      ),
+      new Blob(["# Capture Warmup\n\nThe first capture of the run.\n"], {
+        type: "text/markdown",
+      }),
       "capture-warmup.md",
     );
     const resp = await fetch(`${BASE}/api/kb/canon/capture`, {
       method: "POST",
       body: form,
     });
-    if (!resp.ok) {
-      throw new Error(`capture warmup failed: ${resp.status} ${resp.statusText}`);
-    }
+    expect(resp.ok, `capture failed: ${resp.status}`).toBe(true);
     const body = (await resp.json()) as { items: { id: string }[] };
-    const id = body.items[0]?.id;
-    if (!id) throw new Error("capture warmup returned no item id");
-
-    const deadline = Date.now() + 75_000;
-    for (;;) {
-      const r = await fetch(`${BASE}/api/kb/canon/artifact/${id}`);
-      if (r.status === 200) return;
-      if (Date.now() > deadline) {
-        throw new Error(
-          "capture/ warmup file never indexed (exceeded the reconcile backstop)",
-        );
-      }
-      await new Promise((res) => setTimeout(res, 1000));
-    }
+    // The watcher reports a file in a folder that did not exist before, too.
+    // Well below the 60 s after which a reconcile pass would find it.
+    await expect
+      .poll(
+        async () =>
+          (await fetch(`${BASE}/api/kb/canon/artifact/${body.items[0]?.id}`))
+            .status,
+        { message: "the capture was not indexed", timeout: 20_000 },
+      )
+      .toBe(200);
   });
 
   test("capturing a markdown file toasts success and indexes into the canon gallery with the capture category + provenance tag", async ({
@@ -125,7 +131,18 @@ test.describe("quick capture (U6)", () => {
       .setInputFiles(fixture);
     await page.locator('[data-testid="capture-kb"]').selectOption("canon");
     await page.locator('[data-testid="capture-tags"]').fill("e2e-capture");
+    const created = await collectWatchCreates();
+    const respPromise = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/kb/canon/capture") &&
+        r.request().method() === "POST",
+    );
     await page.locator('[data-testid="capture-submit"]').click();
+    const body = (await (await respPromise).json()) as {
+      items: { source_relative: string }[];
+    };
+    const rel = body.items[0]?.source_relative;
+    expect(rel, "capture response should include the path").toBeTruthy();
 
     // Success toast names the RESOLVED title — the fixture's own H1, not
     // the (left-blank) sheet title field; capture preserves the uploaded
@@ -142,6 +159,15 @@ test.describe("quick capture (U6)", () => {
     // card once indexing completes (generous timeout).
     const card = page.getByRole("link", { name: new RegExp(title) });
     await expect(card).toBeVisible({ timeout: 20_000 });
+    // A reconcile pass may have been what indexed it, so the watcher has to
+    // have found it too.
+    await expect
+      .poll(() => created.paths.some((p) => p.endsWith(`/${rel}`)), {
+        message: "the watcher never reported the captured file",
+        timeout: 20_000,
+      })
+      .toBe(true);
+    created.stop();
 
     await card.click();
     await expect(

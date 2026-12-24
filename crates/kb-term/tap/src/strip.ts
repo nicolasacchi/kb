@@ -62,11 +62,15 @@ export class HBuf {
     this.arr[this.n++] = v;
   }
   pushCh(c: Ch): void {
-    if (this.n + c.n > this.arr.length) {
-      const b = new Int16Array(Math.max(64, (this.arr.length + c.n) * 2));
+    this.pushSpan(c.arr.subarray(0, c.n));
+  }
+  /** Append a whole span with one copy. */
+  pushSpan(s: Int16Array | Uint8Array): void {
+    if (this.n + s.length > this.arr.length) {
+      const b = new Int16Array(Math.max(64, (this.arr.length + s.length) * 2));
       b.set(this.arr.subarray(0, this.n)); this.arr = b;
     }
-    this.arr.set(c.arr.subarray(0, c.n), this.n); this.n += c.n;
+    this.arr.set(s, this.n); this.n += s.length;
   }
   pushArr(a: Int16Array, n: number): void {
     this.pushCh({ arr: a, n });
@@ -490,16 +494,17 @@ export class QueryStripper {
 
   /** first byte at/after `from` that the state machines must see (ESC, or >= 0x80). */
   private nextInteresting(chunk: Uint8Array, from: number): number {
-    let h = chunk.length;
-    for (let j = from; j < chunk.length; j++) {
+    // The ESC comes first: it bounds the slower search for a high byte.
+    const e = chunk.indexOf(ESC, from);
+    let h = e === -1 ? chunk.length : e;
+    for (let j = from; j < h; j++) {
       if (chunk[j] >= 0x80) { h = j; break; }
     }
-    const e = chunk.indexOf(ESC, from);
-    if (e === -1) return h;
-    return e < h ? e : h;
+    return h;
   }
 
-  private outAppend(b: Uint8Array): void {
+  /** Values are bytes: no BOUNDARY is left after the last stage. */
+  private outAppend(b: Uint8Array | Int16Array): void {
     if (this.outLen + b.length > this.outBytes.length) {
       const nb = new Uint8Array(Math.max(64, (this.outLen + b.length) * 2));
       nb.set(this.outBytes.subarray(0, this.outLen)); this.outBytes = nb;
@@ -508,11 +513,7 @@ export class QueryStripper {
   }
 
   private outAppendCh(c: Ch): void {
-    if (this.outLen + c.n > this.outBytes.length) {
-      const nb = new Uint8Array(Math.max(64, (this.outLen + c.n) * 2));
-      nb.set(this.outBytes.subarray(0, this.outLen)); this.outBytes = nb;
-    }
-    for (let i = 0; i < c.n; i++) this.outBytes[this.outLen++] = c.arr[i];
+    this.outAppend(c.arr.subarray(0, c.n));
   }
 
   /** run the full machine chain over chunk[start,end) and append its output.
@@ -521,13 +522,11 @@ export class QueryStripper {
    * bytes that can affect it (ESC for the unwrap stages and the stripper, high
    * bytes for the C1 filter): skipping the per-byte state-machine walk then is
    * not a semantic change (the differential suite proves it byte-for-byte).
-   * Note the skipped walk is the only saving: runMachines still copies the
-   * bytes one by one into the exchange buffers (inBuf, outAppendCh). The only
-   * memcpy in this path is the push-level prefix copy via outAppend.
+   * The bytes enter and leave the exchange buffers as whole spans.
    */
   private runMachines(chunk: Uint8Array, start: number, end: number): void {
     this.inBuf.reset();
-    for (let i = start; i < end; i++) this.inBuf.push(chunk[i]);
+    this.inBuf.pushSpan(chunk.subarray(start, end));
     let v: Ch = this.inBuf.view();
     for (const u of this.unwrap) {
       if (!(u.isIdle() && v.arr.subarray(0, v.n).indexOf(ESC) === -1)) v = u.process(v);

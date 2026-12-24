@@ -764,8 +764,10 @@ enum Cmd {
         json: bool,
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
-        /// `beat-heartbeat-*`, `beat-tool-*` and `waked-*`. Scoped to that ONE
-        /// check; every other `--hooks` check stays read-only.
+        /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `distill-nudged-*`,
+        /// `distill-scan-*` and `waked-*`. Also remove the temporary raw
+        /// transcripts a killed capture left in the private capture spool more
+        /// than one hour ago. Every other `--hooks` check stays read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
@@ -1468,8 +1470,8 @@ enum Cmd {
     },
     /// Reader links: issue, list, set and revoke the tokens behind the
     /// `[reader]` surface (an e-ink-friendly view of an allowlist of
-    /// corpora; read-only unless a token is granted comments). Offline:
-    /// edits the token directory named by `[reader] tokens_dir`, no daemon
+    /// corpora; read-only unless a token is granted comments or reads as a
+    /// user). Offline: edits the token directory named by `[reader] tokens_dir`, no daemon
     /// call. The token is shown once at issue.
     Reader {
         #[command(subcommand)]
@@ -1514,6 +1516,13 @@ enum Cmd {
         /// Sends `re_embed=true`. Omit to reuse stored vectors.
         #[arg(long)]
         re_embed: bool,
+        /// Confirm that missing files were deleted on purpose. The daemon
+        /// keeps documents when the source folder is empty or more files are
+        /// gone at once than are left (`kb status` says so). This run deletes
+        /// them with their comments, attachments and reading history. The
+        /// source folder itself must exist.
+        #[arg(long)]
+        accept_deletes: bool,
     },
     /// Per-file index exclusion. An excluded file is
     /// removed from the index via the keep-user-data cascade (comments +
@@ -1771,26 +1780,36 @@ enum ReaderCmd {
         /// Print the result as JSON (the token is in it).
         #[arg(long)]
         json: bool,
-        /// Let this link read and add comments (only in corpora listed in
-        /// `[reader] comment_corpora`). Off by default.
+        /// Let this link read and add comments and replies (only in corpora
+        /// listed in `[reader] comment_corpora`). Off by default.
         #[arg(long)]
         comments: bool,
+        /// Let this link show and change what USER has read (USER must be in
+        /// `[reader] reading_users`). Anyone holding the link sees it. Off by
+        /// default.
+        #[arg(long, value_name = "USER")]
+        reads_as: Option<String>,
     },
-    /// List tokens (id, label, state, expiry, comments, corpora). Never
-    /// shows a secret.
+    /// List tokens (id, label, state, expiry, comments, reads as, corpora).
+    /// Never shows a secret.
     List {
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
-    /// Change an attribute of an issued token without re-issuing it.
+    /// Change the grants of an issued token without re-issuing it.
+    #[command(group(clap::ArgGroup::new("grant").required(true).multiple(true)))]
     Set {
         /// The id shown by `kb reader list` (or a unique prefix).
         id: String,
         /// Switch the comments grant `on` or `off`.
-        #[arg(long, value_parser = ["on", "off"])]
-        comments: String,
+        #[arg(long, value_parser = ["on", "off"], group = "grant")]
+        comments: Option<String>,
+        /// Let the link show and change what USER has read (USER must be in
+        /// `[reader] reading_users`), or `off`.
+        #[arg(long, value_name = "USER|off", group = "grant")]
+        reads_as: Option<String>,
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
     },
@@ -1819,6 +1838,10 @@ enum GuestCmd {
         /// Let this key file drops (needs `[guest] drops = true`). Off by default.
         #[arg(long)]
         drop: bool,
+        /// Let this key follow the sessions in progress under the projects in
+        /// `[guest] session_roots` (needs at least one root). Off by default.
+        #[arg(long)]
+        sessions: bool,
         /// Lifetime: `30d`, `4w` or a bare number of days. Default
         /// `[guest] default_expiry_days`; never above `[guest] max_expiry_days`
         /// (hard limit 90).
@@ -2681,7 +2704,7 @@ enum NotesAction {
 enum SessionsAction {
     /// Build a session capture artifact from a transcript file — the Rust
     /// engine `kb-capture.sh` shells out to. Resolves each detected
-    /// git commit sha (one `git show -s` per sha) against the session's
+    /// git commit sha (one `git show -s` for all of them) against the session's
     /// recorded cwd before writing, something the bash heredoc fallback
     /// can't do. Filesystem-only: never talks to the daemon (the watcher
     /// indexes the written file like any other artifact). Distinct from the
@@ -8364,6 +8387,7 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens_dir,
                 json,
                 comments,
+                reads_as,
             } => commands::reader::issue(commands::reader::IssueArgs {
                 config: cli.config.as_ref(),
                 label: &label,
@@ -8372,15 +8396,18 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens_dir: tokens_dir.as_ref(),
                 json,
                 comments,
+                reads_as: reads_as.as_deref(),
             }),
             ReaderCmd::Set {
                 id,
                 comments,
+                reads_as,
                 tokens_dir,
             } => commands::reader::set(commands::reader::SetArgs {
                 config: cli.config.as_ref(),
                 id: &id,
-                comments: comments == "on",
+                comments: comments.map(|c| c == "on"),
+                reads_as: reads_as.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
             }),
             ReaderCmd::List { tokens_dir, json } => {
@@ -8403,6 +8430,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label,
                 kbs,
                 drop,
+                sessions,
                 expires,
                 tokens_dir,
                 json,
@@ -8411,6 +8439,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label: &label,
                 kbs: &kbs,
                 drop,
+                sessions,
                 expires: expires.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
                 json,
@@ -8564,6 +8593,7 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
             re_embed,
+            accept_deletes,
         } => {
             let bearer = read_bearer();
             commands::reindex::run(
@@ -8572,6 +8602,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bearer.as_deref(),
                 json,
                 re_embed,
+                accept_deletes,
             )
             .await
         }

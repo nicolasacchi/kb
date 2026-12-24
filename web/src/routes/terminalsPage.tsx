@@ -1,16 +1,28 @@
-// HUBDOOR — /terminals, the Terminals hub's list page. Pure client join of the
-// `["terms"]` rows and the live-status rows (HUBCORE: joinHub / filterHub /
-// orderHub); no server of its own. Rows open /terminals/:id. Live-status is a
-// LEFT join: while it loads or fails the list still renders from the term rows.
+// HUBDOOR — /terminals, the Terminals hub's list page. Its rows are the ONE
+// client join every terminal surface reads (useSwitchRows: the `["terms"]`
+// rows left-joined with the live-status rows, in HUBCORE order, names
+// remembered as they are seen), so a row here is the same object, with the
+// same name, as in the switcher, the rail and the preview card. The page adds
+// only its own filters (filterHub) and grouping; no server of its own. Rows
+// open /terminals/:id. While live-status loads or fails the list still renders
+// from the term rows.
+// TERMUI: the page leads with a tally of every terminal by run state, and the
+// list is ALWAYS grouped by project (hubGroups): a project's running terminals,
+// then its completed ones folded underneath. A row says what its terminal is
+// doing (HubItem), previews it on hover and warms the terminal panel.
 // HUBHOST: launching is a first-class action of this page. "New session" opens
 // the LaunchDialog; `?launch=1&resume=<sid>` OPENS it prefilled (a GET never
 // launches, the operator confirms) and the two params are stripped at once.
 // The dialog is mounted above every state of the page (loading, error, empty).
 // HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
-// rename, copy attach command); labels and pins are browser-local (termPrefs)
-// and re-read on change and on a `storage` event. Ended rows (pane dead or
-// holder gone) stay in the collapsed Ended group until removed, with one
-// confirmed "Clear ended".
+// rename, copy attach command); labels and pins are the runner's, or this
+// browser's own for a runner that cannot keep them (the shared join decides). Ended rows (pane dead or holder gone) stay
+// in their project's Completed group until removed, with one confirmed
+// "Clear completed" for the whole view. A stale row is removed reap-only (BPH-A4):
+// a terminal that is merely not answering may be alive, and one that answers is
+// named and left running, never ended in bulk.
+// SEARCH: a field searches one text in all terminals (HubSearch); on a phone it
+// opens from an icon in the header, so the list keeps its place.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -19,26 +31,31 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
-import { StateMark } from "@kb/ui/StateMark";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { useIdentity } from "../hooks/useArtifactHost";
-import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { relativeAge } from "../lib/time";
 import { toast } from "../lib/toast";
-import { killTerm } from "../api/terms";
+import { isNotStale, killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
+import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
+import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
+import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
-import { LABELS_KEY, PINS_KEY, loadPrefs, prunePrefs } from "../terminal/hub/termPrefs";
-import { HubRowActions } from "../terminal/hub/HubRowActions";
+import { prunePrefs } from "../terminal/hub/termPrefs";
+import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
-import { isEndedRow } from "../terminal/hub/hubActions";
-import { AttentionMarks } from "../terminal/hub/AttentionMarks";
+import { clearCompletedPlan } from "../terminal/hub/hubActions";
+import { groupHub } from "../terminal/hub/hubGroups";
+import { HubGroupSection } from "../terminal/hub/HubGroupSection";
+import { HubSearch } from "../terminal/hub/HubSearch";
+import { countRuns } from "../terminal/hub/runState";
+import { RunTally } from "../terminal/charts";
+import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import {
@@ -46,99 +63,14 @@ import {
   FROM_HUB_STATE,
   filterHub,
   hubFilterOptions,
-  joinHub,
-  orderHub,
   parseHubUrl,
-  termHarness,
-  type HubRow,
-  type HubTier,
 } from "../terminal/hub/termHub";
 import "../styles/terminalsHub.css";
 import "../styles/terminalsHubPhone.css";
 
-const TIER_LABEL: Record<HubTier, string> = {
-  needs: "needs you",
-  pinned: "pinned",
-  working: "working",
-  idle: "idle",
-  ended: "ended",
-};
-
-/** States the row spells out in words; the rest rely on the mark's shape. */
-const STATE_WORD: ReadonlySet<HubTier> = new Set<HubTier>(["needs", "ended"]);
-
-function HubItem({
-  row,
-  now,
-  onPrefs,
-  phone,
-  onBusy,
-}: {
-  row: HubRow;
-  now: number;
-  onPrefs: () => void;
-  phone: boolean;
-  onBusy: (id: string, busy: boolean) => void;
-}): ReactElement {
-  const { term, live, tier } = row;
-  const since = tier === "needs" ? row.needsSince : term.started_unix;
-  const age = relativeAge(since, now);
-  const last = live?.last_line ? ` · ${live.last_line}` : "";
-  // DK-HUB: the desktop row is the phone row's two-line anatomy (a StateMark, the title, a second line
-  // with a word only for needs/ended) at desktop scale; only the item's wrapper class and the busy
-  // callback differ. The row link's accessible name carries the state (the mark itself is decorative).
-  return (
-    <li
-      className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}`}
-      data-testid="hub-item"
-      data-term={term.id}
-      {...(phone ? { "data-tier": tier } : {})}
-    >
-      <Link
-        className="kb-hub__row"
-        to={buildHubUrl({ id: term.id })}
-        state={FROM_HUB_STATE}
-        data-testid="hub-row"
-        data-tier={tier}
-        data-term={term.id}
-        aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${termHarness(term)}, ${row.project}, ${age}`}
-      >
-        <span className="kb-hub__lead" aria-hidden="true">
-          <StateMark state={tier} />
-        </span>
-        <span className="kb-hub__main">
-          <span className="kb-hub__nameline">
-            <span className="kb-hub__name">{row.title}</span>
-            {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
-          </span>
-          <span className="kb-hub__line2">
-            {STATE_WORD.has(tier) ? (
-              <span className="kb-hub__state" data-tier={tier}>
-                {TIER_LABEL[tier]}
-              </span>
-            ) : null}
-            <AttentionMarks termId={term.id} />
-            <span className="kb-hub__meta">
-              {row.project} · {termHarness(term)}
-              {term.renderer === "fullscreen" ? " · full screen" : null}
-              {last}
-            </span>
-          </span>
-        </span>
-        <span className="kb-hub__age">{age}</span>
-      </Link>
-      {/* HUBPHONE seam: the named slot the phone layout places; HUBACT fills it. */}
-      <div className="kb-hub__actions" data-slot="hub-row-actions">
-        <HubRowActions row={row} onPrefs={onPrefs} {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})} />
-      </div>
-    </li>
-  );
-}
-
 function HubList(): ReactElement {
   const { terms, isLoading, isError } = useTerms();
   const confirm = useConfirm();
-  const live = useLiveSessions();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const loc = useLocation();
@@ -147,6 +79,7 @@ function HubList(): ReactElement {
   // one the row actions use (and the CSS breakpoint), so row, header and styling agree.
   const phone = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   // Terminals whose rename input or row sheet is open: the New session button steps aside.
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const markBusy = useCallback((id: string, busy: boolean) => {
@@ -158,19 +91,15 @@ function HubList(): ReactElement {
       return next;
     });
   }, []);
-  // Labels and pins live in this browser (termPrefs); `prefsRev` re-reads them
-  // after an action here or a change from another tab.
-  const [prefsRev, setPrefsRev] = useState(0);
-  const bumpPrefs = useCallback(() => setPrefsRev((n) => n + 1), []);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const prefs = useMemo(() => loadPrefs(), [prefsRev]);
+  // The operator is about to open a terminal from here: fetch its panel chunk once the page is idle.
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === LABELS_KEY || e.key === PINS_KEY) bumpPrefs();
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [bumpPrefs]);
+    if (typeof window.requestIdleCallback === "function") {
+      const idle = window.requestIdleCallback(() => prefetchTerminalPanel());
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(prefetchTerminalPanel, 200);
+    return () => window.clearTimeout(timer);
+  }, []);
   const fetching = useIsFetching({ queryKey: ["terms"] });
   const [clearing, setClearing] = useState(false);
   const { filter } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
@@ -202,7 +131,11 @@ function HubList(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loc.key]);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
+  // Read with the page, so the launcher opens with its list and nothing moves down in it.
+  useTermLaunches();
+  const launching = useLaunchUnderWay();
   const openLaunch = useCallback(() => {
+    if (launchUnderWay()) return;
     setPrefill(undefined);
     setLaunchOpen(true);
   }, []);
@@ -221,8 +154,14 @@ function HubList(): ReactElement {
 
   useDocumentTitle("Terminals");
 
-  const all = useMemo(() => joinHub(terms, live.rows, prefs), [terms, live.rows, prefs]);
-  const { rows } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
+  // Every terminal, joined and ordered once for the whole app (labels, pins and remembered names
+  // are live in it, and it is what remembers a name for the day its terminal ends). Filtering an
+  // ordered list keeps its order, so the page sorts nothing itself.
+  const all = useSwitchRows();
+  const rows = useMemo(() => filterHub(all, filter), [all, filter]);
+  const groups = useMemo(() => groupHub(rows), [rows]);
+  // Every terminal, whatever the filter: how many are working, how many stopped.
+  const tally = useMemo(() => countRuns(all.map((r) => r.run)), [all]);
   // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
   // settled, non-empty list: one failed or in-flight read must never wipe them.
   const idKey = useMemo(() => terms.map((t) => t.id).join(","), [terms]);
@@ -268,48 +207,66 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
-  const liveRows = rows.filter((r) => !isEndedRow(r));
-  const endedRows = rows.filter(isEndedRow);
+  // Dead panes plus stale rows. A stale row is removed reap-only (BPH-A4), so one that answers after
+  // all is named and left running (see `clearCompletedPlan`).
+  const clearPlan = clearCompletedPlan(rows);
+  const clearable = clearPlan.targets;
   const clearEnded = async (): Promise<void> => {
-    if (clearing || endedRows.length === 0) return;
-    const targets = endedRows.map((r) => r.term.id);
+    if (clearing || clearable.length === 0) return;
+    const targets = clearable;
     const n = targets.length;
     setClearing(true);
     try {
-      const ok = await confirm({
-        title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,
-        body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.",
-        confirmLabel: "Remove",
-      });
+      const ok = await confirm({ title: clearPlan.title, body: clearPlan.body, confirmLabel: "Remove" });
       if (!ok) return;
       const failed: string[] = [];
-      for (const id of targets) {
+      const alive: string[] = [];
+      for (const { id, stale } of targets) {
         try {
-          await killTerm(id);
-        } catch {
-          failed.push(id);
+          // A stale row is removed reap-only (BPH-A4): a holder that answers after all is left running.
+          await killTerm(id, undefined, { reapOnly: stale });
+        } catch (e) {
+          if (isNotStale(e)) alive.push(id);
+          else failed.push(id);
         }
       }
       refresh();
-      if (failed.length === 0) toast.ok(`Removed ${n} of ${n}`);
-      else toast.err(`Removed ${n - failed.length} of ${n}; could not remove ${failed.join(", ")}`);
+      const removed = n - failed.length - alive.length;
+      if (failed.length === 0 && alive.length === 0) toast.ok(`Removed ${n} of ${n}`);
+      else {
+        const parts = [`Removed ${removed} of ${n}`];
+        if (alive.length > 0) {
+          const verb = alive.length === 1 ? "is" : "are";
+          parts.push(`${alive.join(", ")} answered and ${verb} still running (left alone)`);
+        }
+        if (failed.length > 0) parts.push(`could not remove ${failed.join(", ")}`);
+        toast.err(parts.join("; "));
+      }
     } finally {
       setClearing(false);
     }
   };
-  const chip = (label: string, to: string, on: boolean, extra = "", icon: ReactElement | null = null): ReactElement => (
+  // The key is the chip's identity (its kind and value), never its URL: the URL changes with every
+  // filter, and a chip that remounted on activation would drop the keyboard focus it holds.
+  const chip = (kind: "project" | "harness", label: string, to: string, on: boolean): ReactElement => (
     <Link
-      key={label + to}
+      key={`${kind}:${label}`}
       to={to}
-      className={`kb-hub__chip${extra}${on ? " is-on" : ""}`}
+      className={`kb-hub__chip${on ? " is-on" : ""}`}
       aria-current={on ? "true" : undefined}
       data-testid="hub-chip"
     >
-      {icon}
-      {label}
+      {kind === "project" ? (
+        <>
+          <Icon.Folder aria-hidden="true" width={14} height={14} />
+          {/* A directory name in a right-to-left script reads in its own direction. */}
+          <span dir="auto">{label}</span>
+        </>
+      ) : (
+        label
+      )}
     </Link>
   );
-  const itemProps = { now, onPrefs: bumpPrefs, phone, onBusy: markBusy };
   const fabHidden = launchOpen || menuOpen || busyIds.size > 0;
   const shortList = rows.length <= 3;
 
@@ -370,6 +327,19 @@ function HubList(): ReactElement {
         <h1 className="kb-hub__title">Terminals</h1>
         {phone ? (
           <>
+            {state === null ? (
+              <button
+                type="button"
+                className="kb-hub__iconbtn"
+                data-testid="hub-search-toggle"
+                aria-label="Search in all terminals"
+                title="Search in all terminals"
+                aria-expanded={searchOpen}
+                onClick={() => setSearchOpen((o) => !o)}
+              >
+                <Icon.Search aria-hidden="true" />
+              </button>
+            ) : null}
             <UploadEntry variant="icon" />
             <button
               type="button"
@@ -393,30 +363,42 @@ function HubList(): ReactElement {
               type="button"
               className="kb-hub__new"
               data-testid="hub-new"
+              // Not `disabled`: it keeps the focus it may hold.
+              aria-disabled={launching || undefined}
               onClick={openLaunch}
             >
               New session
             </button>
+            <SavedLaunchMenu onLaunched={onLaunched} />
           </>
         )}
       </header>
       {state}
       {state === null && (
       <>
+      {phone && !searchOpen ? null : <HubSearch rows={all} autoFocus={phone} />}
+      <div className="kb-hub__tally" data-testid="hub-tally">
+        <RunTally counts={tally} label="Terminals by state" />
+      </div>
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {projectChips.shown.map((p) =>
-          chip(p, projectTo(p), filter.project === p, "", <Icon.Folder aria-hidden="true" width={14} height={14} />),
+          chip("project", p, projectTo(p), filter.project === p),
         )}
         {moreMenu}
         {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {options.harnesses.filter(isLaunchHarness).map((h) =>
-          chip(h, buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }), filter.harness === h),
+          chip(
+            "harness",
+            h,
+            buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }),
+            filter.harness === h,
+          ),
         )}
       </nav>
       {rows.length === 0 ? (
@@ -430,41 +412,33 @@ function HubList(): ReactElement {
         </div>
       ) : (
         <>
-          <ul className="kb-hub__list" data-testid="hub-live">
-            {liveRows.map((r) => (
-              <HubItem key={r.term.id} row={r} {...itemProps} />
+          <div className="kb-hub__groups" data-testid="hub-groups">
+            {groups.map((g) => (
+              <HubGroupSection key={g.project} group={g} now={now} phone={phone} onBusy={markBusy} />
             ))}
-          </ul>
-          {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
-          {endedRows.length > 0 && (
-            <div className="kb-hub__ended-wrap">
-              <details className="kb-hub__ended" data-testid="hub-ended">
-                <summary>
-                  {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
-                  Ended ({endedRows.length})
-                </summary>
-                <ul className="kb-hub__list">
-                  {endedRows.map((r) => (
-                    <HubItem key={r.term.id} row={r} {...itemProps} />
-                  ))}
-                </ul>
-              </details>
-              <button
-                type="button"
-                className="kb-hub__clear"
-                data-testid="hub-clear-ended"
-                disabled={clearing}
-                aria-label="Clear ended"
-                title="Clear ended"
-                onClick={() => void clearEnded()}
-              >
-                <Icon.Trash aria-hidden="true" />
-              </button>
+          </div>
+          {phone && clearable.length === 0 ? null : (
+            <div className="kb-hub__tools" data-testid="hub-tools">
+              {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
+              {clearable.length > 0 && (
+                <button
+                  type="button"
+                  className="kb-hub__clear"
+                  data-testid="hub-clear-ended"
+                  disabled={clearing}
+                  onClick={() => void clearEnded()}
+                >
+                  <Icon.Trash aria-hidden="true" />
+                  <span>Clear completed</span>
+                </button>
+              )}
             </div>
           )}
           {phone ? null : (
             <p className="kb-hub__note" data-testid="hub-prefs-note">
-              Labels and pins stay in this browser.
+              {terms.some((t) => t.label !== undefined)
+                ? "Labels and pins are the same on every device."
+                : "Labels and pins stay in this browser."}
             </p>
           )}
         </>

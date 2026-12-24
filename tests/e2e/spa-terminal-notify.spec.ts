@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -9,6 +9,8 @@ import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 const OTHER = "t-other";
 const OTHER_SID = "spec-notify-other";
+/** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
+const LIVE_POLL_MS = 10_000;
 
 type Fx = { blocked: boolean; state: string };
 
@@ -53,14 +55,10 @@ const liveRow = (sid: string, state: string, blocked: boolean) => ({
 });
 
 test.describe("NOTIFYWIRE hidden-tab title", () => {
-  // The live-status poll is 10 s and this spec waits for several polls in a row
-  // (a negative control of three, then the finish), so its floor is about a
-  // minute; the default 60 s test timeout left no slack on a loaded runner.
-  test.setTimeout(150_000);
-
   test("a hidden tab shows the count for a blocked terminal and, from a count-free baseline, for a finished one; opening clears it", async ({ page }) => {
     const fx: Fx = { blocked: false, state: "working" };
     const polls = { n: 0 };
+    await page.clock.install();
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     // Registered after the fixture, so these win: two bound terminals.
@@ -93,10 +91,19 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
         document.dispatchEvent(new Event("visibilitychange"));
       }, hidden);
     const row = page.locator(`[data-testid="hub-row"][data-term="${OTHER}"]`);
+    // One tick of the page's own poll timer: the clock jumps the interval, the page sends the
+    // request, and this returns once the page has the answer. A jump that lands while a read is
+    // still settling sends nothing; the timeout leaves room for the next natural poll.
+    const nextPoll = async () => {
+      const answered = page.waitForResponse("**/api/sessions/live-status", { timeout: 20_000 });
+      await page.clock.fastForward(LIVE_POLL_MS);
+      await (await answered).finished();
+    };
 
     // 1. Blocked while hidden: the count appears.
     await setHidden(true);
     fx.blocked = true;
+    await nextPoll();
     await expect.poll(title, { timeout: 30_000 }).toMatch(/^\(1\) /);
 
     // 2. The operator comes back and opens the terminal: no count. Unblocking without
@@ -106,19 +113,25 @@ test.describe("NOTIFYWIRE hidden-tab title", () => {
     await setHidden(false);
     await row.click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${OTHER}$`));
+    await nextPoll();
     await expect.poll(title, { timeout: 15_000 }).not.toMatch(/^\(/);
     await page.goBack();
     await expect(row).toBeVisible({ timeout: 20_000 });
 
     // 3. Negative control: hidden, several polls, nothing finishes: still no count.
+    //    A count stays until its terminal is opened, so one set by any of the polls
+    //    is still there after the second of real time that lets the last one render.
     await setHidden(true);
     const seen = polls.n;
+    for (let i = 0; i < 3; i += 1) await nextPoll();
     await expect.poll(() => polls.n, { timeout: 45_000 }).toBeGreaterThanOrEqual(seen + 3);
+    await page.waitForTimeout(1_000);
     expect(await title()).not.toMatch(/^\(/);
 
     // 4. Now it finishes in the background (turn ended, unblocked): the count is back,
     //    observed from a count-free baseline, so only the finished-unseen path can set it.
     fx.state = "waiting";
+    await nextPoll();
     await expect.poll(title, { timeout: 30_000 }).toMatch(/^\(1\) /);
 
     // 5. Opening that terminal clears it.

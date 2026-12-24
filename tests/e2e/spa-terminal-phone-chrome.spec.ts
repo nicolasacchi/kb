@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { MORE_ROW, MORE_SHEET, closeMore, openMore } from "./fixtures/phone-more";
@@ -150,19 +150,23 @@ for (const size of SIZES) {
       }
       const texts = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".kb-term-phone__ib")].map((b) => (b.textContent ?? "").trim()));
       expect(texts).toEqual(texts.map(() => ""));
-      await expect(page.locator(id("kb-term-phone-mode"))).toHaveAttribute("aria-label", "Read mode");
-      await expect(page.locator(id("kb-term-phone-mode"))).toHaveAttribute("aria-pressed", "false");
+      // A bound Claude session: the reading slot is Conversation, and Read mode is a More row instead.
+      await expect(page.locator(id("kb-term-phone-conv-btn"))).toHaveAttribute("aria-label", "Conversation");
+      await expect(page.locator(id("kb-term-phone-conv-btn"))).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator(id("kb-term-phone-mode"))).toHaveCount(0);
+      // Never a fifth button in the bar (the switcher, where the page has one, is the fourth).
+      expect(await page.locator(".kb-term-phone__bar button").count()).toBeLessThanOrEqual(4);
       await expect(page.locator(id("kb-term-close"))).toHaveAttribute("aria-label", "Hide panel");
     });
 
     test("a long press on an icon-only control shows its name", async ({ page }) => {
       await openTerm(page, size, { direct: false });
-      const b = (await page.locator(id("kb-term-phone-mode")).boundingBox())!;
+      const b = (await page.locator(id("kb-term-phone-conv-btn")).boundingBox())!;
       const cdp = await page.context().newCDPSession(page);
       const pt = [{ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }];
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
       await page.waitForTimeout(700);
-      await expect(page.locator(".kb-longlabel")).toHaveText("Read mode");
+      await expect(page.locator(".kb-longlabel")).toHaveText("Conversation");
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     });
 
@@ -232,3 +236,35 @@ for (const size of SIZES) {
     });
   });
 }
+
+test.describe("PHUI-TERM phone chrome 844x390, keyboard up", () => {
+  const size = { width: 844, height: 390 };
+  test.use({ hasTouch: true, isMobile: true, viewport: size, screen: size, reducedMotion: "reduce" });
+
+  // The needs-you strip, the terminal and the answer row are all out of sight here: the state mark in the title
+  // bar is the one thing left that says that the agent asks.
+  test("blocked, Commands open: the title bar's state mark and the sheet's Close are both under the finger", async ({ page }) => {
+    const stats = await openTerm(page, size, { direct: true });
+    stats.setBlocked(true, "Bash");
+    const mark = page.locator(id("kb-term-state"));
+    await expect(mark.locator(".kb-statemark--needs")).toBeVisible({ timeout: 25_000 });
+    // The middle: the needs-you strip lies over the terminal's top edge.
+    const w = (await page.locator(WATCH).boundingBox())!;
+    await page.touchscreen.tap(Math.round(w.x + w.width / 2), Math.round(w.y + w.height / 2));
+    await expect(page.locator(PROXY)).toBeFocused();
+    await openMore(page);
+    await page.locator(MORE_ROW.commands).tap();
+    await expect(page.locator(id("kb-drive-cmdsheet"))).toBeVisible();
+    await expect(page.locator(PROXY)).toBeFocused();
+    await keyboard(page, size, 180);
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-kb-keyboard", "");
+    for (const t of ["kb-term-state", "kb-drive-cmdsheet-close"]) {
+      const at = await page.locator(id(t)).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return hit !== null && el.contains(hit) ? "itself" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
+      });
+      expect(at, `what is at the middle of ${t}`).toBe("itself");
+    }
+  });
+});

@@ -18,7 +18,7 @@ fn row(path: &str) -> FileRow {
 }
 
 /// The `alpha` fixture repo's file list (§12.1) — `algolia.rb` is 6-way
-/// ambiguous and `upsell.html.erb` 3-way, exactly like the real checkout.
+/// ambiguous and `upsell.html.erb` 3-way.
 fn alpha_paths() -> Vec<&'static str> {
     let mut v = vec![
         "app/controllers/carts_controller.rb",
@@ -26,13 +26,13 @@ fn alpha_paths() -> Vec<&'static str> {
         "app/javascript/website/algolia.js",
         "app/models/concerns/bundles/algolia.rb",
         "app/models/concerns/categories/algolia.rb",
-        "app/models/concerns/mapped_brands/algolia.rb",
+        "app/models/concerns/listed_brands/algolia.rb",
         "app/models/concerns/products/algolia.rb",
         "app/services/algolia/legacy_recommend_service.rb",
         "app/services/algolia/recommend_service.rb",
         "app/services/algolia/search_service.rb",
-        "app/services/algolia_events_dispatcher/conversion.rb",
-        "app/services/pub_sub/event_handlers/algolia.rb",
+        "app/services/algolia_events_batch_send/conversion.rb",
+        "app/services/message/event_handlers/algolia.rb",
         "app/views/carts/upsell.html.erb",
         "app/views/checkout/upsell.html.erb",
         "app/views/products/upsell.html.erb",
@@ -209,8 +209,8 @@ fn glob_and_traversal_paths_are_rejected_as_unusable() {
 fn issue_kind_is_never_resolved_against_the_repo_and_carries_its_github_href() {
     let snap = alpha();
     let mut issue = r("issue", Some("acme/shopfront"));
-    issue.line_start = Some(15357);
-    issue.raw = "https://github.com/acme/shopfront/issues/15357#issuecomment-52".into();
+    issue.line_start = Some(10357);
+    issue.raw = "https://github.com/acme/shopfront/issues/10357#issuecomment-52".into();
     let out = resolve_path(&snap, &issue, "alpha");
     assert_eq!(out.state, None, "path_state is null for an issue");
     assert!(out.resolved.is_none());
@@ -225,14 +225,14 @@ fn issue_kind_is_never_resolved_against_the_repo_and_carries_its_github_href() {
         Some(IssueRef {
             owner: "acme".into(),
             repo: "shopfront".into(),
-            number: 15357,
+            number: 10357,
             // REBUILT from the parts — never taken from `raw`, which carries
             // whichever href won the producer's dedup.
-            href: "https://github.com/acme/shopfront/issues/15357".into(),
+            href: "https://github.com/acme/shopfront/issues/10357".into(),
         })
     );
 
-    // The line predicate must see "issue", not line 15357.
+    // The line predicate must see "issue", not line 10357.
     let mut memo = HashMap::new();
     let (line, spans) = line_half_no_rev(&snap, &mut memo, &issue, &out, &[]);
     assert_eq!(line.state, LineState::Absent);
@@ -281,7 +281,7 @@ fn path_state_is_null_for_a_ref_with_no_path_hint() {
     let snap = alpha();
     let mut sym = r("symbol_method", None);
     sym.symbol_container = Some("Algolia::SearchService".into());
-    sym.symbol_member = Some("listable_results".into());
+    sym.symbol_member = Some("readable_results".into());
     let out = resolve_path(&snap, &sym, "alpha");
     assert_eq!(out.state, None, "D5 — null, not a fifth enum value");
     assert!(out.search.is_none() && out.issue.is_none());
@@ -331,7 +331,7 @@ fn confirm_tokens_take_the_producer_vector_verbatim() {
         "carts_controller".into(),
         "algolia_user_token".into(),
         "_ALGOLIA".into(),
-        "CreateOrderService".into(),
+        "SubmitOrderService".into(),
     ];
     // Rule 3 demotes the path-derived `carts_controller` to the tail; nothing
     // is dropped and nothing is re-derived.
@@ -340,7 +340,7 @@ fn confirm_tokens_take_the_producer_vector_verbatim() {
         vec![
             "algolia_user_token".to_string(),
             "_ALGOLIA".to_string(),
-            "CreateOrderService".to_string(),
+            "SubmitOrderService".to_string(),
             "carts_controller".to_string(),
         ]
     );
@@ -375,11 +375,11 @@ fn confirm_tokens_applies_the_length_floor_and_the_stoplist() {
 #[test]
 fn confirm_tokens_drops_path_derived_tokens() {
     // "Demote, never drop" — a path stem encodes WHERE, not WHAT.
-    let mut row = with_context("il dispatch di conversion usa dispatch_conversion");
-    row.path_hint = Some("app/services/algolia_events_dispatcher/conversion.rb".into());
+    let mut row = with_context("il dispatch di conversion usa deliver_conversions");
+    row.path_hint = Some("app/services/algolia_events_batch_send/conversion.rb".into());
     let toks = confirm_tokens(&row);
     let pos_stem = toks.iter().position(|t| t == "conversion");
-    let pos_real = toks.iter().position(|t| t == "dispatch_conversion");
+    let pos_real = toks.iter().position(|t| t == "deliver_conversions");
     assert!(pos_stem.is_some(), "the stem is kept, just demoted");
     assert!(pos_real.unwrap() < pos_stem.unwrap());
 }
@@ -401,10 +401,10 @@ fn confirm_tokens_orders_by_length_then_offset_then_lexicographic() {
 #[test]
 fn confirm_tokens_prefers_symbol_member_then_container() {
     let mut row = with_context("un contesto con RecommendationEngine dentro");
-    row.symbol_member = Some("listable_results".into());
+    row.symbol_member = Some("readable_results".into());
     row.symbol_container = Some("SearchService".into());
     let toks = confirm_tokens(&row);
-    assert_eq!(toks[0], "listable_results");
+    assert_eq!(toks[0], "readable_results");
     assert_eq!(toks[1], "SearchService");
 }
 
@@ -421,12 +421,12 @@ fn confirm_tokens_never_exceeds_the_cap() {
 const CARTS: &str = r#"# frozen_string_literal: true
 
 class CartsController < ApplicationController
-  include SharedControllerConcern
+  include CartHelpersForCheckouts
 
   def checkout
     return unless current_cart
 
-    order = CreateOrderService.new(
+    order = SubmitOrderService.new(
       current_cart,
       current_user,
       algolia_user_token:,
@@ -436,25 +436,25 @@ class CartsController < ApplicationController
     redirect_to cart_path unless order
   end
 
-  def add_cart_product(product, quantity)
-    response = UpdateCartService.new(cart: current_cart).upsert_product(
-      minsan: product.minsan,
+  def put_cart_product(product, quantity)
+    response = CartRefillService.new(cart: current_cart).change_product(
+      number: product.number,
       options: {
-        algolia_query_id: params[:query_id],
-        origin: params[:source]
+        algolia_query_id: params[:click_id],
+        medium: params[:banner]
       }
     )
-    render_updated_cart(response:)
+    respond_with_basket(response:)
   end
 
-  def add_cart_bundle(bundle, quantity)
-    response = UpdateCartService.new(cart: current_cart).upsert_bundle(
+  def put_cart_bundle(bundle, quantity)
+    response = CartRefillService.new(cart: current_cart).change_bundle(
       code: bundle.code,
       options: {
-        algolia_query_id: params[:query_id]
+        algolia_query_id: params[:click_id]
       }
     )
-    render_updated_cart(response:)
+    respond_with_basket(response:)
   end
 end
 "#;
@@ -463,7 +463,7 @@ end
 /// ambiguity arm (`filters` occurs on 3, 4, 7, 8, 11, 12).
 const SEARCH_SERVICE: &str = r#"module Algolia
   class SearchService
-    def listable_results(filters)
+    def readable_results(filters)
       index.search(query, filters:)
     end
 
@@ -518,9 +518,9 @@ fn line_state_confirms_a_unique_token_in_the_plus_minus_three_window() {
 #[test]
 fn line_state_keeps_resolved_line_at_the_hint_when_confirmed() {
     // D6 — the ±3 window is a tolerance on the EVIDENCE, not a correction to
-    // the citation. `CreateOrderService` sits at 9, three lines above the
+    // the citation. `SubmitOrderService` sits at 9, three lines above the
     // cited 12; the reader must still land on 12.
-    let out = line_state(CARTS, 12, &toks(&["CreateOrderService"]), None);
+    let out = line_state(CARTS, 12, &toks(&["SubmitOrderService"]), None);
     assert_eq!(out.state, LineState::Confirmed);
     assert_eq!(out.token_line, Some(9));
     assert_eq!(
@@ -534,11 +534,11 @@ fn line_state_keeps_resolved_line_at_the_hint_when_confirmed() {
 #[test]
 fn line_state_prefers_the_decisive_token_closest_to_the_hint() {
     // Both are decisive inside ±3 of line 12; `algolia_user_token` (Δ0) must
-    // beat `CreateOrderService` (Δ3).
+    // beat `SubmitOrderService` (Δ3).
     let out = line_state(
         CARTS,
         12,
-        &toks(&["CreateOrderService", "algolia_user_token"]),
+        &toks(&["SubmitOrderService", "algolia_user_token"]),
         None,
     );
     assert_eq!(out.token.as_deref(), Some("algolia_user_token"));
@@ -547,8 +547,8 @@ fn line_state_prefers_the_decisive_token_closest_to_the_hint() {
 
 #[test]
 fn line_state_drifts_on_a_unique_hit_in_the_drift_window_with_a_signed_delta() {
-    // Golden #4: the doc says 19, `add_cart_bundle` is really at 30.
-    let out = line_state(CARTS, 19, &toks(&["add_cart_bundle"]), None);
+    // Golden #4: the doc says 19, `put_cart_bundle` is really at 30.
+    let out = line_state(CARTS, 19, &toks(&["put_cart_bundle"]), None);
     assert_eq!(out.state, LineState::Drifted);
     assert_eq!(out.evidence, LineEvidence::ContextToken);
     assert_eq!(out.token_line, Some(30));
@@ -556,14 +556,14 @@ fn line_state_drifts_on_a_unique_hit_in_the_drift_window_with_a_signed_delta() {
     assert_eq!(out.line_hint_delta, Some(11));
 
     // and the sign is honest in the other direction too
-    let back = line_state(CARTS, 30, &toks(&["add_cart_product"]), None);
+    let back = line_state(CARTS, 30, &toks(&["put_cart_product"]), None);
     assert_eq!(back.state, LineState::Drifted);
     assert_eq!(back.line_hint_delta, Some(-11));
 }
 
 #[test]
 fn line_state_uniqueness_is_window_scoped_not_file_scoped_across_a_path_list() {
-    // `algolia_query_id: params[:query_id]` appears at BOTH 23 and 34. Each
+    // `algolia_query_id: params[:click_id]` appears at BOTH 23 and 34. Each
     // is unique inside its own ±3 window, so both confirm; a file-scoped
     // uniqueness rule would render both unverifiable.
     for hint in [23u32, 34] {
@@ -660,7 +660,7 @@ fn contains_word_does_not_panic_on_a_rejected_multibyte_boundary() {
 #[test]
 fn line_state_reports_file_lines_for_an_out_of_range_hint() {
     // Golden #6: `search_service.rb:99` against a 15-line file.
-    let out = line_state(SEARCH_SERVICE, 99, &toks(&["listable_results"]), None);
+    let out = line_state(SEARCH_SERVICE, 99, &toks(&["readable_results"]), None);
     assert_eq!(out.state, LineState::Unverifiable);
     assert_eq!(out.reason, Some("token_not_found"));
     assert_eq!(
@@ -730,7 +730,7 @@ fn line_state_falls_through_to_the_token_pass_on_inside_change() {
     let out = line_state(
         CARTS,
         19,
-        &toks(&["add_cart_bundle"]),
+        &toks(&["put_cart_bundle"]),
         Some(LineMap::InsideChange),
     );
     assert_eq!(out.state, LineState::Drifted);
@@ -739,7 +739,7 @@ fn line_state_falls_through_to_the_token_pass_on_inside_change() {
     // Byte-for-byte the W1.C answer — arm 2 is unchanged.
     assert_eq!(
         out,
-        line_state(CARTS, 19, &toks(&["add_cart_bundle"]), None)
+        line_state(CARTS, 19, &toks(&["put_cart_bundle"]), None)
     );
 }
 
@@ -780,12 +780,12 @@ fn a_nonzero_delta_on_a_confirmed_ref_always_carries_rev_remap_evidence() {
     // Every token-pass shape the fixtures can produce.
     for (text, hint, tok) in [
         (CARTS, 12u32, "algolia_user_token"),
-        (CARTS, 12, "CreateOrderService"),
-        (CARTS, 19, "add_cart_bundle"),
-        (CARTS, 30, "add_cart_product"),
+        (CARTS, 12, "SubmitOrderService"),
+        (CARTS, 19, "put_cart_bundle"),
+        (CARTS, 30, "put_cart_product"),
         (CARTS, 23, "algolia_query_id"),
         (SEARCH_SERVICE, 8, "filters"),
-        (SEARCH_SERVICE, 99, "listable_results"),
+        (SEARCH_SERVICE, 99, "readable_results"),
     ] {
         let out = line_state(text, hint, &toks(&[tok]), None);
         if out.state == LineState::Confirmed {
@@ -1043,7 +1043,7 @@ fn symbol_state_hit_unique_container_matched_and_ambiguous() {
     let index = by_name(vec![
         (
             "app/services/algolia/search_service.rb",
-            sym("listable_results", Some("SearchService"), 3),
+            sym("readable_results", Some("SearchService"), 3),
         ),
         (
             "app/services/algolia/recommend_service.rb",
@@ -1058,7 +1058,7 @@ fn symbol_state_hit_unique_container_matched_and_ambiguous() {
     // 1 row ⇒ hit_unique
     let mut a = r("symbol_method", None);
     a.symbol_container = Some("Algolia::SearchService".into());
-    a.symbol_member = Some("listable_results".into());
+    a.symbol_member = Some("readable_results".into());
     let out = resolve_symbol(&index, &a, None);
     assert_eq!(out.state, SymbolState::HitUnique);
     assert_eq!(out.hit_count, 1);
@@ -1129,8 +1129,8 @@ fn symbol_lookup_name_uses_the_container_only_for_a_const() {
 
     let mut both = r("symbol_method", None);
     both.symbol_container = Some("SearchService".into());
-    both.symbol_member = Some("listable_results".into());
-    assert_eq!(symbol_lookup_name(&both), Some("listable_results"));
+    both.symbol_member = Some("readable_results".into());
+    assert_eq!(symbol_lookup_name(&both), Some("readable_results"));
 }
 
 #[test]

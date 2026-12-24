@@ -2,9 +2,52 @@
 // tmux escapes control characters inside %output values: \033 is ESC, \134 is a backslash.
 import { test, expect } from 'bun:test';
 import { ControlDecoder, decodeValue, type CtlEvent } from '../src/decode.ts';
-import { E, enc, eq } from './helpers.ts';
+import { E, enc, eq, cat, mulberry32 } from './helpers.ts';
 
 const NL = '\n';
+
+const bin = (b: Uint8Array): string => Buffer.from(b).toString('latin1');
+
+/** Feed `data` cut at `cuts` (ascending). The events are turned into text only
+ * after the last push, so bytes that still pointed into the decoder's reused
+ * buffer would show up as wrong text. */
+function decodeCut(data: Uint8Array, cuts: number[]): { events: string[]; stats: ControlDecoder['stats'] } {
+  const d = new ControlDecoder();
+  const evs: CtlEvent[] = [];
+  let p = 0;
+  for (const c of [...cuts, data.length]) {
+    for (const ev of d.push(data.subarray(p, c))) evs.push(ev);
+    p = c;
+  }
+  const events = evs.map((ev) => {
+    if (ev.kind === 'output' || ev.kind === 'extended-output') return JSON.stringify({ ...ev, data: bin(ev.data) });
+    if (ev.kind === 'reply') return JSON.stringify({ ...ev, line: bin(ev.line) });
+    return JSON.stringify(ev);
+  });
+  return { events, stats: d.stats };
+}
+
+/** Run `fn` and count the in-place buffer moves made during it. */
+function countMoves(fn: () => void): { calls: number; bytes: number } {
+  const real = Uint8Array.prototype.copyWithin;
+  const seen = { calls: 0, bytes: 0 };
+  // The method is inherited, so an own property shadows it until deleted.
+  Object.defineProperty(Uint8Array.prototype, 'copyWithin', {
+    configurable: true,
+    writable: true,
+    value(this: Uint8Array, target: number, start: number, end: number = this.length) {
+      seen.calls++;
+      seen.bytes += end - start;
+      return real.call(this, target, start, end);
+    },
+  });
+  try {
+    fn();
+  } finally {
+    Reflect.deleteProperty(Uint8Array.prototype, 'copyWithin');
+  }
+  return seen;
+}
 
 test('octal_unescape_matches_tmux', () => {
   // \033 (ESC), \134 (backslash), \000 (NUL), \177 (DEL)
@@ -171,6 +214,104 @@ test('over_range_octal_escape_is_malformed_not_wrapped', () => {
   expect(d.stats.badEscapes).toBe(1);
 });
 
+
+test('header_fields_at_the_edges_of_a_line', () => {
+  const one = (line: string) => {
+    const { events, stats } = decodeCut(enc(line + NL), []);
+    expect(events.length).toBe(1);
+    return { ev: JSON.parse(events[0]), malformed: stats.malformed };
+  };
+  // %output: no value separator is 'other'; an empty value is still output.
+  expect(one('%output %0\r')).toEqual({ ev: { kind: 'other', line: '%output %0' }, malformed: 0 });
+  expect(one('%output %0 ')).toEqual({ ev: { kind: 'output', pane: '%0', data: '' }, malformed: 0 });
+  // %extended-output: a missing field or a non-numeric age is malformed.
+  expect(one('%extended-output %3\r')).toEqual({ ev: { kind: 'other', line: '%extended-output %3' }, malformed: 1 });
+  expect(one('%extended-output %3 7')).toEqual({ ev: { kind: 'other', line: '%extended-output %3 7' }, malformed: 1 });
+  expect(one('%extended-output %3 x : v')).toEqual({ ev: { kind: 'other', line: '%extended-output %3 x : v' }, malformed: 1 });
+  // A colon without both spaces is not the separator; an empty value is fine.
+  expect(one('%extended-output %3 7 a:b :c : v')).toEqual({ ev: { kind: 'extended-output', pane: '%3', ageMs: 7, data: 'v' }, malformed: 0 });
+  expect(one('%extended-output %3 7 : \r')).toEqual({ ev: { kind: 'extended-output', pane: '%3', ageMs: 7, data: '' }, malformed: 0 });
+});
+
+test('large_mixed_stream_is_the_same_whole_bytewise_and_in_irregular_cuts', () => {
+  const lines = [
+    `%output %0 hello\\033[1m w\\303\\266rld\\015\\012`,
+    `%output %12 ${'long line '.repeat(300)}`,
+    `%output %0 raw \u65e5\u672c \\9 bad\r`,
+    `%output %0`,
+    `%extended-output %3 42 x : a : b\\033[hc\r`,
+    `%extended-output %3  : v`,
+    `%pause %0\r`,
+    `%continue %0`,
+    `%layout-change @0 b25d,80x24,0,0,0`,
+    `not a control line`,
+    ``,
+    `%end 1 1 0`,
+    [`%begin 7 9 1`, `%output %0 reply text`, `captured\r`, ``, `%end 7 8 1`, `%end 7 9 1`].join(NL),
+    [`%begin 8 10 1`, `no such pane`, `%error 8 10 1`].join(NL),
+    `%exit too far behind`,
+  ];
+  const r = mulberry32(0xdec0);
+  const parts: Uint8Array[] = [];
+  for (let n = 0; n < 1000; n++) parts.push(enc(lines[n < lines.length ? n : Math.floor(r() * lines.length)] + NL));
+  parts.push(enc('%output %0 no newline yet'));
+  const data = cat(parts);
+  expect(data.length).toBeGreaterThan(100_000);
+
+  const irregular: number[] = [];
+  for (let p = 1; p < data.length; p += 1 + Math.floor(r() * (r() < 0.5 ? 7 : 9000))) irregular.push(p);
+  const bytewise = Array.from({ length: data.length - 1 }, (_, i) => i + 1);
+  const whole = decodeCut(data, []);
+  expect(whole.events.length).toBeGreaterThan(1000);
+  for (const cuts of [bytewise, irregular]) {
+    const got = decodeCut(data, cuts);
+    expect(got.events.join(NL) === whole.events.join(NL)).toBe(true);
+    expect(got.stats).toEqual(whole.stats);
+  }
+}, 60_000);
+
+test('a_big_capture_in_one_read_decodes_line_by_line_with_one_buffer_move', () => {
+  const N = 50_000;
+  const rows = Array.from({ length: N }, (_, i) => `row ${i} `.padEnd(100, '.'));
+  const tail = '%output %0 unfinished';
+  const data = enc(['%begin 5 6 1', ...rows, '%end 5 6 1', tail].join(NL));
+  expect(data.length).toBeGreaterThan(5_000_000);
+
+  const d = new ControlDecoder();
+  let evs: CtlEvent[] = [];
+  const moves = countMoves(() => { evs = d.push(data); });
+  expect(evs.length).toBe(N + 2);
+  let wrong = 0;
+  for (let i = 0; i < N; i++) {
+    const ev = evs[i + 1];
+    if (ev.kind !== 'reply' || bin(ev.line) !== rows[i]) wrong++;
+  }
+  expect(wrong).toBe(0);
+  // Only the unfinished line moves, once, whatever the read held before it.
+  expect(moves.calls).toBeLessThanOrEqual(1);
+  expect(moves.bytes).toBeLessThanOrEqual(tail.length);
+
+  const rest = d.push(enc(' line' + NL));
+  expect(rest.length).toBe(1);
+  expect(rest[0].kind === 'output' && eq(rest[0].data, enc('unfinished line'))).toBe(true);
+}, 60_000);
+
+test('oversize_lines_are_dropped_the_same_whole_and_in_cuts', () => {
+  const MAX = 4 * 1024 * 1024;
+  const fill = (n: number) => new Uint8Array(n).fill(0x61);
+  // At the limit a line still counts; one byte more and it is dropped, also
+  // when its newline and further lines sit in the same read.
+  const data = cat([enc('%output %0 before\n'), fill(MAX), enc('\n'), fill(MAX + 1), enc('\n%output %0 after\n')]);
+  const cuts: number[] = [];
+  for (let p = 100_001; p < data.length; p += 700_001) cuts.push(p);
+  for (const got of [decodeCut(data, []), decodeCut(data, cuts)]) {
+    expect(got.stats.oversizeLines).toBe(1);
+    expect(got.events.length).toBe(3);
+    expect(got.events[0]).toBe('{"kind":"output","pane":"%0","data":"before"}');
+    expect(got.events[1].length).toBeGreaterThan(MAX);
+    expect(got.events[2]).toBe('{"kind":"output","pane":"%0","data":"after"}');
+  }
+}, 60_000);
 
 test('oversize_line_is_discarded_and_resyncs', () => {
   const d = new ControlDecoder();

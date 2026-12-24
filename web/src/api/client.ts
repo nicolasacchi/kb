@@ -314,6 +314,17 @@ export type MetricsLatency = {
   p95_ms: number;
   p99_ms: number;
 };
+/** One registered route (`GET /api/kb/{kb}/docs`), never a path that was asked for. */
+export type MetricsRouteTiming = {
+  route: string;
+  count: number;
+  total_ms: number;
+  max_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  buckets: number[];
+};
 export type MetricsStorageStat = {
   kind: string;
   count: number;
@@ -344,6 +355,8 @@ export type MetricsSnapshot = {
   detailed: null | {
     search_stages: MetricsLatency[];
     per_kb: MetricsLatency[];
+    /** Most total time first. Absent from a daemon that predates it. */
+    slowest_routes?: MetricsRouteTiming[];
     pipeline: MetricsPipeline;
   };
 };

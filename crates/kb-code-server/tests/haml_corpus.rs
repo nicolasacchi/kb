@@ -175,7 +175,7 @@ fn the_synthesized_ruby_program_parses_for_every_fixture() {
         if program.source.trim().is_empty() {
             continue;
         }
-        let (tree, _) =
+        let tree =
             kb_code_server::lang::parse("ruby", program.source.as_bytes()).expect("ruby parse");
         assert!(
             !tree.root_node().has_error(),

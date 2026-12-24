@@ -103,6 +103,7 @@ export async function recordReading(
   sections: ReadingSectionBeacon[],
   activeMs: number,
   lastSection: string | null,
+  reachedEnd: boolean,
 ): Promise<boolean> {
   try {
     const r = await fetch(
@@ -116,6 +117,7 @@ export async function recordReading(
           sections,
           active_ms: activeMs,
           last_section: lastSection,
+          reached_end: reachedEnd,
         }),
       },
     );

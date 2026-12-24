@@ -138,7 +138,9 @@
   .kb-knowrail__input {
     min-height: 44px;
   }
-  .kb-knowrail__input {
-    font-size: max(var(--fs-lg), 16px); /* iOS no-zoom floor for a focused field */
-  }
+}
+/* iOS zooms the page when a smaller field takes the focus. By layout, not by width: a large phone on its
+ * side is wider than the breakpoint above. */
+[data-kb-term-layout="phone"] .kb-knowrail__input {
+  font-size: var(--fs-input);
 }

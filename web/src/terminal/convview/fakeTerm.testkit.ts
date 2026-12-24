@@ -1,4 +1,4 @@
-// CVTRIG test kit: a fake xterm for the trigger / pin / strip tests. It models
+// Test kit: a fake xterm for the pin / strip tests. It models
 // the one xterm behaviour the pin depends on (measured on xterm 6.0.0): a
 // scroll issued synchronously inside an onScroll handler is overwritten by the
 // outer scroll that is still dispatching.

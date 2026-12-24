@@ -212,9 +212,21 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
-                                    THOSE ONLY — every other check here
-                                    stays read-only.
+                                    `status-*`, `distill-nudged-*`,
+                                    `distill-scan-*`, `waked-*`), and
+                                    `--fix` removes them.
+                                    `capture-spool-tmp`: temporary raw
+                                    transcripts a killed capture left in the
+                                    private spool more than one hour ago;
+                                    `--fix` removes those too. Every other
+                                    check here stays read-only.
+                                    `capture-intent`: turn ends waiting for
+                                    their detached capture, left untouched
+                                    for more than 15 minutes. The hooks retry
+                                    each up to three times; one given up while
+                                    its transcript exists becomes a failed
+                                    capture (`capture-failed-*`, shown while
+                                    the transcript is less than a day old).
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
@@ -256,7 +268,8 @@ kb status [--json | --watch SECS] [--daemon URL]
                                     loops with ANSI clear (mutually exclusive
                                     with --json)
 kb metrics [--daemon URL] [--json]  print the daemon's request + pipeline
-                                    timing tables (GET /api/metrics). Detailed
+                                    timing tables, with the routes that took
+                                    the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a
@@ -386,7 +399,12 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     301 via the moves log). Target resolves like
                                     kb find (id, source-rel path, unique
                                     filename). POST .../docs/{id}/move,
-                                    .../folders/rename.
+                                    .../folders/rename. A plain mv or git mv
+                                    keeps everything too: the daemon follows it
+                                    when it sees the rename or finds the same
+                                    content under one new path. kb mv does not
+                                    depend on that, and it refuses a target that
+                                    exists or has comments
 kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
@@ -726,24 +744,34 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
-kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments] [--tokens-dir DIR] [--json]
+kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments]
+   [--reads-as USER] [--tokens-dir DIR] [--json]
                                     mint a reader link (offline, edits the token
                                     directory); prints https://<host>/r/<token>/
                                     ONCE - only its SHA-256 is stored. --comments
-                                    also lets the holder read and add comments in
+                                    also lets the holder read and add comments
+                                    and replies in
                                     the corpora `[reader] comment_corpora` allows
-                                    (refused, exit 2, when none of the token's do)
-kb reader set ID --comments on|off [--tokens-dir DIR]
-                                    switch the comments grant of an issued token
+                                    (refused, exit 2, when none of the token's do).
+                                    --reads-as lets the holder see and change what
+                                    USER has read (refused, exit 2, when USER is
+                                    not in `[reader] reading_users`, or none of
+                                    the token's corpora has `reading_progress` on)
+kb reader set ID [--comments on|off] [--reads-as USER|off] [--tokens-dir DIR]
+                                    change the grants of an issued token
                                     without re-issuing (id or unique prefix; the
-                                    daemon applies it within ~5 seconds)
+                                    daemon applies it within ~5 seconds). Give at
+                                    least one; the other stays as it is. Refused
+                                    like issue when a grant would have no effect,
+                                    and for a revoked or expired token
 kb reader list [--json] [--tokens-dir DIR]
-                                    id, label, state, expiry, COMMENTS (write|-),
+                                    id, label, state, expiry, last used, COMMENTS
+                                    (write|-), READS AS (user|-),
                                     corpora; never a secret
 kb reader revoke ID [--tokens-dir DIR]
                                     revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
-kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR] [--json]
+kb guest issue --label L --kb a,b [--drop] [--sessions] [--expires 30d|4w] [--tokens-dir DIR] [--json]
                                     mint a guest key (offline, edits the guest
                                     token directory). The key is printed ONCE, on
                                     a line of its own after a setup block that
@@ -754,6 +782,10 @@ kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR]
                                     that); the `/capture` destination unless
                                     `[guest] acknowledge_capture_corpora` lists
                                     it; --drop with `[guest] drops = false`;
+                                    --sessions (the key may read the conversation
+                                    of the sessions in progress in the projects
+                                    of `[guest] session_roots`) with that list
+                                    empty;
                                     --expires above `[guest] max_expiry_days`
                                     (hard limit 90); a token directory that is
                                     the reader's, or that holds a record the
@@ -765,8 +797,8 @@ kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR]
 kb guest list [--json]              id, label, state (live|expired|revoked|
                                     not-yet-valid: a `created` in the future,
                                     which the daemon refuses), expiry, last
-                                    used, DROP (yes|-), corpora; never a
-                                    secret. A directory that cannot be read is
+                                    used, DROP and SESSIONS (yes|-), corpora;
+                                    never a secret. A directory that cannot be read is
                                     an error, a missing one an empty list
 kb guest revoke ID                  revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds and
@@ -974,12 +1006,13 @@ kb index-page --kb NAME [--filter k=v] [--group-by FIELD] [--out PATH]
                                     group by kb-status|kb-category|kb-severity
 
 — Index maintenance & ops —
-kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
+kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash (or, for a changed file, its
-                                    parsed body text) and the embedder
+                                    bytes hash (or, for a changed file, the
+                                    part of its parsed body the model reads,
+                                    and each unchanged passage) and the embedder
                                     model/dim match: unchanged bytes keep
                                     their vectors even if the embed-input
                                     text would now differ, so after a
@@ -987,11 +1020,26 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
                                     change run with --re-embed (sends
-                                    re_embed=true; costs one embed per doc)
+                                    re_embed=true; costs one embed per doc).
+                                    Also removes the documents of deleted
+                                    files. When the source folder is empty, or
+                                    more files are missing at once than are
+                                    left (more than 10, or at least 3 if no
+                                    indexed document has its file left), they
+                                    are kept until the files are back or you
+                                    confirm with --accept-deletes (sends
+                                    accept_deletes=true): one run that deletes
+                                    them with their comments, attachments and
+                                    reading history. A missing folder is an
+                                    error
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old
-                                    manifest versions. Synchronous
+                                    manifest versions. Synchronous. The
+                                    daemon also runs it by itself on a
+                                    fragmented kb; after a pass that merged
+                                    nothing it waits an hour, or until the
+                                    fragment count has moved by 32
 kb exclude <target> [--kb NAME] [--rm] [--list] [--note TEXT] [--json]
                                     v0.24 X3: per-file index exclusion.
                                     Excluded = dropped from the index but
@@ -1010,7 +1058,8 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     readable by its owner only (0600). The
                                     tarball also carries the daemon-wide state
                                     (`slates/`, `term-prompts/`,
-                                    `term-commands.json`, `dispatch/`,
+                                    `term-commands.json`,
+                                    `term-launches.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are
@@ -1124,7 +1173,7 @@ kb bench run --federated            also score a federated cell per mode (report
                                     `*` rows carry the signed Δ. Rule: ship if the
                                     federated MRR Δ is >= 0 on a multi-corpus set
 kb sessions capture --transcript FILE [--session-id ID] [--cwd DIR] [--out DIR] [--json] [--allow-oversized]
-                                       Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. `--transcript` is required unless `--replay-spool`; `--cwd` defaults to the transcript's own modal cwd; a transcript over 48 MiB is refused unless `--allow-oversized`. Filesystem-only: never talks to the daemon. A new capture is readable by its owner only (0600); set `KB_CAPTURE_MODE` (octal, such as `0640`) when the daemon runs as another user. A background-task output named in the transcript is included only when the file belongs to that session
+                                       Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. Each lands in the corpus its failed capture was for; `--out` is only for items that record none. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. `--transcript` is required unless `--replay-spool`; `--cwd` defaults to the transcript's own modal cwd; a transcript over 48 MiB is refused unless `--allow-oversized`. Filesystem-only: never talks to the daemon. A new capture is readable by its owner only (0600); set `KB_CAPTURE_MODE` (octal, such as `0640`) when the daemon runs as another user. A background-task output named in the transcript is included only when the file belongs to that session
 kb sessions scrub                      v0.44 F7b — secrets-only scrub filter, JSONL stdin → stdout (the floor `capture` and `import claude-history` apply). (Until v0.45 the codex/opencode adapters piped their translated transcript through it; they now hand it to `kb sessions capture`, which applies the same floor.)
 kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] [--adapter-ver S] [--emit K] [--print-chain] [--no-write] [--harness omp|claude]
                                     v0.46 SEG-B — the planner for segmented capture of a long omp session (the omp capture adapter's segmented mode reads it: `plugins/kb-memory/hooks/README.md`, off by default behind `KB_CAPTURE_SEGMENTS=1` or the `kb/capture-segments` flag file). Streams the source once (one line at a time, no slurp), resolves the leaf chain with the omp adapter's own TRANSLATE rules (non-title entries; first backward match wins; a null cursor stops the walk; the last `reset_boundary` cuts everything at or before it) and cuts it into ordered parts of `--target-bytes` raw bytes (default 16 MiB, or `$KB_CAPTURE_SEGMENT_BYTES`). A cut is legal only before a user message TRANSLATE would emit (the exact jq predicate: the text parts joined with `\n` are non-empty, so two empty text parts count and one does not); a tool call never straddles a cut because omp records no user message between a call and its result, and a call still unanswered at a user message (interrupt/abort) was abandoned and blocks nothing; inside the `[target/2, target]` window a cut that follows a compaction is preferred, else the last legal one; else the first legal cut within `2*target`; past `2*target` a hard cut at any entry boundary. A cut is only DECIDED once the lines it needs have been seen, so a frozen part never changes while the leaf only grows; the open remainder is the live tail. `--state` is a derived checkpoint (the compact per-line index plus the frozen parts), validated on every run (file size, index checksum, sha of the 4 KiB window before `indexed_bytes`, first-line hash, `--adapter-ver`) and rebuilt by re-streaming the source when any check fails; deleting it costs only a rebuild. Prints one `segment-plan/1` JSON document: `session_id`, `cwd`, `title` (the freshest title slot), `dmodel` (the last live `model_change`, else `"omp"`), `target_bytes`, `source{size,indexed_bytes,lines_indexed}`, `checkpoint{status: absent|valid|rebuilt, reason, scanned_bytes}`, `chain{entries,bytes}`, `parts[{idx (1-based), state: frozen|live, reused, first_id, last_id, n_entries, start_offset, end_offset, bytes, cut: compaction|user|user-late|hard|tail, dmodel (the last `model_change` at or before the part's first entry, else `"omp"`: the value to translate THAT part with, stable under appends)}]`, `divergence` (null, or `{first_mismatch_part, reason, stored_last_id}` when a stored frozen part no longer matches the chain: a rewind behind a frozen boundary, `/clear`, or a changed target; `reused` is false from the first mismatch on), `orphans` (part indexes the previous plan had beyond the new count, for the adapter to delete through kb's own delete path) and, with `--print-chain`, `chain_ids`. `--emit K` prints instead the raw source lines of part K: the session header and title slot first, then the part's chain lines in file order, ready to pipe into TRANSLATE. A final line with no newline that still parses is planned over but never persisted. Filesystem-only; never talks to the daemon `--harness claude` (CAPSEG, default `omp`) plans a Claude Code transcript instead: BYTE-CONTIGUOUS slices of the file (they concatenate back to it exactly), cut only before a human prompt on the live `parentUuid` chain, never between a tool call and its result and never by a hard cut; the same `segment-plan/1` envelope plus `"harness":"claude"`, `--emit K` prints slice K verbatim (no header), and each part carries `first_ts` so the adapter can place subagent sidecars. The Claude adapter is `kb-capture.sh` (`KB_CAPTURE_CLAUDE_SEGMENTS`).
@@ -1134,7 +1183,7 @@ kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scr
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line skips the whole-fleet notes read (no weekly-note chore there). It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's
@@ -1567,20 +1616,31 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     project=/visible_to=: BOTH candidates
                                     (the alias, then memory-<slug>) go on the
                                     wire and the daemon takes the first it
-                                    has. --slate/--slate-since add the slate
+                                    has. The same pair scopes the scent's
+                                    counts. --slate/--slate-since add the slate
                                     lane (reply carries head_seq for your
-                                    cursor). Prints `text`
+                                    cursor); with --session, a head past
+                                    --slate-since is reported to the daemon as
+                                    that session's cursor after printing, as
+                                    `kb slate delta` does (1 s cap, a failure
+                                    is ignored). `--lanes slate` alone, in a
+                                    directory no slate can be named after,
+                                    asks nothing and prints nothing. Prints `text`
                                     verbatim. A lane that timed out / failed
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped
                                     (timeout)`; stderr in human mode, the
                                     `degraded_note` field in --json). Any
                                     non-zero exit (old daemon without the
-                                    route, unreachable, slow) means "fall
-                                    back to the separate calls"; wording
+                                    route, unreachable, slow) means the turn
+                                    was not answered; wording
                                     separates `daemon slow` from `daemon not
-                                    reachable`. kb-recall.sh uses it only
-                                    when KB_TURN=1.
+                                    reachable`, and an error status reads
+                                    `turn failed: HTTP <status>`.
+                                    kb-recall.sh calls it on every prompt
+                                    unless KB_TURN=0, and tells these apart
+                                    to pick its fallback (hooks README,
+                                    "KB_TURN and the shared deadline").
 kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
    [--slate SLUG] [--cwd PATH] [--session-id SID] [--daemon URL]
                                     SL3 (v0.41): this project's shared
@@ -2195,9 +2255,13 @@ kb timeline [--kb NAME] [--from D] [--to D]
                                     prints the resolved artifact ids. No
                                     streak, no goal, no --follow
 kb reading <id|path>                RP-track: reading-progress for an artifact —
-  [--kb N] [--json] [--lite]        how far it was read, per-section read vs
+  [--kb N] [--json] [--lite]        how far it was read ("N% reached": the
+                                    furthest point by words, in the web app or
+                                    through a reader link), per-section read vs
                                     skimmed vs unseen, where the reader stopped,
                                     and which sections held their attention.
+                                    `--json` adds `state` and the `mark` set by
+                                    hand.
                                     `--lite` = whole-page only; `--json` for
                                     Claude Code (consult before revising a doc).
 kb list {create,ls,show,add,rm,     RL-track (v0.18): reading lists — named,

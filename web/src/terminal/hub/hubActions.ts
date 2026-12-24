@@ -19,8 +19,14 @@ export type RestartPlan = { ok: true; sid: string } | { ok: false; why: string }
 export interface RowActions {
   restart: RestartPlan;
   duplicate: boolean;
+  /** The row's action is called End: the terminal is live. */
   end: boolean;
+  /** The row's action is called Remove: its pane died or its holder is gone (stale, reap-only). */
   remove: boolean;
+  /**
+   * The row is only not answering. Restart asks first and says that it may still be running.
+   */
+  unanswering: boolean;
   /**
    * Exactly the host-local command the Copy action writes to the clipboard, or
    * null when the id is not a plain token (it is interpolated into a shell
@@ -32,6 +38,34 @@ export interface RowActions {
 /** Ended = the pane died or the holder is gone; `kill` is what clears it. */
 export function isEndedRow(row: HubRow): boolean {
   return row.tier === "ended" || row.term.pane_dead || row.term.stale;
+}
+
+export interface ClearCompletedPlan {
+  /**
+   * What one "Clear completed" removes, in row order; empty means there is nothing to offer. A stale
+   * target is removed reap-only (BPH-A4): a holder that answers after all is left running.
+   */
+  targets: { id: string; stale: boolean }[];
+  /** The confirm's title and body. */
+  title: string;
+  body: string;
+}
+
+/**
+ * What a BULK removal ("Clear completed") acts on: every ended row, a dead pane or a stale holder.
+ * A stale row only means one missed probe, so it is removed reap-only (the runner refuses when a
+ * holder answers) and the page names any row that turned out to be alive. A live row is never a target.
+ */
+export function clearCompletedPlan(rows: readonly HubRow[]): ClearCompletedPlan {
+  const targets = rows
+    .filter(isEndedRow)
+    .map((r) => ({ id: r.term.id, stale: r.term.stale === true && !r.term.pane_dead }));
+  const n = targets.length;
+  return {
+    targets,
+    title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,
+    body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.",
+  };
 }
 
 /** The session id a restart resumes: the verified binding, else the launch-time one. */
@@ -53,12 +87,15 @@ function restartPlan(row: HubRow): RestartPlan {
 }
 
 export function rowActions(row: HubRow): RowActions {
-  const ended = isEndedRow(row);
+  // "Remove" is for a row that is over: a dead pane, or a stale holder (removed reap-only, so one
+  // that answers after all is left alone, BPH-A4). A live row only ever offers End.
+  const over = isEndedRow(row);
   return {
     restart: restartPlan(row),
     duplicate: isLaunchHarness(row.term.harness) && row.term.cwd !== null && validateCwd(row.term.cwd) === null,
-    end: !ended,
-    remove: ended,
+    end: !over,
+    remove: over,
+    unanswering: row.term.stale && !row.term.pane_dead,
     attachText: openTermParam(row.term.id) === null ? null : `kb-term attach ${row.term.id}`,
   };
 }

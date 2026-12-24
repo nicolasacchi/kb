@@ -89,8 +89,9 @@
 #                                 PostToolUse Edit|Write|MultiEdit|
 #                                 NotebookEdit only) even when available.
 #   KB_BEAT_BACKGROUND=0         omit `detail.background` (Claude Stop's
-#                                 `background_tasks`, counted by closed
-#                                 bucket) even when available.
+#                                 `background_tasks`, or omp's in-flight
+#                                 subagent count, by closed bucket) even
+#                                 when available.
 #   (blocked, claude) a Notification of type permission_prompt |
 #                                 elicitation_dialog | elicitation_url_dialog
 #                                 beats `blocked`; any other type sends nothing.
@@ -135,6 +136,10 @@
 #                                 companion status {permission_mode, branch}
 #                                 through the same marker (KB_BEAT_COMPANION_LOG
 #                                 receives its dry-run body, never stdout).
+#   KB_BEAT_AT                   internal: the UTC second a tool call happened, set
+#                                 by the two tool-call gates, which send detached
+#                                 (kb-hook-lib.sh hook_beat_detached). Becomes `at` of
+#                                 a `tool` beat; ignored on every other event.
 #   KB_BEAT_STATUS=0             disable every status send (tee, companion, omp).
 #   KB_BEAT_DRYRUN=1             print the JSON body to stdout INSTEAD of
 #                                 posting; no backgrounding, no curl. The
@@ -156,7 +161,12 @@ event="${2:-}"
 phase_arg="${3:-}"
 [ -n "$harness" ] && [ -n "$event" ] || exit 0
 
-input="$(cat 2>/dev/null)" || input=""
+# `$(<...)` needs no process, but opening /dev/stdin fails on a socket, which is
+# what a Node harness hands its hooks. A failed open consumes nothing, so cat
+# then reads it all.
+input=""
+{ input="$(</dev/stdin)"; } 2>/dev/null || true
+[ -n "$input" ] || input="$(cat 2>/dev/null)" || input=""
 [ -n "$input" ] || exit 0
 
 # jq_field <filter> <json> — best-effort extraction; never fails the
@@ -221,6 +231,28 @@ _beat_t1() {
   if command -v timeout >/dev/null 2>&1; then timeout 1 "$@"; else "$@"; fi
 }
 
+# --- every short field of the payload, in ONE jq. -----------------------------
+# Joined by the ASCII unit separator; an absent field is ''. A trailing newline
+# is dropped, as a command substitution per field would. The long fields (the
+# answer, the prompt) and the structured ones are read where they are used.
+in_sid="" in_cwd="" in_model="" in_tool="" in_tpath="" in_agent=""
+in_trigger="" in_source="" in_pmode="" in_ntype="" in_gtype="" in_hook_event="" in_message="" in_reason=""
+_fields="$(printf '%s' "$input" | jq -r '
+  def tidy: gsub("\u001f"; "") | sub("\n+\\z"; "");
+  def raw: if . == null or . == false then "" elif type == "string" then tidy else (tostring | tidy) end;
+  def str: if type == "string" then tidy else "" end;
+  [ (.session_id // .sessionId | raw), (.cwd | raw), (.model | raw), (.tool_name // .toolName | str),
+    (.transcript_path | raw), (.agent_id | raw), (.trigger | str), (.source | str),
+    (.permission_mode | str), (.notification_type | raw),
+    (.notificationType // .notification_type | raw), (.hook_event_name | raw),
+    (.message | raw), (.message // .matcher // .action | raw), "" ]
+  | join("\u001f")' 2>/dev/null)" || true
+# Not a JSON object: nothing to send. A read of the empty text would put its
+# newline into the first field.
+[ -n "$_fields" ] || exit 0
+IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
+  in_pmode in_ntype in_gtype in_hook_event in_message in_reason _ <<<"$_fields" || true
+
 # --- session_id — per-harness, reusing each existing capture adapter's ----
 # own extraction rather than re-deriving it.
 session_id=""
@@ -231,16 +263,16 @@ case "$harness" in
     # #11 preference ladder every harness's capture pipeline follows) —
     # not whatever the hook payload itself might claim. The rollout is
     # named by .transcript_path, exactly as kb-capture-codex.sh reads it.
-    tpath="$(jq_field '.transcript_path // empty' "$input")"
-    if [ -n "$tpath" ] && [ -f "$tpath" ]; then
-      session_id="$(head -1 "$tpath" 2>/dev/null \
-        | jq -r 'select(.type == "session_meta") | .payload.id // empty' 2>/dev/null)"
+    if [ -n "$in_tpath" ] && [ -f "$in_tpath" ]; then
+      _meta_line=""
+      IFS= read -r _meta_line 2>/dev/null <"$in_tpath" || true
+      session_id="$(jq_field 'select(.type == "session_meta") | .payload.id // empty' "$_meta_line")"
     fi
     # Early-lifecycle codex events (start/prompt) may fire before the
     # rollout carries a session_meta line yet, or the hook payload may
     # simply not include .transcript_path for them — fall back to a bare
     # .session_id if the payload happens to carry one.
-    [ -n "$session_id" ] || session_id="$(jq_field '.session_id // empty' "$input")"
+    [ -n "$session_id" ] || session_id="$in_sid"
     ;;
   *)
     # claude, opencode (the plugin normalizes its
@@ -251,19 +283,20 @@ case "$harness" in
     # all carry .session_id directly.
     # grok's hook payload is camelCase (`sessionId`, `toolName`, `toolInput`),
     # carrying Claude's `hook_event_name` beside its own; accept both spellings.
-    session_id="$(jq_field '.session_id // .sessionId // empty' "$input")"
+    session_id="$in_sid"
     ;;
 esac
 [ -n "$session_id" ] || exit 0
 
-cwd="$(jq_field '.cwd // empty' "$input")"
-model="$(jq_field '.model // empty' "$input")"
+cwd="$in_cwd"
+model="$in_model"
 
 # The shared lib is sourced fail-open (and BEFORE the last_line block, which
 # needs hook_last_line_harness): without it the helpers below are undefined and
 # each caller falls back to its literal harness test.
-_beat_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _beat_dir=""
-if [ -n "$_beat_dir" ] && [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
+_beat_dir="${BASH_SOURCE[0]%/*}"
+[ "$_beat_dir" != "${BASH_SOURCE[0]}" ] || _beat_dir=.
+if [ -r "$_beat_dir/kb-hook-lib.sh" ]; then
   . "$_beat_dir/kb-hook-lib.sh" 2>/dev/null || true
 fi
 
@@ -275,7 +308,7 @@ fi
 _cache_kb="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 if [ "$event" = "precompact" ]; then
   if [ "$harness" = "claude" ] && command -v hook_sid_key >/dev/null 2>&1 \
-     && [ "$(jq_field '.trigger // empty | strings' "$input")" = "manual" ] \
+     && [ "$in_trigger" = "manual" ] \
      && mkdir -p "$_cache_kb" 2>/dev/null; then
     date +%s >"$_cache_kb/compact-manual-$(hook_sid_key "$session_id")" 2>/dev/null || true
   fi
@@ -312,7 +345,8 @@ if [ "$_beat_last_line_ok" -eq 1 ] && [ "$event" = "turn_end" ] \
   last_line="${last_line:0:240}"
 fi
 
-# detail.background — Claude Stop ONLY (AH7). A Claude session whose turn
+# detail.background — Claude Stop (AH7) and omp session_stop (BPH-S4: the
+# extension's own in-flight subagent count, `.background_agents`). A Claude session whose turn
 # ended while background agents were still running read as "waiting on you"
 # in the cockpit and the header chip. This is an ATTRIBUTE of the turn_end
 # event, counts by closed bucket only. `description`/`command` are free shell
@@ -321,6 +355,7 @@ fi
 # the array, so no status filter is needed. Default is the literal `null`: an
 # empty --argjson would make the body builder fail and drop the whole beat.
 detail_background=null
+detail_background_known=false
 if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
   case "$harness" in
     claude)
@@ -338,6 +373,24 @@ if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
           end' 2>/dev/null)" || detail_background=null
       [ -n "$detail_background" ] || detail_background=null
       ;;
+    omp)
+      # BPH-S4: omp has no `background_tasks` array. The extension counts its
+      # own in-flight subagents and hands the number as `.background_agents`.
+      # Only a positive INTEGER counts (-> {agent:N}, capped at 99); a zero,
+      # a string, a float or a negative is dropped, and so is an absent key,
+      # so an uncounted turn carries no attribute at all.
+      detail_background="$(printf '%s' "$input" | jq -c '
+        (.background_agents) as $n
+        | if ($n | type) == "number" and $n == ($n | floor) and $n > 0
+          then {agent: (if $n > 99 then 99 else $n end)} else null end' 2>/dev/null)" || detail_background=null
+      [ -n "$detail_background" ] || detail_background=null
+      # `.background_known == true` (strict boolean) says the count is
+      # trustworthy even when it is 0; absent or any other type = unknown.
+      # Independent of the count; KB_BEAT_BACKGROUND=0 suppresses both.
+      if [ "$(printf '%s' "$input" | jq -r '(.background_known == true)' 2>/dev/null)" = "true" ]; then
+        detail_background_known=true
+      fi
+      ;;
   esac
 fi
 
@@ -346,27 +399,29 @@ fi
 # sourced fail-open: without it the marker logic is skipped silently and the
 # daemon flag still sets (it just clears at the next prompt / turn end).
 beat_marker=""
-# A session start or end forgets the status floor/dedupe marker (any harness),
-# so a restarted or resumed session with the same id resends its first status
-# instead of being held by the previous run's marker. Best effort, fail open.
+# A session start or end forgets the status floor/dedupe marker (any harness)
+# and the tee's own, so a restarted or resumed session with the same id resends
+# its first status instead of being held by the previous run's marker. Best
+# effort, fail open.
 case "$event" in
   start | end)
     if command -v hook_sid_key >/dev/null 2>&1 && [ -n "${session_id:-}" ]; then
-      rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/status-$(hook_sid_key "$session_id")" 2>/dev/null || true
+      _key="$(hook_sid_key "$session_id")"
+      _forget=("$_cache_kb/status-$_key" "$_cache_kb/status-checked-$_key")
       # GLANCE5: a resume/compact start keeps the SAME session id, so its first prompt stays the first.
       _start_src=""
-      if [ "$event" = "start" ]; then
-        _start_src="$(printf '%s' "$input" | jq -r '.source // "" | if type == "string" then . else "" end' 2>/dev/null)" || _start_src=""
-      fi
+      [ "$event" != "start" ] || _start_src="$in_source"
       case "$_start_src" in
         resume | compact) ;;
-        *) rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/kb/first-prompt-$(hook_sid_key "$session_id")" 2>/dev/null || true ;;
+        *) _forget+=("$_cache_kb/first-prompt-$_key") ;;
       esac
+      rm -f "${_forget[@]}" 2>/dev/null || true
       # DISPSLASH2: the start after a MANUAL compaction returns the ball.
       if [ "$harness" = "claude" ] && [ "$_start_src" = "compact" ]; then
-        _cm="$_cache_kb/compact-manual-$(hook_sid_key "$session_id")"
+        _cm="$_cache_kb/compact-manual-$_key"
         if [ -f "$_cm" ]; then
-          _cm_at="$(head -1 "$_cm" 2>/dev/null)"
+          _cm_at=""
+          IFS= read -r _cm_at 2>/dev/null <"$_cm" || true
           rm -f "$_cm" 2>/dev/null || true
           _cm_now="$(date +%s 2>/dev/null)" || _cm_now=""
           case "$_cm_at$_cm_now" in
@@ -390,7 +445,7 @@ if [ "$_beat_inferred" -eq 1 ]; then
   fi
   case "$event" in
     start | prompt | turn_end | end)
-      [ -z "$beat_marker" ] || rm -f "$beat_marker" 2>/dev/null
+      [ -z "$beat_marker" ] || [ ! -e "$beat_marker" ] || rm -f "$beat_marker" 2>/dev/null
       ;;
   esac
 fi
@@ -451,9 +506,8 @@ if [ "$event" = "blocked" ]; then
   if [ "$harness" = "codex" ]; then
     detail_reason=""
   else
-    detail_reason="$(jq_field '.message // .matcher // .action // empty' "$input")"
     # every harness's reason is capped at 120 chars (claude, grok, omp, opencode)
-    detail_reason="${detail_reason:0:120}"
+    detail_reason="${in_reason:0:120}"
   fi
   # OL PRES4: codex PermissionRequest names the tool
   # (`tool_name`; grok's Notification carries none) and no message; the tool is
@@ -465,45 +519,37 @@ if [ "$event" = "blocked" ]; then
     _beat_tool_field=1
   fi
   if [ "$_beat_tool_field" -eq 1 ]; then
-    ptool="$(jq_field '(.tool_name // .toolName // empty) | if type == "string" then . else empty end' "$input")"
-    if [[ "$ptool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
-      blocked_tool="$ptool"
+    if [[ "$in_tool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
+      blocked_tool="$in_tool"
       # codex only: its reason is rebuilt from the token; omp keeps its own
       # `tool: reason` text.
-      [ "$harness" != "codex" ] || detail_reason="permission request: $ptool"
+      [ "$harness" != "codex" ] || detail_reason="permission request: $in_tool"
     fi
   fi
   if [ "$harness" = "grok" ]; then
     # grok's Notification covers idle_prompt, task_complete, ...; only the
     # permission_prompt type is a block (documented key: notificationType).
-    gtype="$(jq_field '.notificationType // .notification_type // empty' "$input")"
-    [ "$gtype" = "permission_prompt" ] || exit 0
-    detail_reason="${detail_reason:0:120}"
+    [ "$in_gtype" = "permission_prompt" ] || exit 0
   fi
   if [ "$harness" = "claude" ]; then
-    detail_reason="${detail_reason:0:120}"
-    ntype="$(jq_field '.notification_type // empty' "$input")"
-    nmsg="$(jq_field '.message // empty' "$input")"
-    hook_ev="$(jq_field '.hook_event_name // empty' "$input")"
-    if [ "$hook_ev" = "PermissionRequest" ] || [ -n "$request_json" ]; then
+    if [ "$in_hook_event" = "PermissionRequest" ] || [ -n "$request_json" ]; then
       # A PermissionRequest hook, or a PreToolUse branch that built a request
       # (AskUserQuestion / ExitPlanMode), IS the block: no Notification filter.
-      ptool="$(jq_field '.tool_name // empty | if type == "string" then . else empty end' "$input")"
-      if [[ "$ptool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
-        blocked_tool="$ptool"
+      if [[ "$in_tool" =~ ^[A-Za-z0-9_.:-]{1,128}$ ]]; then
+        blocked_tool="$in_tool"
       fi
     else
-      case "$ntype" in
+      case "$in_ntype" in
         permission_prompt | elicitation_dialog | elicitation_url_dialog) ;;
         "")
-          case "$nmsg" in
+          case "$in_message" in
             "Claude needs your permission"*) ;;
             *) exit 0 ;;
           esac
           ;;
         *) exit 0 ;;
       esac
-      if [[ "$nmsg" =~ ^Claude\ needs\ your\ permission\ to\ use\ ([A-Za-z0-9_.:-]{1,128})$ ]]; then
+      if [[ "$in_message" =~ ^Claude\ needs\ your\ permission\ to\ use\ ([A-Za-z0-9_.:-]{1,128})$ ]]; then
         blocked_tool="${BASH_REMATCH[1]}"
       fi
     fi
@@ -527,9 +573,8 @@ detail_project=""
 detail_worktree=""
 if [ "$event" = "tool" ] && [ "$phase_arg" != "start" ] \
    && [ "${KB_BEAT_PATHS:-}" != "0" ] && command -v hook_write_tool >/dev/null 2>&1; then
-  tool_name="$(jq_field '.tool_name // .toolName // empty' "$input")"
-  if hook_write_tool "$harness" "$tool_name"; then
-      detail_tool="$tool_name"
+  if hook_write_tool "$harness" "$in_tool"; then
+      detail_tool="$in_tool"
       detail_paths="$(printf '%s' "$input" | jq -c --arg cwd "$cwd" '
         def norm: reduce (split("/")[]) as $p ([];
           if . == null then null
@@ -577,8 +622,7 @@ fi
 # runs for it (above), and tool_input is never read.
 detail_phase=""
 if [ "$event" = "tool" ] && [ "$phase_arg" = "start" ]; then
-  start_tool="$(jq_field '.tool_name // empty' "$input")"
-  start_tool="$(LC_ALL=C; printf '%s' "${start_tool:0:64}")"
+  start_tool="$(LC_ALL=C; printf '%s' "${in_tool:0:64}")"
   if [ -n "$start_tool" ]; then
     detail_tool="$start_tool"
     detail_phase="start"
@@ -634,9 +678,9 @@ beat_status_normalise() {
 # recorded, so the next call after the floor sends it; an unchanged object is
 # resent only after the refresh interval. The marker write fails open.
 beat_status_gate() {
-  local st="$1" now min refresh f last_ts last_obj changed merged age
+  local st="$1" now min refresh f last_ts last_obj out changed merged age
   command -v hook_sid_key >/dev/null 2>&1 || return 0
-  now="${KB_STATUS_NOW:-$(date +%s 2>/dev/null)}"
+  now="${KB_STATUS_NOW:-${EPOCHSECONDS:-$(date +%s 2>/dev/null)}}"
   case "$now" in '' | *[!0-9]*) return 0 ;; esac
   min="${KB_STATUS_MIN_INTERVAL_SECS:-5}"
   case "$min" in '' | *[!0-9]*) min=5 ;; esac
@@ -650,10 +694,19 @@ beat_status_gate() {
   fi
   case "$last_ts" in '' | *[!0-9]*) last_ts="" ;; esac
   [ -n "$last_obj" ] || last_obj='{}'
-  # Both objects can hold the session title: stdin, not arguments.
-  changed="$(printf '%s\n%s\n' "$last_obj" "$st" | jq -s \
-    '.[0] as $last | .[1] as $next | [$next | to_entries[] | select($last[.key] != .value)] | length' 2>/dev/null)" || changed=1
-  case "$changed" in '' | *[!0-9]*) changed=1 ;; esac
+  # Both objects can hold the session title: stdin, not arguments. Line 1 = how
+  # many fields changed, line 2 = the merged object.
+  out="$(printf '%s\n%s\n' "$last_obj" "$st" | jq -csS \
+    '.[0] as $last | .[1] as $next
+     | ([$next | to_entries[] | select($last[.key] != .value)] | length), ($last + $next)' 2>/dev/null)" || out=""
+  changed="${out%%$'\n'*}"
+  merged="${out#*$'\n'}"
+  case "$changed" in
+    '' | *[!0-9]*)
+      changed=1
+      merged="$st"
+      ;;
+  esac
   if [ -n "$last_ts" ]; then
     age=$((now - last_ts))
     [ "$age" -ge 0 ] || age=999999999 # clock stepped back: treat the marker as expired
@@ -663,10 +716,9 @@ beat_status_gate() {
       [ "$age" -ge "$refresh" ] || return 1
     fi
   fi
-  merged="$(printf '%s\n%s\n' "$last_obj" "$st" | jq -csS '.[0] + .[1]' 2>/dev/null)" || merged="$st"
-  if mkdir -p "$(dirname "$f")" 2>/dev/null; then
-    printf '%s\n%s\n' "$now" "$merged" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null
-    rm -f "$f.$$" 2>/dev/null
+  if [ -d "${f%/*}" ] || mkdir -p "${f%/*}" 2>/dev/null; then
+    printf '%s\n%s\n' "$now" "$merged" 2>/dev/null >"$f.$$" && mv -f "$f.$$" "$f" 2>/dev/null
+    [ ! -e "$f.$$" ] || rm -f "$f.$$" 2>/dev/null
   fi
   return 0
 }
@@ -679,32 +731,33 @@ if [ "$event" = "status" ]; then
   [ -n "$st" ] || exit 0
   beat_status_gate "$st" || exit 0
   # `title` rides inside the gated object (so a title change alone passes the
-  # floor/dedupe marker) but goes out as a TOP-LEVEL beat field.
-  status_title="$(printf '%s' "$st" | jq -r '.title // empty' 2>/dev/null)"
-  status_json="$(printf '%s' "$st" | jq -c 'del(.title) | if length > 0 then . else null end' 2>/dev/null)"
+  # floor/dedupe marker) but goes out as a TOP-LEVEL beat field. It is one line
+  # (normalised above).
+  _st_lines="$(printf '%s' "$st" | jq -r \
+    '(.title // ""), (del(.title) | if length > 0 then tojson else "null" end)' 2>/dev/null)" || _st_lines=""
+  { IFS= read -r status_title; IFS= read -r status_json; } <<<"$_st_lines" || true
   [ -n "$status_json" ] || status_json=null
 fi
 
 # beat_companion - claude prompt / turn_end whose hook input names the
 # permission mode: ONE detached `status` beat {permission_mode, branch}, after
-# the main beat, deduped through the same marker. Never on any other event.
+# the main beat, deduped through the same marker. Never on any other event. The
+# branch is looked up in the detached job too: nothing waits for git.
 beat_companion() {
   [ "$harness" = "claude" ] || return 0
   case "$event" in prompt | turn_end) ;; *) return 0 ;; esac
   # DISPSLASH2: a SessionStart rewritten to turn_end is not a real turn end.
   [ "${_beat_synth_turn_end:-0}" != "1" ] || return 0
   [ "${KB_BEAT_STATUS:-}" != "0" ] || return 0
-  local pmode cbranch cin
-  pmode="$(jq_field '.permission_mode // empty | strings' "$input")"
-  [ -n "$pmode" ] || return 0
-  cbranch=""
-  if [ -n "$cwd" ] && command -v git >/dev/null 2>&1; then
-    cbranch="$(_beat_t1 git -C "$cwd" branch --show-current 2>/dev/null)" || cbranch=""
-  fi
-  cin="$(jq -cn --arg sid "$session_id" --arg cwd "$cwd" --arg pm "$pmode" --arg br "$cbranch" \
-    '{session_id: $sid, status: ({permission_mode: $pm} + (if $br != "" then {branch: $br} else {} end))}
-     + (if $cwd != "" then {cwd: $cwd} else {} end)' 2>/dev/null)" || return 0
+  [ -n "$in_pmode" ] || return 0
   (
+    cbranch=""
+    if [ -n "$cwd" ] && command -v git >/dev/null 2>&1; then
+      cbranch="$(_beat_t1 git -C "$cwd" branch --show-current 2>/dev/null)" || cbranch=""
+    fi
+    cin="$(jq -cn --arg sid "$session_id" --arg cwd "$cwd" --arg pm "$in_pmode" --arg br "$cbranch" \
+      '{session_id: $sid, status: ({permission_mode: $pm} + (if $br != "" then {branch: $br} else {} end))}
+       + (if $cwd != "" then {cwd: $cwd} else {} end)' 2>/dev/null)" || exit 0
     printf '%s' "$cin" | "$_beat_dir/kb-beat.sh" claude status >>"${KB_BEAT_COMPANION_LOG:-/dev/null}" 2>/dev/null
   ) </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null || true
@@ -727,14 +780,21 @@ if [ "$harness" = "claude" ] && [ "$event" = "prompt" ] && [ "$content_ok" -eq 1
     # send does not lose the first prompt. Race: the write happens in the detached send, so two
     # prompt beats fired before the first POST returns (<=2 s) both carry first_prompt; the daemon
     # keeps the first one it stored (first-write-wins), so the second is harmless.
-    if [ -n "$first_prompt" ] && mkdir -p "$(dirname "$_fp_marker")" 2>/dev/null; then
+    if [ -n "$first_prompt" ] && { [ -d "$_cache_kb" ] || mkdir -p "$_cache_kb" 2>/dev/null; }; then
       _fp_pending=1
     fi
   fi
 fi
 
-host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)"
-pid="${PPID:-0}"
+# What `hostname -s` prints, without the process on Linux.
+host=""
+[ ! -r /proc/sys/kernel/hostname ] || IFS= read -r host 2>/dev/null </proc/sys/kernel/hostname || true
+host="${host%%.*}"
+[ -n "$host" ] || host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)"
+# The harness's pid: our parent, or the parent of the wrapper that started us
+# (KB_BEAT_PID). The daemon binds a terminal to a session only while this is the
+# pane's own pid, so a wrapper's pid here loses the binding at every tool call.
+pid="${KB_BEAT_PID:-${PPID:-0}}"
 case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
 
 # T13 — the kb-term launcher exports KB_TERM_ID into the pane. A beat echoes it as
@@ -743,7 +803,15 @@ case "$pid" in '' | *[!0-9]*) pid=0 ;; esac
 term="${KB_TERM_ID:-}"
 case "$term" in '' | *[!a-z0-9]*) term="" ;; esac
 [ "${#term}" -le 32 ] || term=""
-at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || at=""
+at=""
+if [ "$event" = "tool" ] \
+   && [[ "${KB_BEAT_AT:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+  at="$KB_BEAT_AT"
+elif command -v hook_iso_now >/dev/null 2>&1; then
+  hook_iso_now at
+else
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || at=""
+fi
 [ -n "$at" ] || exit 0
 lease_secs="${KB_BEAT_LEASE_SECS:-900}"
 case "$lease_secs" in '' | *[!0-9]*) lease_secs=900 ;; esac
@@ -767,6 +835,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --arg detail_tool "$detail_tool" \
   --argjson detail_paths "$detail_paths" \
   --argjson detail_background "$detail_background" \
+  --argjson detail_background_known "$detail_background_known" \
   --arg detail_phase "$detail_phase" \
   --arg detail_root "$detail_root" \
   --arg detail_project "$detail_project" \
@@ -790,6 +859,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
        + (if $detail_tool != "" then {tool: $detail_tool} else {} end)
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
+       + (if $detail_background_known then {background_known: true} else {} end)
        + (if $request_json != null then {request: $request_json} else {} end)
        + (if ($detail_paths | length) > 0
           then {paths: $detail_paths, root: $detail_root, project: $detail_project}
@@ -806,8 +876,8 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
 # prompt, so kb-beat-throttle.sh can emit `unblocked` on that agent's next
 # PostToolUse. Written even in DRYRUN so the harness can test it.
 if [ "$_beat_inferred" -eq 1 ] && [ "$event" = "blocked" ] && [ -n "$beat_marker" ]; then
-  if mkdir -p "$(dirname "$beat_marker")" 2>/dev/null; then
-    printf '%s' "$(jq_field '.agent_id // empty' "$input")" >"$beat_marker" 2>/dev/null || true
+  if [ -d "$_cache_kb" ] || mkdir -p "$_cache_kb" 2>/dev/null; then
+    printf '%s' "$in_agent" 2>/dev/null >"$beat_marker" || true
   fi
 fi
 

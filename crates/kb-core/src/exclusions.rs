@@ -57,6 +57,9 @@ struct GateState {
     /// D6 — the kb's source is paused (one source per kb today; the flag is
     /// per-kb-single-source like `sources.paused` itself).
     paused: bool,
+    /// The kb's configured `skip_patterns`, for the one reader that has no
+    /// other access to them: the indexer, when it looks for moved files.
+    skip_patterns: Vec<String>,
 }
 
 /// The shared, runtime-mutable ingest-enforcement snapshot for one kb.
@@ -118,6 +121,20 @@ impl IngestGate {
             return false;
         }
         sources.iter().any(|root| self.is_excluded(path, root))
+    }
+
+    /// Install the kb's configured skip patterns (bring-up).
+    pub fn set_skip_patterns(&self, patterns: Vec<String>) {
+        self.write().skip_patterns = patterns;
+    }
+
+    pub fn skip_patterns(&self) -> Vec<String> {
+        self.read().skip_patterns.clone()
+    }
+
+    /// Does a skip pattern keep `path` out of the index?
+    pub fn is_skipped(&self, path: &Path, source_root: &Path) -> bool {
+        crate::watcher::is_skipped(path, source_root, &self.read().skip_patterns)
     }
 
     /// D6 — is the kb's source paused?

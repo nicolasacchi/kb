@@ -24,6 +24,12 @@
 // buffer). `when` names that home + any mount precondition; it's a doc-only
 // string, never read by `resolve()`.
 //
+// SINGLE KEYS: a binding that is, or starts with, one plain character stops
+// working while Settings > Preferences "Single-key shortcuts" is off. No entry
+// or handler checks that itself: `lib/singleKeys.ts` stops the key before any
+// `document` or `window` listener sees it, so a new shortcut must listen there
+// (bubble phase) to be covered.
+//
 // For non-global (doc-only) entries `keys` may be a human-readable combined
 // label (`"[ / ]"`, `"j / k / ↑ / ↓"`) rather than a single parseable
 // sequence — safe, because `resolve()` only ever gets called with
@@ -103,6 +109,7 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "[ / ]", scope: "reader", group: "Reader", label: "Previous / next sibling in folder", actionId: "reader.sibling", when: "routes/detail.tsx" },
   { keys: "o / O", scope: "reader", group: "Reader", label: "Toggle full-screen reading", actionId: "reader.toggleImmersive", when: "routes/detail.tsx" },
   { keys: "r", scope: "reader", group: "Reader", label: "Toggle reading mode (kb's reading style) on this artifact", actionId: "reader.toggleReading", when: "components/reader/ArtifactPane.tsx - focused pane" },
+  { keys: "x", scope: "reader", group: "Reader", label: "Mark this artifact as read / unread", actionId: "reader.toggleReadMark", when: "hooks/useReadMark.ts - the focused pane's document" },
   { keys: "b / B", scope: "reader", group: "Reader", label: "Open the bare artifact in a new tab", actionId: "reader.openBare", when: "routes/detail.tsx" },
   // W2.6b — "y p": copy the artifact's provenance block (title + permalink
   // + id + origin session, when known — see `lib/quote.ts`'s
@@ -237,9 +244,18 @@ export const REGISTRY: readonly Binding[] = [
   // listener in `terminal/hub/useSwitchKeys.ts`: it ignores the xterm pane,
   // text fields, dialogs, modifier chords, repeats and IME composition, so a
   // key typed into the terminal always reaches the terminal. `g n` / `g t` are
-  // taken (Notes / Terminals), hence the bare keys.
+  // taken (Notes / Terminals), hence the bare keys. The Alt chords are the ones
+  // that DO work with the terminal focused: `terminal/switcher/TermSwitcher.tsx`
+  // takes them on `window` before the pane sees them (`switcherKeys.ts`).
   { keys: "[ / ]", scope: "terminals", group: "Terminals", label: "Previous / next live terminal", actionId: "terminals.stepLive", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
   { keys: "n / N", scope: "terminals", group: "Terminals", label: "Next / previous terminal that needs you", actionId: "terminals.stepNeeds", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
+  { keys: "Alt+Down / Alt+Up", scope: "terminals", group: "Terminals", label: "Next / previous terminal", actionId: "terminals.step", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
+  { keys: "Alt+Shift+Down / Alt+Shift+Up", scope: "terminals", group: "Terminals", label: "Next / previous open terminal, in the order you opened them", actionId: "terminals.stepOpen", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
+  { keys: "Alt+N", scope: "terminals", group: "Terminals", label: "Next terminal that needs you", actionId: "terminals.nextNeeds", when: "terminal/switcher/TermSwitcher.tsx, /terminals/:id, also with the terminal focused" },
+  // The one key a terminal does not send to its program (`terminal/barFocus.ts`): the way out of the pane by
+  // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
+  { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },
+  { keys: "Shift+F6", scope: "terminals", group: "Terminals", label: "Go to the other terminal, with two on the page", actionId: "terminals.otherPane", when: "terminal/split/useOtherPaneKey.ts, /terminals/:id?beside=, also with the terminal focused; the program gets the key while one terminal is open" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a
@@ -474,6 +490,15 @@ export function resolve(state: KeymapState, key: KeyInput, scope: Scope): Resolv
   }
 
   return { kind: "none", state: initialKeymapState() };
+}
+
+// ── single keys ─────────────────────────────────────────────────────────────
+
+/// One printable character with no Ctrl, Alt or Cmd: `n`, `N`, `?`, `[`, Space.
+/// Shift is part of the character, not a modifier. A named key (`Escape`,
+/// `Enter`, `ArrowDown`, `F6`) is not one.
+export function isSingleKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+  return !e.ctrlKey && !e.altKey && !e.metaKey && /^.$/u.test(e.key);
 }
 
 // ── shared input guard ──────────────────────────────────────────────────────

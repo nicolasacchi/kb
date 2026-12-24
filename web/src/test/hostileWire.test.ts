@@ -16,6 +16,13 @@ import { trustedOwner } from "../terminal/gridOwner";
 import { isEndedRow, resumeToken, rowActions } from "../terminal/hub/hubActions";
 import { filterHub, hubFilterOptions, joinHub, needsYouIds, orderHub, termHarness, type HubPrefs } from "../terminal/hub/termHub";
 import { buildSwitcher } from "../terminal/switcher/switcherModel";
+import { isUnplaced } from "../terminal/hub/activity";
+import { groupHub, groupSummary } from "../terminal/hub/hubGroups";
+import { flattenSwitcher, groupSwitcher, stepTerm } from "../terminal/hub/switchModel";
+import { endAllTargets } from "../terminal/hub/EndAllLive";
+import { miniModel } from "../terminal/rail/mini/miniModel";
+import { buildNow } from "../terminal/rail/now/nowModel";
+import { holdStale, newTermsMemory, presentTerms, releaseHeld } from "../terminal/useTerms";
 import { hostileVariants, loadTermsGoldens } from "./hostileWire";
 
 vi.mock("../hooks/useArtifactHost", () => ({
@@ -40,6 +47,31 @@ function consume(rows: TermRow[]): string[] {
     resumeToken(h);
     texts.push(h.title, h.project, termHarness(h.term), relativeAge(h.needsSince ?? h.term.started_unix, NOW_MS));
   }
+  // TERMUI consumers: the project groups, the switcher's walk, the end-all list, the rail models.
+  for (const g of groupHub(hub)) {
+    texts.push(g.project, groupSummary(g.counts));
+  }
+  groupSwitcher(hub, hub[0]?.project ?? null);
+  flattenSwitcher(hub, hub[0]?.term.id ?? null);
+  stepTerm(hub, hub[0]?.term.id ?? null, 1, "live");
+  stepTerm(hub, null, -1, "needs");
+  endAllTargets(hub);
+  for (const h of hub) {
+    const m = miniModel(h);
+    texts.push(m?.state.word ?? "");
+    texts.push(h.activity.headline);
+  }
+  for (const r of rows) {
+    buildNow({ termId: r.id, terms: rows, nowUnix: NOW_MS / 1000 });
+    buildNow({ termId: r.id, sid: "s-x", terms: rows, nowUnix: NOW_MS / 1000 });
+    isUnplaced(r);
+  }
+  // The list read's own layers (hold a stale row for one read, carry the last known facts), twice over.
+  const mem = newTermsMemory();
+  presentTerms(mem, rows, null);
+  presentTerms(mem, rows.map((r) => ({ ...r, stale: true })), null);
+  holdStale(null, rows);
+  releaseHeld(mem);
   for (const r of rows) {
     texts.push(cwdBase(r.cwd), cwdProject(r.cwd) ?? "", cwdBasename(r.cwd) ?? "");
     resolveBinding(r);
@@ -83,7 +115,11 @@ describe("hostile terminal wire", () => {
     const row = decodeTermRow(stale.row)!;
     expect(row.stale).toBe(true);
     const [h] = joinHub([row], [], PREFS);
-    expect(h.title).toBe("ended terminal");
+    // #683's title ladder: a row with no harness and no session never answered, so its id is
+    // the one thing that tells it apart (resolveTitle's fallback), and it reads as ended.
+    expect(h.title).toBe(row.id);
+    expect(h.titleSource).toBe("fallback");
+    expect(h.run).toBe("ended");
     expect(termHarness(row)).toBe("unknown");
     expect(relativeAge(h.term.started_unix, NOW_MS)).toBe("");
     expect(isEndedRow(h)).toBe(true);

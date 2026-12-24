@@ -193,6 +193,7 @@ fn render_key(
     o: &mut String,
     g: &Value,
     blocked: &HashMap<String, String>,
+    projects: &[String],
     floor: Option<i64>,
     now: i64,
 ) {
@@ -233,6 +234,17 @@ fn render_key(
             .map(String::as_str)
             .unwrap_or("not in the corpus ceiling, or not served right now");
         let _ = writeln!(o, "  Names but cannot reach: {kb} ({why})");
+    }
+    if flag(g, "sessions") {
+        let _ = writeln!(
+            o,
+            "  Sessions in progress: {} (reads the conversation)",
+            if projects.is_empty() {
+                "none listed".to_string()
+            } else {
+                projects.join(", ")
+            }
+        );
     }
     let _ = writeln!(
         o,
@@ -421,6 +433,10 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
     }
 
     let floor = int(v, "log_floor_at");
+    let projects: Vec<String> = v
+        .get("sessions")
+        .map(|s| strs(s, "projects"))
+        .unwrap_or_default();
     let mut grants: Vec<&Value> = list(v, "grants").iter().collect();
     // Live first; the daemon's order (oldest first) inside each group.
     grants.sort_by_key(|g| u8::from(text(g, "state").as_deref() != Some("live")));
@@ -433,7 +449,7 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
         let _ = writeln!(o, "\nNo keys yet. Issue one with: {cmd}");
     }
     for g in grants {
-        render_key(&mut o, g, &why_blocked, floor, now);
+        render_key(&mut o, g, &why_blocked, &projects, floor, now);
     }
     (o, 0)
 }
@@ -559,6 +575,12 @@ fn access_line(r: &Value, labels: &HashMap<String, String>) -> String {
             format!("{k} (query: {query}{hits})")
         }
         (None, _, "search") => format!("(query: {query})"),
+        // A session read: the project and the first 8 characters of the id.
+        (_, Some(d), "session") => format!(
+            "{}/{}",
+            text(r, "rel").unwrap_or_else(|| "-".to_string()),
+            d.chars().take(8).collect::<String>()
+        ),
         (Some(k), Some(d), _) => format!("{k}/{d}"),
         (Some(k), None, _) => k.clone(),
         _ => "-".to_string(),
@@ -990,6 +1012,36 @@ mod tests {
             assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
         }
         assert_plain_words(&out);
+    }
+
+    #[test]
+    fn status_names_the_projects_only_for_a_key_with_the_sessions_flag() {
+        let mut v = overview();
+        v["sessions"] = json!({"enabled": true, "projects": ["alpha", "beta"]});
+        v["grants"][0]["sessions"] = json!(true);
+        let (out, _) = render_status(&v, now());
+        assert_eq!(
+            out.matches("Sessions in progress:").count(),
+            1,
+            "only the flagged key: {out}"
+        );
+        assert!(
+            out.contains("Sessions in progress: alpha, beta (reads the conversation)"),
+            "{out}"
+        );
+        // An overview from a daemon that predates the field prints nothing.
+        let (out, _) = render_status(&overview(), now());
+        assert!(!out.contains("Sessions in progress"), "{out}");
+    }
+
+    #[test]
+    fn a_session_read_in_the_log_shows_the_project_and_eight_characters_of_the_id() {
+        let r = json!({"at": now(), "grant": "aa11bb22", "verb": "session",
+                       "doc": "0123456789abcdef", "rel": "alpha", "status": 200,
+                       "bytes_out": 10});
+        let line = access_line(&r, &HashMap::new());
+        assert!(line.contains("alpha/01234567"), "{line}");
+        assert!(!line.contains("89abcdef"), "{line}");
     }
 
     #[test]

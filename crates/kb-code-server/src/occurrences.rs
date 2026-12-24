@@ -161,7 +161,7 @@ pub fn extract_occurrences(lang_id: &str, source: &[u8]) -> Result<Vec<Occurrenc
     if !supports(lang_id) {
         return Err(LangError::Unsupported(lang_id.to_string()));
     }
-    let (tree, _language) = lang::parse(lang_id, source)?;
+    let tree = lang::parse(lang_id, source)?;
     let mut out = Vec::new();
     let mut cursor = tree.walk();
     'walk: loop {

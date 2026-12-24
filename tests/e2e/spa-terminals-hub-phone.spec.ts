@@ -1,12 +1,14 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // HUBPHONE - the Terminals hub on a phone: a single column of 52 px row cards with
 // the needs-you row first, a sideways-scrolling filter strip, a floating New session
 // button (PHUIHUB), one history entry per open/Back, and a launch sheet whose footer is
-// always inside the viewport. Phone projects only (see PHONE_SPEC); transport
-// is the fake tap.
+// always inside the viewport. TERMUI: the cards sit under one header line per project
+// (the project that needs you first), with a tally of every terminal by state above
+// the filters. Phone projects only (see PHONE_SPEC); transport is the fake tap.
 
 const BLOCKED_ID = "t-e2e-blocked";
 const ENDED_ID = "t-e2e-ended";
@@ -127,14 +129,28 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(rows.first()).toBeVisible({ timeout: 20_000 });
     await expect(rows.first()).toHaveAttribute("data-term", BLOCKED_ID);
     await expect(rows.first()).toHaveAttribute("data-tier", "needs");
-    // PHUIHUB: no tier badge; the state is a mark plus a word for needs you, and it is in the link's name.
+    // PHUIHUB: no tier badge; the state is the run badge (a mark plus its word), and it is in the link's name.
     await expect(rows.first().locator(".kb-hub__tier")).toHaveCount(0);
-    await expect(rows.first().locator(".kb-hub__state")).toHaveText("needs you");
-    await expect(rows.first()).toHaveAttribute("aria-label", /^needs you, .*, claude, project-with-a-long-name, /);
+    const badge = rows.first().locator('[data-testid="run-badge"]');
+    await expect(badge).toHaveAttribute("data-run", "needs");
+    await expect(badge.locator(".kb-runbadge__word")).toHaveText("needs you");
+    // The link is named by what it shows (no aria-label over its content).
+    await expect(rows.first()).not.toHaveAttribute("aria-label", /.*/);
+    for (const part of [/needs you/, /starting…/, /Waiting for you/]) await expect(rows.first()).toHaveAccessibleName(part);
+    // TERMUI: the card says what the terminal is doing on its second line; the desktop facts line is not drawn.
+    await expect(rows.first().locator('[data-testid="hub-headline"]')).toHaveText("Waiting for you");
+    await expect(page.locator('[data-testid="hub-facts"]')).toHaveCount(0);
+    // One header line per project, the one that needs you first; the tally of all five terminals leads the page.
+    const groups = page.locator('[data-testid="hub-group"]');
+    await expect(groups).toHaveCount(5);
+    await expect(groups.first()).toHaveAttribute("data-project", "project-with-a-long-name");
+    await expect(groups.first()).toHaveAttribute("data-run", "needs");
+    await expect(groups.first().locator('[data-testid="hub-group-summary"]')).toHaveText("1 needs you");
+    await expect(page.locator('[data-testid="hub-tally"]')).toBeVisible();
     const fit = await page.evaluate(() => ({ inner: window.innerWidth, doc: document.documentElement.scrollWidth }));
     expect(fit.doc, `document scrollWidth; past the right edge: ${await pastRight(page)}`).toBeLessThanOrEqual(fit.inner);
     // The row's only button on a phone is the one More button (Pin and End live in its sheet).
-    for (const sel of ['[data-testid="hub-live"] [data-testid="hub-row"]', '[data-testid="hub-live"] [data-testid="hub-actions-menu"]', ".kb-hub__chip"]) {
+    for (const sel of ['[data-testid="hub-group-live"] [data-testid="hub-row"]', '[data-testid="hub-group-live"] [data-testid="hub-actions-menu"]', ".kb-hub__chip"]) {
       const boxes = await page.locator(sel).evaluateAll((els) =>
         els.map((e) => {
           const r = e.getBoundingClientRect();
@@ -150,8 +166,15 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await inViewport(page, "hub-new");
     const bar = await page.locator('[data-testid="hub-new"]').boundingBox();
     expect(bar!.height).toBeGreaterThanOrEqual(43.5);
-    // The slot exists in every row (4 live + the ended one inside its closed group).
+    // The slot exists in every row: 4 live + the ended one, whose project has nothing running, so its
+    // Completed group is open and the card is drawn (a 44 px More like the others).
     await expect(page.locator('[data-slot="hub-row-actions"]')).toHaveCount(5);
+    const done = page.locator('[data-testid="hub-group"][data-project="another-long-project-name"] [data-testid="hub-group-ended"]');
+    await expect(done.locator("summary")).toContainText("Completed (1)");
+    await expect(done).toHaveJSProperty("open", true);
+    const endedMore = (await done.locator('[data-testid="hub-actions-menu"]').boundingBox())!;
+    expect(endedMore.height, "ended row More height").toBeGreaterThanOrEqual(43.5);
+    expect(endedMore.width, "ended row More width").toBeGreaterThanOrEqual(43.5);
   });
 
   // BSNAP VISFIX D4: ONE 44 px actions button per row; Pin and End/Remove are menu items.
@@ -218,23 +241,47 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(kills).toBe(1);
   });
 
-  // PHUIHUB: "Clear ended" is a trash icon button at the right of the summary row.
-  test("360x640: Clear ended is a borderless 44 px icon button on the summary's right edge", async ({ page }) => {
+  // TERMUI: "Clear completed" is one worded button (a Trash and its words) under the projects, at the right
+  // end of its row. It used to be a trash icon on the Ended summary's row (PHUIHUB), named by aria-label only.
+  test("360x640: Clear completed is a worded 44 px button under the projects, right-aligned and clear of New session", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await threeTerms(page);
     await page.goto(`${BASE}/terminals`);
     const clear = page.locator('[data-testid="hub-clear-ended"]');
-    await expect(clear).toBeVisible({ timeout: 20_000 });
-    const cb = (await clear.boundingBox())!;
-    const sb = (await page.locator('[data-testid="hub-ended"] > summary').boundingBox())!;
-    expect(cb.height).toBeGreaterThanOrEqual(43.5);
-    expect(cb.width).toBeGreaterThanOrEqual(43.5);
-    await expect(clear).toHaveAttribute("aria-label", "Clear ended");
-    expect(await clear.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
-    const gap = sb.x + sb.width - (cb.x + cb.width);
-    expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
-    expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(24);
+    await expect(clear).toHaveCount(1, { timeout: 20_000 });
+    await expect(clear).toHaveText("Clear completed");
+    await expect(clear).toHaveAccessibleName("Clear completed");
+    await expect(clear.locator("svg")).toHaveCount(1);
+    // Never inside a project's Completed group (a button inside a <summary> toggles the group).
+    await expect(page.locator('[data-testid="hub-group"] [data-testid="hub-clear-ended"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="hub-tools"] > [data-testid="hub-clear-ended"]')).toHaveCount(1);
+    // On a phone End all live stays in the header's More sheet: the row holds this one button.
+    await expect(page.locator('[data-testid="hub-tools"] [data-testid="hub-end-all"]')).toHaveCount(0);
+    await expect(async () => {
+      // Scrolled to the end, whatever scrolls.
+      await page.evaluate(() => {
+        const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
+        for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+      });
+      const { cb, gb, nb } = await boxesOf(page, {
+        cb: '[data-testid="hub-clear-ended"]',
+        gb: '[data-testid="hub-groups"]',
+        nb: '[data-testid="hub-new"]',
+      });
+      expect(cb.height).toBeGreaterThanOrEqual(43.5);
+      expect(cb.width).toBeGreaterThanOrEqual(43.5);
+      expect(cb.y, "under the last project").toBeGreaterThanOrEqual(gb.y + gb.height - 0.5);
+      const gap = gb.x + gb.width - (cb.x + cb.width);
+      expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
+      expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(1);
+      expect(cb.x, "inside the viewport").toBeGreaterThanOrEqual(0);
+      expect(cb.y + cb.height, "clear of the New session button").toBeLessThanOrEqual(nb.y + 0.5);
+    }).toPass(SETTLE);
+    // It asks before it removes anything.
+    await clear.click();
+    await expect(page.locator(".confirm__title")).toHaveText("Remove 1 ended terminal");
+    await expect(page.locator(".confirm__go")).toBeVisible();
   });
 
   test("the New session button is also there while the list is empty, with an inline one in the card", async ({ page }) => {
@@ -304,13 +351,19 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(nb.y + nb.height, "button bottom is above the tab bar top").toBeLessThanOrEqual(tb.y + 0.5);
     expect(nb.x + nb.width, "button is at the right edge, inside the gutter").toBeLessThanOrEqual(360 + 0.5);
     expect(nb.x, "button is on the right half").toBeGreaterThan(180);
-    // Scrolled to the end, the last row's bottom is above the New session button's top.
-    await page.evaluate(() => {
-      const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
-      for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
-    });
-    const lastRow = (await page.locator('[data-testid="hub-live"] [data-testid="hub-row"]').last().boundingBox())!;
-    expect(lastRow.y + lastRow.height, "last row clears the New session button").toBeLessThanOrEqual(nb.y + 0.5);
+    // Scrolled to the end, the last row's bottom is above the New session button's top. The scroll and both edges
+    // are one step, so a list that still grows cannot leave the end between them.
+    const overlap = () =>
+      page.evaluate(() => {
+        const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
+        for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+        // The last drawn card (a closed Completed group draws none; here the last project has only an ended
+        // terminal, so its group is open and that card is the last).
+        const drawn = [...document.querySelectorAll('[data-testid="hub-row"]')].filter((el) => el.checkVisibility());
+        const button = document.querySelector('[data-testid="hub-new"]')!;
+        return drawn[drawn.length - 1].getBoundingClientRect().bottom - button.getBoundingClientRect().top;
+      });
+    await expect.poll(overlap, { message: "last row clears the New session button" }).toBeLessThanOrEqual(0.5);
   });
 
   test("hub -> terminal -> switch to another -> Close lands on the hub, not the first terminal", async ({ page }) => {

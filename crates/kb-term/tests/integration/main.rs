@@ -12,7 +12,7 @@ use common::{fixture, pid_gone, poll_until, require_tmux, TestRunner};
 use kb_term::runner::discovery;
 use kb_term::runner::rpc;
 use kb_term::runner::{adopt_anchors, check_tmux_version, ensure_layout};
-use kb_term::wire::{Request, Response};
+use kb_term::wire::{Request, Response, SearchData};
 
 /// Boot a runner the way kb-termd does: layout + version + adopt.
 async fn boot_runner(tr: &TestRunner) {
@@ -433,9 +433,9 @@ async fn term_int_tap_timeout_cleans_up() {
                 "missing tap must be tap-timeout: {message}"
             );
             // The error names the session and the pane pid it held:
-            // "tap did not attach for <id> (pane_pid <pid>)".
+            // "tap did not attach for <id> (pane_pid <pid>)". A random id may itself end in "for".
             let id = message
-                .split("for ")
+                .split("attach for ")
                 .nth(1)
                 .and_then(|s| s.split_whitespace().next())
                 .unwrap_or("")
@@ -616,6 +616,322 @@ async fn term_int_list_data_parses_as_session_infos() {
     }
 }
 
+/// The listed row of `id`, as `runner` answers it.
+async fn listed_meta(
+    runner: &kb_term::runner::Runner<kb_term::runner::supervisor::DirectSupervisor>,
+    id: &str,
+) -> kb_term::wire::TermMeta {
+    match rpc::dispatch(runner, &Request::List {}).await {
+        Response::Ok { data } => {
+            let infos: Vec<kb_term::wire::SessionInfo> =
+                serde_json::from_value(data).expect("list data must parse");
+            let info = infos.into_iter().find(|s| s.id == id).expect("listed");
+            assert_eq!((info.cols, info.rows), (Some(120), Some(40)));
+            info.meta.expect("a live terminal knows its label and pin")
+        }
+        Response::Err { code, message } => panic!("list failed ({code}): {message}"),
+    }
+}
+
+// A label and a pin, against the real pinned tmux: whatever the label
+// spells comes back as it was written (tmux formats, shell text, the `;`
+// that ends a tmux command, the runner's own field separator), in the reply
+// and in the listing, and a second runner on the same holders reads the
+// same: that is what a restarted runner and every other device see.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_label_and_pin_round_trip_as_text_and_outlive_the_runner() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let (id, _pid) = tr.launch(vec!["/bin/cat".to_string()]).await;
+    assert_eq!(
+        listed_meta(&tr.runner, &id).await,
+        kb_term::wire::TermMeta::default(),
+        "nothing is set, and the machine's name is no title"
+    );
+    let set = |label: Option<&str>, pinned: Option<bool>| Request::SetMeta {
+        id: id.clone(),
+        label: label.map(str::to_string),
+        pinned,
+    };
+    let data = dispatch_ok(&tr, set(None, Some(true))).await;
+    assert_eq!(data, serde_json::json!({"label": null, "pinned": true}));
+    for label in [
+        "release 日本 🎉",
+        "#{pane_pid} #(id) #[fg=red] ## %H",
+        "$HOME `id` \"q\" 'p' | & > x",
+        "a;",
+        "a\\;",
+        ";",
+        "\\",
+        "-gu",
+        "kb-term:end-of-field",
+    ] {
+        let data = dispatch_ok(&tr, set(Some(label), None)).await;
+        assert_eq!(data, serde_json::json!({"label": label, "pinned": true}));
+        let meta = listed_meta(&tr.runner, &id).await;
+        assert_eq!(meta.label.as_deref(), Some(label));
+        assert!(meta.pinned, "the pin is left as it was");
+    }
+    let fresh = kb_term::runner::Runner::direct(tr.runner.cfg.clone());
+    let meta = listed_meta(&fresh, &id).await;
+    assert_eq!(meta.label.as_deref(), Some("kb-term:end-of-field"));
+    assert!(meta.pinned);
+
+    let data = dispatch_ok(&tr, set(Some(" \n"), Some(false))).await;
+    assert_eq!(data, serde_json::json!({"label": null, "pinned": false}));
+    assert_eq!(
+        listed_meta(&tr.runner, &id).await,
+        kb_term::wire::TermMeta::default()
+    );
+}
+
+// A directory name is text to tmux, whatever it spells: the program starts IN
+// the directory, the listing names it, and a command written in the name does
+// not run. (The start directory is the sure sign of an expansion: tmux may
+// end a command it started before that command has done anything.)
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_a_directory_name_that_spells_a_tmux_format_is_text() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let ran = tr.dir.path().join("ran");
+    for name in [
+        format!("a#(: >{})", ran.display()),
+        "b#{pane_pid}".to_string(),
+        "c#S ##[red] #".to_string(),
+    ] {
+        let dir = tr.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let req = common::launch_req(vec!["/bin/cat".to_string()], cwd.clone());
+        let data = dispatch_ok(&tr, req).await;
+        let entry = discovery::list_sessions(&tr.runner)
+            .await
+            .into_iter()
+            .find(|e| data["id"] == e.id.as_str())
+            .expect("listed");
+        assert_eq!(entry.cwd.as_deref(), Some(cwd.as_str()));
+        let pane = std::fs::read_link(format!("/proc/{}/cwd", entry.pane_pid.unwrap())).unwrap();
+        assert_eq!(pane, dir.canonicalize().unwrap());
+    }
+    assert!(!ran.exists(), "the command in a directory name ran");
+}
+
+// A directory whose name ends in `;`, which tmux reads as the end of a
+// command: the program starts in it and the listing names it whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_a_directory_that_ends_in_a_semicolon_launches_and_is_listed_whole() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let dir = tr.dir.path().join("odd;");
+    std::fs::create_dir(&dir).unwrap();
+    let cwd = dir.to_string_lossy().into_owned();
+    let req = common::launch_req(vec!["/bin/cat".to_string()], cwd.clone());
+    let id = dispatch_ok(&tr, req).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let entry = discovery::list_sessions(&tr.runner)
+        .await
+        .into_iter()
+        .find(|e| e.id == id)
+        .expect("listed");
+    assert_eq!(entry.cwd.as_deref(), Some(cwd.as_str()));
+    let pane = std::fs::read_link(format!("/proc/{}/cwd", entry.pane_pid.unwrap())).unwrap();
+    assert_eq!(pane, dir.canonicalize().unwrap());
+}
+
+// The title a program sets with OSC 2 reaches the listing as text, without
+// its text-direction character and without a format being expanded.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_list_carries_the_title_the_program_set() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    // A file, not `sh -c`: the runner refuses `-c` in a launch.
+    let program = tr.dir.path().join("titled.sh");
+    std::fs::write(
+        &program,
+        "printf '\\033]2;fix #{pane_pid} \\342\\200\\256now\\007'\nexec /bin/cat\n",
+    )
+    .unwrap();
+    let (id, _pid) = tr
+        .launch(vec![
+            "/bin/sh".to_string(),
+            program.to_string_lossy().into_owned(),
+        ])
+        .await;
+    let (tr, id) = (&tr, &id);
+    let seen = poll_until(Duration::from_secs(10), || async move {
+        listed_meta(&tr.runner, id).await.title.as_deref() == Some("fix #{pane_pid} now")
+    })
+    .await;
+    assert!(seen, "title: {:?}", listed_meta(&tr.runner, id).await.title);
+}
+
+/// Start a shell script (`body`) in a terminal of its own; its id.
+async fn launch_script(tr: &TestRunner, name: &str, body: &str) -> String {
+    let program = tr.dir.path().join(name);
+    std::fs::write(&program, format!("{body}\nexec /bin/cat\n")).unwrap();
+    let program = program.to_string_lossy().into_owned();
+    tr.launch(vec!["/bin/sh".to_string(), program]).await.0
+}
+
+/// The hits of terminal `id` for `text`, once a search reached every terminal
+/// and found `text` as often as `count` says (output arrives when it does,
+/// and a loaded machine can need more than one search).
+async fn hits_of(tr: &TestRunner, id: &str, text: &str, count: usize) -> Vec<(String, u32)> {
+    let start = std::time::Instant::now();
+    loop {
+        let req = Request::Search {
+            text: text.to_string(),
+        };
+        let data: SearchData =
+            serde_json::from_value(dispatch_ok(tr, req).await).expect("search data");
+        let hits: Vec<(String, u32)> = data
+            .terms
+            .iter()
+            .filter(|t| t.id == id)
+            .flat_map(|t| &t.hits)
+            .map(|h| (h.text.clone(), h.from_end))
+            .collect();
+        if data.skipped == 0 && hits.len() == count {
+            return hits;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{text:?}: {data:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// A search reads the scroll-back as well as the screen. Colours, wide
+// characters and the end of a row do not split a match, the text is no
+// pattern, and the pane is left as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_search_finds_a_line_in_the_scroll_back_whole() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    // 120 columns: "wrapped text" stands across the end of the row.
+    let body = format!(
+        "echo 'First Needle'\nseq 1 300\n\
+         printf '\\033[31mcol\\033[32moured\\033[0m\\n'\n\
+         echo '{}wrapped text'\necho '端末エラー発生'\necho settled",
+        "x".repeat(115)
+    );
+    let id = launch_script(&tr, "back.sh", &body).await;
+    let other = launch_script(&tr, "other.sh", "echo 'nothing of it'").await;
+    assert_eq!(
+        hits_of(&tr, &id, "settled", 1).await,
+        [("settled".to_string(), 0)]
+    );
+    let state = || {
+        let format = "#{pane_in_mode} #{history_size} #{cursor_x} #{cursor_y}";
+        tr.tmux(
+            &tr.sock(&id),
+            &["display-message", "-p", "-t", "kb", format],
+        )
+    };
+    let before = state();
+    assert!(before.0 && before.1.starts_with("0 "), "{before:?}");
+    for (text, line, from_end) in [
+        ("エラー", "端末エラー発生".to_string(), 1),
+        (
+            "wrapped text",
+            format!("{}wrapped text", "x".repeat(115)),
+            2,
+        ),
+        ("coloured", "coloured".to_string(), 3),
+        ("first needle", "First Needle".to_string(), 304),
+    ] {
+        assert_eq!(hits_of(&tr, &id, text, 1).await, [(line, from_end)]);
+    }
+    assert!(hits_of(&tr, &id, "f.rst", 0).await.is_empty());
+    assert!(hits_of(&tr, &other, "needle", 0).await.is_empty());
+    assert_eq!(state(), before, "a search changes nothing in the pane");
+}
+
+// The limits: the newest five of more hits, and only the last 5000 lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_search_keeps_five_hits_of_the_last_lines() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let body = "echo 'too old mark'\nseq 1 5000\nfor i in 1 2 3 4 5 6; do echo \"mark $i\"; done";
+    let id = launch_script(&tr, "limits.sh", body).await;
+    assert_eq!(hits_of(&tr, &id, "mark 6", 1).await.len(), 1);
+    let want: Vec<(String, u32)> = (0..5).map(|n| (format!("mark {}", 6 - n), n)).collect();
+    assert_eq!(hits_of(&tr, &id, "mark", 5).await, want);
+    let req = Request::Search {
+        text: "MARK".to_string(),
+    };
+    let data: SearchData = serde_json::from_value(dispatch_ok(&tr, req).await).unwrap();
+    assert!(data.terms.iter().all(|t| t.more), "{data:?}");
+    assert!(hits_of(&tr, &id, "too old", 0).await.is_empty());
+}
+
+// A full-screen program hides the normal screen. What it shows are the newest
+// lines, the hidden screen and its scroll-back come right before them, and
+// every line is there once: also when nothing has scrolled off yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_search_reads_a_full_screen_program_and_the_screen_behind_it() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let full_screen = "printf '\\033[?1049h\\033[Hfront of house'";
+    let long = format!("echo 'behind the scenes'\nseq 1 100\necho 'still behind'\n{full_screen}");
+    let long = launch_script(&tr, "long.sh", &long).await;
+    let short = format!("echo 'short page'\n{full_screen}");
+    let short = launch_script(&tr, "short.sh", &short).await;
+    for id in [&long, &short] {
+        let (tr, sock) = (&tr, tr.sock(id));
+        let sock = &sock;
+        let covered = poll_until(Duration::from_secs(10), || async move {
+            let format = "#{alternate_on}";
+            tr.tmux(sock, &["display-message", "-p", "-t", "kb", format])
+                .1
+                == "1"
+        })
+        .await;
+        assert!(covered, "the full-screen program is up");
+    }
+    assert_eq!(
+        hits_of(&tr, &long, "behind", 2).await,
+        [
+            ("still behind".to_string(), 1),
+            ("behind the scenes".to_string(), 102)
+        ]
+    );
+    assert_eq!(
+        hits_of(&tr, &short, "short page", 1).await,
+        [("short page".to_string(), 1)]
+    );
+    for id in [&long, &short] {
+        assert_eq!(
+            hits_of(&tr, id, "front of house", 1).await,
+            [("front of house".to_string(), 0)]
+        );
+    }
+}
+
 // The grid fix end to end, against the real pinned tmux: a live pane's
 // `#{pane_dead_status}` is EMPTY, and the list RPC must still report the
 // launch size (a whitespace split once collapsed the empty field and read
@@ -788,6 +1104,7 @@ async fn term_int_graceful_kill_via_exit_keys() {
         resume_sid: None,
         handoff_from: None,
         renderer: None,
+        id: None,
         cwd,
         cols: Some(120),
         rows: Some(40),
@@ -883,6 +1200,7 @@ async fn term_int_kill_sigkills_a_group_member_that_outlives_its_leader() {
         resume_sid: None,
         handoff_from: None,
         renderer: None,
+        id: None,
         cwd: tr.dir.path().to_string_lossy().into_owned(),
         cols: Some(120),
         rows: Some(40),

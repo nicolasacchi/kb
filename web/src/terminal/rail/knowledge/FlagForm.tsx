@@ -1,26 +1,35 @@
 // KNOWACT — the inline "why is this memory wrong" form under a memory row.
-// The draft lives here, in component state, and nowhere else. The parent owns
-// the request: `onSubmit` resolves true to close the form, false to keep the
-// text for another try.
+// The parent owns the text (kept as a draft of its terminal, `drafts.ts`) and
+// the request: it takes the form away when the memory is flagged and leaves it,
+// with its text, when that failed.
 
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
+import { useEffect, useId, useRef, type FormEvent, type KeyboardEvent, type ReactElement } from "react";
 import { REASON_MAX } from "./knowledgeWrite";
 
 export function FlagForm({
   title,
+  reason,
+  onReason: setReason,
+  busy,
+  takeFocus,
   onSubmit,
   onCancel,
 }: {
   title: string;
-  onSubmit: (reason: string) => Promise<boolean>;
+  reason: string;
+  onReason: (reason: string) => void;
+  /** The request is under way. */
+  busy: boolean;
+  /** The reader opened the form just now: it is not one that came back with its text. */
+  takeFocus: boolean;
+  onSubmit: (reason: string) => void;
   onCancel: () => void;
 }): ReactElement {
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const uid = useId();
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => {
+    if (!takeFocus) return;
     input.current?.focus();
     // A late programmatic focus (a sheet mounting after this form, as the phone
     // terminal panel's lazy chunk can) must not leave the input inactive. Until
@@ -51,18 +60,14 @@ export function FlagForm({
       document.removeEventListener("click", mark, opts);
       document.removeEventListener("focusin", onFocusIn, true);
     };
+    // The form is mounted for one opening: whether it takes the focus is decided once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const valid = reason.trim() !== "";
-  const submit = async (e: FormEvent): Promise<void> => {
+  const submit = (e: FormEvent): void => {
     e.preventDefault();
-    if (!valid || busy) return;
-    setBusy(true);
-    try {
-      await onSubmit(reason);
-    } finally {
-      setBusy(false);
-    }
+    if (valid && !busy) onSubmit(reason);
   };
   const onKey = (e: KeyboardEvent<HTMLFormElement>): void => {
     if (e.key === "Escape") {
@@ -77,7 +82,7 @@ export function FlagForm({
       ref={form}
       className="kb-knowrail__form kb-knowrail__flagform"
       data-testid="kn-flag-form"
-      onSubmit={(e) => void submit(e)}
+      onSubmit={submit}
       onKeyDown={onKey}
     >
       <label className="kb-knowrail__label" htmlFor={`${uid}-reason`}>

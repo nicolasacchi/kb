@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Page, type Route } from "./test";
 import type { APIRequestContext } from "@playwright/test";
 import { BASE } from "./helpers";
 
@@ -415,7 +415,7 @@ test.describe("code refs (desktop)", () => {
           resolvedRef({
             ordinal: 3,
             kind: "issue",
-            raw: "acme/shopfront#15357",
+            raw: "acme/shopfront#10357",
             path_hint: null,
             path_state: null,
             candidate_count: 0,
@@ -423,8 +423,8 @@ test.describe("code refs (desktop)", () => {
             issue: {
               owner: "acme",
               repo: "shopfront",
-              number: 15357,
-              href: "https://github.com/acme/shopfront/issues/15357",
+              number: 10357,
+              href: "https://github.com/acme/shopfront/issues/10357",
             },
           }),
           // Mid-flight correction — `reader.line` is nullable on codelens/1
@@ -486,11 +486,11 @@ test.describe("code refs (desktop)", () => {
     await expect(missRow).toContainText("renamed?");
 
     const issueRow = page.locator(".kb-pinsp__coderef-row", {
-      hasText: "acme/shopfront#15357",
+      hasText: "acme/shopfront#10357",
     });
     await expect(issueRow.locator("a")).toHaveAttribute(
       "href",
-      "https://github.com/acme/shopfront/issues/15357",
+      "https://github.com/acme/shopfront/issues/10357",
     );
   });
 
@@ -815,12 +815,12 @@ test.describe("code refs (desktop)", () => {
           resolvedRef({
             ordinal: 1,
             kind: "symbol_method",
-            raw: "SearchService#listable_results",
+            raw: "SearchService#readable_results",
             path_hint: null,
             path_state: null,
             line_state: "absent",
             symbol_container: "SearchService",
-            symbol_member: "listable_results",
+            symbol_member: "readable_results",
             symbol_state: "hit_unique",
             symbol_hit_count: 1,
             symbol_hits: [
@@ -857,7 +857,7 @@ test.describe("code refs (desktop)", () => {
     // D5 — a pathless symbol_method ref resolving to a single repo-unique
     // hit renders as a whole-row link, same treatment as a resolved path.
     const symbolRow = page.locator(".kb-pinsp__coderef-row", {
-      hasText: "SearchService#listable_results",
+      hasText: "SearchService#readable_results",
     });
     await expect(symbolRow.locator("a")).toHaveAttribute(
       "href",

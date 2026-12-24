@@ -1,9 +1,9 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { BASE as SHARED_BASE } from "./helpers";
+import { BASE as SHARED_BASE, e2ePort } from "./helpers";
 
 // GSPA1 - the Guests board end to end. A daemon of its own (port 4743) with `[guest]` enabled and one corpus in its
 // ceiling: the SPA, the identity and the first test's overview are REAL (no key exists, so the board says so with the
@@ -20,7 +20,7 @@ import { BASE as SHARED_BASE } from "./helpers";
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4743;
+const PORT = e2ePort(4743);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "guests-e2e";
 
@@ -121,7 +121,7 @@ function grant(id: string, label: string, over: Record<string, unknown> = {}) {
   };
 }
 
-function overview(pausedAll: boolean) {
+function overview(pausedAll: boolean, withSessions = false) {
   const now = nowSecs();
   return {
     state: "mounted",
@@ -130,6 +130,8 @@ function overview(pausedAll: boolean) {
     ceiling: ["demo", "private"],
     blocked: [{ kb: "private", why: "personal corpus" }],
     drops: { enabled: false, why_not: "[guest] drops is off" },
+    // GSESSUI: only a daemon that has the feature sends these; the default board is the older daemon's.
+    ...(withSessions ? { sessions: { enabled: true, projects: ["alpha", "beta"] } } : {}),
     store: { ok: true, why: null },
     paused_all: pausedAll ? { at: now, by: "operator", via: "spa", why: "manual" } : null,
     ledger_unreadable: null,
@@ -140,7 +142,7 @@ function overview(pausedAll: boolean) {
     edge_warning: false,
     budget_built: true,
     grants: [
-      grant("abcd1234", "acme-bot"),
+      grant("abcd1234", "acme-bot", withSessions ? { sessions: true } : {}),
       grant("beef0001", "old-bot", {
         state: "expired",
         expires: now - 86400,
@@ -152,7 +154,7 @@ function overview(pausedAll: boolean) {
   };
 }
 
-async function seed(page: Page) {
+async function seed(page: Page, withSessions = false) {
   let pausedAll = false;
   const posts: { path: string; intent: string | undefined; origin: string | undefined }[] = [];
   await page.route(
@@ -168,17 +170,21 @@ async function seed(page: Page) {
         pausedAll = path === "/api/guest/pause";
         return json({ changed: true, grant: "*", seq: 9 });
       }
-      if (path === "/api/guest") return json(overview(pausedAll));
+      if (path === "/api/guest") return json(overview(pausedAll, withSessions));
       const now = nowSecs();
+      const sessionRows = withSessions
+        ? [{ seq: 4, at: now - 30, grant: "abcd1234", verb: "session", net: "203.0.113.0/24", bytes_out: 2048, status: 200, doc: "0123456789abcdef", rel: "alpha" }]
+        : [];
       return json({
         kind: "access",
         rows: [
+          ...sessionRows,
           { seq: 3, at: now - 60, grant: "abcd1234", verb: "search", net: "203.0.113.0/24", bytes_out: 900, status: 200, kb: "demo", q: "release <b>notes</b>", hits: 2 },
           { seq: 2, at: now - 120, grant: "abcd1234", verb: "read", net: "203.0.113.0/24", bytes_out: 4096, status: 200, kb: "demo", doc: "d1", rel: "notes.md" },
           { seq: 1, at: now - 180, grant: "abcd1234", verb: "read", net: "203.0.113.0/24", bytes_out: 4096, status: 200, kb: "demo", doc: "d1", rel: "notes.md" },
         ],
         next_cursor: null,
-        head_seq: 3,
+        head_seq: withSessions ? 4 : 3,
         log_floor_at: now - 2 * 86400,
         text_included: true,
       });
@@ -223,6 +229,29 @@ test.describe("the Guests board", () => {
     await expect(page.locator('[data-testid="guests-call"][data-count="2"]')).toHaveCount(1);
     await expect(page.getByTestId("guests-floor")).toContainText("The log reaches back to");
     expect((await page.locator("body").innerText()).toLowerCase()).not.toContain("online");
+  });
+
+  test("an older daemon's board says nothing about sessions", async ({ page }) => {
+    await seed(page);
+    await page.goto(`${BASE}/guests`);
+    await expect(page.getByTestId("guests-card").first()).toBeVisible();
+    await expect(page.getByTestId("guests-card-sessions")).toHaveCount(0);
+    await expect(page.getByTestId("guests-sessions-tier")).toHaveCount(0);
+    await expect(page.getByTestId("guests-session-link")).toHaveCount(0);
+  });
+
+  test("a key that may follow sessions says which projects, the tier says it too, and a session row links to its page", async ({ page }) => {
+    await seed(page, true);
+    await page.goto(`${BASE}/guests`);
+    const card = page.locator('[data-testid="guests-card"][data-grant-id="abcd1234"]');
+    await expect(card.getByTestId("guests-card-sessions")).toHaveText(
+      "Your sessions in progress: alpha, beta. It reads the whole conversation.",
+    );
+    await expect(page.locator('[data-testid="guests-card"][data-grant-id="beef0001"]').getByTestId("guests-card-sessions")).toHaveCount(0);
+    await expect(page.getByTestId("guests-sessions-tier")).toHaveText("Keys may be given your sessions in progress in: alpha, beta.");
+    const link = page.getByTestId("guests-session-link");
+    await expect(link).toHaveText("alpha 01234567");
+    await expect(link).toHaveAttribute("href", "/sessions/0123456789abcdef");
   });
 
   test("Pause all flips the button and the caption stays; the POST carries the intent header and the browser's own Origin", async ({ page }) => {

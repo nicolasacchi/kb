@@ -11,8 +11,9 @@ const registry = JSON.parse(
 ) as { themes: ThemeDef[] };
 
 // StateMark / AttentionMark colour pairs. Marks (shapes) need 3:1, any text
-// the row carries next to them (the "needs you" / "ended" words) needs 4.5:1.
-const MARKS = ["warn", "accent", "ink-mute"];
+// the row carries next to them (the "needs you" / "working" / "ended" words)
+// needs 4.5:1. `green` is the theme colour behind `--ok` (the working mark).
+const MARKS = ["warn", "green", "accent", "ink-mute"];
 const GROUNDS = ["bg", "bg-panel", "bg-card"];
 
 describe("StateMark and AttentionMark contrast, every theme", () => {
@@ -31,8 +32,8 @@ describe("StateMark and AttentionMark contrast, every theme", () => {
           const r = contrastRatio(colors[m], colors[g]);
           expect(r, `${def.id}: ${m} mark on ${g} = ${r.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR_NONTEXT);
         }
-        // Row words: "needs you" in warn, "ended" in ink-mute.
-        for (const m of ["warn", "ink-mute"]) {
+        // Row words: "needs you" in warn, "working" in green, "ended" in ink-mute.
+        for (const m of ["warn", "green", "ink-mute"]) {
           const r = contrastRatio(colors[m], colors[g]);
           expect(r, `${def.id}: ${m} text on ${g} = ${r.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR_TEXT);
         }

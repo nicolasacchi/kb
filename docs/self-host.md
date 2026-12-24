@@ -67,21 +67,24 @@ is not supported — use WSL2.
 
 - **Reader links (opt-in, a second trust boundary).** `[reader]` lets ONE
   extra Host (for example `reader.example.com`) serve a sanitised view (read-only,
-  unless a token is granted comments) of an explicit allowlist of corpora to whoever holds a link token, with
+  unless a token is granted comments or one user's reading state) of an explicit
+  allowlist of corpora to whoever holds a link token, with
   no login and no `/api` access, for a browser that cannot run the SPA (an
   e-ink reader). The operator tier above is unchanged and the section is off
   by default; see [configuration.md](configuration.md#reader) for the keys and
   the deployment notes (what the edge must and must not do for that Host: no
   bearer injection, no SSO, no access log or a redacted one, https only, a
-  tight rate limit; when comments are enabled it must also forward `POST` bodies
-  up to 64 KiB).
+  tight rate limit; when a link may comment or read as a user it must also
+  forward `POST`, with bodies up to 64 KiB).
 
 - **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
   Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
   yours and holds a `kbg_` key: text views of an allowlist of corpora and, if the
-  key is granted it, a drop box whose content stays inert until you promote it.
-  It reaches nothing else: no `/api`, no memory, sessions, slate, dispatch or
-  terminal. What a guest reads has left the machine: pausing or revoking stops
+  key is granted it, a drop box whose content stays inert until you promote it,
+  and the conversation of your sessions in progress in the directories you list
+  (`session_roots`, empty by default). It reaches nothing else: no `/api`, no
+  memory, slate or dispatch, and it cannot write to a terminal. What a guest
+  reads has left the machine: pausing or revoking stops
   new calls and recalls nothing. The edge rules differ from the reader's in one
   way that matters: the guest sends its own `Authorization` header and the
   edge must pass it through. See [Publishing the guest Host](#publishing-the-guest-host)
@@ -145,7 +148,9 @@ A dashboard or portal that shows kb in an `<iframe>` gets the browser's error
 page; link to kb instead. Do not strip these headers at the proxy: without them
 any page you visit could place the web app under a decoy button. Artifact pages
 have their own policy (`frame-ancestors <parent_origin>`, below), and
-`/sketch.html` may be framed by the web app only.
+`/sketch.html` may be framed by the web app only. The `[reader]` Host refuses
+framing in the same way, unless `[reader] frame_ancestors` lists the origin of
+the page around it (see [configuration.md](configuration.md#reader)).
 
 ### Link previews and permalinks
 
@@ -629,6 +634,16 @@ Traefik v3's `HostRegexp` takes a plain Go regular expression; the older
 for clarity — the daemon's dispatcher reads the unmodified Host
 header. Traefik auto-renews ACME certs ~30 days before expiry.
 
+### Compression
+
+The scripts and styles of both web apps (everything under `/assets/`) are
+compressed once, when the app is built, and the daemon sends that copy to a
+browser that accepts brotli or gzip. This works without a proxy too. Traefik's
+`compress` middleware leaves an answer that already has a `Content-Encoding`
+[as it is](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/compress/#compression-activation).
+Keep that middleware on the main router: pages, artifacts and `/api` answers
+leave the daemon uncompressed.
+
 ### Authenticating SPA traffic from the browser
 
 The kb-daemon's loopback bypass applies only when the connection comes from
@@ -852,8 +867,93 @@ the swap to `scripts/redeploy-units.sh`:
   port, and `GET /healthz` answers (`KB_REDEPLOY_WAIT` seconds, default 20).
   Otherwise the recipe exits non-zero and points at the log.
 
+`redeploy-code` also stamps the build (`KB_BUILD_VERSION` and `KB_BUILD_SHA`,
+taken from git), so `kb-code-server --version` and `GET /api/identity` name the
+commit. A server built by hand without the two variables reports `0.0.0-dev`.
+
 `scripts/redeploy-units-selftest.sh` exercises all of this against stub
 `systemctl`, `ss` and `curl`; it runs in `just ci-selfcheck`.
+
+## Hotfix lanes (shipping a fix while main is busy or red)
+
+A fix must be able to reach a running host within hours, whatever main is
+doing. The pipeline provides these lanes (BPH-A3); the host's redeploy script
+chooses the image, nothing here deploys anything.
+
+- **main is never cancelled.** `ci.yml` cancels an in-flight run only for a
+  `pull_request`. A push to `main`, `hotfix/**` or `release/**` (and a
+  `workflow_dispatch`) always runs to a verdict; GitHub keeps one pending run
+  per branch and replaces it with the newest push, so main is tested one run at
+  a time and each run tests the newest tip (it covers every commit merged
+  meanwhile). Because a run can therefore cover a batch, the `code-*` path
+  filters do not diff against the previous push on push events: they always
+  run. Tag releases only on a commit that has its own green push run.
+- **Only green runs are imaged.** `build-image.yml` queues only a green push
+  run (one queue per branch); cancelled, failed and PR-triggered completions
+  take no queue slot. `main` publishes `main-<sha12>`; a `hotfix/**` branch
+  publishes `hotfix-<sha12>` (kb and kb-code). `release/**` is not imaged by
+  this workflow: point releases are built by `release.yml` from the tag, and its
+  `verify-ci` accepts a green push run for the exact sha on `main` or on a
+  `release/*` branch (never a PR run or a feature branch).
+- **Tree-equivalence promotion (BPH-A5).** `promote-by-tree.yml` runs on every
+  push to `main`. When the squash commit's git tree equals the tree its pull
+  request's last successful `ci` run tested (`merge(base, head)` of that run,
+  recomputed with `git merge-tree`; the run must be for the PR's final head),
+  it calls `build-image.yml` at once, so `main-<sha12>` exists without waiting
+  for main's own full run. Any mismatch, missing or non-success run, or a run
+  older than the PR head means no promotion, and the normal green-push path
+  images the commit later (it then finds the tag present and skips the build).
+  A promoted image carries the label `io.kb.promoted-from` ("tree-equivalence
+  from PR #N run R"); read it with `docker buildx imagetools inspect --raw` or
+  `docker inspect`. It is for deploy speed only: main's own ci run still runs
+  to completion and stays the record, and `release.yml`'s `verify-ci` still
+  requires that green push run, so a promoted commit cannot be tagged on a PR
+  run. The workflow triggers on push only, holds no secrets, reads with a
+  read-only token, and only the build job has `packages: write`. Decision
+  logic and its self-test: `scripts/ci/tree-equiv.py`, `tree-equiv-selftest.sh`.
+- **Full hotfix.** Cut `hotfix/<slug>` from the deployed sha, cherry-pick the
+  fix, push. Full ci runs on the branch, then `hotfix-<sha12>` is published
+  (about ci plus one cold image build). Deploy that image pinned, then merge
+  the same fix to main, or the next main deploy regresses it.
+- **SPA overlay (web/ or ui/ only).** `gh workflow run spa-hotfix.yml --ref
+  hotfix/<slug> -f base_tag=main-<deployed12>` builds the SPA and publishes
+  `kb:spa-hotfix-<deployed12>-<spa12>` = the deployed image plus one new
+  `web/dist` layer (`Dockerfile.spa-overlay`), in minutes and without a Rust
+  build. It refuses unless the dispatched sha has a green ci push run on the
+  hotfix branch, the deployed sha is an ancestor of it, and every changed file
+  is under `web/` or `ui/` (not `web/src/api/generated/`). The old hashed
+  chunks stay in the image, so open tabs keep working. The bundle is stamped
+  `<deployed12>+spa.<spa12>`; `baseSha` in `web/src/lib/artifactHost.ts`
+  strips the `+spa.` suffix, so the daemon/bundle build-mismatch banner stays
+  quiet. This reverses, for hotfixes only, the v0.44 A15-3/A15-4 ruling that the
+  SPA is always baked from the same commit as the daemon: the ancestry and path
+  gates are what keep the HTTP contract from moving.
+- **Advisories do not block a fix.** `npm audit` and `cargo-deny advisories`
+  fail the job only on a pull request that changes the relevant manifest or
+  lockfile; on push runs and other PRs a finding is a warning plus a job
+  summary line (`scripts/ci/advisory-mode.sh`). Licenses, bans and sources stay
+  blocking everywhere. The required check names are unchanged.
+  Nobody reads a warning in a job log, so `.github/workflows/advisories.yml`
+  runs the same two checks against `main` once a day (and on demand) and keeps
+  ONE issue, "Security advisories on main" (label `advisory`): opened or
+  refreshed while findings exist, closed with a comment once the checks are
+  clean. The run succeeds whenever it reported; it fails only when a tool could
+  not run, and then leaves the issue untouched.
+- **What can I deploy now?** `scripts/deploy-candidates.sh --deployed <sha>
+  [--needs <fix-sha>]` is read-only: for every first-parent commit of
+  `origin/main` newer than the deployed one it shows whether `main-<sha12>`
+  exists on ghcr (a registry manifest probe, no GitHub API), whether it
+  contains the fix, how many migration files it adds, and whether kb-code
+  changed, and prints the pinned deploy line for the newest suitable row.
+- **Pinning.** Deploy by exact image (`<image>:main-<sha12>`, `hotfix-<sha12>`
+  or `spa-hotfix-...`), never by a moving tag. To keep the running image and
+  its rollback target from being pruned, add a `deployed-<sha12>` tag next to
+  `main-<sha12>`: `gh workflow run pin-image.yml -f sha12=<sha12>` (the host
+  only needs `read:packages`; the workflow holds the write grant). The
+  contract the deploy script can rely on: `ghcr-gc` never deletes a version that
+  carries any tag other than `main-*` (so `deployed-*`, `hotfix-*`,
+  `spa-hotfix-*` and release tags are safe); `hotfix-*` and `spa-hotfix-*`
+  images are pruned by hand.
 
 ## Sharing artifacts (`kb share`)
 
@@ -1141,6 +1241,88 @@ binary's V48 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
 
+## Rolling back across V0050 (recall ledger index)
+
+V0050 replaces one index on `memory_recalls`, the ledger of recalled memories.
+It changes no row and rewrites no table. It runs once per kb, on the first
+start of the new daemon, and reads that table once to build the index.
+
+Like every schema migration, V0050 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0050 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V50 on disk at <path> is NEWER than this
+binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0051 (unfinished index work)
+
+V0051 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
+changes no existing row. The first table names the files the daemon has stored
+but not finished: their links, code references, session data or snapshots are
+still to be written. It is empty when nothing is being indexed. If the daemon
+stops in the middle of its work, the next start finishes those files and does
+not embed them again.
+
+The first start after the upgrade also looks once for files that an older version
+left half finished. The next reconcile pass finishes the ones it finds. It cannot
+recognise every case: a file whose work was cut off in the middle, and a session
+capture that was indexed before and then changed, can look complete. If links or
+session data are missing for such a file, run `kb reindex <kb>`. It writes all of
+it again and embeds nothing that did not change. The same command helps after a
+power cut, which can lose the newest entries of the table.
+
+A file that fails three times in a row is no longer tried. It shows up as an open
+error that starts with `follow-up:` and in the quarantine list. Fix the cause,
+then restore the file from quarantine or run `kb reindex <kb>`.
+
+Like every schema migration, V0051 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0051 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V51 on disk at <path> is NEWER than this
+binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0052 (reading places)
+
+V0052 adds one table, `reading_places`: per person and document, where
+they are, how far they got and the read/unread mark they set by hand. The web
+app and reader links share it. It runs once per kb, on the first start of the
+new daemon, and fills the table from the web visits recorded so far, so
+percentages do not start again at zero. Opens by agents are left out. No other
+table changes. Expect a short extra delay before the daemon answers on a kb with
+a long reading history.
+
+The percentage in the lists changes its meaning with it: it is the furthest
+point over all visits, counted in words, and no longer the scroll depth of the
+newest visit. After the upgrade a document can therefore show a higher number
+than before.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db` (the
+`refuse_if_volume_ahead` guard names both epochs). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration. What was
+read and marked since the upgrade is lost with the restored file; comments and
+replies are not in `index.db`, but the same archive holds them as they were at
+the backup. Token records need no change: an older daemon ignores `reads_as` in
+a record and `reading_users` in the config, and such a link is then an ordinary
+one.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
@@ -1149,7 +1331,7 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
@@ -1361,16 +1543,17 @@ The snippet leaves three things to your setup:
   labels as your existing kb router, unless your entry point sets TLS for
   every router. A Traefik router without TLS configuration answers plain HTTP
   only, so the browser's HTTPS requests never reach it.
-- **Compression.** Once this router exists, every `/assets/` request takes
-  it, the web app's own bundles included. Repeat on it any middleware of the
-  main router that is not authentication, compression above all.
+- **Other middleware.** Once this router exists, every `/assets/` request
+  takes it, the web app's own bundles included. Repeat on it any middleware of
+  the main router that is not authentication. Compression is not needed here:
+  the scripts and styles are [compressed already](#compression).
 - **No credentials.** If your main router injects a bearer header, do not
   inject it here, and blank the `Authorization`, `X-Kb-Token` and identity
   headers a client may have sent. A request on this router then reaches the
   daemon with no credential and no identity, whatever the client put in it:
 
   ```yaml
-  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon,kb-compress"
+  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon"
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Authorization="
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.X-Kb-Token="
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Remote-User="
@@ -1380,6 +1563,35 @@ To check it, request one file from `/assets/` with no cookie: it should
 answer 200 with `access-control-allow-origin: *`, where before it answered
 with the proxy's login redirect. `/api/kbs` without a cookie should still
 get that redirect.
+
+### Compression behind Traefik
+
+The daemon sends its answers uncompressed and leaves compression to the proxy.
+In Traefik one middleware covers the web app, the API and the artifacts:
+
+```yaml
+- "traefik.http.middlewares.kb-compress.compress.includedcontenttypes=text/html,text/css,text/plain,text/markdown,text/javascript,application/javascript,application/json,application/problem+json,application/manifest+json,image/svg+xml"
+```
+
+Put it on every kb router, `kb-assets` included. Scripts and styles shrink to
+about a third.
+
+- **Name the types to compress.** With `compress=true` alone Traefik also
+  compresses fonts, pictures, archives and PDFs. They are compressed already:
+  a font comes out a few bytes larger and costs CPU on every request.
+- **The event stream stays plain.** `text/event-stream` is not in the list, so
+  `/api/events` is passed on event by event. Traefik accepts either a list of
+  included types or a list of excluded ones, never both.
+- **Leave the order of encodings alone.** Traefik compresses each answer while
+  it sends it and prefers gzip. Brotli saves about a tenth more on a large
+  script, and takes longer to start.
+- **Terminals are not compressed.** They use a WebSocket, which Traefik passes
+  through untouched.
+
+An `inflightreq` limit on the main router counts every open terminal and event
+stream for as long as it is open, not only short requests. The daemon allows 48
+terminal connections, so a limit near that number answers 429 to ordinary
+requests while many terminals are open. Set it to 128 or more.
 
 ### Wiring it behind Authelia + Traefik
 
@@ -1607,12 +1819,16 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Three cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
+runner". Five cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
 answers 200 `{"state":"runner-too-old"}`, running a command
 (`POST /api/terms/{id}/exec`, off unless `[terminal] exec = true`) answers 200
-`{"state":"runner-too-old"}` with empty output, and a Files request for an extra
-`browse_roots` location answers 501
-`urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
+`{"state":"runner-too-old"}` with empty output, a Files request for an extra
+`browse_roots` location and the recent-files listing
+(`GET /api/terms/{id}/ls?recent=1`) answer 501
+`urn:kb:errors:terminal-runner-too-old`, and writing a terminal's label or pin
+(`PATCH /api/terms/{id}`) answers 409 with that same type (the web app does not get
+that far: the old runner lists no label, so it keeps labels and pins in the browser);
+no other new operation has a typed old-runner answer.
 Only the old runner's own refusal messages map to these (a runner `bad-request`
 that is anything else stays a 400 with the runner's message).
 
@@ -1624,6 +1840,16 @@ closes every open terminal WebSocket with code 1012; the terminal itself keeps
 running and a viewing panel reconnects with a fresh ticket, so a panel in a
 browser does drop and re-attach. Restarting a `kb-term@*` holder unit does end
 its session.
+
+A holder that is killed or fails leaves an exit record under the runtime
+directory (`/run/kb-term/s/<id>/exit.json`, written by the per-instance
+`kb-term-ended@<id>.service` failure handler through `kb-term record-exit`),
+and every terminal leaves a `launch.json` at start. They live on tmpfs and are
+removed with the terminal's directory. The runner's `ended` and `memory` ops
+read them and the holder cgroups; `kb-term ls --memory` and four `kb-term
+doctor` rows show what a host can report. No unit reaps on exit and none sets
+`ManagedOOMPreference=avoid`: whether and how a memory policy acts is a
+separate, default-off setting of the daemon, not of these units.
 
 ## Hardening checklist
 

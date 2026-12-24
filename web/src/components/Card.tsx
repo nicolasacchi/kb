@@ -290,8 +290,8 @@ function Card({ doc, kb, progress, session }: CardProps) {
         <span
           className={`kb-card__progress${progress.isDone ? " kb-card__progress--done" : ""}`}
           role="img"
-          title={progress.isDone ? "fully read" : `${progress.pct}% read`}
-          aria-label={progress.isDone ? "fully read" : `${progress.pct}% read`}
+          title={progress.isDone ? "fully read" : `read up to ${progress.pct}%`}
+          aria-label={progress.isDone ? "fully read" : `read up to ${progress.pct}%`}
         >
           <i style={{ width: `${progress.isDone ? 100 : progress.pct}%` }} />
         </span>

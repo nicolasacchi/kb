@@ -109,13 +109,12 @@ empty glyphs with visual-same colours are invisible. A minimal repro
 
 ## Rejected join classes and size bounds
 
-- **DEC-charset streams are a rejected join class (FXT6).** xterm 6.0.0
-  buffers carry no `savedGlevel` and the CharsetService keeps only built
-  maps, so designations/glevel cannot be re-emitted. `buildSeed` fails
-  closed with the typed `SeedCharsetError` (`code` =
-  `seed/charset-unsupported`) on any non-default charset/glevel. Matrix
-  streams never set a DEC charset; the refusal is pinned in
-  `seed-state.test.ts`.
+- **Character sets other than ASCII and DEC line drawing are a rejected join
+  class (FXT6)** when they are saved with the cursor or shifted in. xterm's
+  CharsetService keeps only built maps; line drawing is recognised by its map
+  and restored, any other makes `buildSeed` throw the typed
+  `SeedCharsetError` (`code` = `seed/charset-unsupported`). Matrix streams
+  never set a charset; both rules are pinned in `seed-state.test.ts`.
 - **Seed size bound (FXT6, amended):** desktop (50k scrollback) <= 5.5 MB
   (= 5.10 MB raw characters for 50,000 x 100-char lines + tail headroom),
   phone (20k) <= 2.2 MB, build time <= 3 s. The earlier 4.5 MB desktop

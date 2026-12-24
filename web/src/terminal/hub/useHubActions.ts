@@ -1,30 +1,37 @@
 // HUBACT — the side-effecting half of a hub row's actions. Every mutation goes
 // through the existing terminal routes via api/terms (`POST /api/terms`,
-// `POST /api/terms/{id}/kill`); nothing here marks a row ended or removed by
+// `POST /api/terms/{id}/kill`, and `PATCH /api/terms/{id}` for a label or a pin,
+// see terminal/termEdits.ts); nothing here marks a row ended or removed by
 // itself, the `["terms"]` refetch (SSE bridge or the invalidate below) does.
 
 import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { TermsApiError, killTerm, launchTerm } from "../../api/terms";
-import { useEndTerm } from "../../components/TermControls";
+import { TermsApiError, killTerm, launchTerm, type TermPrefsPatch } from "../../api/terms";
+import { useConfirmOptional } from "../../components/ConfirmProvider";
+import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
-import { TERMINAL_CAP_TYPE, isEndedRow, problemDetail, rowActions } from "./hubActions";
-import { buildHubUrl, termHarness, type HubRow } from "./termHub";
-import { setLabel, togglePin } from "./termPrefs";
+import { moveDrafts } from "../drafts";
+import { askFocus, type Press } from "../focusIntent";
+import { openTerminal, splitPage } from "../split/splitPage";
+import { writeTermPrefs } from "../termEdits";
+import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
+import { termHarness, type HubRow } from "./termHub";
+import { cleanLabel, setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
   /** True while any action of this row is in flight (buttons disable). */
   busy: boolean;
   /** False outside a confirm host: End/Remove render nothing rather than ask nobody. */
   canEnd: boolean;
-  restart: () => Promise<void>;
-  duplicate: () => Promise<void>;
-  /** End (live row) or Remove (ended row): confirm first, then ONE kill. */
+  /** `press`: the gesture. The launch takes a moment, and the operator may have moved on when it is done. */
+  restart: (press: Press) => Promise<void>;
+  duplicate: (press: Press) => Promise<void>;
+  /** End (live row) or Remove (ended/stale row, stale reap-only): confirm first, then ONE kill. */
   end: () => Promise<void>;
   copyAttach: () => Promise<void>;
-  /** Save a label (empty clears). */
+  /** Save a label (empty clears): on the runner when it keeps labels, else in this browser. */
   rename: (label: string) => void;
   pin: () => void;
 }
@@ -36,6 +43,14 @@ function launchFailure(verb: string, e: unknown): void {
     return;
   }
   toast.err(`could not ${verb}: ${e instanceof Error ? e.message : String(e)}`);
+}
+
+/** Why a label or a pin was not saved, in words. */
+function refusal(e: unknown): string {
+  if (!(e instanceof TermsApiError)) return e instanceof Error ? e.message : String(e);
+  if (e.status === 409) return "the terminal runner on the host is too old to keep it";
+  if (e.status === 404) return "the terminal is gone";
+  return problemDetail(e.message);
 }
 
 export interface HubRowOptions {
@@ -53,13 +68,18 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   const inflight = useRef(false);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
   const endTerm = useEndTerm(refresh);
+  const confirm = useConfirmOptional();
 
   const land = useCallback(
-    (id: string, harness: string) => {
+    (id: string, harness: string, press: Press) => {
       refresh();
-      navigate(buildHubUrl({ id }), { state: { launched: { id, harness } } });
+      // The operator may be in the other pane of the page by now: the keyboard stays there.
+      const page = splitPage();
+      if (page === null || page.active === row.term.id || !page.ids.includes(row.term.id)) askFocus(id, press);
+      // In the place of this row's terminal, when that is one of two on the page.
+      openTerminal(navigate, id, { state: { launched: { id, harness } } }, row.term.id);
     },
-    [navigate, refresh],
+    [navigate, refresh, row.term.id],
   );
 
   const guarded = useCallback(async (fn: () => Promise<void>): Promise<void> => {
@@ -75,7 +95,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   }, []);
 
   const duplicate = useCallback(
-    () =>
+    (press: Press) =>
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
         const { harness, cwd } = row.term;
@@ -83,7 +103,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         if (harness === null || cwd === null) return;
         try {
           const r = await launchTerm(launchBody(harness, cwd, undefined, row.term.renderer));
-          land(r.id, harness);
+          land(r.id, harness, press);
         } catch (e) {
           launchFailure("duplicate", e);
         }
@@ -93,12 +113,25 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
 
   const assumeEnded = opts?.assumeEnded === true;
   const restart = useCallback(
-    () =>
+    (press: Press) =>
       guarded(async () => {
-        const plan = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row).restart;
+        const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
+        const plan = acts.restart;
         if (!plan.ok) return;
         const { harness, cwd } = row.term;
         if (harness === null || cwd === null) return;
+        if (acts.unanswering) {
+          // Restart kills the old terminal. One that is only not answering may be alive: ask first,
+          // before anything is launched, and with no host to ask, do nothing.
+          const ok =
+            confirm !== null &&
+            (await confirm({
+              title: "Restart terminal",
+              body: `${NOT_ANSWERING_END} Its session is resumed in a new terminal.`,
+              confirmLabel: "Restart",
+            }));
+          if (!ok) return;
+        }
         const oldId = row.term.id;
         let newId: string;
         try {
@@ -108,32 +141,50 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
           launchFailure("restart", e);
           return;
         }
-        // The new terminal inherits the label and the pin before we leave the page.
-        if (row.label !== null) setLabel(newId, row.label);
-        if (row.pinned) togglePin(newId);
-        land(newId, harness);
+        // The new terminal inherits the label and the pin before we leave the page, each from
+        // where the old one's is kept.
+        const localLabel = row.term.label === undefined;
+        const localPin = row.term.pinned === undefined;
+        const patch: TermPrefsPatch = {};
+        if (row.label !== null) {
+          if (localLabel) setLabel(newId, row.label);
+          else patch.label = row.label;
+        }
+        if (row.pinned) {
+          if (localPin) togglePin(newId);
+          else patch.pinned = true;
+        }
+        if (patch.label !== undefined || patch.pinned !== undefined) {
+          writeTermPrefs(qc, newId, patch).catch((e: unknown) =>
+            toast.err(`The new terminal did not get the old one's label and pin: ${refusal(e)}`),
+          );
+        }
+        // The panel's unsent text goes with them.
+        moveDrafts(oldId, newId);
+        land(newId, harness, press);
         try {
-          await killTerm(oldId);
+          await killTerm(oldId, undefined, { reapOnly: row.term.stale === true });
           // Only once the old row is really gone does it give up its prefs.
-          if (row.label !== null) setLabel(oldId, null);
-          if (row.pinned) togglePin(oldId);
+          if (localLabel && row.label !== null) setLabel(oldId, null);
+          if (localPin && row.pinned) togglePin(oldId);
           refresh();
         } catch {
           // Best effort: the old row simply stays in Ended.
         }
         onPrefs();
       }),
-    [guarded, row, assumeEnded, land, refresh, onPrefs],
+    [guarded, row, assumeEnded, confirm, qc, land, refresh, onPrefs],
   );
 
   const end = useCallback(
     () =>
       endTerm.end({
         termId: row.term.id,
+        name: row.titleSource === "fallback" ? undefined : row.title,
         harness: termHarness(row.term),
         cwd: row.term.cwd,
         stale: row.term.stale,
-        ended: isEndedRow(row),
+        ended: row.term.pane_dead,
       }),
     [endTerm, row],
   );
@@ -153,16 +204,30 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   }, [row]);
 
   const rename = useCallback(
-    (label: string) => {
-      setLabel(row.term.id, label === "" ? null : label);
-      onPrefs();
+    (given: string) => {
+      const label = cleanLabel(given) || null;
+      if (row.term.label === undefined) {
+        setLabel(row.term.id, label);
+        onPrefs();
+      } else if (label !== row.label) {
+        writeTermPrefs(qc, row.term.id, { label }).catch((e: unknown) =>
+          toast.err(`The label was not saved, so the old one is back: ${refusal(e)}`),
+        );
+      }
     },
-    [row.term.id, onPrefs],
+    [qc, row, onPrefs],
   );
   const pin = useCallback(() => {
-    togglePin(row.term.id);
-    onPrefs();
-  }, [row.term.id, onPrefs]);
+    if (row.term.pinned === undefined) {
+      togglePin(row.term.id);
+      onPrefs();
+      return;
+    }
+    const pinned = !row.pinned;
+    writeTermPrefs(qc, row.term.id, { pinned }).catch((e: unknown) =>
+      toast.err(`The terminal was not ${pinned ? "pinned" : "unpinned"}: ${refusal(e)}`),
+    );
+  }, [qc, row, onPrefs]);
 
   return {
     busy: launching || endTerm.pending,

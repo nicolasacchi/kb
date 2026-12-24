@@ -492,6 +492,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms", get(routes::terms::list))
         .route("/terms", post(routes::terms::launch))
         .route("/terms/media/{sha256}", get(terminal::media::serve))
+        .route("/terms/{id}", patch(routes::terms::set_meta))
         .route("/terms/{id}/ticket", post(routes::terms::ticket))
         .route("/terms/{id}/paste", post(routes::terms::paste))
         .route("/terms/{id}/enter", post(routes::terms::enter))
@@ -553,12 +554,20 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/term-prompts/{project}/{item}",
             delete(terminal::prompts::delete),
         )
+        // The saved launches (terminal tier; the gate runs in each handler).
+        .route("/term-launches", get(terminal::launches::list))
+        .route("/term-launches", post(terminal::launches::add))
+        .route("/term-launches/{id}", patch(terminal::launches::patch))
+        .route("/term-launches/{id}", delete(terminal::launches::delete))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
-        // runs in each handler). A static path: no bare `/terms/{id}` route
-        // exists, so `commands` is never read as a terminal id.
+        // runs in each handler). A static path wins over the bare
+        // `/terms/{id}`, so `commands` is never read as a terminal id.
         .route("/terms/commands", get(terminal::command_store::get))
         .route("/terms/commands", put(terminal::command_store::put))
         .route("/terms/commands", delete(terminal::command_store::delete))
+        // SEARCH — one text in every terminal, in the body (terminal tier;
+        // the gate runs in the handler; a static path like `commands`).
+        .route("/terms/search", post(terminal::search::search))
         .route("/sessions/beat", post(routes::sessions::beat))
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same
@@ -1261,6 +1270,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/kb/{kb}/history/reading",
             post(routes::history::post_reading),
+        )
+        // The read/unread mark of a document: the same person, the same store.
+        .route(
+            "/kb/{kb}/artifacts/{id}/mark",
+            put(routes::history::put_mark),
         )
         .layer(from_fn_with_state(history_limiter, rate_limit));
 

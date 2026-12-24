@@ -1,7 +1,8 @@
-import { test, expect, devices, type Page } from "@playwright/test";
+import { test, expect, devices, type Page, type Request } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { tapMoreRow } from "./fixtures/phone-more";
+import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -22,6 +23,8 @@ test.beforeEach(async ({ page }) => {
 
 const T0 = 1_760_000_000;
 const VIEWER = "ws-e2eviewer01";
+/** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
+const LIVE_POLL_MS = 10_000;
 const id = (t: string) => `[data-testid="${t}"]`;
 const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
 
@@ -209,8 +212,6 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   });
 }
 
-type Box = { x: number; y: number; width: number; height: number };
-
 async function box(page: Page, selector: string): Promise<Box> {
   const b = await page.locator(selector).first().boundingBox();
   expect(b, `${selector} has a box`).not.toBeNull();
@@ -260,7 +261,59 @@ async function mockLiveAsk(page: Page): Promise<void> {
   );
 }
 
+/**
+ * The requests in flight of each page `openPhone` opened, and how many it has started. The SharedWorker's script is
+ * left out: Chromium announces it on the page but reports its end only to the worker, which Playwright does not follow.
+ */
+const nets = new WeakMap<Page, { pending: Set<Request>; started: number }>();
+
+function trackRequests(page: Page): void {
+  const net = { pending: new Set<Request>(), started: 0 };
+  const done = (r: Request): void => void net.pending.delete(r);
+  page.on("request", (r) => {
+    if (/\/sse\.worker[-.][^/]*$/.test(new URL(r.url()).pathname)) return;
+    net.pending.add(r);
+    net.started += 1;
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  nets.set(page, net);
+}
+
+/**
+ * Let `ms` pass for the page: wait for its requests (never longer than `ms`), run every page timer due in the rest
+ * of that time, then wait for what those timers requested. The answers are drawn when this returns.
+ */
+async function elapse(page: Page, ms: number): Promise<void> {
+  const net = nets.get(page)!;
+  const deadline = Date.now() + ms;
+  const quiet = async (): Promise<void> => {
+    let seen: number;
+    do {
+      seen = net.started;
+      while (net.pending.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      // Two rendered frames: the page clock owns requestAnimationFrame, a ResizeObserver still follows the frames.
+      await page.evaluate(async () => {
+        for (let i = 0; i < 2; i++) {
+          await new Promise<void>((done) => {
+            const ro = new ResizeObserver(() => {
+              ro.disconnect();
+              done();
+            });
+            ro.observe(document.documentElement);
+          });
+        }
+      });
+    } while ((net.pending.size > 0 || net.started !== seen) && Date.now() < deadline);
+  };
+  await quiet();
+  const left = deadline - Date.now();
+  if (left > 0) await page.clock.runFor(left);
+  await quiet();
+}
+
 async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refuse?: boolean } = {}): Promise<Stats> {
+  trackRequests(page);
   ask.blocked = o.blocked ?? false;
   ask.since = T0 - 90;
   await page.clock.setFixedTime(T0 * 1000);
@@ -279,8 +332,12 @@ async function openPhone(page: Page, o: { blocked?: boolean; tab?: string; refus
   return stats;
 }
 
-async function refetchLive(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+/** The page's next live-status read, now: no focus or visibility event triggers it, only the poll timer does. */
+async function pollLive(page: Page): Promise<void> {
+  // A jump that lands while a read is settling requests nothing; the next poll then comes a full interval later.
+  const read = page.waitForResponse((r) => r.url().endsWith("/api/sessions/live-status"), { timeout: 20_000 });
+  await page.clock.fastForward(LIVE_POLL_MS);
+  await (await read).finished();
 }
 
 const typed = (s: Stats): string =>
@@ -300,25 +357,23 @@ for (const vp of [
 
     test("collapsed under the header; Close and More stay clickable; Show expands inside the screen; Dismiss is per ask", async ({ page }) => {
       await openPhone(page, { blocked: true });
-      await refetchLive(page);
       const strip = page.locator(id("needs-you"));
       await expect(strip).toBeVisible({ timeout: 25_000 });
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
       await expect(page.locator(id("needs-you-text"))).toHaveCount(0);
 
       // The strip and the header rows share no pixel, and the strip starts below them.
-      await expect.poll(async () => (await box(page, id("needs-you"))).y).toBeGreaterThan(40);
-      const b = await box(page, id("needs-you"));
-      const bar = await box(page, ".kb-term-phone__bar");
-      expect(overlap(b, bar), `strip ${JSON.stringify(b)} covers the header bar ${JSON.stringify(bar)}`).toBe(false);
-      const extraCount = await page.locator(".kb-term-phone__extra").count();
-      let lowest = bar.y + bar.height;
-      if (extraCount > 0) {
-        const extra = await box(page, ".kb-term-phone__extra");
-        expect(overlap(b, extra), `strip ${JSON.stringify(b)} covers the header extra row ${JSON.stringify(extra)}`).toBe(false);
-        lowest = Math.max(lowest, extra.y + extra.height);
-      }
-      expect(b.y, "strip starts at or below the header").toBeGreaterThanOrEqual(lowest - 0.5);
+      const parts = { strip: id("needs-you"), bar: ".kb-term-phone__bar", watch: ".kb-term-phone__watch" };
+      await expect(async () => {
+        const header: Record<string, string> = { bar: parts.bar };
+        if ((await page.locator(".kb-term-phone__extra").count()) > 0) header["extra row"] = ".kb-term-phone__extra";
+        const { strip: s, ...rows } = await boxesOf(page, { strip: parts.strip, ...header }, { first: true });
+        expect(s.y, "strip starts below a header that has its height").toBeGreaterThan(40);
+        for (const [what, row] of Object.entries(rows)) {
+          expect(overlap(s, row), `strip ${JSON.stringify(s)} covers the header ${what} ${JSON.stringify(row)}`).toBe(false);
+          expect(s.y, `strip starts at or below the header ${what}`).toBeGreaterThanOrEqual(row.y + row.height - 0.5);
+        }
+      }).toPass(SETTLE);
 
       // Close (Hide panel) and More are reachable (a trial click checks the hit target) while it is shown.
       // PHUI-TERM: End is a row of the More sheet now, not a title-bar button.
@@ -333,7 +388,7 @@ for (const vp of [
       }
 
       // The strip is an overlay: the Watch pane keeps its size, and the strip itself stays one slim row.
-      const watch = await box(page, ".kb-term-phone__watch");
+      const { strip: b, bar, watch } = await boxesOf(page, parts, { first: true });
       // (PHUI-TERM: the header is one 45 px bar, so the pane is far taller than the 142 px the old three rows left.)
       expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(130);
       expect(b.height, "collapsed strip is one slim row").toBeLessThanOrEqual(64);
@@ -355,11 +410,12 @@ for (const vp of [
       await expect(strip).toHaveCount(0);
       const after = await box(page, ".kb-term-phone__watch");
       expect(after.height, "the strip never resized the Watch pane").toBeCloseTo(watch.height, 0);
-      await refetchLive(page);
-      await page.waitForTimeout(1500);
+      // The same ask is read again: the strip stays away while the page takes the answer in.
+      await pollLive(page);
+      await page.waitForTimeout(500);
       await expect(strip).toHaveCount(0);
       ask.since = T0 - 30;
-      await refetchLive(page);
+      await pollLive(page);
       await expect(strip).toBeVisible({ timeout: 25_000 });
       await expect(page.locator(id("needs-you-toggle"))).toHaveText("Show");
     });
@@ -380,10 +436,11 @@ test.describe("PHONEMIN find on the phone", () => {
     await expect(bar).toBeVisible();
     await expect(page.locator(id("kb-drive-cmdsheet"))).toHaveCount(0);
     await expect(page.locator(id("kb-term-phone-find-input"))).toBeFocused();
-    const bb = await box(page, id("kb-term-phone-findbar"));
-    const dock = await box(page, id("kb-drive"));
-    expect(bb.y + bb.height, "bar is above the dock").toBeLessThanOrEqual(dock.y + 0.5);
-    expect(dock.height, "the dock is not resized by Find").toBeCloseTo(dockBefore.height, 0);
+    await expect(async () => {
+      const { find, dock } = await boxesOf(page, { find: id("kb-term-phone-findbar"), dock: id("kb-drive") }, { first: true });
+      expect(find.y + find.height, "bar is above the dock").toBeLessThanOrEqual(dock.y + 0.5);
+      expect(dock.height, "the dock is not resized by Find").toBeCloseTo(dockBefore.height, 0);
+    }).toPass(SETTLE);
     for (const t of ["kb-term-phone-find-prev", "kb-term-phone-find-next", "kb-term-phone-find-close"]) {
       const c = await box(page, id(t));
       expect(c.width, `${t} width`).toBeGreaterThanOrEqual(43.5);
@@ -455,7 +512,9 @@ test.describe("PHONEMIN paste collapses the sheet", () => {
     stats.replyDrive("paste", 409, { type: "urn:kb:errors:terminal-conflict", title: "Conflict", status: 409, detail: "synthetic refusal" });
     await page.locator('[data-act="paste"]').first().click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("paste");
-    await page.waitForTimeout(800);
+    // The toast is raised where a success would have closed the sheet, so after it nothing is left to close it.
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("synthetic refusal");
+    await elapse(page, 800);
     await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-open", "1");
   });
 
@@ -518,7 +577,7 @@ test.describe("PHONEMIN 44 px touch targets (360x640)", () => {
       await openPhone(page, { tab });
       await page.locator(id("term-sheet-handle")).click();
       await expect(page.locator(id(`term-tab-${tab}`))).toHaveAttribute("aria-selected", "true");
-      await page.waitForTimeout(800);
+      await elapse(page, 800);
       expect(await undersized(page, ".kb-termshell__sheet-body")).toEqual([]);
     });
   }
@@ -537,11 +596,18 @@ for (const vp of [
       await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
       await expect(page.locator(id("kb-drive-direct-toggle"))).toBeVisible();
       await expect(page.locator(id("kb-drive-key-Enter"))).toBeVisible();
-      const grip = await box(page, id("term-sheet-handle"));
-      for (const sel of [".kb-term-phone__bar", id("kb-drive-keybar"), id("kb-drive-key-Enter")]) {
-        const b = await box(page, sel);
-        expect(overlap(grip, b), `grip ${JSON.stringify(grip)} covers ${sel} ${JSON.stringify(b)}`).toBe(false);
-      }
+      await expect(async () => {
+        const parts = {
+          grip: id("term-sheet-handle"),
+          "title bar": ".kb-term-phone__bar",
+          "key bar": id("kb-drive-keybar"),
+          "Enter key": id("kb-drive-key-Enter"),
+        };
+        const { grip, ...others } = await boxesOf(page, parts, { first: true });
+        for (const [what, b] of Object.entries(others)) {
+          expect(overlap(grip, b), `grip ${JSON.stringify(grip)} covers the ${what} ${JSON.stringify(b)}`).toBe(false);
+        }
+      }).toPass(SETTLE);
     });
   });
 }

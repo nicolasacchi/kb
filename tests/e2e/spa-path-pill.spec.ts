@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // G2 (retargeted, v0.12 X1 finish): the floating pill's path chip retired;

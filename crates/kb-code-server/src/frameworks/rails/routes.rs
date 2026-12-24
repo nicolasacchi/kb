@@ -237,7 +237,7 @@ fn resource_action_addr(action: &str, base: &[String], plural: bool) -> Option<R
 /// Entry point — see the module doc. `path` is the source-relative path
 /// (used verbatim as `FrameworkEdge::src_path`).
 pub fn extract(path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let root = tree.root_node();
@@ -1039,7 +1039,7 @@ const DEVISE_OVERRIDE_CONTROLLERS: &[&str] = &[
 /// top-level and unnamespaced, so this covers the actual target repo
 /// exactly).
 pub fn extract_devise_overrides(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1207,7 +1207,7 @@ Rails.application.routes.draw do
   namespace :trade do
     resources :rounds, only: [] do
       collection do
-        get :search_pharmacies
+        get :search_warehouses
       end
       member do
         post :merge_catalogs
@@ -1218,7 +1218,7 @@ end
 "#;
         let edges = extract("config/routes.rb", src);
         let got = dst_symbols(&edges);
-        assert!(got.contains(&"trade/rounds#search_pharmacies".to_string()));
+        assert!(got.contains(&"trade/rounds#search_warehouses".to_string()));
         assert!(got.contains(&"trade/rounds#merge_catalogs".to_string()));
     }
 
@@ -1554,7 +1554,7 @@ end
     /// a form that fails HERE, without a fixture read, when it drifts.
     #[test]
     fn the_split_routes_file_shape_gets_every_address_too() {
-        let src = b"# frozen_string_literal: true\n\nnamespace :trade do\n  resources :rounds, only: %i[index show] do\n    collection do\n      get :search_pharmacies\n    end\n    member do\n      post :merge_catalogs\n    end\n    resources :catalogs, only: [:create]\n  end\nend\n";
+        let src = b"# frozen_string_literal: true\n\nnamespace :trade do\n  resources :rounds, only: %i[index show] do\n    collection do\n      get :search_warehouses\n    end\n    member do\n      post :merge_catalogs\n    end\n    resources :catalogs, only: [:create]\n  end\nend\n";
         let edges = extract("config/routes/trade.rb", src);
         assert_eq!(
             address_of(&edges, "trade/rounds#index"),
@@ -1565,8 +1565,8 @@ end
             "GET /trade/rounds/:id"
         );
         assert_eq!(
-            address_of(&edges, "trade/rounds#search_pharmacies"),
-            "GET /trade/rounds/search_pharmacies"
+            address_of(&edges, "trade/rounds#search_warehouses"),
+            "GET /trade/rounds/search_warehouses"
         );
         assert_eq!(
             address_of(&edges, "trade/rounds#merge_catalogs"),

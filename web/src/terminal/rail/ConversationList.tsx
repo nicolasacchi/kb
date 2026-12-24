@@ -8,15 +8,24 @@
 // first visible row id + its offset are recorded on scroll and restored after
 // the rows change (virtual coordinates first, then a few animation frames of
 // DOM drift correction).
+//
+// Rows are memoised: a row re-renders for its own data, its match mark and the
+// shared bookmark/note/resend state, never for the rail's freshness tick or a
+// find keystroke that leaves its mark alone. The scroll anchor is measured at
+// most once per animation frame; a row change flushes a measurement still
+// pending before React writes the new rows, so a prepend always restores the
+// row that was at the top when it landed.
 
 import {
+  Component,
   forwardRef,
+  memo,
+  useEffect,
   useImperativeHandle,
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   type Ref,
@@ -27,6 +36,7 @@ import { Icon } from "@kb/ui/icons";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
+import { useDraft } from "../drafts";
 import { ResendActions } from "./resend/ResendActions";
 import type { ResendApi } from "./resend/useResend";
 import { WINDOW_THRESHOLD } from "./convPages";
@@ -69,6 +79,8 @@ const NOTE_TOO_LONG_MESSAGE = `A note is at most ${MAX_NOTE_CHARS} characters`;
 export type VirtualOverrides = Partial<VirtualizerOptions<HTMLDivElement, HTMLElement>>;
 
 interface Props {
+  /** Whose panel it is: an unsaved note is kept for this terminal (`drafts.ts`). */
+  termId: string;
   rows: readonly ConvRow[];
   hrefFor: (row: ConvRow) => string | null;
   resend: ResendApi;
@@ -79,6 +91,8 @@ interface Props {
   notes?: RowNotes | null;
   /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
   copyAnswer?: CopyAnswer;
+  /** A line of text before the row `id` ("New since you looked"). */
+  line?: { id: string; text: string } | null;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -91,6 +105,7 @@ function plural(n: number, word: string): string {
 }
 
 interface RowProps {
+  termId: string;
   row: ConvRow;
   href: string | null;
   resend: ResendApi;
@@ -99,28 +114,37 @@ interface RowProps {
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
+  /** The line that stands before this row. */
+  line?: string;
   windowedIndex?: number;
-  style?: CSSProperties;
+  /** Windowed only: the row's offset in the list (px). A number, so an unmoved row keeps equal props. */
+  start?: number;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, style, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
   const noteOn = !!notes && isTurnId(row.id);
   const note = noteOn ? notes?.get(row.id) : undefined;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(termId, `note ${row.id}`);
+  // "opened" by the reader just now takes the focus; "back" is an editor that came back with its text and does not.
+  const [editor, setEditor] = useState<"opened" | "back" | null>(draft === "" ? null : "back");
+  const editing = editor !== null;
   const [noteErr, setNoteErr] = useState<string | null>(null);
+  const closeEditor = (): void => {
+    setEditor(null);
+    setDraft("");
+  };
   const openEditor = (): void => {
     if (editing) {
-      setEditing(false);
+      closeEditor();
       return;
     }
     setDraft(note ?? "");
     setNoteErr(null);
-    setEditing(true);
+    setEditor("opened");
   };
   const saveNote = (): void => {
     if (!notes) return;
@@ -128,13 +152,13 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
     if (r === "capped") setNoteErr(NOTE_CAP_MESSAGE);
     else if (r === "too-long") setNoteErr(NOTE_TOO_LONG_MESSAGE);
     else if (r === "invalid") setNoteErr("This turn cannot carry a note");
-    else setEditing(false);
+    else closeEditor();
   };
   const onNoteKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      setEditing(false);
+      closeEditor();
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       saveNote();
@@ -177,9 +201,14 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
       data-bm-cursor={bookmarks && bookmarks.cursor === row.id ? "true" : undefined}
       data-index={windowedIndex}
       data-phone={phone ? "" : undefined}
-      style={style}
+      style={start === undefined ? undefined : { transform: `translateY(${start}px)` }}
       ref={measureRef}
     >
+      {line === undefined ? null : (
+        <p className="kb-convrail__since" data-testid="conv-since">
+          {line}
+        </p>
+      )}
       <div className="kb-convrail__card">
         {phone ? (
           // PHUICONV: ONE row of 44 px verbs: open, copy, star, Paste prompt (text, it writes to the
@@ -370,7 +399,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
               maxLength={MAX_NOTE_CHARS}
               rows={3}
               value={draft}
-              autoFocus
+              autoFocus={editor === "opened"}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setNoteErr(null);
@@ -389,13 +418,13 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
                   data-testid="conv-note-delete"
                   onClick={() => {
                     notes?.remove(row.id);
-                    setEditing(false);
+                    closeEditor();
                   }}
                 >
                   Delete
                 </button>
               ) : null}
-              <button type="button" className="kb-convrail__btn" data-testid="conv-note-cancel" onClick={() => setEditing(false)}>
+              <button type="button" className="kb-convrail__btn" data-testid="conv-note-cancel" onClick={closeEditor}>
                 Cancel
               </button>
             </div>
@@ -423,7 +452,7 @@ function Row({ row, href, resend, mine, mark, bookmarks, notes, copyAnswer, wind
       </div>
     </li>
   );
-}
+});
 
 interface WindowedHandle {
   scrollToIndex: (index: number, align: "start" | "center" | "end" | "auto") => void;
@@ -437,7 +466,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -469,6 +498,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
         return (
           <Row
             key={r.id}
+            termId={termId}
             row={r}
             href={hrefFor(r)}
             resend={resend}
@@ -477,8 +507,9 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             bookmarks={bookmarks}
             notes={notes}
             copyAnswer={copyAnswer}
+            line={line?.id === r.id ? line.text : undefined}
             windowedIndex={v.index}
-            style={{ transform: `translateY(${v.start}px)` }}
+            start={v.start}
             measureRef={virt.measureElement}
           />
         );
@@ -492,8 +523,35 @@ interface Anchor {
   offset: number;
 }
 
-export const ConversationList = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
+interface BeforeRowsCommitProps {
+  rows: readonly ConvRow[];
+  /** The row the line stands before. */
+  lineAt: string | null;
+  flush: () => void;
+}
+
+/**
+ * Runs `flush` when the rows or the line's place changed, BEFORE React writes that change into the
+ * DOM: the one moment the old rows are still laid out and the new ones are
+ * known to be coming. Hooks have no such phase; `getSnapshotBeforeUpdate` is it.
+ */
+class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
+  getSnapshotBeforeUpdate(prev: Readonly<BeforeRowsCommitProps>): null {
+    if (prev.rows !== this.props.rows || prev.lineAt !== this.props.lineAt) this.props.flush();
+    return null;
+  }
+
+  componentDidUpdate(): void {
+    // Declared because React requires it beside getSnapshotBeforeUpdate.
+  }
+
+  render(): null {
+    return null;
+  }
+}
+
+const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
+  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -510,6 +568,10 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
   const settlingRef = useRef(false);
   const settleGenRef = useRef(0);
   const prevFirstRef = useRef<string | null>(null);
+  const lineAt = line?.id ?? null;
+  const prevLineRef = useRef({ rows, lineAt });
+  /** The animation frame a scroll scheduled its anchor measurement on; 0 = none pending. */
+  const captureFrameRef = useRef(0);
   const windowed = rows.length > WINDOW_THRESHOLD;
 
   const markOf = (id: string): MatchMark => (id === current ? "current" : matches.has(id) ? "match" : undefined);
@@ -519,6 +581,11 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
   const rowEl = (id: string): HTMLElement | null => rowEls().find((e) => e.dataset.turn === id) ?? null;
 
   const captureAnchor = (): void => {
+    // Measuring now answers a measurement still scheduled.
+    if (captureFrameRef.current !== 0) {
+      cancelAnimationFrame(captureFrameRef.current);
+      captureFrameRef.current = 0;
+    }
     const sc = scrollerRef.current;
     if (!sc || settlingRef.current) return;
     const top = sc.getBoundingClientRect().top;
@@ -530,6 +597,30 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
       }
     }
   };
+
+  // Scroll events arrive several per frame and a measurement reads every mounted row's box:
+  // one per frame is all the anchor needs.
+  const scheduleCapture = (): void => {
+    if (captureFrameRef.current !== 0) return;
+    if (typeof requestAnimationFrame !== "function") {
+      captureAnchor();
+      return;
+    }
+    captureFrameRef.current = requestAnimationFrame(() => {
+      captureFrameRef.current = 0;
+      captureAnchor();
+    });
+  };
+  // A scroll whose measurement has not run yet must still count before the rows change under it.
+  const flushCapture = (): void => {
+    if (captureFrameRef.current !== 0) captureAnchor();
+  };
+  useEffect(
+    () => () => {
+      if (captureFrameRef.current !== 0) cancelAnimationFrame(captureFrameRef.current);
+    },
+    [],
+  );
 
   // An explicit scroll (match, edge, focus) outranks a pending anchor settle.
   const cancelSettle = (): void => {
@@ -573,20 +664,24 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
     requestAnimationFrame(settle);
   };
 
-  // After every row change: a prepend restores the recorded anchor; anything
-  // else just refreshes it.
+  // After every row change: a prepend restores the recorded anchor, and so does
+  // a line that comes, goes or moves among the same rows; anything else just
+  // refreshes it.
   useLayoutEffect(() => {
     const first = rows.length > 0 ? rows[0].id : null;
     const prevFirst = prevFirstRef.current;
     prevFirstRef.current = first;
-    if (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst)) {
+    const was = prevLineRef.current;
+    prevLineRef.current = { rows, lineAt };
+    const lineMoved = was.rows === rows && was.lineAt !== lineAt;
+    if (lineMoved || (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst))) {
       restoreAnchor();
       return;
     }
     captureAnchor();
     // restoreAnchor/captureAnchor read refs and `rows` of this very render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows]);
+  }, [rows, lineAt]);
 
   useImperativeHandle(handleRef, () => ({
     scrollToId: (id, align = "center") => {
@@ -666,12 +761,14 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
       data-testid="conv-scroll"
       data-windowed={windowed ? "true" : "false"}
       ref={setScrollerRef}
-      onScroll={captureAnchor}
+      onScroll={scheduleCapture}
     >
+      <BeforeRowsCommit rows={rows} lineAt={lineAt} flush={flushCapture} />
       {windowed ? (
         scroller === null ? null : (
         <WindowedBody
           ref={winRef}
+          termId={termId}
           rows={rows}
           hrefFor={hrefFor}
           resend={resend}
@@ -684,15 +781,19 @@ export const ConversationList = forwardRef<ConvListHandle, Props>(function Conve
           bookmarks={bookmarks}
           notes={notes}
           copyAnswer={copyAnswer}
+          line={line}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} />
           ))}
         </ul>
       )}
     </div>
   );
 });
+
+/** Memoised: the rail re-renders every 30 s for its freshness caption, with nothing here to redraw. */
+export const ConversationList = memo(ConversationListImpl);

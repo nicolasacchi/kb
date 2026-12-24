@@ -3,7 +3,7 @@
 namespace :trade do
   resources :rounds, only: %i[index show] do
     collection do
-      get :search_pharmacies
+      get :search_warehouses
     end
     member do
       post :merge_catalogs

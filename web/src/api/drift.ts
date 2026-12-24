@@ -75,7 +75,12 @@ type TermRowLoosened =
   | "pausing"
   | "memory"
   | "unresponsive";
-export type _TermRowFacts = Assert<Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened>>>;
+// TERMUI3's label, pin and title pass through outside the generated type (see terms.ts);
+// a key the generated type gains must leave this list.
+type TermRowPassThrough = "label" | "pinned" | "title";
+type PassThroughNotInWire = [Extract<keyof TermItem, TermRowPassThrough>] extends [never] ? true : false;
+type TermRowFactsMatch = Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened | TermRowPassThrough>>;
+export type _TermRowFacts = Assert<[TermRowFactsMatch, PassThroughNotInWire] extends [true, true] ? true : false>;
 // Every wire enrichment value (and, BPH-S2, every pause fact: optional in the
 // client so an older daemon still reads) must be readable as the client's.
 type TermRowEnriched = "session_id" | "state" | "blocked" | "session_hint" | "keep_running" | "ended" | "pausing" | "memory" | "unresponsive";

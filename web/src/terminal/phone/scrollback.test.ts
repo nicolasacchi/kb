@@ -6,6 +6,9 @@ describe("scrollbackFor", () => {
     expect(PHONE_SCROLLBACK_CAP).toBe(20_000);
     expect(scrollbackFor({ scrollback: 50_000 }, true)).toBe(20_000);
   });
+  it("is the same for a phone that got the short history as for one that got the long one", () => {
+    expect(scrollbackFor({ scrollback: 20_000 }, true)).toBe(scrollbackFor({ scrollback: 50_000 }, true));
+  });
   it("leaves the desktop profile untouched", () => {
     expect(scrollbackFor({ scrollback: 50_000 }, false)).toBe(50_000);
   });

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // OL L5 — the Index view (?view=list): sticky sortable header + column chooser.

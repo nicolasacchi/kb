@@ -11,8 +11,10 @@ import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
-import { loadPrefs } from "../hub/termPrefs";
-import { deriveAttention, transitions, type AttnEvent, type AttnRow } from "./derive";
+import { useTermPrefs } from "../hub/useTermPrefs";
+import { askFocus } from "../focusIntent";
+import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
+import { NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
 import { getNotifyPref } from "./notifyPref";
@@ -29,6 +31,8 @@ export default function NotifyHost(): null {
   const { terms, isLoading, isError } = useNotifyTerms(admitted);
   const { rows: live, loading: liveLoading } = useLiveSessions();
   const { snoozed } = useSnoozedRows(live);
+  // The operator's labels and pins, read from storage once per change (not once per pass below).
+  const prefs = useTermPrefs();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [vis, setVis] = useState(0);
@@ -37,7 +41,7 @@ export default function NotifyHost(): null {
     document.addEventListener("visibilitychange", on);
     return () => document.removeEventListener("visibilitychange", on);
   }, []);
-  const prevRef = useRef<AttnRow[] | null>(null);
+  const prevRef = useRef<readonly AttnRow[] | null>(null);
   const finishedRef = useRef<Set<string>>(new Set());
   const navRef = useRef(navigate);
   navRef.current = navigate;
@@ -49,7 +53,8 @@ export default function NotifyHost(): null {
   // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
   // forget: only a non-admitted state resets; a failed poll keeps every mark.
   const settled = !isLoading && !isError && !liveLoading;
-  const viewed = parseHubUrl(pathname, "").id ?? legacyId(pathname);
+  const pageId = parseHubUrl(pathname, "").id ?? legacyId(pathname);
+  const split = useSplitPage();
 
   useEffect(() => {
     if (!admitted) {
@@ -60,36 +65,48 @@ export default function NotifyHost(): null {
       return;
     }
     if (!settled) return;
+    // A holder that missed one probe is stale for this read and may answer the next. Such a read is not an
+    // ending: nothing is raised or forgotten for it, and its last real row stays the baseline (derive.ts
+    // `holdStale`). Only a dead pane ends a terminal here.
+    const stale = new Set<string>();
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
-    const rows: AttnRow[] = joinHub(terms, live, loadPrefs()).map((h) => ({
-      termId: h.term.id,
-      sid: h.term.session_id ?? null,
-      state: h.live?.state ?? h.term.state ?? null,
-      // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
-      blocked:
-        !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
-        (h.term.blocked === true || h.live?.blocked === true),
-      ended: h.term.pane_dead,
-      title: h.title,
-      project: h.project,
-    }));
+    const read: AttnRow[] = joinHub(terms, live, prefs).map((h) => {
+      if (h.term.stale && !h.term.pane_dead) stale.add(h.term.id);
+      return {
+        termId: h.term.id,
+        sid: h.term.session_id ?? null,
+        state: h.live?.state ?? h.term.state ?? null,
+        // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
+        blocked:
+          !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
+          (h.term.blocked === true || h.live?.blocked === true),
+        ended: h.term.pane_dead,
+        title: h.title,
+        project: h.project,
+      };
+    });
+    const rows = holdStale(prevRef.current, read, stale);
     const isHidden = hidden();
-    const { events } = deriveAttention(prevRef.current, rows, isHidden ? null : viewed);
+    // Both terminals of a page that shows two; one that another one's full screen covers is not seen.
+    const viewed = isHidden ? NONE_VIEWED : seenTerminals(split, pageId);
+    const { events } = deriveAttention(prevRef.current, rows, viewed);
     // Marks: finished-unseen set by finished events (also those behind a summary),
     // cleared on viewing while visible or when the terminal ends/disappears.
     const fin = finishedRef.current;
     const ids = new Map(rows.map((r) => [r.termId, r]));
-    for (const e of transitions(prevRef.current, rows, isHidden ? null : viewed)) {
+    for (const e of transitions(prevRef.current, rows, viewed)) {
       if (e.kind === "finished") fin.add(e.termId);
     }
     for (const id of [...fin]) {
       const r = ids.get(id);
       // An unbound terminal's only signal IS its dead pane, so that mark outlives it until opened.
-      if (r === undefined || (r.ended && r.sid !== null) || (!isHidden && id === viewed)) fin.delete(id);
+      if (r === undefined || (r.ended && r.sid !== null) || viewed.has(id)) fin.delete(id);
     }
     const next: Record<string, { asks: boolean; finishedUnseen: boolean }> = {};
     for (const r of rows) {
-      const asks = r.blocked && r.sid !== null && !r.ended;
+      // A stale terminal shows no ask while it does not answer (it cannot be answered either); the ask
+      // is back, without a second toast, with the first read that finds it alive and still blocked.
+      const asks = r.blocked && r.sid !== null && !r.ended && !stale.has(r.termId);
       const fu = fin.has(r.termId);
       if (asks || fu) next[r.termId] = { asks, finishedUnseen: fu };
     }
@@ -99,12 +116,17 @@ export default function NotifyHost(): null {
 
     const wantOs = isHidden && getNotifyPref() && osGranted();
     for (const e of events) {
-      const url = eventUrl(e);
       const text = eventText(e);
-      toast.info(text, { label: eventLabel(e), onClick: () => navRef.current(url) });
-      if (wantOs) osNotify(e, text, () => navRef.current(url));
+      const go = (): void => {
+        if (e.kind === "summary") return void navRef.current(eventUrl(e));
+        askFocus(e.termId);
+        openTerminal(navRef.current, e.termId);
+      };
+      toast.info(text, { label: eventLabel(e), onClick: go });
+      if (wantOs) osNotify(e, text, go);
     }
-  }, [admitted, settled, terms, live, viewed, vis, snoozed]);
+    // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
+  }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
 
   return null;
 }

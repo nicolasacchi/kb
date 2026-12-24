@@ -59,13 +59,16 @@ export interface TicketResult {
  * `routes/terms.rs`), so every runner fact is as nullable here as on the wire
  * (a stale holder, a socket on disk that nothing answers, reports `{id,
  * stale: true}` with every fact `null`; consumers must handle that, the compiler
- * enforces it). Two deliberate differences, both checked in `drift.ts`:
+ * enforces it). Three deliberate differences, all checked in `drift.ts`:
  *
  *   * the enrichment fields (`session_id`, `state`, `blocked`, `session_hint`)
  *     are optional, so a reader tolerates a daemon from before them;
  *   * `renderer` is narrowed to the one value the SPA acts on. The wire carries
  *     any string (a newer runner may add one); `decodeTermRow` keeps
- *     `"fullscreen"` and treats every other value as the classic renderer.
+ *     `"fullscreen"` and treats every other value as the classic renderer;
+ *   * `label`, `pinned` and `title` are not in the generated type: the daemon
+ *     passes them through as the runner sends them, absent when it does not
+ *     know them, so they are optional here.
  */
 export type TermRow = Omit<
   TermItem,
@@ -95,7 +98,21 @@ export type TermRow = Omit<
    * means the classic main-screen renderer (and every older runner).
    */
   renderer?: "fullscreen";
+  /**
+   * The operator's label, whether the terminal is pinned, and the program's own
+   * terminal title as tmux knows it. ABSENT: this runner does not know (an older
+   * one, or a stale row that did not answer). `null` / `false`: known, not set.
+   */
+  label?: string | null;
+  pinned?: boolean;
+  title?: string | null;
 };
+
+/** The `PATCH /api/terms/{id}` body: only the fields to change; a null label clears it. */
+export interface TermPrefsPatch {
+  label?: string | null;
+  pinned?: boolean;
+}
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */
 export type Renderer = "classic" | "fullscreen";
@@ -106,7 +123,8 @@ export interface TermSessionHint {
   via: "cwd";
 }
 
-async function termsError(res: Response): Promise<TermsApiError> {
+/** The refusal in a non-2xx answer of a terminal route. */
+export async function termsError(res: Response): Promise<TermsApiError> {
   let type: string | null = null;
   let message = `${res.status} ${res.statusText}`;
   try {
@@ -264,6 +282,11 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     session_hint: hint,
   };
   if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  // Label, pin and title stay ABSENT unless the runner reported them; a value
+  // of the wrong type is read as not reported.
+  if (raw.label === null || typeof raw.label === "string") row.label = raw.label;
+  if (typeof raw.pinned === "boolean") row.pinned = raw.pinned;
+  if (raw.title === null || typeof raw.title === "string") row.title = raw.title;
   return row;
 }
 
@@ -350,6 +373,19 @@ export function subscribeTermsLimit(l: () => void): () => void {
   return () => limitListeners.delete(l);
 }
 
+/** Problem type of a reap-only removal whose holder answered: the terminal is alive, nothing was removed. */
+export const TERMINAL_NOT_STALE_TYPE = "urn:kb:errors:terminal-not-stale";
+/** Problem type of a reap-only removal against a runner too old to know the op (never falls back to a kill). */
+export const TERMINAL_REAP_UNSUPPORTED_TYPE = "urn:kb:errors:terminal-reap-unsupported";
+
+/** True when `e` is the typed "this terminal answered, it is alive" refusal of a reap-only removal. */
+export function isNotStale(e: unknown): boolean {
+  return e instanceof TermsApiError && e.type === TERMINAL_NOT_STALE_TYPE;
+}
+
+/** What a stale-row Remove tells the operator when the holder answered after all. */
+export const NOT_STALE_MESSAGE = "This terminal answered, so it is alive. Nothing was removed.";
+
 /**
  * End a terminal: `POST /api/terms/{id}/kill`. Operator-intent only (call from
  * a confirmed click): same gate as `mintTicket` (same-origin Origin, intent
@@ -357,9 +393,21 @@ export function subscribeTermsLimit(l: () => void): () => void {
  * already gone (`exit_code: null`). Non-2xx throws `TermsApiError`. The caller
  * never marks the terminal ended itself: the exit frame and the `term.ended`
  * SSE do.
+ *
+ * `reapOnly` (BPH-A4) sends `?only=stale`: the runner removes the leftovers of
+ * a stale row only when no holder answers, and refuses with the typed
+ * `terminal-not-stale` 409 (see `isNotStale`) when one does. Use it for every
+ * row listed as `stale`: that word means a holder did not answer the list's
+ * short probe, which a slow live holder can also do. It is never a fall back to
+ * a kill, also not against an old runner (a typed 409 instead).
  */
-export async function killTerm(termId: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/kill`, {
+export async function killTerm(
+  termId: string,
+  signal?: AbortSignal,
+  opts?: { reapOnly?: boolean },
+): Promise<void> {
+  const query = opts?.reapOnly ? "?only=stale" : "";
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/kill${query}`, {
     method: "POST",
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
@@ -368,12 +416,89 @@ export async function killTerm(termId: string, signal?: AbortSignal): Promise<vo
 }
 
 /**
+ * Save a terminal's label and/or pin: `PATCH /api/terms/{id}`, same gate as
+ * `killTerm`. Answers what the runner now holds. Non-2xx throws
+ * `TermsApiError` (409: the runner is too old to keep them; 404: gone); a reply
+ * without both fields is a 502.
+ */
+export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<{ label: string | null; pinned: boolean }> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}`, {
+    method: "PATCH",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await termsError(res);
+  const body = (await res.json().catch(() => null)) as { label?: unknown; pinned?: unknown } | null;
+  const label = body?.label;
+  if ((label !== null && typeof label !== "string") || typeof body?.pinned !== "boolean") {
+    throw new TermsApiError(502, null, "bad label and pin reply");
+  }
+  return { label, pinned: body.pinned };
+}
+
+/**
+ * A prompt on the screen of a terminal whose session reports that it asks: its own lines, from the question to
+ * the last option, and the token that names them (`Prompt` in `crates/kb-server/src/terminal/ask.rs`). A key
+ * that answers sends the token back, and goes only while the daemon still sees the same prompt.
+ */
+export interface TermPrompt {
+  lines: string[];
+  token: string;
+  /** The program itself left out a part of what it asks about: the daemon takes only a refusal. */
+  abridged: boolean;
+}
+
+/**
+ * TERMUI: the pane's visible screen as plain text, `GET /api/terms/{id}/read`.
+ * One runner call per request, no viewer slot, never cached (`no-store`).
+ * The text is terminal bytes: the caller keeps it out of TanStack Query (the
+ * peek card's module store holds it). `prompt` is there only when the daemon
+ * found a whole one; `promptCut`: one that is not whole is on the screen.
+ * Non-2xx throws `TermsApiError`; a reply without a string `text` is
+ * a 502.
+ */
+export async function readTermScreen(
+  termId: string,
+  signal?: AbortSignal,
+): Promise<{ text: string; truncated: boolean; prompt?: TermPrompt; promptCut?: true }> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/read`, {
+    headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) throw await termsError(res);
+  const body = (await res.json().catch(() => null)) as {
+    text?: unknown;
+    truncated?: unknown;
+    prompt?: { lines?: unknown; token?: unknown; abridged?: unknown } | null;
+    prompt_cut?: unknown;
+  } | null;
+  if (typeof body?.text !== "string") throw new TermsApiError(502, null, "bad read reply");
+  const { lines, token, abridged } = body.prompt ?? {};
+  const known = typeof token === "string" && Array.isArray(lines) && lines.every((l) => typeof l === "string");
+  return {
+    text: body.text,
+    truncated: body.truncated === true,
+    ...(known ? { prompt: { lines: lines as string[], token: token as string, abridged: abridged === true } } : {}),
+    ...(body.prompt_cut === true ? { promptCut: true as const } : {}),
+  };
+}
+
+/**
  * The WebSocket URL for a panel. `ws:`/`wss:` is derived from
  * `currentDaemonBase()` (or `location` for a same-origin daemon);
  * `from` is the resume offset, included only when `from > 0`; `epoch`
  * (the tap stream epoch `from` belongs to) and `mseq` (newest marker
  * sequence applied, only when > 0) ride along with it and are dropped
- * without it.
+ * without it. `profile` is a phone's request for the shorter history; it goes
+ * on a resume too, which may still end in a full join. A desktop leaves it out,
+ * and a daemon that does not know it ignores it. So it is with `deflate`: this
+ * browser reads compressed frames (see `terminal/inflate.ts`), and with
+ * `history`: a full join sends at most this many lines (left out: all of them).
  * Same-origin daemons only (the server demands exact Origin equality).
  */
 export function wsUrl(
@@ -382,6 +507,9 @@ export function wsUrl(
   from?: number,
   epoch?: string,
   mseq?: number,
+  profile?: "phone",
+  deflate = false,
+  history?: number,
 ): string {
   const base = currentDaemonBase();
   let scheme: string;
@@ -408,5 +536,8 @@ export function wsUrl(
     if (epoch !== undefined && epoch !== "") q.set("epoch", epoch);
     if (mseq !== undefined && Number.isSafeInteger(mseq) && mseq > 0) q.set("mseq", String(mseq));
   }
+  if (profile !== undefined) q.set("profile", profile);
+  if (history !== undefined) q.set("history", String(history));
+  if (deflate) q.set("deflate", "1");
   return `${scheme}://${host}/api/terms/${encodeURIComponent(termId)}/ws?${q.toString()}`;
 }

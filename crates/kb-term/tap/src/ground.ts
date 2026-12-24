@@ -1,7 +1,7 @@
 // kb-term tap: ground tracker for the quiescent-join rule (T6).
 //
-// Pure byte-at-a-time tracker over the POST-transform viewer stream (the bytes
-// the twin parses). `atGround()` reports whether the parser sits between
+// Pure tracker over the POST-transform viewer stream (the bytes the twin
+// parses). `atGround()` reports whether the parser sits between
 // complete byte sequences: not inside ESC, CSI, OSC, DCS, APC, PM or SOS, and
 // not inside an incomplete UTF-8 sequence.
 //
@@ -20,6 +20,11 @@
 //   non-continuation) abandons the partial sequence -- ground can only be
 //   reached again via the normal state machine. Pure tracker: no imports,
 //   and deliberately independent of the T3 stripper.
+//
+// Text is not walked byte by byte. In ground state only an ESC changes the
+// state, and it also abandons a partial UTF-8 sequence, so everything before
+// the next ESC can be skipped. With no ESC left in the chunk, the last few
+// bytes alone decide how many continuation bytes are still owed.
 type State = 'ground' | 'esc' | 'csi' | 'osc' | 'dcs' | 'apc' | 'pm' | 'sos';
 
 const ESC = 0x1b;
@@ -27,14 +32,51 @@ const BEL = 0x07;
 const CAN = 0x18;
 const SUB = 0x1a;
 
+/** Continuation bytes a UTF-8 lead byte asks for. 0x80..0xBF without a lead,
+ * 0xC0, 0xC1, 0xF5..0xFF and ASCII are not leads and ask for none. */
+function continuationsAfter(b: number): number {
+  if (b >= 0xc2 && b <= 0xdf) return 1;
+  if (b >= 0xe0 && b <= 0xef) return 2;
+  if (b >= 0xf0 && b <= 0xf4) return 3;
+  return 0;
+}
+
+/** Continuation bytes still owed after bytes[from..], which holds no ESC,
+ * when `owed` were owed before it. The last byte that is not a continuation
+ * decides, whatever came before it. No lead asks for more than three, so
+ * three continuation bytes at the end settle every sequence. */
+function owedAtEnd(bytes: Uint8Array, from: number, owed: number): number {
+  let run = 0;
+  for (let i = bytes.length - 1; i >= from && run < 3; i--) {
+    const b = bytes[i];
+    if (b < 0x80 || b > 0xbf) return Math.max(0, continuationsAfter(b) - run);
+    run++;
+  }
+  return Math.max(0, owed - run);
+}
+
 export class GroundTracker {
   private state: State = 'ground';
   private utf8Pending = 0;
   private total = 0;
 
   push(bytes: Uint8Array): void {
-    for (let i = 0; i < bytes.length; i++) this.step(bytes[i]);
     this.total += bytes.length;
+    let i = 0;
+    while (i < bytes.length) {
+      if (this.state !== 'ground') {
+        this.step(bytes[i++]);
+        continue;
+      }
+      const esc = bytes.indexOf(ESC, i);
+      if (esc === -1) {
+        this.utf8Pending = owedAtEnd(bytes, i, this.utf8Pending);
+        return;
+      }
+      this.state = 'esc';
+      this.utf8Pending = 0;
+      i = esc + 1;
+    }
   }
 
   atGround(): boolean {
@@ -55,31 +97,10 @@ export class GroundTracker {
     this.total = 0;
   }
 
+  /** One byte inside an escape sequence or a string. Ground is handled in
+   * `push`, and no UTF-8 continuation is ever owed outside it. */
   private step(b: number): void {
-    // UTF-8 continuation accounting (applies in ground state; escape states
-    // never carry UTF-8 continuations because ESC abandons a partial one).
-    if (this.utf8Pending > 0) {
-      if (b >= 0x80 && b <= 0xbf) {
-        this.utf8Pending--;
-        return;
-      }
-      // Invalid continuation: abandon the partial sequence and re-process
-      // this byte in the state machine.
-      this.utf8Pending = 0;
-    }
     switch (this.state) {
-      case 'ground': {
-        if (b === ESC) {
-          this.state = 'esc';
-          return;
-        }
-        if (b >= 0xc2 && b <= 0xdf) this.utf8Pending = 1;
-        else if (b >= 0xe0 && b <= 0xef) this.utf8Pending = 2;
-        else if (b >= 0xf0 && b <= 0xf4) this.utf8Pending = 3;
-        // 0x80..0xBF standalone (C1/continuation without a lead), 0xF5..0xFF
-        // and C0 bytes: not introducers; stay at ground.
-        return;
-      }
       case 'esc': {
         if (b === ESC) return; // re-ESC: another introducer starts
         if (b === 0x5b) { this.state = 'csi'; return; }  // [

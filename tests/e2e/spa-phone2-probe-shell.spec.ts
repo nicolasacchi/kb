@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import {
@@ -112,14 +112,15 @@ test("shell: capture sheet", async ({ page }, info) => {
       await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
     },
     regions: {
-      dialog: { sel: '[role="dialog"][aria-label="capture files"]' },
-      "close button": { sel: '[role="dialog"][aria-label="capture files"] button[aria-label="close"]' },
-      "dialog buttons": { sel: '[role="dialog"][aria-label="capture files"] button', all: true },
-      "dialog fields": { sel: '[role="dialog"][aria-label="capture files"] :is(input, textarea, select)', all: true },
+      // On a phone the sheet is named by its title (aria-labelledby), so an aria-label selector finds nothing.
+      dialog: { sel: "[data-kb-sheet]" },
+      "close button": { sel: '[data-kb-sheet] button[aria-label="close"]' },
+      "dialog buttons": { sel: "[data-kb-sheet] button", all: true },
+      "dialog fields": { sel: "[data-kb-sheet] :is(input, textarea, select)", all: true },
     },
     keyboard: true,
     beforeKeyboard: async (p) => {
-      await p.locator('[role="dialog"][aria-label="capture files"] textarea').first().focus().catch(() => undefined);
+      await p.locator("[data-kb-sheet] textarea").first().focus().catch(() => undefined);
     },
   });
 });
@@ -180,34 +181,67 @@ test("shell: terminals hub list (baseline for the SHELL goldens)", async ({ page
   });
 });
 
-// Q8: both notices at once. The new-build notice needs the identity answer rewritten AFTER load plus a
-// persisted pageshow (the bfcache-restore trigger); the daemon-down banner needs the SSE link lost for
-// longer than its 3 s grace, which going offline does. A banner that does not show reports null.
+/** Run the page's timers a second at a time until `target` shows, for at most `ms`. */
+async function runUntilVisible(page: Page, target: Locator, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline && !(await target.isVisible())) {
+    await page.clock.runFor(1_000);
+    // What the timers requested is answered in real time.
+    await target.waitFor({ state: "visible", timeout: 100 }).catch(() => undefined);
+  }
+}
+
+// Q8: both notices. The new-build notice needs the identity answer rewritten plus a persisted pageshow (the
+// bfcache-restore trigger) and two reads 2 s apart; the daemon-down banner needs the SSE link lost for longer
+// than its 3 s grace. Only the in-tab stream is cut by going offline (a SharedWorker keeps its own link), and
+// only once it reconnects, which a second persisted pageshow makes it do. A phone shows one banner row at a
+// time, so the new-build box is read before the link is cut. A banner that does not show reports null, and so
+// does the overlap unless one reading holds both banners.
 test("Q8: both banners showing: heights and overlap", async ({ page, context }) => {
+  await page.clock.install();
+  await page.addInitScript(() => localStorage.setItem("kb:sse:transport", "direct"));
+  // One real read, then the same answer again: the page also asks while it is offline.
+  let identity: Record<string, unknown> | null = null;
   await page.route("**/api/identity", async (route) => {
-    const res = await route.fetch();
-    const j = (await res.json()) as Record<string, unknown>;
-    await route.fulfill({ response: res, json: { ...j, build_sha: "feedfacefeedfacefeedfacefeedfacefeedface" } });
+    identity ??= (await (await route.fetch()).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...identity, build_sha: "feedfacefeedfacefeedfacefeedfacefeedface" } });
   });
   await home(page);
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
-  await page.waitForTimeout(6000);
+  const read = () =>
+    page.evaluate(() => {
+      const box = (sel: string) => {
+        const e = document.querySelector(sel);
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      };
+      return { down: box(".kb-daemon-down"), build: box('[data-testid="new-build-notice"]'), spine: box(".kb-head"), tabbar: box(".kb-tabbar") };
+    });
+  const restored = () => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  // The daemon-down banner only shows on a page that has been connected once.
+  await page
+    .waitForFunction(
+      () => {
+        const w = window as unknown as { __KB_SSE__?: { status(): { daemons: { phase: string }[] } } };
+        return (w.__KB_SSE__?.status().daemons ?? []).some((d) => d.phase !== "disconnected");
+      },
+      undefined,
+      { timeout: 6000 },
+    )
+    .catch(() => undefined);
+  await restored();
+  await runUntilVisible(page, page.locator('[data-testid="new-build-notice"]'), 6000);
+  const online = await read();
   await context.setOffline(true);
-  await page.waitForTimeout(4500);
-  const m = await page.evaluate(() => {
-    const box = (sel: string) => {
-      const e = document.querySelector(sel);
-      if (!e) return null;
-      const r = e.getBoundingClientRect();
-      return { x: r.x, y: r.y, w: r.width, h: r.height };
-    };
-    return { down: box(".kb-daemon-down"), build: box('[data-testid="new-build-notice"]'), spine: box(".kb-head"), tabbar: box(".kb-tabbar") };
-  });
+  await restored();
+  await runUntilVisible(page, page.locator(".kb-daemon-down"), 6000);
+  const m = await read();
   await context.setOffline(false);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   const f = (b: { x: number; y: number; w: number; h: number } | null) => (b ? `${b.x},${b.y} ${b.w}x${b.h}` : "null");
   const overlap =
     m.down && m.build ? m.down.y < m.build.y + m.build.h && m.build.y < m.down.y + m.down.h && m.down.x < m.build.x + m.build.w && m.build.x < m.down.x + m.down.w : null;
-  answer(8, `390x760 daemon-down ${f(m.down)} | new-build ${f(m.build)} | spine ${f(m.spine)} | tabbar ${f(m.tabbar)} | banners overlap each other ${overlap}`);
+  answer(8, `390x760 daemon-down ${f(m.down)} | new-build (before the link was cut) ${f(online.build)} | spine ${f(m.spine)} | tabbar ${f(m.tabbar)} | banners overlap each other ${overlap}`);
 });
 
 // Q12: which shell renders on a landscape phone (915x412, touch)?

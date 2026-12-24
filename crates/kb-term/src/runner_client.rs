@@ -400,6 +400,7 @@ mod tests {
                 resume_sid: None,
                 handoff_from: None,
                 renderer: None,
+                id: None,
                 cwd: "/tmp".to_string(),
                 cols: None,
                 rows: None,
@@ -584,7 +585,16 @@ mod tests {
             if let Some(g) = gate {
                 g.delivered.notify_one();
             }
-            if wrote.is_err() || close_after {
+            if close_after {
+                // Not only dropped: a child another test forks at this moment
+                // holds a copy of the descriptor, which keeps the connection
+                // open. A shutdown holds for every copy.
+                let conn = read.into_inner().reunite(write).unwrap();
+                let conn = conn.into_std().unwrap();
+                conn.shutdown(std::net::Shutdown::Both).unwrap();
+                return;
+            }
+            if wrote.is_err() {
                 return;
             }
         }
@@ -857,7 +867,7 @@ mod tests {
         let out = dir.join("typed.bin");
         let ready = dir.join("ready");
         let script = dir.join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             format!(
                 "#!/bin/sh\n\

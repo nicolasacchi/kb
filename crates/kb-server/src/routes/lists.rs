@@ -156,7 +156,7 @@ pub struct EntryPatchBody {
 
 /// Serde helper: a field that distinguishes absent (outer `None`) from
 /// JSON `null` (inner `None`). Pair with `#[serde(default)]`.
-fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: serde::Deserialize<'de>,
     D: serde::Deserializer<'de>,
@@ -176,17 +176,17 @@ impl Enrichment {
     fn empty() -> Self {
         Enrichment {
             doc: None,
-            reading: kb_core::reading::summarize(&[], &[], false),
+            reading: kb_core::reading::summarize(&[], &[], None, false),
         }
     }
 }
 
 /// Build the per-artifact enrichment map for a set of entry rows.
 ///
-/// Two batched storage-actor round-trips for the WHOLE deduped id set
-/// (was two per distinct artifact, serially): one lance `id IN (…)` scan
-/// (`get_by_ids`) + one grouped sqlite reading query
-/// (`reading_inputs_for_artifacts`). Read-state stays DERIVED per entry
+/// Three batched storage-actor round-trips for the WHOLE deduped id set
+/// (never one per artifact): one lance `id IN (…)` scan (`get_by_ids`), one
+/// grouped sqlite reading query (`reading_inputs_for_artifacts`) and the
+/// requester's places (`reading_places`). Read-state stays DERIVED per entry
 /// (invariant #25) — only the fetch pattern batches. Every distinct
 /// artifact id in `rows` is present in the returned map (doc `None` =
 /// tombstone, empty reading summary when the artifact was never opened).
@@ -231,13 +231,23 @@ async fn enrich_artifacts(
         }
     };
 
+    let places = ctx
+        .storage
+        .reading_places(&ids, user)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading_places failed; deriving without places");
+            HashMap::new()
+        });
+
     let mut map: HashMap<String, Enrichment> = HashMap::with_capacity(ids.len());
     for id in ids {
         let doc = doc_by_id.remove(&id);
-        let summary = match reading.get(&id) {
-            Some((sections, visits)) => kb_core::reading::summarize(sections, visits, false),
-            None => kb_core::reading::summarize(&[], &[], false),
-        };
+        let (sections, visits) = reading
+            .get(&id)
+            .map(|(s, v)| (s.as_slice(), v.as_slice()))
+            .unwrap_or_default();
+        let summary = kb_core::reading::summarize(sections, visits, places.get(&id), false);
         map.insert(
             id,
             Enrichment {

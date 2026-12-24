@@ -362,7 +362,7 @@ fn the_synthesized_program_parses_as_ruby() {
 ";
     let d = doc(src);
     let prog = extract::ruby_program(&d, src);
-    let (tree, _) = crate::lang::parse("ruby", prog.source.as_bytes()).expect("ruby parse");
+    let tree = crate::lang::parse("ruby", prog.source.as_bytes()).expect("ruby parse");
     assert!(
         !tree.root_node().has_error(),
         "synthesized program did not parse:\n{}",

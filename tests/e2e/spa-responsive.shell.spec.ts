@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 import { expectNoHorizontalScroll, seedHeaderPills, unseedHeaderPills, type HeaderSeed } from "./fixtures/phone2-fixtures";
 
@@ -104,15 +104,14 @@ test.describe("mobile library landing (OL L6)", () => {
     expect(sb.height).toBeGreaterThanOrEqual(43.5);
     await expect(page.locator(".kb-head .kb-search-mini__placeholder")).toHaveCount(0);
     const menu = page.locator("[data-kb-spine-menu]");
-    const mb = (await menu.boundingBox())!;
-    const glyph = await menu.evaluate((el) => {
+    const offCentre = await menu.evaluate((el) => {
       const r = document.createRange();
       r.selectNodeContents(el);
       const g = r.getBoundingClientRect();
-      return { top: g.top, bottom: g.bottom };
+      const b = el.getBoundingClientRect();
+      return Math.abs((g.top + g.bottom) / 2 - (b.top + b.bottom) / 2);
     });
-    const mid = (glyph.top + glyph.bottom) / 2;
-    expect(Math.abs(mid - (mb.y + mb.height / 2))).toBeLessThan(4);
+    expect(offCentre).toBeLessThan(4);
     await expect(page.locator(".kb-tabbar .kb-tabbar__tab").first()).toHaveText("Library");
   });
 

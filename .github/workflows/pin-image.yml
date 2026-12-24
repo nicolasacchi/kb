@@ -1,0 +1,70 @@
+# Pins a deployed image against ghcr-gc (BPH-A3). Adds `deployed-<sha12>` next
+# to the existing `main-<sha12>` (or `hotfix-<sha12>`) tag of the SAME image
+# version, for kb and kb-code. A version that carries any non-main-* tag is
+# never selected by scripts/ghcr-gc.sh, so the running image and its rollback
+# target cannot be pruned from the registry.
+#
+#   gh workflow run pin-image.yml -f sha12=<12 hex> [-f unpin=true]
+#
+# `unpin` removes nothing by itself (a registry tag delete is not scriptable
+# with the workflow token); drop old pins by hand or let the next pruning pass
+# of the package owner do it. The host only needs read:packages; this
+# workflow carries the write grant.
+name: pin-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha12:
+        description: "12-hex sha of the deployed image (main-<sha12> or hotfix-<sha12> must exist)"
+        type: string
+        required: true
+      source_prefix:
+        description: "Existing tag prefix to pin"
+        type: choice
+        options: [main, hotfix]
+        default: main
+
+concurrency:
+  group: pin-image
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  pin:
+    name: pin deployed-<sha12> (${{ matrix.suffix == '' && 'kb' || 'kb-code' }})
+    if: github.repository == 'nicolasacchi/kb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        suffix: ["", "-code"]
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Add the deployed-<sha12> tag
+        env:
+          REPO: ${{ github.repository }}
+          SHA12: ${{ inputs.sha12 }}
+          PREFIX: ${{ inputs.source_prefix }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA12" =~ ^[0-9a-f]{12}$ ]] || { echo "sha12 must be 12 lowercase hex" >&2; exit 1; }
+          case "$PREFIX" in main|hotfix) ;; *) echo "bad prefix" >&2; exit 1 ;; esac
+          IMAGE="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')${SUFFIX}"
+          docker buildx imagetools create --tag "${IMAGE}:deployed-${SHA12}" "${IMAGE}:${PREFIX}-${SHA12}"
+          echo "pinned ${IMAGE}:deployed-${SHA12}" >> "$GITHUB_STEP_SUMMARY"

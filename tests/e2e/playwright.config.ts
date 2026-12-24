@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import type { ReporterDescription } from "@playwright/test";
+import { PORT_OFFSET } from "./helpers";
 
 // V72-C3 — GitHub-hosted CI runners are load, not logic: with 282 specs
 // (chromium+firefox) on a shared hosted runner, one random `expect` a run
@@ -17,7 +18,7 @@ const isCI = !!process.env.CI;
 // projects (KB_E2E_TERMINAL=1, real tmux + tap + kb-termd; see
 // terminal-stack/README.md). Every default project ignores it.
 const TERMINAL_STACK = process.env.KB_E2E_TERMINAL === "1";
-const STACK_SPEC = /spa-terminal-stack(-files|-alt)?\.spec\.ts/;
+const STACK_SPEC = /spa-terminal-stack(-files|-alt|-holder)?\.spec\.ts/;
 
 // T17 - the phone terminal spec runs on the phone projects only.
 const PHONE_SPEC = /spa-terminal(s-hub)?-phone(-direct)?\.spec\.ts/;
@@ -55,6 +56,9 @@ const GFX_ARGS = [
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.ts/,
+  // Playwright deletes this directory when a run starts, so a second run beside
+  // the first needs its own.
+  outputDir: PORT_OFFSET ? `test-results-${PORT_OFFSET}` : "test-results",
   timeout: 60_000,
   // CI-only widening of the PER-ASSERTION budget (load, not a logic change):
   // doubles the 5s default so a slow-under-contention `expect` on a hosted

@@ -226,7 +226,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
 
   // OL IDEA2 — a new OPEN moves read-faceted Library shelves; nothing else.
   it("history.recorded kind=open also invalidates read-faceted docs queries only", () => {
-    emit("history.recorded", { kb: "demo", kind: "open" });
+    emit("history.recorded", { kb: "demo", kind: "open", id: 7 });
     type Call = {
       queryKey: unknown[];
       predicate?: (q: { queryKey: unknown[] }) => boolean;
@@ -244,6 +244,24 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     spy.mockClear();
     emit("history.recorded", { kb: "demo", kind: "search" });
     expect(keys().some((k) => (k as unknown[])[0] === "docs")).toBe(false);
+  });
+
+  it("a page turn or a mark (an open without an id) refreshes every Library row set", () => {
+    emit("history.recorded", { kb: "demo", kind: "open", artifact_id: "a1" });
+    const docs = (
+      spy.mock.calls as unknown as [
+        { queryKey: unknown[]; predicate?: (q: { queryKey: unknown[] }) => boolean },
+      ][]
+    )
+      .map((c) => c[0])
+      .filter((c) => c.queryKey[0] === "docs");
+    expect(docs).toHaveLength(1);
+    expect(docs[0].predicate!({ queryKey: ["docs", "demo", { tags: ["x"] }, 200] })).toBe(true);
+    // The folder listings carry no reading state.
+    expect(docs[0].predicate!({ queryKey: ["docs", "demo", "siblings", "pm"] })).toBe(false);
+    expect(keys()).toEqual(
+      expect.arrayContaining([["readingProgress", "demo"], ["lists"], ["list", "demo"]]),
+    );
   });
 
   // LSC-4 — session.state fires only on a derived-state TRANSITION (never
@@ -281,6 +299,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   it("term.commands invalidates exactly [\"term\", \"commands\"]", () => {
     emit("term.commands", { rev: 3 });
     expect(keys()).toEqual([["term", "commands"]]);
+  });
+
+  it("term.launches invalidates exactly [\"term\", \"launches\"]", () => {
+    emit("term.launches", { rev: 3 });
+    expect(keys()).toEqual([["term", "launches"]]);
   });
 
   // PQUI — a project's queue event invalidates that project's key only.

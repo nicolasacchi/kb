@@ -264,6 +264,15 @@ fn holds_term(r: &LiveRow, now_unix: i64, policy: &LivePolicy) -> bool {
     !matches!(state, LiveState::Finished | LiveState::PresumedEnded)
 }
 
+/// Whether `r` claims a running turn in a bound terminal but has been silent
+/// for `RECHECK_SECS`: a harness that died looks exactly like this, because it
+/// sends no beat. `state` is the row's derived state at `now_unix`.
+pub fn quiet_turn_in_terminal(r: &LiveRow, state: LiveState, now_unix: i64) -> bool {
+    matches!(state, LiveState::Working | LiveState::Stalled)
+        && r.term_bound_unix.is_some()
+        && now_unix - r.last_activity_unix >= crate::terminal::dir_refresh::RECHECK_SECS
+}
+
 /// The daemon-wide live registry. `std::sync::Mutex` — every method here is
 /// synchronous (no `.await` inside the critical section), so the guard
 /// never crosses an await point (invariant #15).
@@ -838,6 +847,74 @@ impl LiveRegistry {
             })
             .map(|r| r.session_id.clone());
         (winner.as_deref() == Some(sid)).then_some(row_term)
+    }
+
+    /// Every `(terminal, bound at)` a row that has not ended is bound to.
+    pub fn bound_terms(&self) -> Vec<(String, i64)> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.values()
+            .filter(|r| r.holder != Holder::Ended)
+            .filter_map(|r| Some((r.term.clone()?, r.term_bound_unix?)))
+            .collect()
+    }
+
+    /// End every row whose verified binding is `term`, a terminal the daemon
+    /// knows has ended. The binding names the harness process itself (the beat's
+    /// pid is the pane's), so that process is gone and will send no `end` beat;
+    /// the row becomes what an `end` beat would have made it.
+    ///
+    /// A row beaten since from another terminal or from outside no longer
+    /// carries `term` and is not touched. A later beat replaces the row as it
+    /// replaces any ended one. Returns one outcome per ended row.
+    pub fn end_for_term(&self, term: &str, now_unix: i64) -> Vec<RecordOutcome> {
+        let policy = LivePolicy::default();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ended = Vec::new();
+        for r in g.values_mut() {
+            if r.holder == Holder::Ended
+                || r.term_bound_unix.is_none()
+                || r.term.as_deref() != Some(term)
+            {
+                continue;
+            }
+            let (previous_state, _) = derive_state(
+                r.holder,
+                r.last_activity_unix,
+                now_unix,
+                kb_core::sessions::live::StateSource::Hook,
+                &policy,
+            );
+            let previous_blocked = r.blocked;
+            let previous_request_fp = r.request.as_ref().map(BlockedRequest::fingerprint);
+            r.holder = Holder::Ended;
+            r.last_activity_unix = now_unix;
+            r.touched_unix = now_unix;
+            r.blocked = false;
+            r.detail_reason = None;
+            r.blocked_tool = None;
+            r.blocked_since_unix = None;
+            r.request = None;
+            r.last_tool = None;
+            r.background = None;
+            r.status = None;
+            r.first_prompt = None;
+            let (state, confidence) = derive_state(
+                r.holder,
+                r.last_activity_unix,
+                now_unix,
+                kb_core::sessions::live::StateSource::Hook,
+                &policy,
+            );
+            ended.push(RecordOutcome {
+                row: r.clone(),
+                state,
+                confidence,
+                previous_state: Some(previous_state),
+                previous_blocked: Some(previous_blocked),
+                previous_request_fp,
+            });
+        }
+        ended
     }
 
     /// T13 — the composer gate state for `term` (§6).
@@ -2544,6 +2621,125 @@ mod tests {
             Some("term0001"),
         );
         assert_eq!(reg.term_for_session(sid, now).as_deref(), Some("term0001"));
+    }
+
+    // ---- a terminal that ended ends its session
+
+    #[test]
+    fn end_for_term_leaves_exactly_the_row_an_end_beat_leaves() {
+        // Everything a live row can hold: a prompt, a status, a tool, a hint.
+        let full = || {
+            let reg = LiveRegistry::new();
+            let mut r = with_term(with_pid(blocked_row("s1", 100), 42), "term0001");
+            r.title = Some("native".into());
+            r.first_prompt = Some("hint".into());
+            r.touches = vec![touch("a.rs", 100)].into();
+            r.tool_update = ToolUpdate::Started(lt("Bash", 100));
+            reg.record_beat_term(r, 100, BlockEffect::Set, true);
+            let status = LiveStatusInfo {
+                branch: Some("main".into()),
+                ..Default::default()
+            };
+            assert!(reg.record_status("s1", "claude", status).applied);
+            reg
+        };
+        let by_beat = full();
+        let mut end = with_term(with_pid(row("s1", Holder::Ended, 130, 130), 42), "term0001");
+        end.tool_update = ToolUpdate::Clear { at_unix: 130 };
+        by_beat.record_beat_term(end, 130, BlockEffect::Clear, false);
+
+        let by_term = full();
+        let out = by_term.end_for_term("term0001", 130);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].state, LiveState::Finished);
+        assert_eq!(out[0].previous_state, Some(LiveState::Working));
+        assert_eq!(out[0].previous_blocked, Some(true));
+        assert_eq!(
+            format!("{:?}", stored(&by_term, 130)),
+            format!("{:?}", stored(&by_beat, 130))
+        );
+        assert!(by_term.bound_terms().is_empty());
+        // Ended once: nothing is left to announce.
+        assert!(by_term.end_for_term("term0001", 131).is_empty());
+    }
+
+    #[test]
+    fn end_for_term_spares_a_session_resumed_elsewhere_and_an_unbound_one() {
+        let reg = LiveRegistry::new();
+        // Resumed in another terminal.
+        bound_session(&reg, "moved", 100);
+        reg.record_beat_term(
+            with_term(
+                with_pid(row("moved", Holder::Agent, 110, 110), 43),
+                "term0002",
+            ),
+            110,
+            BlockEffect::Clear,
+            true,
+        );
+        // Resumed outside kb-term: another pid, no claim.
+        bound_session(&reg, "outside", 111);
+        reg.record_beat_claimed(
+            with_pid(row("outside", Holder::Agent, 112, 112), 99),
+            112,
+            BlockEffect::Clear,
+            true,
+            None,
+        );
+        // Never bound, whatever pid it has.
+        reg.record_beat(with_pid(row("loose", Holder::Agent, 112, 112), 42), 112);
+        assert!(reg.end_for_term("term0001", 120).is_empty());
+        assert!(reg
+            .snapshot(120)
+            .iter()
+            .all(|(_, state, _)| *state == LiveState::Working));
+        assert_eq!(reg.bound_terms(), vec![("term0002".to_string(), 110)]);
+    }
+
+    #[test]
+    fn end_for_term_ends_a_row_a_later_start_took_the_terminal_from() {
+        // Both rows were beaten by the one process of that pane.
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "first", 100);
+        bound_session(&reg, "second", 110);
+        assert_eq!(reg.end_for_term("term0001", 120).len(), 2);
+        assert!(reg.session_for_term("term0001", 121).is_none());
+    }
+
+    #[test]
+    fn a_later_beat_makes_an_ended_by_terminal_row_live_again() {
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 100);
+        reg.end_for_term("term0001", 110);
+        let out = reg.record_beat(with_pid(row("s1", Holder::Agent, 120, 120), 99), 120);
+        assert_eq!(out.previous_state, Some(LiveState::Finished));
+        assert_eq!(out.state, LiveState::Working);
+        assert_eq!(out.row.term, None, "the ended terminal does not come back");
+        assert!(reg.end_for_term("term0001", 121).is_empty());
+    }
+
+    #[test]
+    fn only_a_silent_turn_in_a_bound_terminal_is_worth_asking_about() {
+        let reg = LiveRegistry::new();
+        bound_session(&reg, "s1", 1_000);
+        let quiet = |reg: &LiveRegistry, now: i64| {
+            let (r, state, _) = reg.snapshot(now).remove(0);
+            quiet_turn_in_terminal(&r, state, now)
+        };
+        assert!(!quiet(&reg, 1_299));
+        assert!(quiet(&reg, 1_300));
+        // Presumed ended already: it asks for nothing.
+        assert!(!quiet(&reg, 1_000 + 9 * 3600));
+        // Idle at its prompt, or not in a terminal.
+        let idle = LiveRegistry::new();
+        idle.record_beat_term(
+            with_term(row("s1", Holder::Human, 1_000, 1_000), "term0001"),
+            1_000,
+            BlockEffect::Clear,
+            true,
+        );
+        assert!(!quiet(&idle, 1_300));
+        assert!(!quiet(&unbound("s1", 1_000), 1_300));
     }
 
     #[test]
