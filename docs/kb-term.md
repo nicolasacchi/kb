@@ -720,6 +720,7 @@ time of writing (the profiles module is the authority):
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
 |---|---|---|---|---|---|
 | `omp` | none | `PI_FORCE_IMAGE_PROTOCOL=kitty`, `PI_CONFIG_FILES=<private overlay>` | `-r <sid>` | Ctrl-C, 300 ms, Ctrl-C, 300 ms, Ctrl-D | marked verified in the table's source comment |
+| `omp`, `renderer: fullscreen` | none | the same; the private overlay has three more keys | `-r <sid>` | the same | see [omp full-screen renderer](#omp-full-screen-renderer) |
 | `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer) | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
 | `claude`, `renderer: fullscreen` | none | `CLAUDE_CODE_NO_FLICKER=1` and the disable flag above is **absent** (and unset in the wrapper, in case the tmux server inherited it) | `-r <sid>` | text `/exit`, Enter | see [Claude full-screen renderer](#claude-full-screen-renderer) |
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
@@ -737,7 +738,8 @@ Fixed rules:
   global omp config is never read or written): `tui.maxInlineImages: 0` (this
   means *keep every image*, not "off"), `tui.resizeScrollback: rebuild`,
   `display.collapseCompacted: false`. `kb-term doctor` fails if the on-disk
-  overlay does not carry these.
+  overlay does not carry these. A full-screen launch adds
+  [three keys](#omp-full-screen-renderer).
 - **Pane environment is an allowlist.** Copied from the runner's own environment:
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`,
   five `XDG_*` names, and the kb names `KB_DAEMON_URL`, `KB_CACHE_DIR`,
@@ -1917,8 +1919,10 @@ and End, to give it more rows. When what is left above the strip is less than
 the reader's minimum (200 px), or a full-screen program has the terminal (the
 alternate screen), the reader **collapses to its bar** with one sentence saying
 why ("The prompt needs the room...", "The question needs the room...", "A
-full-screen program has the terminal..."), and comes back by itself, at the same
-reading place, when there is room. It does not close. While it is collapsed the
+full-screen program has the terminal..."; an omp launched
+[full screen](#omp-full-screen-renderer) is not such a program), and comes back
+by itself, at the same reading place, when there is room. It does not close.
+While it is collapsed the
 terminal's own scroll and scroll keys are the terminal's again, and the terminal
 shows its whole grid when that fits, else its bottom rows.
 
@@ -2077,7 +2081,7 @@ covers text.
 
 - **Opening it.** Only the **Conversation** icon in the phone's title bar. It
   takes the reading slot where the terminal has a conversation to read (a bound
-  Claude or omp session, not the full-screen renderer); Read mode is then a row
+  Claude or omp session, not Claude's full-screen renderer); Read mode is then a row
   of the More sheet. Everywhere else the slot stays Read mode. A drag of any
   length scrolls the terminal's own history and never opens the reader. When
   nothing has been read yet the press asks, and the answer opens the reader or
@@ -3363,7 +3367,7 @@ composer stay and Fit to phone floats over the pane.
     reading slot, **More** (an accent dot while the grid is cropped) and **Hide panel**.
     The reading slot is ONE button: **Conversation** (pressed while the reader is
     open) where the terminal has a conversation to read (a bound Claude or omp
-    session, not the full-screen renderer), with Read mode as a row of the More
+    session, not Claude's full-screen renderer), with Read mode as a row of the More
     sheet; everywhere else it is **Read mode** and More has no such row. A fifth
     icon would leave the name no room on a 360 px phone. From Read mode the
     Conversation icon goes back to the live terminal first. With a hardware
@@ -3762,6 +3766,8 @@ What works, as observed on the real stack (tmux with `mouse off`, the tap,
   (one per half screen of travel); a still tap is a click report (on a picture
   it also opens the viewer). A long press
   does not open Read there: it says Read is unavailable in a full-screen program.
+  Over an agent launched full screen it says instead that the agent scrolls its
+  own history and, for omp, to open the Conversation.
 - **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
   selects (Option-drag on a Mac); the header caption says so once.
 - **Clipboard**: an OSC 52 copy from the program is written to the clipboard only
@@ -3783,7 +3789,8 @@ Known limits:
   still seeds without the mouse modes, and the wheel and click then reach the
   program only after it enables them again (many programs do on a resize or a
   key).
-- The Conversation view shows only its bar while a program is on the alternate
+- Except for an omp launched [full screen](#omp-full-screen-renderer), the
+  Conversation view shows only its bar while a program is on the alternate
   screen (it says why and comes back when the program ends), and Find and Read
   cover only the visible screen (Read is refused on a phone).
 - tmux with `mouse off` is the pinned configuration; the viewer's reports pass
@@ -3796,10 +3803,12 @@ Claude can render on the alternate screen (its own full-screen renderer, with
 its own scroll, selection and mouse handling). kb-term keeps the classic
 main-screen renderer as the default, because the Conversation view, the live
 tail, and Read and Find over scroll-back all work from the main screen's
-scroll-back. A Claude terminal can be launched with `renderer: "fullscreen"`
+scroll-back. (omp has the same choice, with less to give up: see
+[omp full-screen renderer](#omp-full-screen-renderer).) A Claude terminal can
+be launched with `renderer: "fullscreen"`
 instead (the launcher's "Full screen (Claude)" choice, desktop dialog and phone
-sheet alike). The option is a closed enum (`classic` | `fullscreen`), Claude
-only, never combined with a handoff (a handoff always stays classic), validated
+sheet alike). The option is a closed enum (`classic` | `fullscreen`), for Claude
+never combined with a handoff (a handoff into Claude always stays classic), validated
 at the route and again at the runner, and it never takes a free-form env
 variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 `CLAUDE_CODE_NO_FLICKER`.
@@ -3815,9 +3824,11 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   terminal list as `renderer`, so a reload, another tab and the hub know it.
   Restart and Duplicate from the hub keep the terminal's renderer.
 - **Version skew.** The runner reports the renderers it can launch in its
-  `ping` reply (`launch_renderers`); the daemon relays them as
-  `launch_renderers` on the terminal list. The launcher offers the choice only
-  when `fullscreen` is listed, so against an older runner there is no choice
+  `ping` reply (`launch_renderers`), and for which harnesses it takes
+  `fullscreen` (`fullscreen_harnesses`); the daemon relays both on the terminal
+  list. The launcher offers the choice only for a harness that is listed, and
+  for Claude alone when the runner lists `fullscreen` without saying for whom,
+  so against an older runner there is no choice
   and no error; a `fullscreen` launch that reaches an older runner anyway is
   refused with problem type `urn:kb:errors:terminal-renderer-unsupported`
   (409). A newer runner behind an older daemon sees an absent field, which is
@@ -3829,6 +3840,69 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   full-screen Claude (a native tool, the tmux paste buffer or OSC 52), `claude
   -r` under the full-screen renderer, and a crash exit without resets (the tap
   does reset the mouse modes on a leave-alt).
+
+## omp full-screen renderer
+
+omp 19.3 and newer can draw on the alternate screen and scroll its own
+transcript (`tui.screen: fullscreen`). A viewer that joins then needs one screen
+and no history, and a change of the grid repaints one screen instead of
+reprinting the whole session in every viewer. kb-term keeps the classic renderer
+as the default.
+
+**To try it:** Start a terminal, choose omp, tick **Full screen (omp)**, launch.
+A handoff into omp has the same box beside **Open in terminal**. The option is
+the one of Claude (`renderer: "fullscreen"`, checked at the route and again at
+the runner), so it is recorded, listed, saved with a launch and kept by Restart
+and Duplicate in the same way; a handoff into omp may carry it. An omp that is
+too old does not know the setting and starts as usual, still marked "Full
+screen": the launcher names the version it needs, and `kb-term doctor` shows the
+one that is installed.
+
+**What kb sets.** Three keys under `tui:` in the private overlay of that one
+launch. Your own omp settings are neither read nor written. As with every
+overlay key, `/settings` cannot change them in that session.
+
+| key | why |
+|---|---|
+| `screen: fullscreen` | the renderer itself |
+| `fullscreenMouse: true` | a viewer sends the wheel, and a finger's drag on a phone, as mouse reports; without them the browser's terminal turns a wheel into arrow keys, which walk through your old prompts |
+| `exitTranscript: true` | an omp that ends by itself writes its transcript to the normal screen, so the ended terminal can still be scrolled, searched and read |
+
+The last two are omp's defaults; they are set because your own settings may say
+otherwise. The rest is left to you: `tui.wheelLines` (0, the default, scrolls
+further the faster the reports come, up to six rows for each; 1 makes the text
+follow the finger on a phone), `tui.copyOnSelect` and `tui.scrollbar`.
+
+**What stays, what is different**
+
+- **The Conversation view stays**, live tail included: it reads the session's
+  file, not the screen. omp keeps its prompt, approvals and questions at the
+  bottom of the alternate screen, so the strip under the reader works as on the
+  normal screen. A picker that omp opens over its whole screen shows only its
+  last rows under the open reader; close the reader to use it.
+- **Find and Read** work from the terminal's scroll-back, and there is none.
+  Find searches the visible screen, Read on the phone does not open, and both
+  say why and point to the Conversation. omp's own search is Alt+/.
+- **Scrolling** is a round trip to the host for every step: the wheel, a drag,
+  PageUp and PageDown, Ctrl+Home and Ctrl+End. Shift+drag still selects in the
+  browser (Option+drag on a Mac).
+- **State, needs-you, the choice bar and answers from the list** work as before.
+  The state comes from omp's own reports. An answer is read from what the
+  terminal shows now, on either screen, and a question that is not whole on the
+  screen is still not answered from outside.
+- **Search over all terminals** covers the visible screen and whatever was on
+  the normal screen before omp started.
+- **At the end.** The transcript is written when omp quits by itself (`/exit`,
+  Ctrl+D). An omp that crashes writes none, and End removes the terminal with
+  what it shows, as always. The session's file has it in every case.
+- A `tui.screen: fullscreen` in your own settings also applies to a classic
+  launch. kb does not know of it then, and treats omp as any other program on
+  the alternate screen.
+
+**Not measured yet:** a real omp behind the web viewer (wheel, drag, a resize
+with two viewers, the transcript written at the end), pictures while the
+transcript scrolls, and the copy of a selection made inside omp (OSC 52 through
+the 10 s window above).
 
 ## Known limits and unverified
 

@@ -91,7 +91,7 @@ import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
-import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
+import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
@@ -280,7 +280,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
   // FSR2: a fullscreen terminal (from the terminal list, never from bytes) leads the row with its renderer chip.
   const renderer = termRow?.renderer;
-  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
+  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer, props.harness), [liveStatus, renderer, props.harness]);
+  const agentOnAlt = agentOnAltScreen(props.harness, renderer);
+  // FSR2: full screen, and the prompt is not at the bottom for the Conversation view to leave visible.
+  const convOff = renderer === "fullscreen" && !agentOnAlt ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {};
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   // TERMLINKS: id links read the VERIFIED binding only (the live row's session_id), never props.sid
@@ -658,6 +661,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termInst,
     isMobile,
     harness: props.harness,
+    agentOnAlt,
     termId: props.termId,
     liveRows,
     phase: shownPhase,
@@ -721,6 +725,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
       runFind(1);
     },
   });
+  // FSR2: a full-screen agent scrolls its own history, so Find has the screen alone: say so as it opens.
+  useEffect(() => {
+    if (findOpen && renderer === "fullscreen" && termRef.current?.buffer.active.type === "alternate") say(findScreenNote(props.harness));
+  }, [findOpen, renderer, props.harness, say, termRef]);
   const findNote =
     found === null ? ""
     : found.inHistory && history !== "whole" ? shortCountNote(found.total, history)
@@ -812,8 +820,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
       onSelect: conv.toggle,
-      // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
-      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      ...convOff,
       attrs: { "data-testid": "kb-term-conversation" },
     }),
     row(byId(VERBS_GROUP, "fit"), {
@@ -918,7 +925,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       id: "conversation",
       onClick: conv.toggle,
       pressed: conv.open,
-      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      ...convOff,
     },
     {
       id: "fit",

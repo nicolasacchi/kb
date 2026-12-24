@@ -14,7 +14,7 @@ vi.mock("../../components/ConfirmProvider", () => ({
 }));
 
 import { loadLastTermHarness, loadRecentTermCwds } from "../../api/prefs";
-import { setLaunchRenderers, setTermsLimit } from "../../api/terms";
+import { setFullscreenHarnesses, setTermsLimit } from "../../api/terms";
 import { __resetToasts, peekToasts } from "../../lib/toast";
 import { dropFocusIntent } from "../focusIntent";
 import { resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash";
@@ -97,7 +97,7 @@ beforeEach(() => {
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
   resetFirstPromptStash();
-  setLaunchRenderers(null);
+  setFullscreenHarnesses([]);
   setTermsLimit(null);
   __resetToasts();
   localStorage.clear();
@@ -187,6 +187,16 @@ describe("launching a saved one", () => {
     click("launch-confirm");
     await waitFor(() => expect(launches()).toHaveLength(1));
     expect(launches().map((c) => c.body)).toEqual(bySaved);
+  });
+
+  it("a full-screen omp is saved and started with its choice", async () => {
+    listFacts = { launch_renderers: ["classic", "fullscreen"], fullscreen_harnesses: ["claude", "omp"] };
+    store = { rev: 4, items: [{ id: "l_000000000003", name: "Quiet", harness: "omp", cwd: "/srv/demo", renderer: "fullscreen" }] };
+    await dialog();
+    expect(rows()[0].textContent).toContain("omp · full screen");
+    fireEvent.click(rows()[0]);
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "omp", cwd: "/srv/demo", renderer: "fullscreen" });
   });
 
   it("a refusal is the dialog's own message; the saved launch stays and nothing is stashed", async () => {

@@ -8,6 +8,7 @@
 // documented statusLine payload (see plugins/kb-memory/hooks/kb-status-tee.sh).
 
 import type { LiveStatusInfo } from "../api/generated/LiveStatusInfo";
+import { agentName, harnessCaps } from "./harnessCaps";
 
 export interface StatusChip {
   /** Stable key + `data-chip` attribute. */
@@ -51,10 +52,11 @@ export function statusChips(info: LiveStatusInfo | undefined | null): StatusChip
 }
 
 /**
- * FSR2: the renderer chip. A terminal launched with Claude's own full-screen
- * renderer wears it (a classic terminal gets no chip, so its header DOM is
- * unchanged). It states a fact about THIS terminal from the terminal list, not
- * a live-status value: it leads the row.
+ * FSR2: the renderer chip. A terminal launched with the harness's own
+ * full-screen renderer wears it (a classic terminal gets no chip, so its header
+ * DOM is unchanged). It states a fact about THIS terminal from the terminal
+ * list, not a live-status value: it leads the row. This is Claude's; the one of
+ * a harness that keeps the Conversation view says so.
  */
 export const RENDERER_CHIP: StatusChip = {
   id: "renderer",
@@ -62,7 +64,15 @@ export const RENDERER_CHIP: StatusChip = {
   title: "Claude's full-screen renderer. The Conversation view, the live tail, and Read and Find over scroll-back are not available for this terminal.",
 };
 
+function rendererChip(harness: string): StatusChip {
+  if (!harnessCaps(harness, "fullscreen").conversation) return RENDERER_CHIP;
+  return {
+    ...RENDERER_CHIP,
+    title: `${agentName(harness)}'s full-screen renderer. It scrolls its own history, so Read and Find see only the screen. The Conversation view has all of it.`,
+  };
+}
+
 /** `chips` with the renderer chip first when the terminal is fullscreen; otherwise `chips` itself. */
-export function withRendererChip(chips: StatusChip[], renderer: "fullscreen" | undefined): StatusChip[] {
-  return renderer === "fullscreen" ? [RENDERER_CHIP, ...chips] : chips;
+export function withRendererChip(chips: StatusChip[], renderer: "fullscreen" | undefined, harness: string): StatusChip[] {
+  return renderer === "fullscreen" ? [rendererChip(harness), ...chips] : chips;
 }
