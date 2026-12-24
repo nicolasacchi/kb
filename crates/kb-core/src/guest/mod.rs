@@ -18,6 +18,7 @@ pub mod access;
 pub mod acts;
 pub mod drops;
 pub mod render;
+pub mod session_text;
 pub mod text;
 
 use std::io::Write as _;

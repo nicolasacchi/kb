@@ -752,7 +752,7 @@ kb reader list [--json] [--tokens-dir DIR]
 kb reader revoke ID [--tokens-dir DIR]
                                     revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
-kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR] [--json]
+kb guest issue --label L --kb a,b [--drop] [--sessions] [--expires 30d|4w] [--tokens-dir DIR] [--json]
                                     mint a guest key (offline, edits the guest
                                     token directory). The key is printed ONCE, on
                                     a line of its own after a setup block that
@@ -763,6 +763,10 @@ kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR]
                                     that); the `/capture` destination unless
                                     `[guest] acknowledge_capture_corpora` lists
                                     it; --drop with `[guest] drops = false`;
+                                    --sessions (the key may read the conversation
+                                    of the sessions in progress in the projects
+                                    of `[guest] session_roots`) with that list
+                                    empty;
                                     --expires above `[guest] max_expiry_days`
                                     (hard limit 90); a token directory that is
                                     the reader's, or that holds a record the
@@ -774,8 +778,8 @@ kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR]
 kb guest list [--json]              id, label, state (live|expired|revoked|
                                     not-yet-valid: a `created` in the future,
                                     which the daemon refuses), expiry, last
-                                    used, DROP (yes|-), corpora; never a
-                                    secret. A directory that cannot be read is
+                                    used, DROP and SESSIONS (yes|-), corpora;
+                                    never a secret. A directory that cannot be read is
                                     an error, a missing one an empty list
 kb guest revoke ID                  revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds and

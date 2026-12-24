@@ -8619,6 +8619,30 @@ mod subagent_view_tests {
     }
 }
 
+/// The interpreted transcript of the session `place` describes, under the
+/// scrub posture `scrub` (`tag` is [`scrub_tag`] of it): the chain's one view
+/// when the session is segmented and every member reads, else the newest
+/// capture's, from the view cache or built (scrub FIRST, then interpret,
+/// invariant #4). `GET …/view` and the guest tier's session read both call
+/// this; there is no second path. An `Err` is the problem response the route
+/// answers.
+pub(crate) async fn captured_view(
+    state: &Arc<KbHandles>,
+    session_id: &str,
+    place: &super::sessions_chain_view::SessionPlace,
+    scrub: kb_core::session_scrub::ScrubOptions,
+    tag: &str,
+) -> Result<super::sessions_chain_view::ServedView, Response> {
+    if let Some(m) = &place.chain {
+        if let Some(joined) = super::sessions_chain_view::chain_view(state, m, scrub, tag).await {
+            return Ok(joined);
+        }
+    }
+    super::sessions_chain_view::single_view(state, &place.capture, scrub, tag)
+        .await
+        .map_err(|e| e.into_response(session_id, "view build"))
+}
+
 /// `GET /api/sessions/{session_id}/view?fields=&turns=&scrub=` — the
 /// `session-view/1` interpreted IR (R1: ONE engine, three presenters — this
 /// is the wire presenter). Newest-capture-scoped (`locate_capture`, #11),
@@ -8666,16 +8690,9 @@ pub async fn view(
         None => None,
     };
 
-    // CAPSEG: a segmented session reads as ONE conversation (see the module).
-    let chain = match &place.chain {
-        Some(m) if sub.is_none() => {
-            super::sessions_chain_view::chain_view(&state, m, scrub, &tag).await
-        }
-        _ => None,
-    };
     let mut subagent = None;
-    let served = match (sub, chain) {
-        (Some(s), _) => {
+    let served = match sub {
+        Some(s) => {
             subagent = Some(s.info);
             super::sessions_chain_view::ServedView {
                 view: Arc::new(s.view),
@@ -8684,14 +8701,12 @@ pub async fn view(
                 redactions: s.redactions,
             }
         }
-        (None, Some(joined)) => joined,
-        (None, None) => {
-            let capture = &place.capture;
-            match super::sessions_chain_view::single_view(&state, capture, scrub, &tag).await {
-                Ok(served) => served,
-                Err(e) => return e.into_response(&session_id, "view build"),
-            }
-        }
+        // CAPSEG: a segmented session reads as ONE conversation (see the
+        // module).
+        None => match captured_view(&state, &session_id, &place, scrub, &tag).await {
+            Ok(served) => served,
+            Err(resp) => return resp,
+        },
     };
     let super::sessions_chain_view::ServedView {
         view,
@@ -10258,7 +10273,7 @@ fn tier0_wanted(q: &LiveStatusQuery) -> bool {
 
 /// `?blocked=1` keeps a row only while its claim is live: blocked AND not
 /// yet `presumed_ended` (eight hours of silence ends the claim).
-fn blocked_claim_live(blocked: bool, state: LiveState) -> bool {
+pub(crate) fn blocked_claim_live(blocked: bool, state: LiveState) -> bool {
     blocked && state != LiveState::PresumedEnded
 }
 
@@ -10332,7 +10347,7 @@ fn order_and_cap_live_status_rows(
 /// same line scrub as at intake, which also re-caps them (a capture row's
 /// `last_line` never passed intake). On loopback the row rides as stored —
 /// see the caller.
-fn redact_for_non_loopback(row: &mut LiveStatusRow) {
+pub(crate) fn redact_for_non_loopback(row: &mut LiveStatusRow) {
     // AH3 — the resume string must not re-leak what this floor removes: a grok
     // command carries `--cwd <full path>`, so a non-loopback reader gets it rebuilt
     // without one (invariant #11 LSC forced-scrub floor).
@@ -10608,8 +10623,6 @@ pub async fn live_status(
         &headers,
         &state.origin.trusted_proxies.load(),
     );
-    let now_unix = chrono::Utc::now().timestamp();
-
     let wanted_states: Vec<LiveState> = q
         .state
         .as_deref()
@@ -10620,6 +10633,68 @@ pub async fn live_status(
         Some(Err(resp)) => return resp,
         None => Vec::new(),
     };
+    let rows = live_rows(
+        &state,
+        &LiveRowsOpts {
+            states: wanted_states,
+            harnesses: wanted_harness,
+            project: q.project.clone(),
+            blocked: wants_raw_flag(&q.blocked),
+            tier0: tier0_wanted(&q),
+        },
+    )
+    .await;
+
+    let mut rows = order_and_cap_live_status_rows(rows, q.limit);
+    if !loopback {
+        for r in rows.iter_mut() {
+            redact_for_non_loopback(r);
+        }
+    }
+
+    let mut resp = Json(LiveStatusResponse { sessions: rows }).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// What [`live_rows`] keeps. The default keeps everything and builds the
+/// Tier-0 (capture-derived) layer.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveRowsOpts {
+    /// Keep only these states (empty = every state).
+    pub states: Vec<LiveState>,
+    /// Keep only these harnesses (empty = every harness).
+    pub harnesses: Vec<String>,
+    /// Keep only rows whose derived `project` equals this, case-insensitive.
+    pub project: Option<String>,
+    /// Only rows blocked on the operator, claim still live. A capture-derived
+    /// row can never be blocked.
+    pub blocked: bool,
+    /// Build the Tier-0 layer (landed captures with no registry entry).
+    pub tier0: bool,
+}
+
+impl Default for LiveRowsOpts {
+    fn default() -> Self {
+        Self {
+            states: Vec::new(),
+            harnesses: Vec::new(),
+            project: None,
+            blocked: false,
+            tier0: true,
+        }
+    }
+}
+
+/// The rows of `GET /api/sessions/live-status` BEFORE ordering, capping and
+/// the non-loopback scrub: registry rows plus the Tier-0 layer, through the
+/// root and name passes, filtered by `opts`. The handler and the guest tier
+/// both call this; neither builds a row of its own. The rows are unredacted
+/// (the full `cwd` included): a caller that is not loopback MUST run
+/// [`redact_for_non_loopback`] on every row it keeps.
+pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Vec<LiveStatusRow> {
+    let now_unix = chrono::Utc::now().timestamp();
 
     // T13 — the terminal winners map, built ONCE from the snapshot.
     let terminal_enabled = state.config.read().await.terminal.enabled();
@@ -10631,7 +10706,7 @@ pub async fn live_status(
             crate::live_registry::quiet_turn_in_terminal(r, *live_state, now_unix)
         })
     {
-        crate::terminal::dir_refresh::recheck_term_dir(&state, now_unix);
+        crate::terminal::dir_refresh::recheck_term_dir(state, now_unix);
     }
     let term_winners: std::collections::HashMap<String, String> = {
         use std::collections::HashMap;
@@ -10728,7 +10803,7 @@ pub async fn live_status(
     // window, however many the corpus holds.
     let known_ids = &known_ids;
     let mut tier0_futs: Vec<super::CorpusFut<'_, Vec<LiveStatusRow>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter().filter(|_| tier0_wanted(&q)) {
+    for (kb_name, ctx) in state.kbs.iter().filter(|_| opts.tier0) {
         tier0_futs.push(Box::pin(async move {
             let list = match ctx
                 .storage
@@ -10909,17 +10984,17 @@ pub async fn live_status(
         }
     }
 
-    if wants_raw_flag(&q.blocked) {
+    if opts.blocked {
         // Eight hours of silence ends the claim, as for any agent row.
         rows.retain(|r| blocked_claim_live(r.blocked, r.state));
     }
-    if !wanted_states.is_empty() {
-        rows.retain(|r| wanted_states.contains(&r.state));
+    if !opts.states.is_empty() {
+        rows.retain(|r| opts.states.contains(&r.state));
     }
-    if !wanted_harness.is_empty() {
-        rows.retain(|r| wanted_harness.contains(&r.harness));
+    if !opts.harnesses.is_empty() {
+        rows.retain(|r| opts.harnesses.contains(&r.harness));
     }
-    if let Some(p) = q.project.as_deref() {
+    if let Some(p) = opts.project.as_deref() {
         rows.retain(|r| {
             r.project
                 .as_deref()
@@ -10927,18 +11002,7 @@ pub async fn live_status(
                 .unwrap_or(false)
         });
     }
-
-    let mut rows = order_and_cap_live_status_rows(rows, q.limit);
-    if !loopback {
-        for r in rows.iter_mut() {
-            redact_for_non_loopback(r);
-        }
-    }
-
-    let mut resp = Json(LiveStatusResponse { sessions: rows }).into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
+    rows
 }
 
 /// One row of `GET /api/sessions/live-touches` (kb-live-touches/1). Every

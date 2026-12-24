@@ -552,11 +552,38 @@ operator's. `[guest]` is not an identity tier and not an ACL.
   default category, the `[terminal.files]` corpus, the capture destination)
   with NO waiver. A key `unsafe_allow_personal_corpora` under `[guest]` is
   ignored; `[guest] acknowledge_capture_corpora` is its own list.
-  `render::ABSENT` names what the surface never serves: memory, sessions,
-  slate, dispatch, terminal, mcp. Validation refuses a hostname that is
+  `render::ABSENT` names what the surface does not serve: memory, sessions,
+  slate, dispatch, terminal, mcp (a key that may follow sessions is not told
+  `sessions` and `terminal`). Validation refuses a hostname that is
   loopback or a wildcard, listed in `[server] hostnames`, equal to the
   `parent_origin` host or the `[reader]` hostname, or under
   `artifact_host_suffix`.
+- **Sessions in progress** (GSESS, operator ruling 2026-12-24;
+  `routes/guest_sessions.rs`). A key with the `sessions` grant may read the
+  conversation of a session while ALL hold, decided again on every call: the
+  live registry holds it (never a row built from a landed capture, which cannot
+  tell a waiting session from one that just ended) as working, stalled, waiting
+  or cold; its `cwd` equals a `[guest] session_roots` entry or lies under it,
+  compared by path components on the unredacted row; and the main `cwd` of its
+  newest capture, when there is one, lies under a root too, so a `cd` does not
+  open another project's session. A store that does not answer hides them all.
+  Empty roots (the default) = the two verbs do not exist.
+  Anything else, a finished session included, is the one `not-found`. It is
+  read only: no terminal byte is written, nothing is approved or started, and
+  no terminal id leaves. There is no second path to the data: the rows are
+  `sessions::live_rows` (then ALWAYS `redact_for_non_loopback`), the text is
+  `sessions::captured_view` plus `conv_tail::bound_tail` (the registry's
+  VERIFIED binding only), walked by one more presenter,
+  `kb_core::guest::session_text`, that adds no interpretation. Each finished
+  block passes the secrets, paths AND entropy scrub before it is cut to size.
+  The memory floor holds for what kb put into a session: `MemoryInjection`,
+  `SystemReminder` and thinking are never shown, a call to a kb tool (by name,
+  whatever its case: omp prints `Kb_recall`) shows neither input nor output,
+  and the result of any other call that asked kb, or whose input is not whole
+  in the interpreted transcript, is replaced by a fixed line (a best effort on
+  the call's name and text, and said so). No text of a session can start a line
+  the way a block header does. Whatever else a session printed is operator
+  content that leaves the machine.
 - **Operator side** (`routes/guest_api.rs`: `/api/guest`, `/log`, `/pause`,
   `/resume`, `/drops*`). These ride `auth_bearer` and `host_guard` and are
   unreachable on the guest or reader Host. PAUSE and REJECT narrow and need only
@@ -574,8 +601,10 @@ operator's. `[guest]` is not an identity tier and not an ACL.
   not stop a local process that forges both headers. Whatever a guest read has
   left the machine: pause and revoke stop new calls and recall nothing.
 - **Canaries:** 11 (the guest Host reaches nothing), 12 (a guest cannot reach
-  memory), 14 (guest search answers only from readable text). Tests:
-  `tests/guest_boundary.rs`, `tests/guest_surface.rs`, `tests/guest_api.rs`, each
+  memory), 14 (guest search answers only from readable text), 15 (a guest
+  cannot read a session outside the roots). Tests:
+  `tests/guest_boundary.rs`, `tests/guest_surface.rs`, `tests/guest_api.rs`,
+  `tests/guest_sessions.rs`, each
   carrying `// invariant:4` markers.
 
 ### 5. `<template id="kb-prompt">` convention
@@ -2207,7 +2236,13 @@ wider than the screen; the scrub is the same secrets-only floor `/view` forces f
 non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
-live-status lane's token-plus-scrub one.
+live-status lane's token-plus-scrub one. *GSESS (2026-12-24, operator ruling):* the
+tail has ONE more caller, the guest surface, in process through
+`conv_tail::bound_tail` and never through the route: a guest key with the
+`sessions` grant reads a session in progress inside `[guest] session_roots` as
+text, with paths and entropy scrubbed on top of the secrets floor and without
+reasoning, memory notes or kb's own output (full rules in #4). The route's gate,
+`/presence` and `/{id}/live` are unchanged.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
