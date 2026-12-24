@@ -48,7 +48,7 @@ type Atlas = (Option<f32>, Option<f32>, Option<i16>);
 
 /// Every tenth session was captured after the last atlas pass.
 fn atlas_of(session: usize) -> Option<(f32, f32, i16)> {
-    (session % 10 != 0).then(|| {
+    (!session.is_multiple_of(10)).then(|| {
         let at = session as f32;
         (at * 0.25, at * -0.5, (session % 7) as i16)
     })
