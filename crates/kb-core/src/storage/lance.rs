@@ -464,12 +464,6 @@ pub struct Storage {
     last_fts_build: std::sync::Mutex<Option<std::time::Instant>>,
     last_vector_build: std::sync::Mutex<Option<std::time::Instant>>,
     last_chunk_vector_build: std::sync::Mutex<Option<std::time::Instant>>,
-    /// `(manifest version, manifests on disk)` at the last full listing. Each
-    /// commit adds exactly one manifest, so the count between listings follows
-    /// from the version number alone. Cleared by a prune, which removes some.
-    version_census: std::sync::Mutex<Option<(u64, u64)>>,
-    /// Full manifest listings since open.
-    version_listings: std::sync::atomic::AtomicU64,
     /// SQ5 — sibling table for passage embeddings, with its OWN IVF-PQ
     /// dirty gate so chunk writes never rebuild the doc-vector index (and
     /// vice-versa). Always opened; empty until a kb opts into chunking.
@@ -574,13 +568,6 @@ impl Storage {
         .filter(|(behind, _)| behind.load(Ordering::Relaxed))
         .map(|(_, last_build)| self.update_held_for(last_build))
         .min()
-    }
-
-    /// Number of full manifest listings since open (see
-    /// [`Self::dataset_stats`]). Observability + test hook.
-    pub fn version_listing_count(&self) -> u64 {
-        self.version_listings
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Number of real FTS index updates since open (0 while nothing changed).
@@ -989,8 +976,6 @@ impl Storage {
             last_fts_build: std::sync::Mutex::new(None),
             last_vector_build: std::sync::Mutex::new(None),
             last_chunk_vector_build: std::sync::Mutex::new(None),
-            version_census: std::sync::Mutex::new(None),
-            version_listings: std::sync::atomic::AtomicU64::new(0),
             chunk_table,
             chunk_vector_needs_build: std::sync::atomic::AtomicBool::new(false),
             chunk_vector_build_count: std::sync::atomic::AtomicU64::new(0),
@@ -2279,13 +2264,7 @@ impl Storage {
                 tracing::warn!(error = %e, table = table.name(), "old vector index not removed");
             }
         }
-        let compacted =
-            Self::compact_table(&self.table, retention_minutes, delete_unverified).await;
-        *self
-            .version_census
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        let stats = compacted?;
+        let stats = Self::compact_table(&self.table, retention_minutes, delete_unverified).await?;
         // SQ5 — keep the chunk table compact too (best-effort; it
         // accumulates fragments per upsert just like the doc table).
         if let Err(e) =
@@ -2353,14 +2332,7 @@ impl Storage {
     /// Reads every manifest on disk. Must not run beside a read of an earlier
     /// version, whose files may be among the deleted ones.
     pub async fn prune_old_versions(&self, retention_minutes: i64) -> Result<CompactStats> {
-        let pruned = Self::prune_table(&self.table, retention_minutes, false).await;
-        if !matches!(&pruned, Ok(stats) if stats.old_versions_removed == 0) {
-            *self
-                .version_census
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-        }
-        let stats = pruned?;
+        let stats = Self::prune_table(&self.table, retention_minutes, false).await?;
         if let Err(e) = Self::prune_table(&self.chunk_table, retention_minutes, false).await {
             tracing::debug!(error = %e, "prune: chunk table failed (non-fatal)");
         }
@@ -2501,52 +2473,28 @@ impl Storage {
     }
 
     /// Cheap snapshot of dataset shape used by the auto-compact heuristics
-    /// (startup and periodic). No row is scanned.
-    ///
-    /// Listing versions reads every manifest on disk, which on a busy corpus
-    /// is thousands of files for a number that moves by one per commit. It is
-    /// listed once and then counted forward (`version_census`).
+    /// (startup and periodic). No row is scanned, and no manifest is read but
+    /// the current one: the versions are counted by the names of their files.
+    /// Listing them (`Table::list_versions`) opens every one, close to a
+    /// gigabyte on a busy corpus, at each start.
     pub async fn dataset_stats(&self) -> Result<DatasetStats> {
         let stats = self
             .table
             .stats()
             .await
             .map_err(|e| crate::Error::Storage(format!("lance stats: {e}")))?;
+        let versions = Self::snapshot(&self.table)
+            .await?
+            .count_versions()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance count_versions: {e}")))?;
         Ok(DatasetStats {
             rows: stats.num_rows as u64,
             fragments: stats.fragment_stats.num_fragments as u64,
             small_fragments: stats.fragment_stats.num_small_fragments as u64,
             indices: stats.num_indices as u64,
-            versions: self.version_count().await?,
+            versions,
         })
-    }
-
-    async fn version_count(&self) -> Result<u64> {
-        let current = self
-            .table
-            .version()
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance version: {e}")))?;
-        let census = *self
-            .version_census
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some((listed_at, on_disk)) = census {
-            return Ok(on_disk + current.saturating_sub(listed_at));
-        }
-        let on_disk = self
-            .table
-            .list_versions()
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance list_versions: {e}")))?
-            .len() as u64;
-        self.version_listings
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self
-            .version_census
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((current, on_disk));
-        Ok(on_disk)
     }
 
     /// Vector-only semantic query — top-`limit` rows nearest to the query
@@ -8942,7 +8890,6 @@ mod tests {
         let stats = s.prune_old_versions(day).await.unwrap();
         assert_eq!(stats.old_versions_removed, 0);
         assert_eq!(s.dataset_stats().await.unwrap().versions, versions);
-        assert_eq!(s.version_listing_count(), 1, "nothing to list again");
 
         let stats = s.prune_old_versions(0).await.unwrap();
         assert_eq!(stats.old_versions_removed, versions - 1);
@@ -9016,38 +8963,37 @@ mod tests {
         assert_eq!(s.index_update_wait(), None);
     }
 
-    /// The version count follows the manifest number between listings, so the
-    /// check that asks every minute reads no manifest directory, busy or idle.
+    /// The versions are counted without opening them: a start over thousands of
+    /// old ones must not read them all. One that cannot be read shows it.
     #[tokio::test]
-    async fn dataset_stats_lists_versions_once_and_counts_on() {
-        async fn on_disk(s: &Storage) -> u64 {
-            s.table.list_versions().await.unwrap().len() as u64
-        }
+    async fn dataset_stats_counts_versions_without_reading_them() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
-        s.upsert_docs(&[fixture_doc("a", "one", "body")])
-            .await
-            .unwrap();
-        let first = s.dataset_stats().await.unwrap().versions;
-        assert_eq!(first, on_disk(&s).await);
-        assert_eq!(s.version_listing_count(), 1);
-
-        assert_eq!(s.dataset_stats().await.unwrap().versions, first);
         for i in 0..5 {
             s.upsert_docs(&[fixture_doc(&format!("n{i}"), "more", "body")])
                 .await
                 .unwrap();
         }
-        s.update_fts_index().await.unwrap();
-        let later = s.dataset_stats().await.unwrap().versions;
-        assert!(later > first);
-        assert_eq!(later, on_disk(&s).await, "counted on, not guessed");
-        assert_eq!(s.version_listing_count(), 1, "still the one listing");
+        let listed = s.table.list_versions().await.unwrap().len() as u64;
+        assert_eq!(s.dataset_stats().await.unwrap().versions, listed);
 
-        s.compact_all_with_retention(0, true).await.unwrap();
-        let pruned = s.dataset_stats().await.unwrap().versions;
-        assert_eq!(pruned, on_disk(&s).await);
-        assert_eq!(s.version_listing_count(), 2, "a prune forces a new listing");
+        let dir = tmp.path().join(format!("{TABLE_NAME}.lance/_versions"));
+        let oldest = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "manifest"))
+            .min_by_key(|path| path.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        std::fs::write(oldest, b"unreadable").unwrap();
+        assert!(s.table.list_versions().await.is_err(), "it is read there");
+        assert_eq!(s.dataset_stats().await.unwrap().versions, listed);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.dataset_stats().await.unwrap().versions, listed);
+        s.upsert_docs(&[fixture_doc("later", "one", "body")])
+            .await
+            .unwrap();
+        assert_eq!(s.dataset_stats().await.unwrap().versions, listed + 1);
     }
 
     /// Fix 3 — the orphan `_indices` GC removes an unreferenced uuid dir
