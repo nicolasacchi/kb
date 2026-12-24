@@ -246,8 +246,9 @@ pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
     Some(line)
 }
 
-/// How long a "nothing is due" answer of `--line` stands. Short, because a
-/// chore can become due at any time and must still show the same day.
+/// How long a "nothing is due" answer of `--line` stands, also one with a lane
+/// that ran out of time. Short, because a chore can become due at any time and
+/// must still show the same day.
 pub const NOTHING_DUE_SECS: i64 = 3_600;
 
 /// Does `stamp` (unix seconds, a line end, the directory it was asked from)
@@ -483,6 +484,10 @@ fn write_stamp(path: Option<&Path>, text: &str) {
 #[derive(Debug, PartialEq, Eq)]
 enum LineAnswer {
     Say(String),
+    /// Nothing is due in what was read, but a lane ran out of time. Said, and
+    /// asked again after [`NOTHING_DUE_SECS`]: it must not hide that lane's
+    /// chore for the rest of the day.
+    SayLate(String),
     /// Every queue was read and none is due.
     NothingDue,
     /// Nothing to say, but not known to be nothing: a queue that could not be
@@ -494,8 +499,13 @@ enum LineAnswer {
 /// never taken for "nothing is due".
 fn line_answer(inputs: &ChoreInputs, skew_shown: bool) -> LineAnswer {
     let due = decide(inputs);
-    if let Some(text) = count_line(&line_due(&due, skew_shown), &inputs.late) {
-        return LineAnswer::Say(text);
+    let shown = line_due(&due, skew_shown);
+    if let Some(text) = count_line(&shown, &inputs.late) {
+        return if shown.is_empty() {
+            LineAnswer::SayLate(text)
+        } else {
+            LineAnswer::Say(text)
+        };
     }
     let queues_read =
         inputs.undistilled.is_some() && inputs.triage_items.is_some() && inputs.slate.is_some();
@@ -530,14 +540,21 @@ async fn line_text(
     // An unreachable daemon must stay silent, not print an error into the
     // session.
     let inputs = gather(daemon, bearer, cwd, cache, true).await.ok()?;
+    let keep_quiet = || {
+        let stamp = format!("{}\n{here}", now.timestamp());
+        write_stamp(quiet_stamp.as_deref(), &stamp);
+    };
     match line_answer(&inputs, skew_shown) {
         LineAnswer::Say(text) => {
             write_stamp(day_stamp.as_deref(), &today);
             Some(text)
         }
+        LineAnswer::SayLate(text) => {
+            keep_quiet();
+            Some(text)
+        }
         LineAnswer::NothingDue => {
-            let stamp = format!("{}\n{here}", now.timestamp());
-            write_stamp(quiet_stamp.as_deref(), &stamp);
+            keep_quiet();
             None
         }
         LineAnswer::Unknown => None,
@@ -821,10 +838,20 @@ mod tests {
         };
         assert_eq!(
             line_answer(&late, false),
-            LineAnswer::Say(
+            LineAnswer::SayLate(
                 "kb chores: 0 due; not checked in time: resurface — run `kb chores`".into()
             )
         );
+        // With a chore due the line has done its work for the day.
+        let due_and_late = ChoreInputs {
+            undistilled: Some(9),
+            late: vec!["resurface"],
+            ..nothing()
+        };
+        assert!(matches!(
+            line_answer(&due_and_late, false),
+            LineAnswer::Say(_)
+        ));
     }
 
     #[test]
