@@ -1,0 +1,522 @@
+# Every suite of main several times in a row, without retries, to find the
+# tests that fail at random before they turn a pull request red. A test that
+# fails once in ten runs is green in most pull requests and then costs one of
+# them a whole second run. Before this workflow, a trial of the same shape found
+# one such test (8 passes of the browser suite, 1 failure).
+#
+# Weekly, on Sunday night when nobody waits for a runner: it takes about 7.5
+# machine hours. The result is an open issue with the label `flaky-test`: a week
+# with failures opens it or adds a comment, a week without says nothing. One
+# good week proves little about a rare failure, so a person closes the issue
+# once the cause is fixed. The logs and traces of failed runs are kept as
+# artifacts (`soak-failed-*`). The report also lists the browser tests that
+# needed their second try in the last CI runs.
+#
+# scripts/ci/soak.py repeats a suite and writes the report. A failed test does
+# not fail its job; a job is red when it could not run its suite at all.
+#
+# A pull request that changes this file or that script runs every suite once,
+# to prove that the lanes still work, and opens no issue.
+#
+# The steps mirror the lanes of ci.yml, which explains them. Nothing here writes
+# a cache: the Rust caches are restored, and the browsers come from the network.
+name: soak
+
+on:
+  schedule:
+    # Sunday 01:23 UTC: before bench-nightly (03:17) and canaries (04:47).
+    - cron: "23 1 * * 0"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/ci/soak.py"
+      - ".github/workflows/soak.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CARGO_INCREMENTAL: "0"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bins:
+    permissions:
+      contents: read
+    name: soak binaries (fast profile)
+    runs-on: ubuntu-latest
+    # A fork inherits `schedule`; do not burn its minutes.
+    if: github.repository == 'nicolasacchi/kb' || github.event_name == 'pull_request'
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free disk space (drop preinstalled SDKs)
+        run: scripts/ci/free-disk.sh
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          # As in build-fast, whose cache entry this job restores.
+          dev-profile: ci/fast-profile.toml
+
+      - name: Cache cargo + target (restore-only, build-fast's family)
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: fast
+          save-if: "false"
+
+      - name: Install protoc (lancedb transitive dep)
+        run: scripts/ci/install-protoc.sh
+
+      - name: Build kb-server + kb-cli + kb-term + kb-code-server (fast profile)
+        run: cargo build --locked --profile fast -p kb-server -p kb-cli -p kb-term -p kb-code-server
+
+      - name: Package the binaries
+        run: |
+          target/fast/kb version --json | jq -er .build_sha > target/fast/build-sha
+          tar -C target/fast -I 'zstd -3 -T0' -cf "$RUNNER_TEMP/bins.tar.zst" kb-server kb kb-termd kb-term kb-code-server build-sha
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-bins
+          path: ${{ runner.temp }}/bins.tar.zst
+          retention-days: 1
+
+  rust:
+    permissions:
+      contents: read
+    name: soak rust (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    if: github.repository == 'nicolasacchi/kb' || github.event_name == 'pull_request'
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [lib, cli, code]
+    env:
+      KB_TEST_INDEX_TIMEOUT_SECS: "120"
+      KB_TEST_HTTP_TIMEOUT_SECS: "120"
+      LEG: ${{ matrix.leg }}
+      LOOPS: ${{ github.event_name == 'pull_request' && 1 || 8 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Some kb-code tests read the history.
+          fetch-depth: 0
+
+      - name: Free disk space (drop preinstalled SDKs)
+        run: scripts/ci/free-disk.sh --aggressive
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
+
+      - name: Cache cargo + target (restore-only)
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: ${{ matrix.leg == 'code' && 'code' || 'workspace' }}
+          save-if: "false"
+
+      - name: Install protoc (lancedb transitive dep)
+        run: scripts/ci/install-protoc.sh
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2
+        with:
+          tool: cargo-nextest
+
+      - name: Compile, then run the tests again and again
+        timeout-minutes: 90
+        run: |
+          case "$LEG" in
+            code) lane=(code all) profile=ci-code
+              select=(-p kb-code-server -p kb-code-cli -p kb-lip --features kb-code-server/ts-export) ;;
+            *) lane=(workspace "$LEG") profile=ci
+              select=(--workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip)
+              if [ "$LEG" = lib ]; then select+=(--features kb-core/ts-export,kb-server/ts-export); fi ;;
+          esac
+          python3 scripts/ci/nextest-legs.py bundle "${lane[@]}"
+          targets="$(python3 scripts/ci/nextest-legs.py args "${lane[@]}")"
+          read -r -a targets <<< "$targets"
+          tests=(cargo nextest run --locked --profile "$profile" "${select[@]}" "${targets[@]}")
+          "${tests[@]}" --no-run
+          python3 scripts/ci/soak.py run "rust $LEG" a --loops "$LOOPS" --out "$RUNNER_TEMP/soak" \
+            --report "target/nextest/$profile/junit.xml" -- "${tests[@]}"
+
+      - name: Upload the reports
+        # `always()`: a run that ended the step early still tells what it saw.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-reports-rust-${{ matrix.leg }}
+          path: ${{ runner.temp }}/soak/reports
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the logs and traces of the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-failed-rust-${{ matrix.leg }}
+          path: ${{ runner.temp }}/soak/failed
+          retention-days: 14
+          if-no-files-found: ignore
+
+  web:
+    permissions:
+      contents: read
+    name: soak web units (vitest)
+    runs-on: ubuntu-latest
+    if: github.repository == 'nicolasacchi/kb' || github.event_name == 'pull_request'
+    timeout-minutes: 90
+    env:
+      LOOPS: ${{ github.event_name == 'pull_request' && 1 || 7 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Run web/ and web-code/ again and again
+        timeout-minutes: 75
+        run: |
+          for app in web web-code; do
+            (cd "$app" && npm ci --no-audit --no-fund)
+            python3 scripts/ci/soak.py run "$app units" a --loops "$LOOPS" --out "$RUNNER_TEMP/soak" -- \
+              bash -c 'cd "$0" && npm test -- --reporter=default --reporter=junit --outputFile.junit="$SOAK_DIR/junit.xml"' "$app"
+          done
+
+      - name: Upload the reports
+        # `always()`: a run that ended the step early still tells what it saw.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-reports-web
+          path: ${{ runner.temp }}/soak/reports
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the logs and traces of the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-failed-web
+          path: ${{ runner.temp }}/soak/failed
+          retention-days: 14
+          if-no-files-found: ignore
+
+  e2e:
+    permissions:
+      contents: read
+    name: soak e2e (${{ matrix.pair }} ${{ matrix.copy }})
+    needs: [bins]
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        # The pairs of ci.yml's e2e-shard job.
+        pair: ["1+6", "2+5", "3+4"]
+        copy: ${{ fromJSON(github.event_name == 'pull_request' && '["a"]' || '["a", "b"]') }}
+    env:
+      PAIR: ${{ matrix.pair }}
+      COPY: ${{ matrix.copy }}
+      LOOPS: ${{ github.event_name == 'pull_request' && 1 || 4 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: soak-bins
+          path: ${{ runner.temp }}/bins
+
+      - name: Unpack the binaries
+        # The SPA carries their commit, or the page would report a mismatch.
+        run: |
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/bins/bins.tar.zst" -C target/fast
+          echo "KB_GIT_SHA=$(cat target/fast/build-sha)" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build SPA bundle
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Playwright and all its engines
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium firefox webkit
+
+      - name: Run the two shards again and again
+        timeout-minutes: 90
+        working-directory: tests/e2e
+        run: |
+          export LIST="$RUNNER_TEMP/list.json"
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$LIST" npx playwright test --list --reporter=json > /dev/null
+          python3 ../../scripts/ci/soak.py run "e2e $PAIR" "$COPY" --loops "$LOOPS" --out "$RUNNER_TEMP/soak" -- bash -ec '
+            python3 ../../scripts/ci/e2e-pair.py cut e2e --shards "$PAIR" --list "$LIST" --out "$SOAK_DIR"
+            exec python3 ../../scripts/ci/e2e-pair.py run e2e --shards "$PAIR" --out "$SOAK_DIR" -- npx playwright test --retries=0'
+
+      - name: Upload the reports
+        # `always()`: a run that ended the step early still tells what it saw.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-reports-e2e-${{ matrix.pair }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/soak/reports
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the logs and traces of the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-failed-e2e-${{ matrix.pair }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/soak/failed
+          retention-days: 14
+          if-no-files-found: ignore
+
+  code-e2e:
+    permissions:
+      contents: read
+    name: soak code-e2e
+    needs: [bins]
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env:
+      LOOPS: ${{ github.event_name == 'pull_request' && 1 || 8 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: soak-bins
+          path: ${{ runner.temp }}/bins
+
+      - name: Unpack the binaries
+        # The SPA carries their commit, or the page would report a mismatch.
+        run: |
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/bins/bins.tar.zst" -C target/fast
+          echo "KB_GIT_SHA=$(cat target/fast/build-sha)" >> "$GITHUB_ENV"
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build both SPA bundles
+        run: just ci-code-spa-build ci-spa
+
+      - name: Install Playwright and Chromium
+        working-directory: web-code/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run the two shards again and again
+        timeout-minutes: 90
+        working-directory: web-code/e2e
+        run: |
+          export LIST="$RUNNER_TEMP/list.json"
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$LIST" npx playwright test --list --reporter=json > /dev/null
+          python3 ../../scripts/ci/soak.py run code-e2e a --loops "$LOOPS" --out "$RUNNER_TEMP/soak" -- bash -ec '
+            python3 ../../scripts/ci/e2e-pair.py cut code-e2e --shards 1+2 --list "$LIST" --out "$SOAK_DIR"
+            exec python3 ../../scripts/ci/e2e-pair.py run code-e2e --shards 1+2 --out "$SOAK_DIR" -- npx playwright test --retries=0'
+
+      - name: Upload the reports
+        # `always()`: a run that ended the step early still tells what it saw.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-reports-code-e2e
+          path: ${{ runner.temp }}/soak/reports
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the logs and traces of the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-failed-code-e2e
+          path: ${{ runner.temp }}/soak/failed
+          retention-days: 14
+          if-no-files-found: ignore
+
+  term-e2e:
+    permissions:
+      contents: read
+    name: soak term-e2e (real tmux + tap)
+    needs: [bins]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KB_E2E_TERMINAL: "1"
+      LOOPS: ${{ github.event_name == 'pull_request' && 1 || 5 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: soak-bins
+          path: ${{ runner.temp }}/bins
+
+      - name: Unpack the binaries
+        # The SPA carries their commit, or the page would report a mismatch.
+        run: |
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/bins/bins.tar.zst" -C target/fast
+          echo "KB_GIT_SHA=$(cat target/fast/build-sha)" >> "$GITHUB_ENV"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Compile the real tap
+        run: |
+          cd crates/kb-term/tap
+          bun install
+          bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
+          echo "KB_TAP_BIN=$RUNNER_TEMP/kb-tap" >> "$GITHUB_ENV"
+
+      - name: Build the pinned tmux
+        run: scripts/ci/build-tmux.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build SPA bundle
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Playwright and Chromium
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run the terminal stack specs again and again
+        timeout-minutes: 75
+        working-directory: tests/e2e
+        run: |
+          python3 ../../scripts/ci/soak.py run term-e2e a --loops "$LOOPS" --out "$RUNNER_TEMP/soak" -- bash -ec '
+            export KB_WITNESS_DIR="$SOAK_DIR"
+            exec npx playwright test --retries=0 --project=terminal-stack --project=terminal-stack-dpr2 --output "$SOAK_DIR/results"'
+
+      - name: Upload the reports
+        # `always()`: a run that ended the step early still tells what it saw.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-reports-term-e2e
+          path: ${{ runner.temp }}/soak/reports
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the logs and traces of the failed runs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-failed-term-e2e
+          path: ${{ runner.temp }}/soak/failed
+          retention-days: 14
+          if-no-files-found: ignore
+
+  report:
+    permissions:
+      contents: read
+      # lists and downloads the browser reports of ci.yml's runs
+      actions: read
+      # opens or comments the one `flaky-test` issue
+      issues: write
+    name: soak report
+    needs: [rust, web, e2e, code-e2e, term-e2e]
+    # Also after a job that broke: the others still have something to tell.
+    if: ${{ !cancelled() && (github.repository == 'nicolasacchi/kb' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download every report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: soak-reports-*
+          path: ${{ runner.temp }}/soak/reports
+          merge-multiple: true
+
+      - name: Download the browser reports of the last CI runs
+        # ci.yml gives a failed browser test a second try, so its runs repeat
+        # the suite for free: 40 of them in seven hours had 8 second tries.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci"
+          ids="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=witness-e2e&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .id')"
+          for id in $ids; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/ci/$id.zip"
+          done
+
+      - name: Summarize
+        id: summary
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/ci/soak.py report "$RUNNER_TEMP/soak" --ci "$RUNNER_TEMP/ci" --github-output "$GITHUB_OUTPUT" \
+            --title "[This run]($RUN_URL) repeated every suite of $GITHUB_SHA without retries. Logs and traces of the failed runs: \`gh run download $GITHUB_RUN_ID -p 'soak-failed-*'\` (14 days)." \
+            > "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/report.md"
+
+      - name: Tell in the flaky-test issue
+        if: github.ref == 'refs/heads/main' && steps.summary.outputs.failures != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Tests that fail at random
+        run: |
+          gh label create flaky-test --color FBCA04 --description "A test that fails at random" 2>/dev/null || true
+          number="$(gh issue list --state open --label flaky-test --limit 100 \
+            --json number,title --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/report.md"
+          else
+            {
+              echo "The weekly \`soak\` workflow repeats every suite of main and found the failures below."
+              echo "Close this issue when their causes are fixed; the next failure opens a new one."
+              echo
+              cat "$RUNNER_TEMP/report.md"
+            } > "$RUNNER_TEMP/issue.md"
+            gh issue create --title "$TITLE" --label flaky-test --body-file "$RUNNER_TEMP/issue.md"
+          fi
