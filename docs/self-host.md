@@ -933,6 +933,12 @@ chooses the image, nothing here deploys anything.
   lockfile; on push runs and other PRs a finding is a warning plus a job
   summary line (`scripts/ci/advisory-mode.sh`). Licenses, bans and sources stay
   blocking everywhere. The required check names are unchanged.
+  Nobody reads a warning in a job log, so `.github/workflows/advisories.yml`
+  runs the same two checks against `main` once a day (and on demand) and keeps
+  ONE issue, "Security advisories on main" (label `advisory`): opened or
+  refreshed while findings exist, closed with a comment once the checks are
+  clean. The run succeeds whenever it reported; it fails only when a tool could
+  not run, and then leaves the issue untouched.
 - **What can I deploy now?** `scripts/deploy-candidates.sh --deployed <sha>
   [--needs <fix-sha>]` is read-only: for every first-parent commit of
   `origin/main` newer than the deployed one it shows whether `main-<sha12>`
