@@ -1,6 +1,6 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
-// End / Remove button (Remove only for a pane reported dead; a row that is only
-// not answering may be alive, so it reads End), and an "Actions" menu with
+// End / Remove button (Remove for a pane reported dead or a stale row, which is
+// removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
 // Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
 // uses to re-read them. The root is a plain flex box, the slot named

@@ -2921,7 +2921,24 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             answers with any other
                                             tmux error, or not at all
                                             in time, removes nothing
-                                            and fails.
+                                            and fails. `?only=stale`
+                                            (BPH-A4) makes it a
+                                            reap-only removal: the
+                                            runner `reap` op removes
+                                            the leftovers only when no
+                                            holder answers, and a
+                                            holder that answers is 409
+                                            `urn:kb:errors:terminal-not-stale`
+                                            with nothing removed (no
+                                            key sent, no unit
+                                            stopped). A runner that
+                                            predates the op is 409
+                                            `urn:kb:errors:terminal-reap-unsupported`;
+                                            the route never falls back
+                                            to a kill. Any other
+                                            `only` value is 400. The
+                                            SPA sends it for every
+                                            row listed `stale`.
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:

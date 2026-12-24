@@ -28,7 +28,7 @@ const row = (o: Partial<TermRow> = {}): HubRow =>
 describe("clearCompletedPlan", () => {
   const rows = (ts: TermRow[]): HubRow[] => joinHub(ts, [], { labels: {}, pins: new Set() });
 
-  it("removes what the runner reported as ended, never a terminal that is only not answering", () => {
+  it("removes every ended row, a stale one reap-only, and never a live one (BPH-A4)", () => {
     const plan = clearCompletedPlan(
       rows([
         term({ id: "live1" }),
@@ -38,27 +38,25 @@ describe("clearCompletedPlan", () => {
         term({ id: "both", pane_dead: true, stale: true }),
       ]),
     );
-    expect(plan.targets).toEqual(["dead1", "dead2", "both"]);
-    expect(plan.title).toBe("Remove 3 ended terminals");
+    expect(plan.targets).toEqual([
+      { id: "dead1", stale: false },
+      { id: "gone1", stale: true },
+      { id: "dead2", stale: false },
+      { id: "both", stale: false },
+    ]);
+    expect(plan.title).toBe("Remove 4 ended terminals");
   });
 
-  it("offers nothing when every completed row is only not answering", () => {
+  it("offers stale rows too, and nothing when every row runs", () => {
     const all = rows([term({ id: "live1" }), term({ id: "gone1", stale: true }), term({ id: "gone2", stale: true })]);
-    // Both are filed under Completed, and neither may be ended in bulk.
-    expect(all.filter(isEndedRow).map((r) => r.term.id)).toEqual(["gone1", "gone2"]);
-    expect(clearCompletedPlan(all).targets).toEqual([]);
+    expect(clearCompletedPlan(all).targets.map((t) => t.id)).toEqual(["gone1", "gone2"]);
+    expect(clearCompletedPlan(rows([term({ id: "live1" })])).targets).toEqual([]);
   });
 
-  it("the confirm says what stays, in the singular and the plural, and nothing when nothing stays", () => {
+  it("the confirm says what goes and that running terminals are not touched", () => {
     const base = "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.";
     const dead = term({ id: "dead1", pane_dead: true });
     expect(clearCompletedPlan(rows([dead]))).toMatchObject({ title: "Remove 1 ended terminal", body: base });
-    expect(clearCompletedPlan(rows([dead, term({ id: "g1", stale: true })])).body).toBe(
-      `${base} 1 terminal that is not answering stays: end it with its own End.`,
-    );
-    expect(
-      clearCompletedPlan(rows([dead, term({ id: "g1", stale: true }), term({ id: "g2", stale: true })])).body,
-    ).toBe(`${base} 2 terminals that are not answering stay: end each with its own End.`);
   });
 });
 
@@ -79,13 +77,13 @@ describe("rowActions", () => {
     expect(a.restart).toEqual({ ok: true, sid: "s-1" });
   });
 
-  it("a stale row is filed as ended and can be restarted, but its kill is End, asked with the truth", () => {
+  it("a stale row is filed as ended and can be restarted, and its action is Remove (reap-only, BPH-A4)", () => {
     const r = row({ stale: true, resume_sid: "s-2" });
     expect(isEndedRow(r)).toBe(true);
     const a = rowActions(r);
     expect(a.restart).toEqual({ ok: true, sid: "s-2" });
-    // It may be alive: never "Remove", and every action that kills it asks first.
-    expect([a.end, a.remove, a.unanswering]).toEqual([true, false, true]);
+    // It may be alive: Remove is reap-only, so a holder that answers is never ended; Restart asks first.
+    expect([a.end, a.remove, a.unanswering]).toEqual([false, true, true]);
   });
 
   it("only a row that is stale and not reported dead is unanswering", () => {

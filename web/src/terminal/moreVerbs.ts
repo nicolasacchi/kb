@@ -173,7 +173,7 @@ export const MORE_VERBS: readonly MoreVerb[] = [
 
 export const MORE_VERB_IDS: readonly MoreVerbId[] = MORE_VERBS.map((v) => v.id);
 
-/** The words the End row wears: a dead pane is removed; a terminal that runs, or may (not answering), is ended. */
+/** The words the End row wears: a dead pane or a stale row is removed (reap-only); a live terminal is ended. */
 export function endLabel(remove: boolean): string {
   return remove ? "Remove" : "End";
 }
