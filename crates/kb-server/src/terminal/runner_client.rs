@@ -1262,7 +1262,10 @@ mod tests {
     #[tokio::test]
     async fn stream_open_drops_only_the_fields_the_runner_does_not_know() {
         const OK: &str = "{\"status\":\"ok\",\"data\":{\"viewer\":\"ws-test0001\"}}\n";
-        let cases: [(&[&str], Vec<(bool, bool)>); 3] = [
+        /// The fields the runner does not know, and whether each dial asks for
+        /// (`history`, `profile`).
+        type Case = (&'static [&'static str], Vec<(bool, bool)>);
+        let cases: [Case; 3] = [
             (&[], vec![(true, true)]),
             (&["profile"], vec![(true, true), (true, false)]),
             (
