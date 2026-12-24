@@ -10,7 +10,7 @@
 //! GET    /api/notes[?folder=&status=]            → cross-kb list
 //! GET    /api/kb/{kb}/notes[?folder=&status=]    → per-kb list
 //! GET    /api/kb/{kb}/notes/{id}                 → one note (raw body_md)
-//! POST   /api/kb/{kb}/notes                      → create {folder?,title?,body_md?,tags?,status?,notepad?}
+//! POST   /api/kb/{kb}/notes                      → create {folder?,title?,body_md?,tags?,status?,notepad?,scrub?}
 //! PATCH  /api/kb/{kb}/notes/{id}                 → update {title?,body_md?,status?,tags?}
 //! POST   /api/kb/{kb}/notes/{id}/toggle          → {index,on} flip Nth task
 //! POST   /api/kb/{kb}/notes/{id}/tasks           → {text} append a task
@@ -92,6 +92,12 @@ pub struct CreateBody {
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
     pub notepad: bool,
+    /// When true, the title and the text go through the secrets scrub of the
+    /// terminal's live tail before anything is written. For text a session
+    /// wrote: a capture made before captures were scrubbed still holds it raw.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub scrub: bool,
 }
 
 #[cfg_attr(
@@ -104,6 +110,10 @@ pub struct CreateResponse {
     pub id: String,
     pub path: String,
     pub is_notepad: bool,
+    /// How many secrets the scrub took out; only when `scrub` was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub redactions: Option<u32>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -456,10 +466,25 @@ pub async fn create(
         return error_to_problem_json(&e);
     }
 
-    let body_md = body.body_md.unwrap_or_default();
+    let mut title = body.title;
+    let mut body_md = body.body_md.unwrap_or_default();
+    let mut redactions = None;
+    if body.scrub {
+        let mut hidden = 0;
+        for text in title.iter_mut().chain(std::iter::once(&mut body_md)) {
+            let Some((clean, n)) = kb_core::session_scrub::scrub_text(text) else {
+                return error_to_problem_json(&kb_core::Error::BadRequest(
+                    "the text could not be checked for secrets".into(),
+                ));
+            };
+            *text = clean;
+            hidden += n;
+        }
+        redactions = Some(hidden);
+    }
     let tags = slug_tags(&body.tags);
     let nf = NoteFields {
-        title: body.title.as_deref(),
+        title: title.as_deref(),
         status: body.status.as_deref(),
         tags: &tags,
         body: &body_md,
@@ -470,7 +495,7 @@ pub async fn create(
     let rel_path = if body.notepad {
         notes::notepad_path(&folder)
     } else {
-        let slug = notes::slugify(body.title.as_deref().unwrap_or(""));
+        let slug = notes::slugify(title.as_deref().unwrap_or(""));
         let ts = unix_now();
         let mut n = 0;
         loop {
@@ -535,6 +560,7 @@ pub async fn create(
             id,
             path: rel,
             is_notepad: body.notepad,
+            redactions,
         }),
     )
         .into_response()

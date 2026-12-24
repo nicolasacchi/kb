@@ -14,12 +14,25 @@
 //! owns the client handle and the id validation.
 
 use std::os::unix::io::OwnedFd;
+use std::time::Duration;
 
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::pty::{async_fd_dup, escalate_kill, open_pty, set_winsize, spawn_on_pty, winsize_of};
 use crate::responder::{spawn_pump, PumpHandle, ResponderCfg};
 use crate::runner::RunnerError;
+
+/// How long a REST or stream viewer may go without input before its hidden
+/// client is closed. tmux draws every output byte for a client that nobody
+/// reads, and a REST viewer also holds a viewer slot. Opening it again costs
+/// the next key two or three tmux processes, so this is long enough to never
+/// fall inside a conversation.
+pub const IDLE_CLOSE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How often the runner looks for such clients.
+pub const IDLE_CHECK_EVERY: Duration = Duration::from_secs(60);
+/// How long typed bytes wait for a hidden client that is still starting.
+const CLIENT_START_WAIT: Duration = Duration::from_secs(1);
 
 /// One attached hidden client (the anchor or a viewer).
 pub struct ClientHandle {
@@ -157,6 +170,40 @@ pub struct Viewer {
     /// out of the durable `@kb_viewers` set, while a CLI or REST viewer
     /// (whatever it is called) is a registration that survives a restart.
     pub stream: bool,
+    /// When this viewer was last opened or last typed.
+    pub last_input: Instant,
+}
+
+impl Viewer {
+    /// Whether the idle close may take this viewer, registered as `name`. A
+    /// local attach (`local:<pid>`) is never taken: its terminal is in front
+    /// of someone, and it opens its viewer only once.
+    pub fn idle_close_due(&self, name: &str) -> bool {
+        (self.stream || !crate::runner::grid::is_local_owner(name))
+            && self.last_input.elapsed() >= IDLE_CLOSE_AFTER
+    }
+}
+
+/// Wait until a hidden client has taken over its pty. tmux sets the pty raw
+/// before it first draws, so its first output is the signal. Bytes written
+/// earlier pass the pty's line discipline: Enter arrives as a newline, and
+/// C-c signals the client. An open viewer has long drawn and waits for
+/// nothing.
+pub(crate) async fn client_started(pump: &PumpHandle) {
+    let start = std::time::Instant::now();
+    while pump.bytes_drained() == 0 && !pump.is_closed() && start.elapsed() < CLIENT_START_WAIT {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Let `d` pass on the runtime's clock at once. The clock stands still only
+/// for the jump: left paused, it would fire every timeout around the fake
+/// tmux, whose processes run in real time.
+#[cfg(test)]
+pub(crate) async fn pass_time(d: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(d).await;
+    tokio::time::resume();
 }
 
 /// Whether `viewer` is a valid viewer id: `[a-z0-9:_-]{1,64}`.

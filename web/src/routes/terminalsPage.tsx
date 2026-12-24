@@ -58,6 +58,10 @@ import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { ReviewDoor } from "../terminal/review/ReviewDoor";
+import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
+import { canChoose } from "../terminal/many/manyModel";
+import { useMany } from "../terminal/many/manyStore";
 import {
   buildHubUrl,
   FROM_HUB_STATE,
@@ -116,6 +120,9 @@ function HubList(): ReactElement {
     deep?.resume ? { resumeSid: deep.resume } : undefined,
   );
   const newBtn = useRef<HTMLButtonElement | null>(null);
+  // The choice of several terminals for one message. Its way in keeps the focus when the choice is left.
+  const choosing = useMany((s) => s.on);
+  const manyDoor = useRef<HTMLButtonElement | null>(null);
   // Keyed on the navigation entry: the mount-time latch covers first paint, and
   // an in-page navigation to `?launch=1&resume=` (a later Continue door) is
   // consumed the same way, once per entry.
@@ -267,7 +274,7 @@ function HubList(): ReactElement {
       )}
     </Link>
   );
-  const fabHidden = launchOpen || menuOpen || busyIds.size > 0;
+  const fabHidden = launchOpen || menuOpen || busyIds.size > 0 || (choosing && state === null);
   const shortList = rows.length <= 3;
 
   const needsPill = (
@@ -325,6 +332,7 @@ function HubList(): ReactElement {
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
+        <ReviewDoor rows={all} />
         {phone ? (
           <>
             {state === null ? (
@@ -342,6 +350,7 @@ function HubList(): ReactElement {
             ) : null}
             <UploadEntry variant="icon" />
             <button
+              ref={manyDoor}
               type="button"
               className="kb-hub__iconbtn"
               data-testid="hub-menu"
@@ -357,6 +366,7 @@ function HubList(): ReactElement {
         ) : (
           <>
             <TermLimitNote variant="hub" />
+            {state === null && (choosing || all.some(canChoose)) ? <ManyDoor innerRef={manyDoor} /> : null}
             <UploadEntry variant="compact" />
             <button
               ref={newBtn}
@@ -445,6 +455,9 @@ function HubList(): ReactElement {
       )}
       </>
       )}
+      {state === null && choosing ? (
+        <ManyBar rows={all} shown={rows} phone={phone} onLeave={() => manyDoor.current?.focus()} />
+      ) : null}
       {phone ? (
         <HubFab innerRef={newBtn} extended={state !== null || shortList} hidden={fabHidden} onClick={openLaunch} />
       ) : null}

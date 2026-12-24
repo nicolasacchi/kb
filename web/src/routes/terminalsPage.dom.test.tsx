@@ -59,6 +59,7 @@ import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
 import { startTerminal } from "../terminal/launches/startTerminal";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
+import { writeMark } from "../terminal/looked";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
   id,
@@ -1700,6 +1701,33 @@ describe("TITLEHUB: tab title", () => {
     act(() => setAttentionCount(1));
     unmount();
     expect(document.title).toBe("(1) kb");
+  });
+});
+
+describe("the door to the To review page", () => {
+  it("is in the header with how many wait there, and without a number when none does", () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [term("a", { session_id: "sa" }), term("b", { session_id: "sb" }), term("c", { session_id: "sc" })],
+    };
+    m.live = { rows: ["sa", "sb", "sc"].map((sid) => liveRow(sid, { state: "waiting", since_unix: 500 })), loading: false };
+    mount();
+    const door = screen.getByTestId("hub-review");
+    expect(door.closest(".kb-hub__head")).not.toBeNull();
+    expect(door.getAttribute("href")).toBe("/terminals/_review");
+    expect(door.textContent).toBe("To review");
+    act(() => {
+      writeMark("sa", { at: 400_000, turn: null });
+      writeMark("sb", { at: 400_000, turn: null });
+      writeMark("sc", { at: 600_000, turn: null });
+    });
+    expect(screen.getByRole("link", { name: "To review 2" })).toBe(door);
+  });
+
+  it("is there with no terminal at all", () => {
+    mount();
+    expect(screen.getByTestId("hub-review").textContent).toBe("To review");
   });
 });
 

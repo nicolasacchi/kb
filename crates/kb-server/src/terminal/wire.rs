@@ -99,6 +99,15 @@ impl Renderer {
     }
 }
 
+/// The profile a `stream` asks for. The runner also knows `desktop`, which is
+/// what it assumes when the field is absent and is never forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamProfile {
+    /// A phone: it keeps 20,000 history lines, so no full join sends more.
+    Phone,
+}
+
 /// The shell an `exec` runs its command line with (closed set, mirrors
 /// kb-term's `wire::ExecShell`). The runner looks the name up on its own
 /// PATH; anything else fails to parse.
@@ -598,6 +607,10 @@ pub enum RunnerRequest {
         /// older runner answers `bad-request` (unknown field `history`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history: Option<u32>,
+        /// The viewer's profile; absent = desktop. An older runner answers
+        /// `bad-request` (unknown field `profile`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<StreamProfile>,
     },
 }
 
@@ -1048,6 +1061,10 @@ mod tests {
             (
                 "req_stream_history",
                 include_str!("../../../kb-term/tests/golden/req_stream_history.json"),
+            ),
+            (
+                "req_stream_profile",
+                include_str!("../../../kb-term/tests/golden/req_stream_profile.json"),
             ),
             (
                 "req_take_size",
