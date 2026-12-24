@@ -26,9 +26,8 @@
 
 [profile.ci]
 # Three per core, because most of these tests wait: a server that starts, a
-# watcher's debounce, a script that sleeps. On one hosted runner leg `lib` took
-# 276 s with 4 threads (CPU 59% idle), 184 s with 8 and 150 s with 12; leg `cli`
-# 161 s with 4 and 124 s with 16.
+# watcher's debounce. On one hosted runner leg `lib` took 276 s with 4 threads
+# (CPU 59% idle), 184 s with 8 and 150 s with 12.
 test-threads = 12
 retries = 0
 # A red leg reports every failure at once: the next try may wait hours for a runner.
@@ -52,8 +51,9 @@ path = "junit.xml"
 # floor. It inherits the ci timeouts; it has no overrides of its own.
 [profile.ci-code]
 inherits = "ci"
-# These compute more: 131 s with 4 threads, 125 s with 8 (CPU full), 121 s with 12.
-test-threads = 8
+# One per core, because these compute: 131 s with 4 threads and 125 s with 8,
+# where the longest test went from 51 to 127 s.
+test-threads = 4
 
 [profile.ci-code.junit]
 path = "junit.xml"
@@ -69,3 +69,11 @@ lance-heavy = { max-threads = 1 }
 # serialization silently stopped applying to them.
 filter = 'binary(memo) | test(atlas)'
 test-group = 'lance-heavy'
+
+[[profile.ci.overrides]]
+# These scripts start thousands of processes, so each one fills a core, and they
+# stop at deadlines of their own (HOOK_SCRIPT_DEADLINE, 300 s). Weighing three
+# threads, four of them run at once. With twelve at once the longest took 190 s
+# instead of 66 s.
+filter = 'test(hook_shell::)'
+threads-required = 3
