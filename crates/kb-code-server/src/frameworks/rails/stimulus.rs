@@ -58,7 +58,7 @@ fn data_action_re() -> &'static regex::Regex {
 /// `path` must already be gated to an ERB file (a view OR a component's
 /// co-located template — `rails::is_erb_view_file`/`is_component_template_file`).
 pub fn extract(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("erb", bytes) else {
+    let Ok(tree) = crate::lang::parse("erb", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
