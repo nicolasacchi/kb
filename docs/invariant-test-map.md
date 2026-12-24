@@ -23,7 +23,7 @@ that the test fails when the invariant breaks (the review found deleting the
 small anchored edits that break one invariant and name the test(s) that must
 then fail; `scripts/ci/run-canaries.sh` applies each, runs ONLY those tests
 under nextest, expects them to FAIL, and restores the tree. The nightly
-`canaries` workflow (and any PR touching the canary files) reports each as
+`canaries` workflow runs all of them and a PR those it adds or edits; each is
 `caught`, `ESCAPED` (the pin is decorative) or `BROKEN` (the canary rotted: its
 anchor stopped matching exactly once, or the tree stopped compiling). Compile-
 time-only invariants (#1, #26) get no canary; each is pinned by a compile-free

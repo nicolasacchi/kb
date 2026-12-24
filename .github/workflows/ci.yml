@@ -387,12 +387,14 @@ jobs:
     #
     # LAST in leg `lib`: the generated TypeScript types (`just types-check`),
     # after everything else because the recipe deletes and rewrites
-    # web/src/api/generated/. It needs this leg's package selection, profile
-    # and dependency graph; what it compiles is kb-core and kb-server once
-    # more with `ts-export` on (115 s, measured as a job of its own that
-    # paid 47 s of setup on top). That second flavor is deliberate and stays
-    # out of the sweep: the shipping shape is no-ts-export, and CI must keep
-    # compiling both. It runs when BOTH verdicts say so: this job's no-Rust one
+    # web/src/api/generated/. It compiles nothing: the whole leg
+    # builds with the `ts-export` features on (LEG_FEATURES), so the recipe
+    # finds the lib test binaries the sweep has just built. As a second
+    # flavor of kb-core and kb-server it cost 106 s of compile in the longest
+    # job of the run. The features only derive one more trait. The shipping
+    # shape, without them, is what leg `cli`, the clippy lanes and build-fast
+    # compile. EVERY cargo command of the leg takes LEG_FEATURES: one without
+    # it would build both crates again. It runs when BOTH verdicts say so: this job's no-Rust one
     # and `impact.py verdict drift` (a PR confined to a module neither crate
     # links or reads cannot move the files):
     #   no-Rust run,  drift run    the sweep and the check
@@ -444,6 +446,8 @@ jobs:
       # KB_TEST_INDEX_TIMEOUT_SECS pitfalls entry; test logic is untouched.
       KB_TEST_INDEX_TIMEOUT_SECS: "120"
       KB_TEST_HTTP_TIMEOUT_SECS: "120"
+      # The header's paragraph on the generated types.
+      LEG_FEATURES: ${{ matrix.leg == 'lib' && '--features kb-core/ts-export,kb-server/ts-export' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -514,6 +518,22 @@ jobs:
           test -n "$targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
+      - name: Compile this leg (cargo nextest run --no-run)
+        if: steps.fast.outputs.run == 'true'
+        # A step of its own: its time is the compile, the next one's the tests.
+        # `--timings` writes cargo's per-crate build report, uploaded with the
+        # junit below. CACHE_ON_FAILURE: once everything is compiled, a red test
+        # no longer keeps rust-cache from saving. After a Cargo.lock change every
+        # pull request compiles 180 crates per leg until main has saved the
+        # new graph (13 to 17 min a leg, for 5 h after #763).
+        env:
+          LEG_TARGETS: ${{ steps.leg.outputs.targets }}
+        run: |
+          read -r -a targets <<< "$LEG_TARGETS"
+          read -r -a features <<< "$LEG_FEATURES"
+          cargo nextest run --no-run --locked --profile ci --timings --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${features[@]}" "${targets[@]}"
+          echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+
       - name: cargo nextest run --profile ci (this leg)
         if: steps.fast.outputs.run == 'true'
         # PF-C1 flip (2026-09-04): replaces the serial `cargo test --
@@ -525,14 +545,13 @@ jobs:
         # Per-test isolation remains necessary on hosted runners:
         # a hung test is one failure, not a job wall.
         # Profile: .config/nextest.toml [profile.ci] (lance-heavy overrides
-        # live there). `--timings` writes cargo's per-crate build report,
-        # uploaded with the junit below: compile is the larger half of this
-        # step, and the report says where it went.
+        # live there).
         env:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
         run: |
           read -r -a targets <<< "$LEG_TARGETS"
-          cargo nextest run --locked --profile ci --timings --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
+          read -r -a features <<< "$LEG_FEATURES"
+          cargo nextest run --locked --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${features[@]}" "${targets[@]}"
 
       - name: nextest override matches of this leg (merged by ci-gate)
         if: steps.fast.outputs.run == 'true'
@@ -548,7 +567,8 @@ jobs:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
         run: |
           read -r -a targets <<< "$LEG_TARGETS"
-          python3 scripts/ci/nextest-overrides-check.py --counts-out "$RUNNER_TEMP/nextest-part/overrides.json" -- --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
+          read -r -a features <<< "$LEG_FEATURES"
+          python3 scripts/ci/nextest-overrides-check.py --counts-out "$RUNNER_TEMP/nextest-part/overrides.json" -- --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${features[@]}" "${targets[@]}"
 
       - name: Collect this leg's report
         # `!cancelled()`: `ci-gate` needs the junit of a leg whose
@@ -579,7 +599,9 @@ jobs:
         # old one (near-free when few doctests exist). Once, in leg `lib`:
         # doctests link the package libs, and this leg's integration tests
         # have already built all three (kb-core, kb-server, kb-term).
-        run: cargo test --locked --doc --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip
+        run: |
+          read -r -a features <<< "$LEG_FEATURES"
+          cargo test --locked --doc --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${features[@]}"
 
       - name: Install just (drift-check recipes)
         # `!cancelled()` like the steps it serves: without `just` neither the
@@ -594,13 +616,11 @@ jobs:
         # integration test, then fails if the committed table moved. It lives
         # in leg `lib` because that leg's nextest sweep has already built
         # the very same `api_docs` test binary, under the same package
-        # selection and profile, so it costs seconds. Under the `ts-export`
-        # features of `just types-check` that test would have to be linked
-        # again, about 2 min.
+        # selection, profile and features, so it costs seconds.
         # `!cancelled()` rather than the implicit `success()`: a red test
         # suite should not also hide the route-table verdict.
         if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
-        run: just api-docs-check
+        run: KB_WORKSPACE_FEATURES="$LEG_FEATURES" just api-docs-check
 
       # ── terms_ws_int against the REAL tmux + tap (leg `lib` only) ────────
       # The kb-server real-tap WebSocket roundtrip. Leg `lib` owns the
@@ -655,7 +675,9 @@ jobs:
       - name: kb-server terms_ws_int (real tap roundtrip)
         if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         timeout-minutes: 25
-        run: KB_TMUX_BIN="$RUNNER_TEMP/tmux-3.7c/bin/tmux" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test terms_ws_int
+        run: |
+          read -r -a features <<< "$LEG_FEATURES"
+          KB_TMUX_BIN="$RUNNER_TEMP/tmux-3.7c/bin/tmux" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${features[@]}" --test terms_ws_int
 
       # ── Generated TypeScript types (leg `lib` only, LAST: see the header) ──
       # `!cancelled()`: a red sweep hides neither the verdict nor the check.
@@ -857,6 +879,9 @@ jobs:
       - name: Install Rust toolchain
         if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
+        with:
+          # Workspace crates unoptimized (ci/fast-profile.toml says why).
+          dev-profile: ci/fast-profile.toml
 
       - name: Cache cargo + target
         if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
@@ -1449,9 +1474,14 @@ jobs:
       # ORT-free and fast.
       - name: cargo test (embedder + kb-core/local-embedder)
         if: steps.fast.outputs.run == 'true'
+        # Of kb-core only the tests of `embed*`: the feature is used in
+        # src/embed.rs alone (`just ci-selfcheck` fails when another file uses
+        # it), so its other 3,200 tests are the ones workspace-test runs, and
+        # they took 60 s here. The grep: a filter that matches nothing passes.
         run: |
           cargo test --locked -p kb-embedder --no-fail-fast
-          cargo test --locked -p kb-core --features local-embedder --no-fail-fast
+          cargo test --locked -p kb-core --features local-embedder --lib --no-fail-fast embed | tee "$RUNNER_TEMP/embed.txt"
+          grep -qE 'embed::tests::every_registered_model_maps_to_a_fastembed_enum +\.\.\. +ok' "$RUNNER_TEMP/embed.txt"
 
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
@@ -1659,10 +1689,11 @@ jobs:
     #
     # LAST: the generated kb-code TypeScript types (`just gen-ts-code-check`),
     # after everything else because the recipe deletes and rewrites
-    # web-code/src/api/generated/. It needs this job's filter, package
-    # selection, profile and dependency graph; what it compiles is kb-core,
-    # kb-server and kb-code-server once more with `ts-export` on (151 s,
-    # measured as a job of its own that paid 47 s of setup on top). One filter
+    # web-code/src/api/generated/. It compiles nothing: the sweep and
+    # the doctests build with `kb-code-server/ts-export` on, so the recipe
+    # finds the lib test binary the sweep has just built (as a second flavor
+    # it cost 83 s). code-lint and build-fast compile the shipping shape,
+    # without the feature. One filter
     # decides both, so there is no change on which the check runs and the sweep
     # does not. Were the lane split again, exactly one leg may run it.
     #
@@ -1747,19 +1778,29 @@ jobs:
           test -n "$targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
-      - name: cargo nextest run --profile ci-code (kb-code + kb-lip, this leg)
-        # v0.44 X5 (F1 carry): this lane used `cargo test`, so its pass count
-        # was never witnessed -- a harness that silently ran half the tests
-        # stayed green. nextest writes a junit report (.config/nextest.toml
-        # [profile.ci-code.junit]) that `ci-gate` decides the lane from,
-        # exactly as it does for the rest of the workspace. `--timings`:
-        # cargo's per-crate build report, uploaded with the junit.
+      - name: Compile this leg (cargo nextest run --no-run)
+        # As in `workspace-test`: the compile has a step of its own, and a red
+        # test does not keep the `code` cache from being saved.
         if: steps.changes.outputs.run == 'true'
         env:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
         run: |
           read -r -a targets <<< "$LEG_TARGETS"
-          cargo nextest run --locked --profile ci-code --timings --no-fail-fast -p kb-code-server -p kb-code-cli -p kb-lip "${targets[@]}"
+          cargo nextest run --no-run --locked --profile ci-code --timings -p kb-code-server -p kb-code-cli -p kb-lip --features kb-code-server/ts-export "${targets[@]}"
+          echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+
+      - name: cargo nextest run --profile ci-code (kb-code + kb-lip, this leg)
+        # v0.44 X5 (F1 carry): this lane used `cargo test`, so its pass count
+        # was never witnessed -- a harness that silently ran half the tests
+        # stayed green. nextest writes a junit report (.config/nextest.toml
+        # [profile.ci-code.junit]) that `ci-gate` decides the lane from,
+        # exactly as it does for the rest of the workspace.
+        if: steps.changes.outputs.run == 'true'
+        env:
+          LEG_TARGETS: ${{ steps.leg.outputs.targets }}
+        run: |
+          read -r -a targets <<< "$LEG_TARGETS"
+          cargo nextest run --locked --profile ci-code --no-fail-fast -p kb-code-server -p kb-code-cli -p kb-lip --features kb-code-server/ts-export "${targets[@]}"
 
       - name: Collect this leg's report
         # `!cancelled()`: `ci-gate` needs the junit of a leg whose
@@ -1787,7 +1828,7 @@ jobs:
         # Doctests link the package libs, which the binaries and integration
         # tests of the sweep have already built.
         if: steps.changes.outputs.run == 'true'
-        run: cargo test --locked --doc -p kb-code-server -p kb-code-cli -p kb-lip
+        run: cargo test --locked --doc -p kb-code-server -p kb-code-cli -p kb-lip --features kb-code-server/ts-export
 
       # `!cancelled()`: a red sweep does not hide the check below.
       - name: Install just (generated-types recipe)
@@ -2544,7 +2585,7 @@ jobs:
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
         if: steps.impact.outputs.run == 'true'
-        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
+        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci --test-threads 4 -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
         timeout-minutes: 25
 
       - name: Merge term-int JUnit (smoke + reseed)

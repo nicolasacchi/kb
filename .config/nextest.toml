@@ -25,11 +25,18 @@
 #     does NOT: write it as a substring, or name the binary.
 
 [profile.ci]
-test-threads = 4
+# Three per core, because most of these tests wait: a server that starts, a
+# watcher's debounce. On one hosted runner leg `lib` took 276 s with 4 threads
+# (CPU 59% idle), 184 s with 8 and 150 s with 12.
+test-threads = 12
 retries = 0
 # A red leg reports every failure at once: the next try may wait hours for a runner.
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 3 }
+# ts-rs writes a type's TypeScript file from a generated test, `export_bindings_*`.
+# CI builds the sweep with the `ts-export` features on, so that `just types-check`
+# and `just gen-ts-code-check` need no second build; those recipes run these tests.
+default-filter = 'not test(/export_bindings_/)'
 
 # v0.44 F1 -- machine-readable report for scripts/ci/witness.py: the lane is
 # decided from this file (failed == 0 and executed >= the nextest floor in
@@ -41,9 +48,12 @@ path = "junit.xml"
 # v0.44 X5 -- the code-test lane (kb-code-server + kb-code-cli + kb-lip) runs
 # under its own profile so its junit report lands in its own directory
 # (target/nextest/ci-code/junit.xml) and is witnessed against the `code-nextest`
-# floor. It inherits the ci timeouts/threads; it has no overrides of its own.
+# floor. It inherits the ci timeouts; it has no overrides of its own.
 [profile.ci-code]
 inherits = "ci"
+# One per core, because these compute: 131 s with 4 threads and 125 s with 8,
+# where the longest test went from 51 to 127 s.
+test-threads = 4
 
 [profile.ci-code.junit]
 path = "junit.xml"
@@ -59,3 +69,11 @@ lance-heavy = { max-threads = 1 }
 # serialization silently stopped applying to them.
 filter = 'binary(memo) | test(atlas)'
 test-group = 'lance-heavy'
+
+[[profile.ci.overrides]]
+# These scripts start thousands of processes, so each one fills a core, and they
+# stop at deadlines of their own (HOOK_SCRIPT_DEADLINE, 300 s). Weighing three
+# threads, four of them run at once. With twelve at once the longest took 190 s
+# instead of 66 s.
+filter = 'test(hook_shell::)'
+threads-required = 3
