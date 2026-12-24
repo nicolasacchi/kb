@@ -1,11 +1,13 @@
 // TERMUI — the one name ladder for a terminal row. Pure: no React, no DOM, no
 // clock, no storage. A name comes only from facts the daemon or the program
 // itself reported (the operator's label, the harness's own session name, the
-// terminal title the program set, the daemon's derived name) or from the name
-// this browser last saw the row carry; it is never read off screen text.
+// terminal title the program set, the daemon's derived name, or else where,
+// under what and when the terminal started) or from the name this browser last
+// saw the row carry; it is never read off screen text.
 // Every surface that names a terminal goes through `resolveTitle`.
 
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { formatHistoryTime } from "../../lib/time";
 import type { TitleSource } from "./runState";
 
 /**
@@ -62,6 +64,8 @@ export interface TitleInput {
   project: string;
   harness: string;
   cwd: string;
+  /** `TermRow.started_unix`; absent or 0 when unknown. */
+  started?: number;
   remembered: AutoNameEntry | undefined;
 }
 
@@ -136,6 +140,19 @@ export function tidyTitle(raw: string, ctx: TitleContext): string | null {
 }
 
 /**
+ * What a row with no name of its own is called: its project, its harness and
+ * the time it started ("kb, codex, 14:32"), each part only when it is known.
+ * All parts come from the row itself and are always written, so the name does
+ * not change when another terminal appears or goes.
+ */
+function fallbackName({ project, harness, started = 0 }: TitleInput): string {
+  const parts = [project];
+  if (harness !== "") parts.push(harness);
+  if (started > 0) parts.push(formatHistoryTime(started, "hhmm-only"));
+  return parts.join(", ");
+}
+
+/**
  * The ONE ladder: operator label, the harness's own session name, the title
  * the program set on its terminal, the daemon's derived name, the name this
  * browser last saw, then a fallback. A rung whose value tidies to nothing
@@ -144,7 +161,7 @@ export function tidyTitle(raw: string, ctx: TitleContext): string | null {
  * falls through, so an old task's title cannot outrank the new session's name.
  * A remembered name is for the row that has lost its facts (ended, unbound, or
  * still the same session): a row bound to a DIFFERENT session never shows it.
- * The fallback is the project, except for a row with no harness and no session
+ * The fallback is `fallbackName`, except for a row with no harness and no session
  * (a terminal that does not answer and was never seen answering): its project
  * is only a heading, so its id is the one thing that tells it apart.
  */
@@ -173,5 +190,5 @@ export function resolveTitle(input: TitleInput): { title: string; source: TitleS
   }
 
   if (!input.paneDead && !input.bound) return { title: STARTING_TITLE, source: "fallback" };
-  return { title: input.harness === "" && input.sid === null ? input.id : input.project, source: "fallback" };
+  return { title: input.harness === "" && input.sid === null ? input.id : fallbackName(input), source: "fallback" };
 }

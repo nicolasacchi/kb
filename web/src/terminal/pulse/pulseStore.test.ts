@@ -320,6 +320,35 @@ describe("pulse snapshots", () => {
     expect(getPulse("a")).toBe(a2);
   });
 
+  it("a span that only grows past what is drawn keeps the snapshot; anything else renews it", () => {
+    const row = working("a", { status: { context_pct: 10 } });
+    recordLive([row], T);
+    const drawn = getPulse("a", T);
+    recordLive([row], T + 10);
+    recordLive([row], T + 20);
+    expect(getPulse("a", T)).toBe(drawn);
+    // The window's end moved past the snapshot: it catches up, and stands again from there.
+    const later = getPulse("a", T + 5);
+    expect(later?.spans).toEqual([{ run: "working", from: T - 10, to: T + 20 }]);
+    recordLive([row], T + 30);
+    expect(getPulse("a", T + 5)).toBe(later);
+    // A reader that names no end always gets the whole of it.
+    expect(pulse("a").spans.at(-1)?.to).toBe(T + 30);
+
+    // A new value is drawn at once, and brings the grown span along.
+    recordLive([working("a", { status: { context_pct: 11 } })], T + 40);
+    const value = getPulse("a", T);
+    expect(value?.ctx.at(-1)).toEqual({ t: T + 40, v: 11 });
+    expect(value?.spans.at(-1)?.to).toBe(T + 40);
+    // So is a new state, also one that began after polls which only grew the span.
+    recordLive([working("a", { status: { context_pct: 11 } })], T + 50);
+    recordLive([lv("a", { since_unix: T + 55, status: { context_pct: 11 } })], T + 60);
+    expect(getPulse("a", T)?.spans).toEqual([
+      { run: "working", from: T - 10, to: T + 55 },
+      { run: "idle", from: T + 55, to: T + 60 },
+    ]);
+  });
+
   it("a snapshot already handed out is never altered", () => {
     recordLive([working("a", { status: { context_pct: 10 }, last_tool: "Bash", last_tool_at: T - 1 })], T);
     const first = pulse("a");
