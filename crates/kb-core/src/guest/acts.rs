@@ -129,6 +129,10 @@ pub struct Act {
     pub kbs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_flag: Option<bool>,
+    /// The grant's `sessions` flag as observed. Absent in a row written before
+    /// the flag existed, which reads as `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_flag: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +164,7 @@ pub struct NewAct {
     pub label: Option<String>,
     pub kbs: Option<Vec<String>>,
     pub drop_flag: Option<bool>,
+    pub sessions_flag: Option<bool>,
     pub expires: Option<i64>,
     pub refused: Option<Vec<String>>,
 }
@@ -184,6 +189,7 @@ impl NewAct {
             label: None,
             kbs: None,
             drop_flag: None,
+            sessions_flag: None,
             expires: None,
             refused: None,
         }
@@ -451,6 +457,7 @@ impl ActsLedger {
             label: opt(new.label, 64),
             kbs: new.kbs.map(|v| v.iter().map(|k| field(k, 128)).collect()),
             drop_flag: new.drop_flag,
+            sessions_flag: new.sessions_flag,
             expires: new.expires,
             refused: new
                 .refused
@@ -972,6 +979,7 @@ mod tests {
             label: Some("cloud-agent".into()),
             kbs: Some(vec!["a".into()]),
             drop_flag: Some(true),
+            sessions_flag: Some(true),
             expires: Some(9),
             refused: Some(vec!["memory".into()]),
             extra: BTreeMap::new(),
@@ -996,6 +1004,7 @@ mod tests {
             "refused",
             "rel",
             "seq",
+            "sessions_flag",
             "sha256",
             "via",
             "why",
@@ -1046,6 +1055,7 @@ mod tests {
             label: None,
             kbs: None,
             drop_flag: None,
+            sessions_flag: None,
             expires: None,
             refused: None,
             extra: BTreeMap::new(),
