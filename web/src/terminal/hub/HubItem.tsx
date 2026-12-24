@@ -9,7 +9,7 @@
 // beside it (the state mark, the context meter) is hidden from that name. The
 // project is the heading and the label of the group the row sits in.
 
-import type { ReactElement } from "react";
+import { memo, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { relativeAge } from "../../lib/time";
@@ -26,19 +26,28 @@ import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
 /** The prefs store announces its own changes (useTermPrefs): the row has nothing to tell the page. */
 const prefsAnnounced = (): void => undefined;
 
-export function HubItem({
-  row,
-  now,
-  phone,
-  onBusy,
-}: {
+interface HubItemProps {
   row: HubRow;
   /** Epoch milliseconds, the page's clock tick. */
   now: number;
   phone: boolean;
-  /** Phone: the row's rename input or sheet opened or closed. */
+  /** Phone: the row's rename input or sheet opened or closed. Must keep its identity between renders. */
   onBusy: (id: string, busy: boolean) => void;
-}): ReactElement {
+}
+
+/**
+ * Every join builds every row anew, so a row's own identity says nothing. Its `term` and `live` keep theirs
+ * while the daemon's answer for them is unchanged, the rest are plain values, and `activity` is computed
+ * from those fields alone (describeActivity).
+ */
+function sameProps(a: HubItemProps, b: HubItemProps): boolean {
+  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy) return false;
+  let k: keyof HubRow;
+  for (k in a.row) if (k !== "activity" && a.row[k] !== b.row[k]) return false;
+  return true;
+}
+
+export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubItemProps): ReactElement {
   const { term, activity } = row;
   const { run } = row;
   const { headline } = activity;
@@ -101,7 +110,7 @@ export function HubItem({
           <span className="kb-hub__facts" data-testid="hub-facts">
             {live && activity.model !== null ? (
               <span className="kb-hub__fact" data-fact="model">
-                {activity.model}
+                <span className="kb-hub__fact-clip">{activity.model}</span>
               </span>
             ) : null}
             {live && activity.branch !== null ? (
@@ -120,14 +129,12 @@ export function HubItem({
               <span className="kb-hub__fact kb-hub__fact--ctx" data-fact="context">
                 {ctxLabel}
                 {/* The words beside it already say the reading: the bar is not read a second time. */}
-                <span className="kb-hub__ctxbar" aria-hidden="true">
-                  <Meter
-                    value={activity.contextPct}
-                    label={ctxLabel}
-                    tone={toneForContext(activity.contextPct)}
-                    className="kb-hub__ctxmeter"
-                  />
-                </span>
+                <Meter
+                  value={activity.contextPct}
+                  decorative
+                  tone={toneForContext(activity.contextPct)}
+                  className="kb-hub__ctxmeter"
+                />
               </span>
             ) : null}
             {started !== null ? (
@@ -143,14 +150,12 @@ export function HubItem({
           </span>
         )}
       </Link>
-      {/* HUBPHONE seam: the named slot the phone layout places; HUBACT fills it. */}
-      <div className="kb-hub__actions" data-slot="hub-row-actions">
-        <HubRowActions
-          row={row}
-          onPrefs={prefsAnnounced}
-          {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
-        />
-      </div>
+      <HubRowActions
+        className="kb-hub__actions"
+        row={row}
+        onPrefs={prefsAnnounced}
+        {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
+      />
     </li>
   );
-}
+}, sameProps);

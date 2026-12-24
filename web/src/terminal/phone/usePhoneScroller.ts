@@ -24,6 +24,7 @@ import { writeFont } from "./fontSteps";
 import { linkAtCell, linkSpansRows, openExternal, openInApp, type LinkRange, type RowSource } from "../links";
 import { idLinkAtCell, type IdLinkCtx } from "../idLinks";
 import { setPressedLine } from "./pressedLine";
+import { openPictureAt } from "../gfx/attach";
 import { PGDN, PGUP, sgrClick, sgrWheel, wantsWheelReports, type AltState } from "../altState";
 
 /** The slice of xterm's Terminal the scroller touches (a fake in tests). */
@@ -238,6 +239,8 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     let closeConfirm: (() => void) | null = null;
     /** When a still tap off any URL armed the click (null = not armed). */
     let tapArmedAt: number | null = null;
+    /** This touch opened a picture: the click that would follow it must not land on the viewer. */
+    let openedPicture = false;
     const dismissConfirm = (): void => {
       closeConfirm?.();
       closeConfirm = null;
@@ -342,6 +345,7 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
       clearPress();
       dismissConfirm();
       tapArmedAt = null;
+      openedPicture = false;
       if (ptrs.size === 1) {
         drag = {
           x0: e.clientX,
@@ -429,19 +433,22 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
         // A browser-cancelled gesture is not a tap and never flings.
         if (e.type === "pointercancel") return;
         if (!d.noTap && d.axis === null && isStillTap(e.clientX - d.x0, e.clientY - d.y0, performance.now() - d.t0)) {
+          // A tap on a picture opens it and asks for no keyboard. The program still gets its click,
+          // as it does from a mouse.
+          openedPicture = openPictureAt(term.element, e.clientX, e.clientY);
           // ALTSCREEN1: with the mouse on, a tap on the alternate screen is the program's click,
           // never a link open (the long-press timer did not fire, so this is not a Read press).
           const alt = altNow();
           if (alt && alt.mouse !== "none" && alt.sgr) {
             const { col, row } = screenCell(e.clientX, e.clientY);
             altInputRef.current?.(sgrClick(col, row, term.cols ?? 80, term.rows));
-            if (tapFocusOn) {
+            if (tapFocusOn && !openedPicture) {
               if (focusOn === "pointerup") tapFocusRef.current?.();
               else tapArmedAt = performance.now();
             }
             return;
           }
-          if (!tapAt(e.clientX, e.clientY) && tapFocusOn) {
+          if (!openedPicture && !tapAt(e.clientX, e.clientY) && tapFocusOn) {
             if (focusOn === "pointerup") tapFocusRef.current?.();
             else tapArmedAt = performance.now();
           }
@@ -482,9 +489,11 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
     // xterm 6.0.0 has its own touch path; a real touch must not scroll twice.
     // With tap-to-focus on, preventDefault is NOT called: it cancels the
     // synthesized click, and `touch-action:none` already stops browser scrolling.
+    // A touch that opened a picture is cancelled for that very reason: its mouse
+    // events would move the focus first and then press what the viewer shows there.
     const swallow = (e: Event): void => {
       e.stopPropagation();
-      if (!tapFocusOn && e.cancelable) e.preventDefault();
+      if ((!tapFocusOn || openedPicture) && e.cancelable) e.preventDefault();
     };
 
     viewport.addEventListener("pointerdown", onDown, true);

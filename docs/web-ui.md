@@ -187,6 +187,13 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
 - **Keys teach themselves.** After a chord prefix (`g`, `w`, marks, registers) a
   which-key overlay lists the possible next keys 400ms later. Other keys it names include `f` / `F` (hint mode), `u` (back up the reading flow), `y p` (copy provenance) and the `g` chords `g`, `a`, `m`, `l`, `n`, `s`, `b`, `h`, `,` and `t`. `?` opens the
   keyboard help sheet, generated from the same key registry that binds the keys.
+  Settings > Preferences "Single-key shortcuts" (on by default, kept in this
+  browser, applied at once in every open tab) turns off every shortcut that is,
+  or starts with, a plain letter or symbol, `[` `]` `n` `N` in the terminals
+  included; shortcuts with Ctrl, Alt or Cmd, Escape, Enter, Tab, the arrows, and
+  the keys a focused list, menu or field handles itself still work. The help
+  sheet then says so, and still opens from the header's keyboard button and the
+  command palette.
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
   the waiting chip; no push, no service worker).
@@ -543,7 +550,8 @@ automatically, by the first of: your label (a manual label always wins), the
 harness's session title, the program's own terminal title as a panel open in
 this browser last saw it (for the session it was seen under only), the daemon's
 derived name (the first prompt), the
-name this browser remembered, then "starting…" or the project. The remembered
+name this browser remembered, then "starting…" or the project with the harness
+and the start time. The remembered
 names live only in this browser (`kb-term-names`, bounded and pruned like
 labels and pins) and do not roam.
 
@@ -581,7 +589,7 @@ Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
-full answer (the title bar's Conversation icon opens a full-screen reader of the same turns over the terminal, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
+full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens

@@ -820,7 +820,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 title={kind === "stalled" ? STALLED_TITLE : undefined}
               >
                 {footerText}
-                {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
+                {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap">. {LIVE_CAPTURE_HINT}</span> : null}
               </p>
               {!atEnd ? (
                 <button

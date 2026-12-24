@@ -197,7 +197,6 @@
 }
 /* FXKEPT — the "Kept in kb" section: a filter box and anchor-as-button actions. */
 .kb-filesrail__input {
-  flex: 1 1 8rem;
   min-width: 0;
   background: var(--bg-card);
   color: var(--ink);
@@ -205,6 +204,11 @@
   border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
   padding: var(--pad-1) var(--pad-2);
+}
+/* Beside a button the field takes the rest of the row. Not in a section: that is a column, where a
+ * basis is a height. */
+.kb-filesrail__tools > .kb-filesrail__input {
+  flex: 1 1 8rem;
 }
 a.kb-filesrail__btn {
   display: inline-flex;
@@ -224,6 +228,11 @@ a.kb-filesrail__btn {
 [data-kb-term-layout="phone"] a.kb-filesrail__btn {
   min-height: 44px;
   min-width: 44px;
+}
+
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-filesrail__input {
+  font-size: var(--fs-input);
 }
 
 /* FILEPICS - the Pictures strip inside the rail: reflow to fit, tokens only. */

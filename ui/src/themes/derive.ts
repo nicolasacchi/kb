@@ -335,6 +335,12 @@ export const FLOOR_TEXT = 4.5;
 /// rules/disabled glyphs only, never running text".
 export const FLOOR_NONTEXT = 3.0;
 
+const WHITE: Rgb = { r: 255, g: 255, b: 255 };
+
+/// How much of `--accent` is left in `--accent-fill`; the rest is black, so a
+/// light label reads on it. A dark theme's accent is lighter and needs more.
+const ACCENT_FILL_SHARE: Record<Appearance, number> = { dark: 0.72, light: 0.88 };
+
 const REPAIR_STEP = 0.004;
 const REPAIR_MAX_STEPS = 220;
 
@@ -689,10 +695,12 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const surfaceBgs: Rgb[] = [base, surface, sunken, overlay];
 
   const repairs: Repair[] = [];
-  const fix = (role: string, from: Rgb, floor: number, bgs: Rgb[]): Rgb => {
+  /// `ground` says which way to move: away from dark `bgs` or from light ones.
+  /// It is the theme's own appearance except for a fill, whose `bgs` is its ink.
+  const fix = (role: string, from: Rgb, floor: number, bgs: Rgb[], ground = appearance): Rgb => {
     const before = worstAgainst(from, bgs);
     if (before.ratio >= floor) return from;
-    const to = repairContrast(from, bgs, floor, appearance);
+    const to = repairContrast(from, bgs, floor, ground);
     repairs.push({
       role,
       from: toHex(from),
@@ -788,6 +796,21 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
           { r: 0, g: 0, b: 0 },
         ]);
   put("accent-fg", accentFg);
+
+  // `--accent-fill` / `--accent-fill-fg`: the ground and the ink of a primary
+  // button or a chosen option. The ink is white wherever white reads on the
+  // fill. Elsewhere it is the better of white and the theme's own two inks,
+  // and the fill moves away from that ink only when it still falls short.
+  // The mix starts from the emitted hex, so it is a mix of the `--accent` a
+  // page paints, not of the unrounded one.
+  const share = ACCENT_FILL_SHARE[appearance];
+  const painted = parseHex(toHex(accent));
+  const fillRaw: Rgb = { r: painted.r * share, g: painted.g * share, b: painted.b * share };
+  const fillFg =
+    contrastRatio(fillRaw, WHITE) >= FLOOR_TEXT ? WHITE : bestContrast(fillRaw, [WHITE, base, ink]);
+  const fgSide = luminance(fillFg) < luminance(fillRaw) ? "dark" : "light";
+  put("accent-fill", fix("accent-fill", fillRaw, FLOOR_TEXT, [fillFg], fgSide));
+  put("accent-fill-fg", fillFg);
 
   // --- the flag-for-agent chip -------------------------------------------
   put("intent-flag-bg", red);
@@ -1074,6 +1097,7 @@ export const EXEMPT_ROLES: readonly string[] = ["ink-faint"];
 /// the page background.
 export const FILL_PAIRS: readonly [string, string][] = [
   ["accent", "accent-fg"],
+  ["accent-fill", "accent-fill-fg"],
   ["intent-flag-bg", "intent-flag-fg"],
 ];
 

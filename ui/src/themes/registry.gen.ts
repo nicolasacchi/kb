@@ -139,7 +139,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#232136",
     accent: "#c4a7e7",
     ink: "#e0def4",
-    repaired: 9,
+    repaired: 10,
   },
   {
     id: "catppuccin-latte",
@@ -167,7 +167,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#1e1e2e",
     accent: "#cba6f7",
     ink: "#cdd6f4",
-    repaired: 0,
+    repaired: 1,
   },
   {
     id: "github-light",
@@ -265,7 +265,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#2d353b",
     accent: "#a7c080",
     ink: "#d3c6aa",
-    repaired: 10,
+    repaired: 11,
   },
   {
     id: "gruvbox-light",
@@ -321,7 +321,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#2e3440",
     accent: "#88c0d0",
     ink: "#d8dee9",
-    repaired: 14,
+    repaired: 15,
   },
   {
     id: "kanagawa-lotus",
@@ -377,7 +377,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#282c34",
     accent: "#61afef",
     ink: "#abb2bf",
-    repaired: 8,
+    repaired: 9,
   },
   {
     id: "solarized-light",

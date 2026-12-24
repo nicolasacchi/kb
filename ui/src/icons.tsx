@@ -449,11 +449,11 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
         <path d="M6.6 7v4.4M9.4 7v4.4" />
       </svg>
     ),
-    // Reload/refetch: ~270° arc with an arrowhead at the open end.
+    // Reload/refetch: a clockwise arc round the box's centre that ends in its arrowhead.
     Refresh: (p: P) => (
       <svg {...base(sz("Refresh"))} {...p} strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 8a5 5 0 1 1 5-5" />
-        <path d="M8 3h3.2v3.2" />
+        <path d="M12.7 9.7A5 5 0 1 1 11.5 4.5L13 6" />
+        <path d="M13 2.8V6H9.8" />
       </svg>
     ),
     // Resume/pause pair for Live tail + source toggles (was ▶/⏸ dingbats).

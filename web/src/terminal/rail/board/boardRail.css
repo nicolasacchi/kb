@@ -81,6 +81,10 @@
   padding: var(--pad-1) var(--pad-2);
   font-size: var(--fs-sm);
 }
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-boardrail__input {
+  font-size: var(--fs-input);
+}
 .kb-boardrail__input:focus-visible {
   border-color: var(--accent);
   outline: none;

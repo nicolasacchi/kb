@@ -116,7 +116,7 @@
   :root:root .kbc-review__head--desk .kbc-verdict__btn {
     color: var(--accent-soft);
   }
-  :root:root .kbc-review__head--desk .kbc-verdict__btn:hover:not(:disabled) {
+  :root:root .kbc-review__head--desk .kbc-verdict__btn:hover:not(:disabled, .is-active, [aria-pressed="true"]) {
     color: var(--ink);
   }
   :root:root .kbc-review__head--desk .kbc-verdict__btn.is-active,

@@ -19,10 +19,10 @@
  * and the per-theme accent hexes (api/prefs.ts ACCENTS) are gone. The
  * `kb-classic` family reproduces them.
  *
- * SH.A1 added --accent-fill / --accent-fill-fg (solid-fill contexts where
- * light text sits ON the accent; the raw --accent fails AA with white in both
- * themes) and --ink-faint (the pre-SH.A1 --ink-dim value, decorative rules and
- * disabled glyphs ONLY, never running text).
+ * SH.A1 added --accent-fill / --accent-fill-fg (the ground and the ink of a
+ * solid fill; generated, so the pair holds 4.5:1 in every theme) and
+ * --ink-faint (the pre-SH.A1 --ink-dim value, decorative rules and disabled
+ * glyphs ONLY, never running text).
  *
  * OL F3: the type ramp (--fs-*), radii, the z-ladder (--z-*) and motion
  * (--dur-*, --ease) now live in ui/src/tokens.css, imported below, and every
@@ -273,12 +273,6 @@
  * arguments run together, so every `var()` use of the token is invalid
  * (OL P6, tests/e2e/spa-accent-fill.spec.ts). */
 :root {
-  /* Solid-fill accent for contexts where light text sits ON the accent
-   * (buttons, badges): the raw --accent fails AA with white. Darkened toward
-   * black; dark needs more of it than light. */
-  --accent-fill: color-mix(in srgb, var(--accent) 72%, black);
-  --accent-fill-fg: white;
-
   /* Strongest ink (headings on emphasis surfaces): --ink pushed further from
    * the surface in OKLCH lightness, in whichever direction --ink already
    * leans (lighter on dark, darker on light). */
@@ -306,7 +300,6 @@
  * pairing chrome.css's `.kb-card::before` uses: attribute for explicit light,
  * media for system. */
 :root[data-theme="light"] {
-  --accent-fill: color-mix(in srgb, var(--accent) 88%, black);
   --paper: var(--bg-panel);
   --paper-ink: color-mix(in srgb, var(--ink) 95%, var(--bg));
   --paper-rule: color-mix(in srgb, var(--rule) 70%, var(--bg-panel));
@@ -317,7 +310,6 @@
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
-    --accent-fill: color-mix(in srgb, var(--accent) 88%, black);
     --paper: var(--bg-panel);
     --paper-ink: color-mix(in srgb, var(--ink) 95%, var(--bg));
     --paper-rule: color-mix(in srgb, var(--rule) 70%, var(--bg-panel));

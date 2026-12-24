@@ -83,7 +83,7 @@
   padding: 0.5em 1.2ch;
   border-left: 3px solid var(--cvmd-tone);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--cvmd-tone) 9%, transparent);
+  background: color-mix(in srgb, var(--cvmd-tone) var(--kbcv-callout-mix), transparent);
 }
 
 .kb-cvmd__callout[data-kind="tip"] {

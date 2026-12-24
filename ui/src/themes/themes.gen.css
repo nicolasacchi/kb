@@ -31,6 +31,8 @@ html:root[data-kbc-theme="kbc-dark"] {
   --accent-bg: #1a1830;
   --accent-bor: #3a3870;
   --accent-fg: #000000;
+  --accent-fill: #635bb8;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #aaa2ff;
   --age-band-0: #262738;
   --age-band-1: #242534;
@@ -123,6 +125,8 @@ html:root[data-kbc-theme="kbc-light"] {
   --accent-bg: rgba(102, 87, 245, 0.1);
   --accent-bor: rgba(102, 87, 245, 0.28);
   --accent-fg: #ffffff;
+  --accent-fill: #5546d1;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #5546e0;
   --age-band-0: #ced5c1;
   --age-band-1: #d1d7c4;
@@ -226,6 +230,8 @@ html:root[data-kbc-theme="flexoki-light"] {
   --accent-bg: #e7ead4;
   --accent-bor: #b1d0b3;
   --accent-fg: #fffcf0;
+  --accent-fill: #1c5392;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #00478c;
   --age-band-0: #d3e0c4;
   --age-band-1: #d7e2c7;
@@ -322,6 +328,8 @@ html:root[data-kbc-theme="flexoki-dark"] {
   --accent-bg: #21181b;
   --accent-bor: #3c2938;
   --accent-fg: #100f0f;
+  --accent-fill: #33638c;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #66a8e3;
   --age-band-0: #2d1f25;
   --age-band-1: #2a1e23;
@@ -411,6 +419,8 @@ html:root[data-kbc-theme="modus-operandi"] {
   --accent-bg: #dee7f7;
   --accent-bor: #aabfe8;
   --accent-fg: #ffffff;
+  --accent-fill: #002b95;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #00217b;
   --age-band-0: #c9d7f1;
   --age-band-1: #cddaf2;
@@ -500,6 +510,8 @@ html:root[data-kbc-theme="modus-vivendi"] {
   --accent-bg: #000206;
   --accent-bor: #031f33;
   --accent-fg: #000000;
+  --accent-fill: #227eb8;
+  --accent-fill-fg: #000000;
   --accent-soft: #8ccdff;
   --age-band-0: #010b16;
   --age-band-1: #010912;
@@ -612,6 +624,8 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
   --accent-bg: #eee1d8;
   --accent-bor: #dbc0bb;
   --accent-fg: #faf4ed;
+  --accent-fill: #68547d;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #5f4a76;
   --age-band-0: #d8d7c4;
   --age-band-1: #dbd9c7;
@@ -701,6 +715,7 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
 /* repaired --blue: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
 /* repaired --ink-mute: #908caa → #9a96b4 (3.99:1 → 4.51:1 vs #322e4b, floor 4.5) */
 /* repaired --ink-dim: #797692 → #7b7794 (2.96:1 → 3.01:1 vs #322e4b, floor 3) */
+/* repaired --accent-fill: #8d78a6 → #9782b0 (4.01:1 → 4.56:1 vs #232136, floor 4.5) */
 /* repaired --syn-string: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
 /* repaired --syn-function: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
 /* repaired --diff-add-fg: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
@@ -710,6 +725,8 @@ html:root[data-kbc-theme="rose-pine-moon"] {
   --accent-bg: #332f49;
   --accent-bor: #50496b;
   --accent-fg: #232136;
+  --accent-fill: #9782b0;
+  --accent-fill-fg: #232136;
   --accent-soft: #e2caff;
   --age-band-0: #323753;
   --age-band-1: #313550;
@@ -828,6 +845,8 @@ html:root[data-kbc-theme="catppuccin-latte"] {
   --accent-bg: #d6e0f8;
   --accent-bor: #b4c0fb;
   --accent-fg: #eff1f5;
+  --accent-fill: #7128ca;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #6900c6;
   --age-band-0: #c3d4f5;
   --age-band-1: #c7d6f5;
@@ -912,11 +931,14 @@ html:root[data-kbc-theme="catppuccin-latte"] {
 
 /* Catppuccin Mocha — dark · MIT · https://github.com/catppuccin/catppuccin */
 /* Every value is a verbatim Catppuccin Mocha entry (base/mantle/crust, surface0-2, overlay0, subtext0, text, and peach=orange, sky=cyan, mauve=violet/accent, pink=magenta, flamingo=pink, teal); `subtle` uses subtext0 rather than Mocha's dimmer overlay comment tone, which is kept in `muted`. */
+/* repaired --accent-fill: #9278b2 → #967bb6 (4.32:1 → 4.53:1 vs #1e1e2e, floor 4.5) */
 html:root[data-kbc-theme="catppuccin-mocha"] {
   --accent: #cba6f7;
   --accent-bg: #2e2d44;
   --accent-bor: #4c476a;
   --accent-fg: #1e1e2e;
+  --accent-fill: #967bb6;
+  --accent-fill-fg: #1e1e2e;
   --accent-soft: #e4cfff;
   --age-band-0: #353752;
   --age-band-1: #33354f;
@@ -1026,6 +1048,8 @@ html:root[data-kbc-theme="github-light"] {
   --accent-bg: #e3eefc;
   --accent-bor: #b6d0f7;
   --accent-fg: #ffffff;
+  --accent-fill: #055cbf;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #0052b0;
   --age-band-0: #d1e2fa;
   --age-band-1: #d5e4fb;
@@ -1119,6 +1143,8 @@ html:root[data-kbc-theme="github-dark"] {
   --accent-bg: #121d2d;
   --accent-bor: #1a3256;
   --accent-fg: #000000;
+  --accent-fill: #235eb3;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #6aa6ff;
   --age-band-0: #16253d;
   --age-band-1: #15243a;
@@ -1229,6 +1255,8 @@ html:root[data-kbc-theme="github-dark-dimmed"] {
   --accent-bg: #293443;
   --accent-bor: #354b69;
   --accent-fg: #000000;
+  --accent-fill: #3f73b5;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #91c1ff;
   --age-band-0: #2e3d52;
   --age-band-1: #2d3b4f;
@@ -1347,6 +1375,8 @@ html:root[data-kbc-theme="tokyo-night-day"] {
   --accent-bg: #cbd0e3;
   --accent-bor: #a6b3da;
   --accent-fg: #e9e9ec;
+  --accent-fill: #004a9e;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #003f8c;
   --age-band-0: #bdc4df;
   --age-band-1: #c0c6e0;
@@ -1442,6 +1472,8 @@ html:root[data-kbc-theme="tokyo-night"] {
   --accent-bg: #26283b;
   --accent-bor: #3b4162;
   --accent-fg: #1a1b26;
+  --accent-fill: #5875b2;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #a6c4ff;
   --age-band-0: #2e324a;
   --age-band-1: #2d3047;
@@ -1564,6 +1596,8 @@ html:root[data-kbc-theme="everforest-light"] {
   --accent-bg: #ece4c9;
   --accent-bor: #cfc89e;
   --accent-fg: #fdf6e3;
+  --accent-fill: #566300;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #4d5900;
   --age-band-0: #d5ddbd;
   --age-band-1: #d8dfc0;
@@ -1650,6 +1684,7 @@ html:root[data-kbc-theme="everforest-light"] {
 /* Verbatim Everforest dark-medium values (bg_dim, bg0-bg4, grey0/grey1, fg and the seven named accents, aqua=cyan); the family has a single purple and a single aqua, so violet/magenta/pink all map to purple and teal reuses aqua, and `subtle` is the vendor comment grey1. */
 /* repaired --red: #e67e80 → #fc9293 (3.58:1 → 4.52:1 vs #3a454a, floor 4.5) */
 /* repaired --ink-mute: #859289 → #a6b3aa (3.02:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --accent-fill: #788a5c → #6a7c4e (3.75:1 → 4.56:1 vs #ffffff, floor 4.5) */
 /* repaired --syn-keyword: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
 /* repaired --syn-number: #e69875 → #eb9d7a (4.25:1 → 4.51:1 vs #3a454a, floor 4.5) */
 /* repaired --syn-constant: #e69875 → #eb9d7a (4.25:1 → 4.51:1 vs #3a454a, floor 4.5) */
@@ -1663,6 +1698,8 @@ html:root[data-kbc-theme="everforest-dark"] {
   --accent-bg: #34454c;
   --accent-bor: #3f6164;
   --accent-fg: #2d353b;
+  --accent-fill: #6a7c4e;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #c7e19f;
   --age-band-0: #3c4d55;
   --age-band-1: #3b4b53;
@@ -1771,6 +1808,8 @@ html:root[data-kbc-theme="gruvbox-light"] {
   --accent-bg: #ecdeb0;
   --accent-bor: #d4bf8b;
   --accent-fg: #fbf1c7;
+  --accent-fill: #784c00;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #6b4200;
   --age-band-0: #cbd7ab;
   --age-band-1: #cfd9ad;
@@ -1874,6 +1913,8 @@ html:root[data-kbc-theme="gruvbox-dark"] {
   --accent-bg: #3e382e;
   --accent-bor: #645435;
   --accent-fg: #282828;
+  --accent-fill: #b48822;
+  --accent-fill-fg: #282828;
   --accent-soft: #ffe5b6;
   --age-band-0: #393f3d;
   --age-band-1: #383d3b;
@@ -1981,6 +2022,8 @@ html:root[data-kbc-theme="nord-light"] {
   --accent-bg: #d7dde7;
   --accent-bor: #b5c0d2;
   --accent-fg: #eceff4;
+  --accent-fill: #3d587a;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #2f4d73;
   --age-band-0: #c9d2df;
   --age-band-1: #ccd4e1;
@@ -2068,6 +2111,7 @@ html:root[data-kbc-theme="nord-light"] {
 /* repaired --red: #bf616a → #f7939b (2.41:1 → 4.51:1 vs #3b4455, floor 4.5) */
 /* repaired --blue: #81a1c1 → #93b4d4 (3.66:1 → 4.55:1 vs #3b4455, floor 4.5) */
 /* repaired --ink-mute: #4c566a → #a5b0c7 (1.33:1 → 4.52:1 vs #3b4455, floor 4.5) */
+/* repaired --accent-fill: #628a96 → #547c87 (3.75:1 → 4.56:1 vs #ffffff, floor 4.5) */
 /* repaired --syn-keyword: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
 /* repaired --syn-function: #81a1c1 → #93b4d4 (3.66:1 → 4.55:1 vs #3b4455, floor 4.5) */
 /* repaired --syn-number: #d08770 → #e89d86 (3.46:1 → 4.51:1 vs #3b4455, floor 4.5) */
@@ -2084,6 +2128,8 @@ html:root[data-kbc-theme="nord"] {
   --accent-bg: #394351;
   --accent-bor: #4b5c6e;
   --accent-fg: #2e3440;
+  --accent-fill: #547c87;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #a8e0f1;
   --age-band-0: #414b5b;
   --age-band-1: #404959;
@@ -2197,6 +2243,8 @@ html:root[data-kbc-theme="kanagawa-lotus"] {
   --accent-bg: #d1dfaf;
   --accent-bor: #99c8a5;
   --accent-fg: #f2ecbc;
+  --accent-fill: #3a527e;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #2d4776;
   --age-band-0: #bbd6aa;
   --age-band-1: #bfd8ab;
@@ -2296,6 +2344,8 @@ html:root[data-kbc-theme="kanagawa-wave"] {
   --accent-bg: #2b2c3a;
   --accent-bor: #3f425b;
   --accent-fg: #1f1f28;
+  --accent-fill: #5b709c;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #9cbcfa;
   --age-band-0: #333447;
   --age-band-1: #313344;
@@ -2407,6 +2457,8 @@ html:root[data-kbc-theme="one-light"] {
   --accent-bg: #e0e8f8;
   --accent-bor: #b5caf3;
   --accent-fg: #fafafa;
+  --accent-fill: #2453bc;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #1345bb;
   --age-band-0: #cedcf6;
   --age-band-1: #d2def6;
@@ -2493,6 +2545,7 @@ html:root[data-kbc-theme="one-light"] {
 /* Verbatim One Dark values (background #282c34, UI #21252b, line #2c313a, border #181a1f, selection #3e4451, mono-2 #4b5263, mono-3 comment #5c6370, fg #abb2bf and the eight syntax hues); One ships one purple and one cyan, so violet/magenta/pink all map to #c678dd and teal to #56b6c2, and `subtle` is the vendor comment, a known low-contrast tone. */
 /* repaired --red: #e06c75 → #f88189 (3.51:1 → 4.54:1 vs #353b48, floor 4.5) */
 /* repaired --ink-mute: #5c6370 → #9ea6b4 (1.85:1 → 4.55:1 vs #353b48, floor 4.5) */
+/* repaired --accent-fill: #467eac → #427aa8 (4.34:1 → 4.56:1 vs #ffffff, floor 4.5) */
 /* repaired --syn-keyword: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
 /* repaired --syn-constant-builtin: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
 /* repaired --syn-punctuation-special: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
@@ -2504,6 +2557,8 @@ html:root[data-kbc-theme="one-dark"] {
   --accent-bg: #313948;
   --accent-bor: #40516c;
   --accent-fg: #282c34;
+  --accent-fill: #427aa8;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #95ceff;
   --age-band-0: #374356;
   --age-band-1: #364153;
@@ -2621,6 +2676,8 @@ html:root[data-kbc-theme="solarized-light"] {
   --accent-bg: #e6e7ca;
   --accent-bor: #b3d0ac;
   --accent-fg: #fdf6e3;
+  --accent-fill: #005f97;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #005589;
   --age-band-0: #d3ddbb;
   --age-band-1: #d7dfbe;
@@ -2738,6 +2795,8 @@ html:root[data-kbc-theme="solarized-dark"] {
   --accent-bg: #003848;
   --accent-bor: #004f68;
   --accent-fg: #002b36;
+  --accent-fill: #2d72a7;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #70bfff;
   --age-band-0: #004154;
   --age-band-1: #003f52;
@@ -2829,6 +2888,8 @@ html:root[data-kbc-theme="kb-classic-dark"] {
   --accent-bg: #1a1830;
   --accent-bor: #3a3870;
   --accent-fg: #000000;
+  --accent-fill: #635bb8;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #aaa2ff;
   --age-band-0: #262738;
   --age-band-1: #242534;
@@ -2921,6 +2982,8 @@ html:root[data-kbc-theme="kb-classic-light"] {
   --accent-bg: rgba(102, 87, 245, 0.1);
   --accent-bor: rgba(102, 87, 245, 0.28);
   --accent-fg: #ffffff;
+  --accent-fill: #5546d1;
+  --accent-fill-fg: #ffffff;
   --accent-soft: #5546e0;
   --age-band-0: #ced5c1;
   --age-band-1: #d1d7c4;

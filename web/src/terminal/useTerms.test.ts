@@ -430,7 +430,8 @@ describe("a stale terminal keeps its session, so every surface names it the same
     expect(loadTermFacts(s).get("st1")).toEqual({ cwd: "/home/dev/project/folio", harness: "claude", started: 500 });
     const [row] = carryTermFacts(m, [gone()], s);
     expect(row.session_id).toBeNull();
-    expect(named([row])).toEqual(["folio", "fallback", "folio", "ended", "Not answering"]);
+    // Its carried harness and start time still tell it from another terminal of the project.
+    expect(named([row])).toEqual(["folio, claude, 00:08", "fallback", "folio", "ended", "Not answering"]);
     // Nor after a reload.
     expect(carryTermFacts(newTermsMemory(), [gone()], s)[0].session_id).toBeNull();
   });

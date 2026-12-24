@@ -241,7 +241,7 @@
   background: var(--bg-card);
   color: var(--ink);
   cursor: text;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-input); /* iOS zooms the page when a smaller field takes the focus */
 }
 
 /* ---- banner (one 28 px line, no button) and footer (one 24 px line) ---- */

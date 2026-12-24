@@ -56,6 +56,13 @@
   background: var(--ink-mute);
 }
 
+/* Inside the handle: the sheet clips what is drawn past its edge. The corners are the sheet's own. */
+.kb-sheet__handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: inherit;
+}
+
 /* Opt-in slim handle (phone terminal): a 12px strip, the hit zone is the strip. */
 .kb-sheet--slim .kb-sheet__handle {
   height: 12px;

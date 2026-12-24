@@ -18,6 +18,7 @@ import {
   isVisible,
   kindOf,
   NO_WORK,
+  pictureCount,
   sameTurnWork,
   workLayout,
   type FoldOverride,
@@ -126,6 +127,14 @@ describe("kindOf", () => {
     expect(kindOf(asst, { item: "Thinking", empty: false, len: 0, text: null })).toBe("system");
     expect(kindOf(asst, thought(""))).toBe("system");
     expect(kindOf(asst, thought(" \n\t "))).toBe("system");
+  });
+});
+
+describe("pictureCount", () => {
+  it("counts the pictures of a prompt, and none for an answer (a tool's pictures ride in it)", () => {
+    expect(pictureCount(turn(0, "human", [prose()]))).toBe(0);
+    expect(pictureCount(turn(0, "human", [prose(), FIXTURES.Image, FIXTURES.Image]))).toBe(2);
+    expect(pictureCount(turn(1, "assistant", [prose(), FIXTURES.Image]))).toBe(0);
   });
 });
 

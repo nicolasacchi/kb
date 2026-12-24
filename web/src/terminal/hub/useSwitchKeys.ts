@@ -4,6 +4,8 @@
 // Keys belong to the pane while it has focus: any event from an editable
 // field, the xterm viewport or a dialog is ignored, as is any modifier chord,
 // key repeat and IME composition. preventDefault only when it navigates.
+// With "Single-key shortcuts" off, `lib/singleKeys.ts` stops these keys below
+// `document`, so this listener must stay there (bubble phase), not in capture.
 
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";

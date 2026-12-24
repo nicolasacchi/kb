@@ -7,7 +7,8 @@
 // holding it exits natively. Everywhere else (Firefox, desktop Safari, a
 // missing API, a rejected promise) the panel is MAXIMISED by a CSS class. The
 // overlay binds no Escape and never uses CloseWatcher: Esc always reaches the
-// agent, and the exit is the visible button.
+// agent, and the exit is the visible button. The page the overlay covers is
+// inert for as long as the class is on (`coverPage.ts`).
 //
 // State is derived, never stored: `document.fullscreenElement === panel` OR
 // the overlay class. This module sends nothing: it reports the change, and the
@@ -15,9 +16,11 @@
 // leaving alike (`GridControls.tsx`, the automatic take). The phone root's
 // full screen changes no grid.
 
+import { coverPage, type CoveringPanel } from "./coverPage";
+
 export const MAX_CLASS = "kb-term--max";
 
-export interface FsPanel {
+export interface FsPanel extends CoveringPanel {
   requestFullscreen?: (options?: { navigationUI?: "hide" | "show" | "auto" }) => Promise<void>;
   classList: { add(c: string): void; remove(c: string): void; contains(c: string): boolean };
 }
@@ -88,6 +91,8 @@ export function createFullscreen(o: FsOptions): FsControl {
   let disposed = false;
   // A fast double toggle must not ask the browser twice while the first request is pending.
   let entering = false;
+  /** Ends the cover of the page behind the overlay. */
+  let uncover: (() => void) | null = null;
 
   const native = (): boolean => doc.fullscreenElement === panel;
   const active = (): boolean => native() || panel.classList.contains(MAX_CLASS);
@@ -123,7 +128,13 @@ export function createFullscreen(o: FsOptions): FsControl {
 
   const useOverlay = (): void => {
     panel.classList.add(MAX_CLASS);
+    uncover ??= coverPage(panel);
     o.onChange(active());
+  };
+  const dropOverlay = (): void => {
+    panel.classList.remove(MAX_CLASS);
+    uncover?.();
+    uncover = null;
   };
 
   return {
@@ -144,7 +155,8 @@ export function createFullscreen(o: FsOptions): FsControl {
         // resolves without firing one still gets it.
         if (native()) onFsChange();
       } catch {
-        if (overlayAllowed) useOverlay();
+        // A refusal may arrive after the panel is gone: nothing would ever take the overlay off again.
+        if (overlayAllowed && !disposed) useOverlay();
       } finally {
         entering = false;
       }
@@ -158,7 +170,7 @@ export function createFullscreen(o: FsOptions): FsControl {
         }
       }
       unlock();
-      panel.classList.remove(MAX_CLASS);
+      dropOverlay();
       o.onChange(active());
     },
     dispose() {
@@ -173,7 +185,7 @@ export function createFullscreen(o: FsOptions): FsControl {
         }
       }
       unlock();
-      panel.classList.remove(MAX_CLASS);
+      dropOverlay();
     },
   };
 }

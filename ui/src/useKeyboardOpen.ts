@@ -12,7 +12,7 @@
 // `matchMedia` exists. This is a heuristic, not a guarantee, on a coarse-pointer device with a hardware keyboard.
 // UNVERIFIED on hardware: the real Android numbers; tests model the keyboard with a mocked visualViewport.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 
 /** The visual viewport must be at least this many CSS px below the baseline (a URL-bar collapse is ~56). */
 export const KB_MIN_DELTA_PX = 120;
@@ -44,41 +44,79 @@ function editableFocused(w: Window): boolean {
   return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable === true;
 }
 
-export function keyboardOpen(w: Window = window): boolean {
+/** The visual viewport is short by at least a keyboard's height, wherever the focus is. */
+function viewportShort(w: Window): boolean {
   const vv = w.visualViewport;
   if (!vv) return false;
   sampleKeyboardBaseline(w);
   if (vv.scale > MAX_SCALE) return false;
   if (typeof w.matchMedia === "function" && !w.matchMedia("(pointer: coarse)").matches) return false;
   const base = baseline.get(widthKey(w)) ?? 0;
-  return base - vv.height >= KB_MIN_DELTA_PX && editableFocused(w);
+  return base - vv.height >= KB_MIN_DELTA_PX;
+}
+
+export function keyboardOpen(w: Window = window): boolean {
+  return viewportShort(w) && editableFocused(w);
 }
 
 export function resetKeyboardBaselineForTests(): void {
   baseline.clear();
 }
 
-/** A reactive view of `keyboardOpen()`: re-reads when the visual viewport resizes or scrolls and when focus
- *  moves in or out of an editable element. */
+/** Call `read` now and whenever `keyboardOpen()` may have changed: when the visual viewport resizes or scrolls
+ *  and when focus moves in or out of an editable element. Returns the way to stop. */
+function watchKeyboard(read: () => void): () => void {
+  sampleKeyboardBaseline();
+  read();
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", read);
+  vv?.addEventListener("scroll", read);
+  window.addEventListener("resize", read);
+  document.addEventListener("focusin", read);
+  document.addEventListener("focusout", read);
+  return () => {
+    vv?.removeEventListener("resize", read);
+    vv?.removeEventListener("scroll", read);
+    window.removeEventListener("resize", read);
+    document.removeEventListener("focusin", read);
+    document.removeEventListener("focusout", read);
+  };
+}
+
+/** A reactive view of `keyboardOpen()`. */
 export function useKeyboardOpen(): boolean {
   const [open, setOpen] = useState<boolean>(() => (typeof window === "undefined" ? false : keyboardOpen()));
-  useEffect(() => {
-    sampleKeyboardBaseline();
-    const read = (): void => setOpen(keyboardOpen());
-    read();
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", read);
-    vv?.addEventListener("scroll", read);
-    window.addEventListener("resize", read);
-    document.addEventListener("focusin", read);
-    document.addEventListener("focusout", read);
-    return () => {
-      vv?.removeEventListener("resize", read);
-      vv?.removeEventListener("scroll", read);
-      window.removeEventListener("resize", read);
-      document.removeEventListener("focusin", read);
-      document.removeEventListener("focusout", read);
-    };
-  }, []);
+  useEffect(() => watchKeyboard(() => setOpen(keyboardOpen())), []);
   return open;
+}
+
+/**
+ * For a fixed layer that must stay inside the visual viewport. While the soft keyboard is up `layer` carries
+ * `--kb-term-vvh` (the visual viewport's height), `--kb-term-vvt` (its top in the layout viewport) and the empty
+ * attribute `data-kb-keyboard`. Without a keyboard it has none of them, so the layer's CSS fallbacks are its
+ * plain place. A press on a button takes the focus from the field before the keyboard goes: the layer keeps its
+ * place until the viewport grows back, or the button would move away under the finger and miss its click.
+ */
+export function useKeyboardInset(layer: RefObject<HTMLElement | null>, enabled: boolean): void {
+  useEffect(() => {
+    const el = layer.current;
+    if (!enabled || !el) return;
+    const clear = (): void => {
+      el.style.removeProperty("--kb-term-vvh");
+      el.style.removeProperty("--kb-term-vvt");
+      el.removeAttribute("data-kb-keyboard");
+    };
+    const stop = watchKeyboard(() => {
+      const vv = window.visualViewport;
+      const up = el.hasAttribute("data-kb-keyboard") ? viewportShort(window) : keyboardOpen();
+      if (!vv || !up) return clear();
+      el.style.setProperty("--kb-term-vvh", `${Math.round(vv.height)}px`);
+      el.style.setProperty("--kb-term-vvt", `${Math.round(vv.offsetTop)}px`);
+      el.setAttribute("data-kb-keyboard", "");
+    });
+    return () => {
+      stop();
+      clear();
+    };
+  }, [layer, enabled]);
 }

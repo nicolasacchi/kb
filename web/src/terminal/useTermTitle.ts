@@ -12,6 +12,7 @@ export interface TermTitle {
   title: string;
   /** Which rung of the name ladder produced `title`; `"fallback"` means no real name is known yet. */
   source: TitleSource;
+  /** Null when the list cannot say: a stale row counts as ended there, but only its holder did not answer. */
   run: RunState | null;
 }
 
@@ -21,7 +22,7 @@ export function useTermTitle(termId: string): TermTitle | null {
   const row = termId === "" ? undefined : rows.find((r) => r.term.id === termId);
   const title = row?.title;
   const source = row?.titleSource;
-  const run = row?.run ?? null;
+  const run = row && !(row.run === "ended" && row.term.stale) ? row.run : null;
   return useMemo(
     () => (title === undefined || source === undefined ? null : { title, source, run }),
     [title, source, run],

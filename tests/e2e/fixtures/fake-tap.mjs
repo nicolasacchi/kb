@@ -160,6 +160,10 @@ export function fixtureCard() {
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
  * answer for the next request of that op; `setBlocked(on, tool?)` flips the
  * live-status row's `blocked` (the SPA picks it up on its next poll).
+ *
+ * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
+ * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
+ * another `grid_owner` or `stale: true`; the grid and the stream do not change), `listRow(null)` ends it.
  */
 export async function installFakeTerminal(page, opts = {}) {
   const total = opts.total ?? 2000;
@@ -205,7 +209,12 @@ export async function installFakeTerminal(page, opts = {}) {
   // The grid as the runner would report it; it moves only with `followTakes`.
   const grid = { cols: 120, rows: 40, owner: opts.gridOwner === undefined ? "local:1" : opts.gridOwner };
   let resizeSeq = 1;
+  let listPatch = null;
   const stats = {
+    listReads: 0,
+    listRow: (patch) => {
+      listPatch = patch;
+    },
     drive: [],
     replyDrive: (op, status, body) => {
       (driveReplies[op] ??= []).push({ status, body: body ?? {} });
@@ -261,6 +270,7 @@ export async function installFakeTerminal(page, opts = {}) {
   );
   await page.route("**/api/terms", (route) => {
     if (route.request().method() === "GET") {
+      stats.listReads += 1;
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -285,6 +295,7 @@ export async function installFakeTerminal(page, opts = {}) {
               session_id: SID,
               state: "working",
               blocked: false,
+              ...listPatch,
             },
           ],
         }),

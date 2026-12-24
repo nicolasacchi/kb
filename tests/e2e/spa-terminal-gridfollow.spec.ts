@@ -9,7 +9,8 @@ import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-
 //              ONE take goes out once the clicks have stopped; a refused take puts the size back; a
 //              size chosen in another tab moves the readout and takes nothing;
 //   follow     the grid is fitted to the window once when the terminal is opened, and once more per
-//              change of its box (the side panel, the window); never when a local attach holds it.
+//              change of its box (the side panel, the window); never when a local attach holds it, and
+//              never when the list, read again for the change, cannot say who does (a stale row).
 // The fake tap records every `take-size` (`stats.drive`) and follows it the way the runner does
 // (`followTakes`: the row and the stream move to the size taken), so what is pinned here is WHAT IS ASKED
 // and how often. The real pty is the stack lane's (spa-terminal-stack.spec.ts, T4). CHROMIUM desktop only.
@@ -17,6 +18,10 @@ import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-
 interface Stats {
   drive: Array<{ op: string; json: { cols?: number; rows?: number } | null }>;
   replyDrive(op: string, status: number, body?: unknown): void;
+  /** List reads answered so far. */
+  listReads: number;
+  /** What the list says of the terminal from the next read on, over the grid it has; null = the truth again. */
+  listRow(patch: Record<string, unknown> | null): void;
 }
 
 const HOST = "[data-kb-term]";
@@ -66,6 +71,24 @@ async function open(page: Page, o: { held?: boolean; shell?: boolean; font?: num
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await awaitFitSettled(page);
   return stats;
+}
+
+/**
+ * Wait until the page has stopped reading the list. A grid change reads it once more 300 ms later, and every
+ * take reads it again, so at rest no take is on its way either.
+ */
+async function listAtRest(s: Stats): Promise<void> {
+  let seen = -1;
+  await expect
+    .poll(
+      () => {
+        const same = s.listReads === seen;
+        seen = s.listReads;
+        return same;
+      },
+      { message: "the terminals list is still being read", intervals: [500], timeout: 15_000 },
+    )
+    .toBe(true);
 }
 
 test.describe("GRIDFOLLOW the terminal's text size, desktop 1280x720", () => {
@@ -200,4 +223,42 @@ test.describe("GRIDFOLLOW the grid follows the window, desktop shell 1280x720", 
     expect(stats.drive.map((c) => c.op)).toEqual([]);
     await expect(page.locator('[data-testid="kb-term-grid"]')).toContainText("local attach");
   });
+
+  // The owner can change behind this window's back at the same size: no stream event says so. The list is read
+  // again for the window's resize, and what THAT answer says decides, not this window's own last take.
+  const ANSWERS: Array<{ what: string; row: Record<string, unknown>; reads: number; chip: string | null }> = [
+    { what: "a local attach owns the grid now", row: { grid_owner: "local:9" }, reads: 1, chip: "local attach" },
+    // One stale answer is shown as the row before it and read once more by itself: both answers are waited for,
+    // so the second one is not a late cause of a take either.
+    { what: "the terminal did not answer (a stale row of the same size)", row: { grid_owner: null, stale: true }, reads: 2, chip: null },
+  ];
+  for (const { what, row, reads, chip } of ANSWERS) {
+    test(`the web's own grid, but the list read for a window resize says ${what}: nothing is taken; the next resize, answered clearly, takes once`, async ({ page }) => {
+      const stats = await open(page, { shell: true });
+      const readout = page.locator('[data-testid="kb-term-grid"]');
+      await expect.poll(() => takes(stats).length, { timeout: 15_000 }).toBe(1);
+      const opened = stats.drive[0].json!;
+      await expect(readout).toContainText(`${opened.cols}x${opened.rows} · web`);
+      await awaitFitSettled(page);
+      await listAtRest(stats);
+
+      stats.listRow(row);
+      const before = stats.listReads;
+      await page.setViewportSize({ width: 1100, height: 720 });
+      await expect.poll(() => stats.listReads - before, { message: "the resize reads the list again", timeout: 15_000 }).toBeGreaterThanOrEqual(reads);
+      if (chip !== null) await expect(readout).toContainText(`${opened.cols}x${opened.rows} · ${chip}`);
+      await awaitFitSettled(page);
+      await listAtRest(stats);
+      expect(takes(stats), "only the take of the open").toHaveLength(1);
+
+      // A shorter window asks for fewer rows, so its take cannot be taken for a late one of the resize before.
+      stats.listRow(null);
+      await page.setViewportSize({ width: 1100, height: 600 });
+      await expect
+        .poll(() => stats.drive.filter((c) => c.op === "take-size" && c.json!.rows! < opened.rows!).length, { message: JSON.stringify(takes(stats)), timeout: 15_000 })
+        .toBe(1);
+      expect(takes(stats), "the open and the last resize, nothing for the one between").toHaveLength(2);
+      expect(stats.drive.filter((c) => c.op !== "take-size").map((c) => c.op)).toEqual([]);
+    });
+  }
 });

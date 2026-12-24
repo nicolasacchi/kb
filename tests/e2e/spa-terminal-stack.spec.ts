@@ -2049,7 +2049,7 @@ for (const [cols, rows] of [
   });
 }
 
-test("FUTERMPOLISH W5: in full screen the focus ring is the pane's own layer and the scrollbar stands beside the grid, inside the host", async ({ page, request }) => {
+test("FUTERMPOLISH W5: the focus ring is the pane's own layer; in full screen there is none, the cursor says who has the keyboard, and the scrollbar stands beside the grid, inside the host", async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
@@ -2057,10 +2057,33 @@ test("FUTERMPOLISH W5: in full screen the focus ring is the pane's own layer and
   await page.setViewportSize({ width: 1280, height: 720 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
   await openPanel(page, c.sid);
+  const ring = (): Promise<string> => page.locator(".kb-term__pane").evaluate((pane) => {
+    const s = getComputedStyle(pane, "::after");
+    return s.content === "none" ? "none" : s.outlineStyle;
+  });
+  await page.locator("[data-kb-term]").click();
+  await expect(page.locator('[data-testid="kb-term-input"]')).toHaveText("typing");
+  // The ring is a layer of the pane, above everything xterm stacks: an outline on the host or on the
+  // xterm element is painted under xterm's own layers and never shows.
+  expect(await ring(), "the focus ring is the pane's own layer").toBe("solid");
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(true);
   await page.locator("[data-kb-term]").click();
   await expect(page.locator('[data-testid="kb-term-input"]')).toHaveText("typing");
+  // The pane ends at the window's edge there: a ring would lack its bottom.
+  expect(await ring(), "no focus ring in full screen").toBe("none");
+  // The cursor is drawn on a canvas; what decides its shape is xterm's own `focus` class and the
+  // shape the terminal asks for without the keyboard.
+  const xterm = page.locator("[data-kb-term] .xterm");
+  await expect(xterm, "a solid cursor while the terminal has the keyboard").toHaveClass(/(^|\s)focus(\s|$)/);
+  await page.locator('[data-testid="kb-term-more"]').focus();
+  await expect(xterm, "an outline without it").not.toHaveClass(/(^|\s)focus(\s|$)/);
+  expect(
+    await page.evaluate(
+      () => (document.querySelector("[data-kb-term]") as HTMLElement & { __kbTerm: { options: { cursorInactiveStyle?: string } } }).__kbTerm.options.cursorInactiveStyle,
+    ),
+  ).toBe("outline");
+  await page.locator("[data-kb-term]").click();
   const m = await settledState(page).then(() =>
     page.evaluate(() => {
       const host = document.querySelector("[data-kb-term]") as HTMLElement;
@@ -2077,16 +2100,12 @@ test("FUTERMPOLISH W5: in full screen the focus ring is the pane's own layer and
         gutter: bar?.offsetWidth ?? 0,
         barLeft: br ? Math.round(br.left) : null,
         barRight: br ? Math.round(br.right) : null,
-        ringOnPane: getComputedStyle(host.closest(".kb-term__pane")!, "::after").outlineStyle,
         ringOnGrid: getComputedStyle(xterm).outlineStyle,
         ringOnHost: getComputedStyle(host).outlineStyle,
       };
     }),
   );
-  // The ring is a layer of the pane, above everything xterm stacks: an outline on the host or on the
-  // xterm element is painted under xterm's own layers and never shows.
-  expect(m.ringOnPane, "the focus ring is the pane's own layer").not.toBe("none");
-  expect(m.ringOnGrid, "not an outline of the xterm element").toBe("none");
+  expect(m.ringOnGrid, "no outline of the xterm element").toBe("none");
   expect(m.ringOnHost, "nor of the host").toBe("none");
   // The xterm element (which owns the scrollbar) ends one scrollbar gutter after the screen: the scrollbar
   // stands beside the last column, never over it, and inside the host.

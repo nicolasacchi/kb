@@ -3,7 +3,7 @@
 // PH2SHELLB - the confirm prompt: a native <dialog> on desktop (unchanged), a slim Sheet on a phone
 // with the same buttons, the token field focused, and the type-the-name gate intact.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import ConfirmModal from "./ConfirmModal";
 
 function stubMedia(mobile: boolean) {
@@ -69,6 +69,27 @@ describe("ConfirmModal on a phone", () => {
     expect(go.disabled).toBe(false);
     fireEvent.click(go);
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("while the keyboard for the typed word is up, the sheet's layer knows the visual viewport", () => {
+    stubMedia(true);
+    const coarse = window.matchMedia;
+    window.matchMedia = ((q: string) => (q.includes("pointer") ? { ...coarse(q), matches: true } : coarse(q))) as typeof window.matchMedia;
+    const vv = Object.assign(new EventTarget(), { height: 740, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", vv);
+    vi.stubGlobal("innerHeight", 740);
+    try {
+      mount({ expectedToken: "DRAIN" });
+      const layer = document.getElementById("kb-confirm-sheet")!.parentElement!;
+      const inset = () => [layer.style.getPropertyValue("--kb-term-vvh"), layer.style.getPropertyValue("--kb-term-vvt")];
+      expect(inset()).toEqual(["", ""]);
+      Object.assign(vv, { height: 440, offsetTop: 30 });
+      act(() => void vv.dispatchEvent(new Event("resize")));
+      expect(inset()).toEqual(["440px", "30px"]);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps the danger modifier on the action", () => {

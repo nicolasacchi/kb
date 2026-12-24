@@ -233,7 +233,7 @@ describe("PhoneTerminal", () => {
     click('[data-testid="kb-term-phone-font-up"]');
     expect(f.term.options.fontSize).toBe(22);
     expect(q('[data-testid="kb-term-more-sheet"]')).not.toBeNull();
-    expect(q('[data-testid="kb-term-phone-font-size"]').textContent).toBe("22");
+    expect(q('[data-testid="kb-term-phone-font-size"]').textContent).toBe("22 px");
     click('[data-testid="kb-term-phone-font-down"]');
     click('[data-testid="kb-term-phone-mode"]');
     expect(q('[data-testid="kb-term-read"]')).not.toBeNull();

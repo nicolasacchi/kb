@@ -8,6 +8,7 @@
 import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
 import type { SessionStats } from "../../../api/generated/SessionStats";
 import type { SessionCard } from "../../../api/sessions";
+import { compactNumber, groupedNumber } from "../../../lib/numberText";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
 import type { StackedBarSegment, Tick } from "../../charts";
 import { toneForContext, type Tone } from "../../charts/tone";
@@ -15,8 +16,6 @@ import { RUN_LABEL, RUN_STATES, type RunState } from "../../hub/runState";
 import type { PulsePoint, PulseSeries, PulseSpan } from "../../pulse/pulseStore";
 import { CAPTURE_FRESH, LIVE_FRESH } from "./nowModel";
 
-/** The freshness of anything read from the pulse history (it lives in memory only). */
-export const OBSERVED_FRESH = "observed since this page opened";
 export const PULSE_EMPTY = "Charts fill in as this session reports";
 
 /** The ribbon shows at most this much history, and never a window narrower than the minimum (seconds). */
@@ -137,8 +136,6 @@ export interface PulseInput {
   nowUnix: number;
 }
 
-const INT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const NO_POINTS: readonly PulsePoint[] = [];
 
 /** A number a chart may draw: finite and not negative, else null. */
@@ -148,6 +145,14 @@ function nonNeg(n: number | null | undefined): number | null {
 
 function duration(secs: number): string {
   return secs < 1 ? "0s" : humanizeDuration(secs * 1000);
+}
+
+/**
+ * The freshness of a drawing made from the pulse history: the time it covers, and whose record it
+ * is (the history lives in this browser's memory only).
+ */
+function seenHere(secs: number): string {
+  return secs < 1 ? "seen by this browser" : `${duration(secs)}, as seen by this browser`;
 }
 
 function ago(unix: number, nowUnix: number): string {
@@ -160,7 +165,7 @@ function money(v: number): string {
 }
 
 function plural(n: number, one: string, many: string): string {
-  return `${INT.format(n)} ${n === 1 ? one : many}`;
+  return `${groupedNumber(n)} ${n === 1 ? one : many}`;
 }
 
 function drawablePoint(p: PulsePoint): boolean {
@@ -244,7 +249,7 @@ function buildRibbon(pulse: PulseSeries | null, nowUnix: number): RibbonView | n
     window,
     shares,
     label: `Run state over the ${window}: ${shares.map((s) => s.text).join(", ")}`,
-    fresh: OBSERVED_FRESH,
+    fresh: seenHere(total),
   };
 }
 
@@ -332,7 +337,7 @@ function buildTokens(stats: SessionStats | null): TokensView | null {
   ];
   const segments: PulseSegment[] = [];
   for (const [id, word, v, tone] of kinds) {
-    if (v !== null && v > 0) segments.push(segment(id, word, " tokens", v, tone, COMPACT.format(v)));
+    if (v !== null && v > 0) segments.push(segment(id, word, " tokens", v, tone, compactNumber(v)));
   }
   const ratio = nonNeg(stats.cache_hit_ratio);
   let cacheHit: MeterView | null = null;
@@ -380,6 +385,7 @@ function buildTools(pulse: PulseSeries | null, nowUnix: number): ToolsView | nul
   const ticks: Tick[] = [];
   const ids = new Set<string>();
   let newest: Tick | null = null;
+  let oldest = nowUnix;
   for (let i = 0; i < tools.length; i++) {
     const t = tools[i];
     if (!t || t.name === "" || !Number.isFinite(t.at) || t.at <= 0) continue;
@@ -388,6 +394,7 @@ function buildTools(pulse: PulseSeries | null, nowUnix: number): ToolsView | nul
     ids.add(id);
     newest = { id, label: `${t.name}, ${ago(t.at, nowUnix)}` };
     ticks.push(newest);
+    if (t.at < oldest) oldest = t.at;
   }
   if (newest === null) return null;
   // The newest start stands out; the rest keep the trail's quiet default.
@@ -396,7 +403,7 @@ function buildTools(pulse: PulseSeries | null, nowUnix: number): ToolsView | nul
     ticks,
     label: `Tool trail, oldest first: ${plural(ticks.length, "tool start", "tool starts")}, latest ${newest.label}`,
     last: `Last tool started: ${newest.label}`,
-    fresh: OBSERVED_FRESH,
+    fresh: seenHere(nowUnix - oldest),
   };
 }
 

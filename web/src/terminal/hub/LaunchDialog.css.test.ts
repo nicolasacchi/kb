@@ -40,6 +40,54 @@ describe("phone launch sheet rules (PHUIHUB)", () => {
   });
 });
 
+describe("the first prompt grows with its text", () => {
+  it("the field and the unseen copy that gives it its height share one box, one font and one cap", () => {
+    const both = /\.kb-launch__grow > textarea,\s*\.kb-launch__grow::after\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    for (const p of ["grid-area", "padding", "border", "font-family", "font-size", "line-height", "max-height"]) {
+      expect(both, p).toMatch(new RegExp(`(?:^|\\s)${p}:`));
+    }
+    // Neither side may set one of them again.
+    for (const own of [/\n\.kb-launch__grow > textarea\s*\{([^}]*)\}\n\.kb-launch__grow::after/, /\}\n\.kb-launch__grow::after\s*\{([^}]*)\}/]) {
+      const body = own.exec(css)?.[1] ?? "";
+      expect(body).not.toBe("");
+      expect(body).not.toMatch(/padding|border|font|line-height|max-height|white-space/);
+    }
+  });
+});
+
+describe("the phone sheet's button bar", () => {
+  it("has no padding of the scroller or the form under it (a strip where the form would show)", () => {
+    for (const sel of ["#kb-launch-sheet .kb-sheet__body", "#kb-launch-sheet .kb-launch"]) {
+      const at = css.indexOf(`\n${sel} {`);
+      expect(at, sel).toBeGreaterThan(-1);
+      expect(css.slice(at, css.indexOf("}", at)), sel).toMatch(/padding-bottom:\s*0;/);
+    }
+  });
+});
+
+describe("the phone sheet with the soft keyboard up", () => {
+  it("ends at the visual viewport's bottom edge and is never taller, and only then", () => {
+    const at = css.indexOf(".kb-launch__layer[data-kb-keyboard] #kb-launch-sheet {");
+    expect(at).toBeGreaterThan(-1);
+    const up = css.slice(at, css.indexOf("}", at));
+    expect(up).toMatch(/bottom:\s*max\(0px, calc\(100% - var\(--kb-term-vvh\) - var\(--kb-term-vvt\)\)\)/);
+    expect(up).toMatch(/max-height:\s*var\(--kb-term-vvh\)/);
+    // No other rule of the sheet reads the variables: without a keyboard nothing moves.
+    expect((css.slice(0, at) + css.slice(at + up.length)).match(/var\(--kb-term-vv/g)).toBeNull();
+  });
+});
+
+describe("forced colours", () => {
+  it("the chosen tab and the chosen harness carry the system's selection colour", () => {
+    const block = css.slice(css.indexOf("@media (forced-colors: active)"));
+    expect(block).toMatch(/\.kb-launch__tab\s*\{\s*border-bottom-color:\s*Canvas;/);
+    expect(block).toMatch(/\.kb-launch__tab\[aria-selected="true"\]\s*\{\s*border-bottom-color:\s*Highlight;/);
+    const chip = /\.kb-launch__chip\[aria-checked="true"\]\s*\{([^}]*)\}/.exec(block)?.[1] ?? "";
+    expect(chip).toMatch(/background:\s*Highlight;/);
+    expect(chip).toMatch(/[^-]color:\s*HighlightText;/);
+  });
+});
+
 describe("launch field icon (PHUIHUB fix)", () => {
   it("the absolute icon rule targets its own class, never the confirm view's .kb-launch__lead paragraphs", () => {
     expect(css).not.toMatch(/#kb-launch-sheet\s+\.kb-launch__lead\s*\{/);

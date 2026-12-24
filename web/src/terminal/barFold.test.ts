@@ -1,6 +1,6 @@
 // TERMUI - the title bar's fold model: widths in, the folded ids out.
 import { describe, expect, it } from "vitest";
-import { fitBar, foldBar, foldTakes, layBar, sameLay, toolsWidth, type BarFit, type BarLay, type BarRoom, type BarText, type FoldItem } from "./barFold";
+import { fitBar, foldBar, foldTakes, layBar, toolsWidth, type BarFit, type BarLay, type BarRoom, type BarText, type FoldItem } from "./barFold";
 import { BAR_VERBS } from "./moreVerbs";
 
 const RULE = 9;
@@ -386,6 +386,22 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
     expect(layBar(real(), { ...ROOM, chips: [200, 20] }, TIGHT + 100, RULE).chips).toBe(0);
   });
 
+  it("the state's caption comes before the chips: below its least it is dropped, from there it is cut, and only beside a whole one does a chip show", () => {
+    const room: BarRoom = { ...ROOM, caption: { min: 88, full: 130 } };
+    const at = (extra: number): [boolean, number | null] => {
+      const lay = layBar(real(), room, TIGHT + extra, RULE);
+      return [lay.drop.includes("caption"), lay.chips];
+    };
+    expect(at(0)).toEqual([true, 0]);
+    expect(at(87)).toEqual([true, 0]);
+    expect(at(88)).toEqual([false, 0]);
+    expect(at(130 + 95)).toEqual([false, 0]);
+    expect(at(130 + 96)).toEqual([false, 1]);
+    // It costs no icon, and in the second tier it has no room at all.
+    for (let width = 0; width <= 900; width += 7) expect(layBar(real(), room, width, RULE).fold, `at ${width}`).toEqual(layBar(real(), ROOM, width, RULE).fold);
+    expect(layBar(real(), room, 104 + 187 + 100, RULE).drop).toEqual(["caption", "project", "title"]);
+  });
+
   it("what the chips leave goes to the name up to its whole width, BEFORE the project gets any: a cut name never sits beside blank room", () => {
     const chips = 96 + 62 + 50 + 110;
     const grow = 280 - 170;
@@ -515,17 +531,6 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
         expect(layBar(real(), room, least - 1, RULE).find, `lead ${lead}`).toBe("over");
       }
     });
-  });
-
-  it("sameLay tells two answers apart by every field", () => {
-    const a = layBar(real(), ROOM, TIGHT + 200, RULE);
-    expect(sameLay(a, layBar(real(), ROOM, TIGHT + 200, RULE))).toBe(true);
-    expect(sameLay(a, { ...a, chips: (a.chips ?? 0) + 1 })).toBe(false);
-    expect(sameLay(a, { ...a, drop: [] })).toBe(false);
-    expect(sameLay(a, { ...a, find: "over" })).toBe(false);
-    expect(sameLay(a, { ...a, note: "full" })).toBe(false);
-    expect(sameLay(a, { ...a, fold: ["end"] })).toBe(false);
-    expect(sameLay(a, { ...a, squeeze: ["chip"] })).toBe(false);
   });
 });
 

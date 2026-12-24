@@ -236,3 +236,35 @@ for (const size of SIZES) {
     });
   });
 }
+
+test.describe("PHUI-TERM phone chrome 844x390, keyboard up", () => {
+  const size = { width: 844, height: 390 };
+  test.use({ hasTouch: true, isMobile: true, viewport: size, screen: size, reducedMotion: "reduce" });
+
+  // The needs-you strip, the terminal and the answer row are all out of sight here: the state mark in the title
+  // bar is the one thing left that says that the agent asks.
+  test("blocked, Commands open: the title bar's state mark and the sheet's Close are both under the finger", async ({ page }) => {
+    const stats = await openTerm(page, size, { direct: true });
+    stats.setBlocked(true, "Bash");
+    const mark = page.locator(id("kb-term-state"));
+    await expect(mark.locator(".kb-statemark--needs")).toBeVisible({ timeout: 25_000 });
+    // The middle: the needs-you strip lies over the terminal's top edge.
+    const w = (await page.locator(WATCH).boundingBox())!;
+    await page.touchscreen.tap(Math.round(w.x + w.width / 2), Math.round(w.y + w.height / 2));
+    await expect(page.locator(PROXY)).toBeFocused();
+    await openMore(page);
+    await page.locator(MORE_ROW.commands).tap();
+    await expect(page.locator(id("kb-drive-cmdsheet"))).toBeVisible();
+    await expect(page.locator(PROXY)).toBeFocused();
+    await keyboard(page, size, 180);
+    await expect(page.locator(id("term-sheet"))).toHaveAttribute("data-kb-keyboard", "");
+    for (const t of ["kb-term-state", "kb-drive-cmdsheet-close"]) {
+      const at = await page.locator(id(t)).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return hit !== null && el.contains(hit) ? "itself" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
+      });
+      expect(at, `what is at the middle of ${t}`).toBe("itself");
+    }
+  });
+});

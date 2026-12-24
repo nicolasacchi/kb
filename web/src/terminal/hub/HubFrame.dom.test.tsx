@@ -251,9 +251,9 @@ describe("HubFrame mini rail", () => {
 
   it("a mark draws its run state and is named title, run word and project, with no native tooltip", () => {
     render(frame("b", <Child tag="x" />));
-    expect(mark("a").getAttribute("aria-label")).toBe("p1, needs you, p1");
-    expect(mark("b").getAttribute("aria-label")).toBe("p1, working, p1");
-    expect(mark("d").getAttribute("aria-label")).toBe("p2, ended, p2");
+    expect(mark("a").getAttribute("aria-label")).toBe("p1, claude, 00:01, needs you, p1");
+    expect(mark("b").getAttribute("aria-label")).toBe("p1, claude, 00:05, working, p1");
+    expect(mark("d").getAttribute("aria-label")).toBe("p2, claude, 00:06, ended, p2");
     for (const mk of marks()) {
       expect(mk.hasAttribute("title")).toBe(false);
       const drawn = mk.querySelector(".kb-statemark");
@@ -307,6 +307,11 @@ describe("HubFrame mini rail", () => {
     const { unmount } = render(frame("b", <Child tag="x" />));
     expect(screen.getByTestId("hub-rail-needs").textContent).toBe("2 need you");
     unmount();
+    m.terms = { terms: fixtureTerms().filter((t) => t.id !== "e"), isLoading: false, isError: false };
+    const one = render(frame("b", <Child tag="x" />));
+    expect(screen.getByTestId("hub-rail-needs").textContent).toBe("1 needs you");
+    expect(screen.getByTestId("hub-rail-needs").title).toBe("1 needs you");
+    one.unmount();
     m.terms = { terms: fixtureTerms().filter((t) => !t.blocked), isLoading: false, isError: false };
     render(frame("b", <Child tag="x" />));
     expect(screen.queryByTestId("hub-rail-needs")).toBeNull();
@@ -341,14 +346,14 @@ describe("HubFrame mini rail", () => {
       }),
     );
     render(frame("b", <Child tag="x" />));
-    expect(mark("c").getAttribute("aria-label")).toBe("p2, working, p2, asks for you");
+    expect(mark("c").getAttribute("aria-label")).toBe("p2, claude, 00:03, working, p2, asks for you");
     expect(mark("c").querySelector('[data-testid="hub-rail-dot"]')?.getAttribute("data-kind")).toBe("asks");
-    expect(mark("a").getAttribute("aria-label")).toBe("p1, needs you, p1, finished");
+    expect(mark("a").getAttribute("aria-label")).toBe("p1, claude, 00:01, needs you, p1, finished");
     expect(mark("a").querySelector('[data-testid="hub-rail-dot"]')?.getAttribute("data-kind")).toBe("finished");
     expect(mark("e").querySelector('[data-testid="hub-rail-dot"]')).toBeNull();
     // A mark written later shows without a remount.
     act(() => setMarks({ e: { asks: true, finishedUnseen: false } }));
-    expect(mark("e").getAttribute("aria-label")).toBe("p2, needs you, p2, asks for you");
+    expect(mark("e").getAttribute("aria-label")).toBe("p2, claude, 00:00, needs you, p2, asks for you");
     expect(mark("c").querySelector('[data-testid="hub-rail-dot"]')).toBeNull();
   });
 

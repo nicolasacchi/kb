@@ -289,9 +289,8 @@ describe("rows (phone)", () => {
   it("the badge's StateMark is hidden from assistive tech (the word beside it says the state)", () => {
     mount();
     for (const id of ["a1", "b2", "c3"]) {
-      const mark = rowOf(id).querySelector(".kb-runbadge__mark") as HTMLElement;
+      const mark = rowOf(id).querySelector(".kb-runbadge .kb-statemark") as HTMLElement;
       expect(mark.getAttribute("aria-hidden")).toBe("true");
-      expect(mark.querySelector(".kb-statemark")).not.toBeNull();
     }
     expect(rowOf("a1").querySelector(".kb-statemark")!.getAttribute("data-state")).toBe("needs");
     expect(rowOf("b2").querySelector(".kb-statemark")!.getAttribute("data-state")).toBe("working");

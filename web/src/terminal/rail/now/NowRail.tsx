@@ -117,9 +117,12 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
             {s.needs.tool ? <span className="kb-nowrail__tool"> {s.needs.tool}</span> : null}
             {s.needs.since ? <span className="kb-nowrail__age" data-testid="now-needs-age"> {s.needs.since}</span> : null}
           </p>
-          <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
-            {s.needs.text}
-          </p>
+          {/* With nothing else known the lead already says "Waiting for you". */}
+          {s.needs.kind === "waiting" && s.needs.textSource === "default" ? null : (
+            <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
+              {s.needs.text}
+            </p>
+          )}
           {s.needs.lastLine ? (
             <p className="kb-nowrail__muted" data-testid="now-needs-last">
               {s.needs.lastLine}

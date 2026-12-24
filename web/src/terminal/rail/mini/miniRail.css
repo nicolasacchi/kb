@@ -123,24 +123,25 @@
   border-top: 1px solid var(--rule);
 }
 .kb-minirail__icon {
-  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
 }
-/* The count overlays the icon's corner, as on the full strip's unselected tabs, in the same
- * colours: the run-state pill's recipe on the warn tone, the tint mixed into the panel because
- * the count covers the icon (hub/runBadge.contrast.test.ts holds and measures the shares). */
+/* The count sits on the button's corner, clear of the glyph, as on the full strip's unselected
+ * tabs, in the same colours: the run-state pill's recipe on the warn tone, the tint mixed into the
+ * panel because the count covers the button's border (hub/runBadge.contrast.test.ts holds and
+ * measures the shares). */
 .kb-minirail__badge {
   position: absolute;
-  top: calc(var(--pad-2) * -1);
-  right: calc(var(--pad-2) * -1);
+  top: calc(var(--pad-1) * -1 - 1px);
+  right: calc(var(--pad-1) * -1 - 1px);
   min-width: var(--pad-3);
   padding: 0 var(--pad-1);
   border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
   color: color-mix(in srgb, var(--warn) 25%, var(--ink));
+  line-height: 1;
   text-align: center;
 }
 

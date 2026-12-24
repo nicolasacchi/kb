@@ -30,7 +30,8 @@ export function useFocusTrap(
       const last = focusable[focusable.length - 1];
       const activeEl = document.activeElement;
       if (e.shiftKey) {
-        if (activeEl === first || !node.contains(activeEl)) {
+        // The node itself, where a dialog's focus may start, comes before its first control.
+        if (activeEl === first || activeEl === node || !node.contains(activeEl)) {
           e.preventDefault();
           last.focus();
         }

@@ -199,7 +199,7 @@
 }
 
 .kb-cvmd__run[data-armed] {
-  color: var(--kbcv-accent);
+  color: var(--kbcv-armed);
   background: var(--kbcv-tint-2);
 }
 
@@ -294,9 +294,12 @@
   touch-action: pan-x pan-y;
 }
 
+/* Every column is as wide as its longest text, a cell of prose at most --kbcv-cell; a table that needs
+ * more than its box scrolls inside it instead of squeezing a column, and one that needs less fills it. */
 .kb-cvmd__table {
   border-collapse: collapse;
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   font-size: 0.95em;
   line-height: 1.4;
 }
@@ -319,8 +322,8 @@
   text-align: left;
   vertical-align: top;
   border-top: 1px solid var(--kbcv-hair);
-  overflow-wrap: normal;
-  min-width: 8ch;
+  overflow-wrap: break-word;
+  max-width: var(--kbcv-cell);
 }
 
 .kb-cvmd__table tbody tr:first-child .kb-cvmd__td {

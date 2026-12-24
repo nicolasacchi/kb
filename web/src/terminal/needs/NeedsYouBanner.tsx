@@ -4,7 +4,8 @@
 // poll; nothing is read from terminal bytes. Text is rendered as text nodes.
 // The banner is state, not an event: it unmounts the moment the session is no
 // longer blocked. On a phone (PHONEMIN) it starts as ONE compact line and may be
-// dismissed for that one ask (browser memory only). DK-TERM-B: the desktop banner is
+// dismissed for that one ask (browser memory only); it is out of sight while the
+// conversation view or the More sheet is open (needsYou.css). DK-TERM-B: the desktop banner is
 // the same ONE line, drawn by the shared `Notice` ("Question - first line", Show,
 // Show in Conversation); Show opens the full card in flow below it. Desktop cannot
 // be dismissed. No xterm import.
@@ -17,7 +18,7 @@ import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useTermRail } from "../rail/context";
-import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsYou } from "./needsYou";
+import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsSource, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
 
 const KIND_LABEL: Record<NeedsKind, string> = {
@@ -28,7 +29,15 @@ const KIND_LABEL: Record<NeedsKind, string> = {
 };
 
 export const FRESH_CAPTURE = "From the last capture";
+export const FRESH_REQUEST = "Reported live by the session";
 export const FRESH_PENDING = "Question text appears after the next capture";
+
+const FRESH: Record<NeedsSource, string> = {
+  capture: FRESH_CAPTURE,
+  request: FRESH_REQUEST,
+  beat: FRESH_PENDING,
+  none: FRESH_PENDING,
+};
 
 /** Asks the operator dismissed on a phone, by `needsKey`. Module memory: gone on reload, never stored. */
 const dismissed = new Set<string>();
@@ -63,7 +72,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
         </p>
       ) : null}
       <p className="kb-needs__fresh" data-testid="needs-you-fresh">
-        {needs.source === "capture" ? FRESH_CAPTURE : FRESH_PENDING}
+        {FRESH[needs.source]}
       </p>
     </div>
   );

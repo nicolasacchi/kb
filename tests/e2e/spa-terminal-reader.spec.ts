@@ -3,6 +3,7 @@ import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";
 import { BOX, announceCapture, beatSession, mockLiveView, type LiveView } from "./fixtures/conv-view-mock";
+import { strayStops, tabStops, takesFocus } from "./fixtures/tab-walk";
 import {
   BAR_CONVERSATION,
   PANEL,
@@ -35,6 +36,8 @@ import {
 //   scroll  the wheel and the Shift keys scroll the reader, nothing chains to the page;
 //   copy    a selection survives a new turn and copies; one button copies the conversation;
 //   size    its own text size, 10 to 28, absent = the terminal's;
+//   run     arming Run leaves its button where it is, and the Escape that disarms it is not the agent's;
+//   cover   full screen, Tab stays in the panel and the page behind it takes no focus;
 //   back    switched away from with the reader open, a terminal opens it again on the way back.
 // The `/view` read is mocked with SYNTHETIC turns; the xterm, the panel and the fake tap's recorded
 // input are real. CHROMIUM desktop only.
@@ -68,9 +71,13 @@ interface Opened {
 /**
  * Open the fake terminal with a conversation of `turns` SYNTHETIC turns behind it. The grid is held by a
  * local attach, so the one fit a panel sends for its window when it opens is out of the picture: any
- * grid request seen here was caused by the reader.
+ * grid request seen here was caused by the reader. `idle`: the session waits for input. `lastText`: what the
+ * last turn says.
  */
-async function open(page: Page, o: { turns?: number; mode?: ReaderMode; shell?: boolean; working?: boolean } = {}): Promise<Opened> {
+async function open(
+  page: Page,
+  o: { turns?: number; mode?: ReaderMode; shell?: boolean; working?: boolean; idle?: boolean; lastText?: string } = {},
+): Promise<Opened> {
   if (o.mode) await seedReaderMode(page, o.mode);
   const grid = recordGridCalls(page);
   // `working`: the fake answers the live-status read itself (a session that is working), so the run state
@@ -83,11 +90,32 @@ async function open(page: Page, o: { turns?: number; mode?: ReaderMode; shell?: 
     gridOwner: "local:1",
     ...(o.working ? { drive: true } : {}),
   })) as Stats;
-  const view = await mockLiveView(page, o.turns ?? 40);
+  if (o.idle) await mockIdle(page);
+  const view = await mockLiveView(page, o.turns ?? 40, 0, o.lastText);
   await page.goto(`${BASE}/${o.shell ? "terminals" : "term"}/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await awaitFitSettled(page);
   return { stats, view, grid };
+}
+
+/** The live-status row of a session that is bound to this terminal and waits for input. */
+async function mockIdle(page: Page): Promise<void> {
+  const row = {
+    session_id: SID,
+    harness: "claude",
+    holder: "agent",
+    state: "waiting",
+    source: "hook",
+    confidence: "observed",
+    since_unix: 1760000000,
+    since_secs: 10,
+    resume: "",
+    blocked: false,
+    term: TERM_ID,
+  };
+  await page.route("**/api/sessions/live-status", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [row] }) }),
+  );
 }
 
 const termGrid = (page: Page): Promise<{ cols: number; rows: number }> =>
@@ -518,6 +546,101 @@ test.describe("READER desktop 1280x720", () => {
     await openReader(page);
     await expect(page.locator(FONT_SIZE)).toContainText("15");
     expect(grid, "the reader's text size is not the terminal's: no grid request").toEqual([]);
+  });
+});
+
+// Wide enough for a code box to grow to the right of the text column, which is where a moved button would go.
+test.describe("READER run, desktop 1600x800", () => {
+  test.use({ viewport: { width: 1600, height: 800 }, reducedMotion: "reduce" });
+
+  // One command over three lines: joined, as the armed button shows it, it is far wider than the code.
+  const PARTS = [
+    "synthetic-tool --first-option alpha-alpha-alpha-alpha-alpha",
+    "--second-option beta-beta-beta-beta-beta-beta-beta-beta",
+    "--third-option gamma-gamma-gamma-gamma-gamma-gamma",
+  ];
+  const LAST_TEXT = `Run this synthetic command:\n\n\`\`\`sh\n${PARTS.join(" \\\n")}\n\`\`\`\n`;
+
+  test("run: arming Run full screen leaves the button under the pointer; the Escape that disarms it is not typed in the terminal, the next one is", async ({ page }) => {
+    const { stats } = await open(page, { mode: "full", idle: true, lastText: LAST_TEXT });
+    await openReader(page);
+    expect(await readerMode(page)).toBe("full");
+    const run = page.locator(`${READER} [data-testid="convmd-run"]`);
+    const line = page.locator(`${READER} [data-testid="convmd-run-status"]`);
+    await expect(run).toHaveText("Run");
+    await expect(run).not.toHaveAttribute("aria-disabled", /.*/, { timeout: 15_000 });
+    await expect.poll(() => atEnd(page)).toBe(true);
+
+    // `hover` waits until the button stands still, and puts the pointer on its middle.
+    await run.hover();
+    const before = (await run.boundingBox())!;
+    const pointer = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    await page.mouse.click(pointer.x, pointer.y);
+    await expect(run).toHaveAttribute("data-armed", /.*/);
+    await expect(run).toHaveText("Confirm");
+    await expect(line).toHaveText(`!${PARTS.join(" ")}`);
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    // The word is longer, so the button grows to the left; its right edge, its top and its height stay.
+    const after = (await run.boundingBox())!;
+    const note = JSON.stringify({ before, after });
+    expect(Math.abs(after.x + after.width - (before.x + before.width)), `the right edge moved: ${note}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.y - before.y), `the top moved: ${note}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.height - before.height), `the height changed: ${note}`).toBeLessThanOrEqual(1);
+    expect(await run.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), pointer), `the pointer is on Confirm: ${note}`).toBe(true);
+
+    // The press left the keyboard in the terminal: this Escape would be the agent's interrupt.
+    await expect(page.locator(TEXTAREA)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(run).not.toHaveAttribute("data-armed", /.*/);
+    await page.keyboard.press("Escape");
+    // The "z" comes after both: once it is there, everything typed before it is too.
+    await page.keyboard.type("z");
+    await expect.poll(() => typedInto(stats)).toContain("z");
+    expect(typedInto(stats), "one Escape for the button, one for the agent").toBe("\u001bz");
+    await expect(page.locator(READER)).toBeVisible();
+  });
+});
+
+test.describe("READER covers the page, desktop shell 1280x720", () => {
+  test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+  test("cover: full screen, Tab and Shift+Tab stay in the panel and the page takes no focus; Show in the pane and Close give the page back", async ({ page }) => {
+    // The terminals list open on the left. Screen reader mode: there xterm lets Shift+Tab leave the terminal,
+    // which is the first stop of the panel.
+    await page.addInitScript(() => {
+      window.localStorage.setItem("kb-term-switch-open", "1");
+      window.localStorage.setItem("kb-term-screen-reader", "1");
+    });
+    await open(page, { shell: true, mode: "full" });
+    const list = page.locator('[data-testid="hub-switcher"] [data-switch-row]').first();
+    const panels = page.locator('[data-testid="term-shell"] [role="tab"][aria-selected="true"]');
+    await expect(list).toBeVisible();
+    await expect(panels).toBeVisible();
+    const pageTakesFocus = async (): Promise<boolean[]> => [await takesFocus(list), await takesFocus(panels)];
+    expect(await pageTakesFocus()).toEqual([true, true]);
+
+    await openReader(page);
+    expect(await readerMode(page)).toBe("full");
+    expect(await pageTakesFocus(), "the page behind the reader takes no focus").toEqual([false, false]);
+    // From the panel's last stop onwards, and from its first one back.
+    const last = page.locator('[data-testid="convview-divider"]');
+    await last.focus();
+    await expect(last).toBeFocused();
+    expect(strayStops(await tabStops(page, PANEL, "Tab", 6))).toEqual([]);
+    await page.locator(TEXTAREA).focus();
+    await expect(page.locator(TEXTAREA)).toBeFocused();
+    expect(strayStops(await tabStops(page, PANEL, "Shift+Tab", 6))).toEqual([]);
+
+    await expect(page.locator(FULL)).toHaveAttribute("aria-label", "Show in the pane");
+    await page.locator(FULL).click();
+    await expect.poll(() => readerMode(page)).toBe("pane");
+    await expect.poll(pageTakesFocus).toEqual([true, true]);
+
+    await page.locator(FULL).click();
+    await expect.poll(() => readerMode(page)).toBe("full");
+    await expect.poll(pageTakesFocus).toEqual([false, false]);
+    await closeReader(page);
+    await expect.poll(pageTakesFocus).toEqual([true, true]);
   });
 });
 

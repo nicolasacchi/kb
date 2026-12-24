@@ -4,18 +4,25 @@
 // way the page joins them: an unknown fact renders nothing.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 
+const m = vi.hoisted(() => ({ peek: vi.fn() }));
 vi.mock("../ticketStash", () => ({ premintTicket: vi.fn() }));
 vi.mock("../peek", () => ({
-  usePeekTrigger: () => ({ onPointerEnter() {}, onPointerLeave() {}, onFocus() {}, onBlur() {} }),
+  usePeekTrigger: (id: string) => {
+    m.peek(id);
+    return { onPointerEnter() {}, onPointerLeave() {}, onFocus() {}, onBlur() {} };
+  },
 }));
 vi.mock("./HubRowActions", () => ({ HubRowActions: () => null }));
 
+import { shareLiveRows } from "../../hooks/useLiveSessions";
 import { HubItem } from "./HubItem";
-import { mkTerm } from "./switchTestKit";
-import { joinHub } from "./termHub";
+import { mkLive, mkTerm } from "./switchTestKit";
+import { joinHub, type HubPrefs } from "./termHub";
 
 /** What the daemon lists for a terminal whose holder does not answer: every runner fact null. */
 function staleWire(id: string): TermRow {
@@ -72,6 +79,64 @@ describe("HubItem", () => {
   it("a terminal whose harness is known keeps its chip and its place in the name", () => {
     const row = mount(mkTerm("a", { harness: "codex", cwd: "/w/alpha", stale: true }));
     expect(within(row).getByTestId("hub-harness").textContent).toBe("codex");
-    expect(spoken(row)).toMatch(/^alpha\s*codex\s*ended\s*Not answering/);
+    expect(spoken(row)).toMatch(/^alpha, codex, \d\d:\d\d\s*codex\s*ended\s*Not answering/);
+  });
+
+  describe("three rows over a changing list", () => {
+    const onBusy = (): void => {};
+    const NO_PREFS: HubPrefs = { labels: {}, pins: new Set() };
+    const terms = ["a", "b", "c"].map((id) => mkTerm(id, { state: "working" }));
+    const answer = (tools: Record<string, string>): LiveStatusRow[] =>
+      ["a", "b", "c"].map((id) =>
+        mkLive(`s-${id}`, { state: "working", title: `Task ${id}`, last_tool: tools[id], status: { context_pct: 40 } }),
+      );
+    const tree = (t: TermRow[], live: LiveStatusRow[], prefs: HubPrefs = NO_PREFS) => (
+      <MemoryRouter>
+        <ul>
+          {joinHub(t, live, prefs).map((row) => (
+            <HubItem key={row.term.id} row={row} now={1_000_000_000_000} phone={false} onBusy={onBusy} />
+          ))}
+        </ul>
+      </MemoryRouter>
+    );
+    /** The rows rendered since the last call: a row render asks for its peek trigger once. */
+    const rendered = (): string[] => {
+      const ids = m.peek.mock.calls.map(([id]) => id as string);
+      m.peek.mockClear();
+      return ids;
+    };
+    const headline = (id: string): string | null =>
+      within(document.querySelector<HTMLElement>(`[data-testid="hub-item"][data-term="${id}"]`)!).getByTestId("hub-headline")
+        .textContent;
+
+    it("a poll that changes one terminal renders its row only; a poll that changes none renders no row", () => {
+      m.peek.mockClear();
+      const first = answer({ a: "Bash", b: "Bash", c: "Bash" });
+      const { rerender } = render(tree(terms, first));
+      expect(rendered()).toEqual(["a", "b", "c"]);
+
+      // Each answer is new JSON, shared with the previous one the way the two queries share it.
+      const sameTerms = replaceEqualDeep(terms, structuredClone(terms));
+      const second = shareLiveRows(first, answer({ a: "Bash", b: "Read", c: "Bash" }).map((r) => ({ ...r, since_secs: 20 })));
+      rerender(tree(sameTerms, second));
+      expect(rendered()).toEqual(["b"]);
+      expect(headline("b")).toBe("Last tool started: Read");
+
+      rerender(tree(sameTerms, shareLiveRows(second, structuredClone(second))));
+      expect(rendered()).toEqual([]);
+    });
+
+    it("a rename or a pin, which no poll carries, renders the row it belongs to", () => {
+      m.peek.mockClear();
+      const live = answer({ a: "Bash", b: "Bash", c: "Bash" });
+      const { rerender } = render(tree(terms, live));
+      rendered();
+      rerender(tree(terms, live, { labels: { c: "Renamed" }, pins: new Set() }));
+      expect(rendered()).toEqual(["c"]);
+      expect(screen.getByRole("link", { name: /^Renamed/ })).toBeTruthy();
+      rerender(tree(terms, live, { labels: { c: "Renamed" }, pins: new Set(["a"]) }));
+      expect(rendered()).toEqual(["a"]);
+      expect(document.querySelector('[data-term="a"] .kb-hub__pinmark')).not.toBeNull();
+    });
   });
 });

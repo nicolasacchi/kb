@@ -12,6 +12,7 @@ import {
   type Theme,
 } from "../../api/prefs";
 import { useKbs } from "../../hooks/useKbs";
+import { useSingleKeysPref } from "../../lib/singleKeys";
 import DaemonsManager from "../DaemonsManager";
 
 const DENSITIES: Density[] = ["compact", "comfy", "spacious"];
@@ -34,6 +35,7 @@ const HOMES: { value: Home; label: string; hint: string }[] = [
 // because these settings are per-user-per-browser, not per-daemon.
 export default function Preferences() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  const [singleKeys, setSingleKeys] = useSingleKeysPref();
   const kbs = useKbs().data ?? [];
 
   // The shared picker reads and writes through this controller; the ref keeps
@@ -184,6 +186,29 @@ export default function Preferences() {
             </p>
           </>
         )}
+      </section>
+
+      <section className="settings__section" aria-label="keyboard">
+        <h2 className="settings__h2">keyboard</h2>
+        <div className="settings__field">
+          <label className="settings__label" htmlFor="single-keys">
+            Single-key shortcuts
+          </label>
+          <input
+            id="single-keys"
+            type="checkbox"
+            aria-describedby="single-keys-hint"
+            checked={singleKeys}
+            onChange={(e) => setSingleKeys(e.target.checked)}
+          />
+        </div>
+        <p className="settings__hint" id="single-keys-hint">
+          Off: no shortcut that is, or starts with, a plain letter or symbol
+          works (<code>g a</code>, <code>/</code>, <code>?</code>, <code>j</code>,{" "}
+          <code>[</code> and <code>n</code> in the terminals). Turn it off if you
+          use speech input or press keys by accident. Shortcuts with Ctrl, Alt or
+          Cmd, Escape, Enter, Tab and the arrows still work. Browser-local.
+        </p>
       </section>
 
       <DaemonsManager />

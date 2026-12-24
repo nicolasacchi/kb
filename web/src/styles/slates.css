@@ -396,7 +396,7 @@
 }
 .slate-card__seq {
   font-variant-numeric: tabular-nums;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .slate-card__who.is-you {
   color: var(--accent);
@@ -417,14 +417,14 @@
 }
 .slate-card__askstate.is-answered {
   border-style: dashed;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .slate-card__askended {
   padding: 1px 8px;
   border: 1px dashed var(--rule-hi);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .slate-card__lastanswer {
   overflow-wrap: anywhere;
@@ -445,7 +445,7 @@
   text-decoration: none;
 }
 .slate-card__age {
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-variant-numeric: tabular-nums;
 }
 .slate-card__marks {
@@ -473,7 +473,7 @@
   border: 1px dashed var(--rule);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   white-space: nowrap;
   cursor: help;
 }
@@ -581,7 +581,7 @@
   font-size: var(--fs-xs);
   letter-spacing: 0.03em;
   text-transform: uppercase;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   cursor: help;
 }
 .slate-ref__cap[data-grounded="grounded"] {

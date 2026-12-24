@@ -400,6 +400,8 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     stats.dropNow();
     const card = page.locator('[data-testid="kb-term-overlay"][data-overlay="reconnecting"]');
     await expect(card).toBeVisible({ timeout: 20_000 });
+    // The header caption's width decides which chips show: wait for its lasting form, without a reason.
+    await expect(page.locator(id("kb-term-caption"))).toHaveText(/^in \d+s$/, { timeout: 20_000 });
     await page.addStyleTag({ content: FIXED_CAPTION });
     await shot(page, "desktop-overlay-reconnecting.png");
   });
@@ -438,7 +440,7 @@ const ANSI_TAIL = [
   "",
 ].join("\r\n");
 
-/** The reconnect caption counts down and may carry a reason: a fixed-width, invisible detail line, and an invisible header caption (the last item of its row, so nothing shifts). */
+/** The reconnect caption changes with every attempt: a fixed-width, invisible detail line, and an invisible header caption (the last text of its row). */
 const FIXED_CAPTION = `.kb-term__caption { visibility: hidden !important; } .kb-term-state-overlay__detail { color: transparent !important; display: block; width: 24ch; height: 1.2em; overflow: hidden; white-space: nowrap; }`;
 
 type Box = { x: number; y: number; width: number; height: number };

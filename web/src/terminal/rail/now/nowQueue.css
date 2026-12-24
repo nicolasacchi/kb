@@ -107,6 +107,10 @@
   min-height: var(--touch-min);
   min-width: var(--touch-min);
 }
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-nowq__input {
+  font-size: var(--fs-input);
+}
 @media (pointer: coarse) {
   .kb-nowq__btn,
   .kb-nowq__sum {

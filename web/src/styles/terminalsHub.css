@@ -1,4 +1,9 @@
 /* HUBDOOR — the Terminals hub list page. Tokens only. */
+/* The browser gives a button or an input its own font: here they take the page's. `:where` keeps the rule
+ * weaker than any class, so one that names a font of its own keeps it. */
+:where(.kb-hub) :is(button, input) {
+  font-family: inherit;
+}
 .kb-hub {
   display: flex;
   flex-direction: column;
@@ -40,6 +45,7 @@
 }
 .kb-hub__chip:hover {
   color: var(--ink);
+  text-decoration: none;
 }
 .kb-hub__chip.is-on {
   color: var(--ink);
@@ -164,8 +170,10 @@
   color: var(--ink);
   text-decoration: none;
 }
+/* The tint is the hover sign, as on the Library's rows: the app's `a:hover` would underline every word. */
 .kb-hub__row:hover {
   background: var(--bg-card-hi);
+  text-decoration: none;
 }
 .kb-hub__row[data-run="working"] {
   border-left-color: var(--ok);
@@ -226,6 +234,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink);
+  /* The box fills the line, so right-to-left text would sit at its far edge: it starts beside the state. */
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -253,9 +263,12 @@
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-/* The branch is the fact that gives way when the row is narrow. */
+/* The model and the branch give way when the row is narrow. Each grows from nothing up to its own width,
+ * so a short one stays whole and two long ones share the room. */
+.kb-hub__fact[data-fact="model"],
 .kb-hub__fact[data-fact="branch"] {
-  flex: 0 1 auto;
+  flex: 1 1 0;
+  max-width: max-content;
 }
 .kb-hub__fact-clip {
   min-width: 0;
@@ -269,10 +282,6 @@
   content: "\00b7" / "";
   flex: none;
   color: var(--ink-faint);
-}
-.kb-hub__ctxbar {
-  display: inline-flex;
-  flex: none;
 }
 .kb-hub__facts .kb-hub__ctxmeter {
   flex: none;

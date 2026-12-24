@@ -71,6 +71,15 @@ describe("Sheet", () => {
     expect(p.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("CSS: the focused handle has a ring, drawn inside it (the sheet clips what goes past its edge)", () => {
+    const node = globalThis as unknown as { process: { getBuiltinModule(id: "node:fs"): { readFileSync(path: string, enc: "utf8"): string } } };
+    const dir = decodeURIComponent(import.meta.url.replace(/^file:\/\//, "").replace(/[^/]*$/, ""));
+    const css = node.process.getBuiltinModule("node:fs").readFileSync(`${dir}sheet.css`, "utf8");
+    const ring = /\.kb-sheet__handle:focus-visible \{([^}]*)\}/.exec(css)?.[1];
+    expect(ring).toMatch(/outline: 2px solid var\(--accent\);/);
+    expect(ring).toMatch(/outline-offset: -2px;/);
+  });
+
   it("ArrowUp on the handle from peek goes to full; ArrowDown from full goes to peek", () => {
     const p = mount();
     key(document.querySelector('[aria-label="Resize"]')!, "ArrowUp");

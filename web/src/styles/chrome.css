@@ -6252,7 +6252,7 @@ a.proposal-row__chip:hover {
   height: 14px;
   border-radius: 3px;
   font: 700 9px/1 var(--font-mono);
-  color: var(--bg-panel);
+  color: var(--bg);
 }
 .kb-pinsp__act-chip--wrote {
   background: var(--accent);
@@ -7111,22 +7111,8 @@ a.proposal-row__chip:hover {
   white-space: nowrap;
 }
 
-/* HUBNAV/HUBDOOR - attention pill on a door; stays visible when the label
- * collapses. A real pill: tinted wash, warn ink, token padding and radius. The
- * count is decoration (aria-hidden); the sr span carries the spoken form. */
-.kb-door__badge {
-  display: inline-block;
-  min-width: 1.6em;
-  padding: 0 var(--pad-1);
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--warn) 18%, transparent);
-  color: var(--warn);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.5;
-  text-align: center;
-}
+/* HUBNAV/HUBDOOR - the spoken form of an attention count (the visible count is
+ * aria-hidden). The door's own pill is styled in ui/doorstrip.css. */
 .kb-door__sr,
 .kb-navlist__sr {
   position: absolute;

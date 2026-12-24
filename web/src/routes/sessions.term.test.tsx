@@ -167,13 +167,20 @@ describe("/sessions terminals trim (HUBHOST)", () => {
     mountAt(["/sessions"]);
     const link = await screen.findByTestId("sessions-terminals-link");
     // DK-SESS-A: an icon button now; the sentence is its accessible name, the number that needs you its badge.
-    await waitFor(() => expect(link.getAttribute("aria-label")).toBe("Terminals (2 running, 1 need you)"));
+    await waitFor(() => expect(link.getAttribute("aria-label")).toBe("Terminals (2 running, 1 needs you)"));
     expect(link.textContent).toBe("1");
     expect(link.getAttribute("href")).toBe("/terminals");
     expect(screen.queryByTestId("term-list")).toBeNull();
     expect(screen.queryByTestId("term-row")).toBeNull();
     expect(screen.queryByTestId("new-terminal")).toBeNull();
     expect(screen.queryByTestId("new-terminal-open")).toBeNull();
+  });
+
+  it("two terminals need you", async () => {
+    stubTerms([TERM, { ...TERM, id: "t2", blocked: true }, { ...TERM, id: "t3", blocked: true }]);
+    mountAt(["/sessions"]);
+    const link = await screen.findByTestId("sessions-terminals-link");
+    await waitFor(() => expect(link.getAttribute("aria-label")).toBe("Terminals (3 running, 2 need you)"));
   });
 
   it("with zero terminals the link reads plain Terminals", async () => {

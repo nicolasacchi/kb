@@ -221,6 +221,7 @@
   .kb-hub__item--phone .kb-hubact__input {
     width: min(12em, 45vw);
     margin-right: var(--pad-1);
+    font-size: var(--fs-input); /* iOS zooms the page when a smaller field takes the focus */
   }
 
   /* New session: a 56 px floating button at the bottom right, above the tab bar, present

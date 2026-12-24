@@ -13,7 +13,10 @@ const node = globalThis as unknown as { process: { getBuiltinModule(id: "node:fs
 const fs = node.process.getBuiltinModule("node:fs");
 const read = (rel: string): string => fs.readFileSync(decodeURIComponent(new URL(rel, import.meta.url).pathname), "utf8");
 
-const css = read("../../styles/hubSwitcher.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// Forced colours paint with the system's colours, which no theme sets: that block is not measured.
+const css = read("../../styles/hubSwitcher.css")
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  .replace(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/g, "");
 const themes = read("../../../../ui/src/themes/themes.gen.css");
 
 /** The four themes the app ships as its two families, light and dark. */
@@ -118,6 +121,12 @@ describe("hubSwitcher.css text contrast (WCAG 1.4.3, 4.5:1)", () => {
     const ink = tokenOf(decl(NEEDS_ROW, "--hubsw-quiet"));
     expect(ratio(ink, tokenOf(decl(ROW, "background")))).toBeGreaterThanOrEqual(4.5);
     expect(ratio(ink, tokenOf(decl(`${ROW}:hover`, "background")))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)("%s: a completed row's text on the ground it takes when hovered", (theme) => {
+    const { ratio } = palette(theme);
+    const ended = '.kb-hubsw__row[data-run="ended"]';
+    expect(ratio(tokenOf(decl(ended, "color")), tokenOf(decl(`${ended}:hover`, "background")))).toBeGreaterThanOrEqual(4.5);
   });
 
   it.each(THEMES)("%s: the asks pill's word on a plain, a hovered and the open row", (theme) => {

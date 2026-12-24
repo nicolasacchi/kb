@@ -27,9 +27,7 @@ export function RunBadge({ run, since, now, compact = false, className }: RunBad
       data-run={run}
       data-testid="run-badge"
     >
-      <span className="kb-runbadge__mark" aria-hidden="true">
-        <StateMark state={run} size="sm" />
-      </span>
+      <StateMark state={run} decorative />
       <span className={compact ? "kb-runbadge__sr" : "kb-runbadge__word"}>{RUN_LABEL[run]}</span>
       {age !== "" && (
         <>

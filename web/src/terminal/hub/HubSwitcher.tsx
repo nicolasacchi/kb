@@ -12,6 +12,7 @@ import { Link, useLocation } from "react-router-dom";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { Meter, RunTally, toneForContext } from "../charts";
+import { needWord } from "../needs/needsYou";
 import { usePeekTrigger } from "../peek";
 import { premintTicket } from "../ticketStash";
 import { AttentionMarks } from "./AttentionMarks";
@@ -72,6 +73,11 @@ const SwitchRow = memo(function SwitchRow({
   const pct = contextPct === null ? null : Math.round(contextPct);
   // An unknown fact (a terminal that does not answer may have no harness) is left out, separator and all.
   const meta = [project, harness, fullScreen ? "full screen" : ""].filter((s) => s !== "").join(" \u00b7 ");
+  const name = (
+    <span className="kb-hubsw__name" dir="auto">
+      {title}
+    </span>
+  );
   // No aria-label: the link is named by its content, which reads title, run word, project and harness in order.
   return (
     <li className="kb-hubsw__item">
@@ -106,16 +112,16 @@ const SwitchRow = memo(function SwitchRow({
               }
         }
       >
-        <span className="kb-hubsw__top">
-          <span className="kb-hubsw__name" dir="auto">
-            {title}
-          </span>
-          {pinned ? (
+        {pinned ? (
+          <span className="kb-hubsw__top">
+            {name}
             <span className="kb-hubsw__pin" data-testid="switch-pin">
               <StateMark state="pinned" />
             </span>
-          ) : null}
-        </span>
+          </span>
+        ) : (
+          name
+        )}
         <span className="kb-hubsw__sub">
           <RunBadge run={run} since={since} now={now} />
           <AttentionMarks termId={id} />
@@ -157,16 +163,18 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
   const listRef = useRef<HTMLElement | null>(null);
   useFocusAfterSwitch(listRef, currentId);
   const [focusId, setFocusId] = useState<string | null>(null);
-  // Roving tabindex: the focused row, else the open one, else the first.
-  const stop = useMemo(
-    () =>
-      rovingStop(
-        [...groups.thisProject, ...groups.everywhere, ...groups.ended].map((r) => r.term.id),
-        focusId,
-        currentId,
-      ),
-    [groups, focusId, currentId],
-  );
+  const [endedOpen, setEndedOpen] = useState(false);
+  // Roving tabindex over the rows that can take focus: the focused row while focus is in the list, else the
+  // open terminal's, else the first. A row folded away under Completed is never the stop; with no other
+  // row the list is entered through the Completed summary, which is a tab stop of its own.
+  const stop = useMemo(() => {
+    const visible = [...groups.thisProject, ...groups.everywhere, ...(endedOpen ? groups.ended : [])];
+    return rovingStop(
+      visible.map((r) => r.term.id),
+      focusId,
+      currentId,
+    );
+  }, [groups, endedOpen, focusId, currentId]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -179,6 +187,10 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
     if (next === null) return;
     e.preventDefault();
     links[next].focus();
+  };
+  // Focus left the list: the open terminal's row is the tab stop again.
+  const onBlur = (e: FocusEvent<HTMLElement>): void => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setFocusId(null);
   };
 
   const row = (r: HubRow): ReactElement => (
@@ -223,6 +235,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
       data-testid="hub-switcher"
       ref={listRef}
       onKeyDown={onKeyDown}
+      onBlur={onBlur}
     >
       <header className="kb-hubsw__head">
         <span className="kb-hubsw__title">Terminals</span>
@@ -230,7 +243,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
           className={`kb-hubsw__count${stats.live.needs > 0 ? " is-needs" : ""}`}
           data-testid="switch-needs-count"
         >
-          {stats.live.needs} need you
+          {stats.live.needs} {needWord(stats.live.needs)}
         </span>
         {stats.liveCount > 0 ? (
           <div className="kb-hubsw__tally" data-testid="switch-tally">
@@ -247,7 +260,12 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
           {group("This project", groups.thisProject, stats.thisProject, "switch-this")}
           {group("Everywhere", groups.everywhere, stats.everywhere, "switch-everywhere")}
           {groups.ended.length > 0 && (
-            <details className="kb-hubsw__ended" data-testid="switch-ended">
+            <details
+              className="kb-hubsw__ended"
+              data-testid="switch-ended"
+              open={endedOpen}
+              onToggle={(e) => setEndedOpen(e.currentTarget.open)}
+            >
               <summary>Completed ({groups.ended.length})</summary>
               <ul className="kb-hubsw__list">{groups.ended.map(row)}</ul>
             </details>

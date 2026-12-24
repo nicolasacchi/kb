@@ -22,7 +22,7 @@ describe("VIS2 rail tab strip", () => {
     expect(rule(css, ".kb-termshell__tabs")).not.toMatch(/overflow-x:\s*auto/);
   });
 
-  it("the badge overlays the icon instead of pushing the label", () => {
+  it("the badge is out of flow instead of pushing the icon", () => {
     const badge = rule(css, ".kb-termshell__badge");
     expect(badge).toMatch(/position:\s*absolute/);
     expect(badge).not.toMatch(/margin-left/);

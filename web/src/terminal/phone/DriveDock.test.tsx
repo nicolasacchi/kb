@@ -274,6 +274,71 @@ describe("DriveDock: Fit to phone", () => {
   });
 });
 
+describe("DriveDock: Fit to phone while the list cannot name the owner", () => {
+  const OLD = { cols: 120, rows: 40 };
+  /** What MEASURE is fitted to. */
+  const FITTED = { cols: 54, rows: 23 };
+
+  /** The dock as the panel draws it again with every grid the stream shows; the list row stays the OLD grid's. */
+  function streamed(): (grid: { cols: number; rows: number }, ownerKnown?: boolean) => void {
+    const qc = seededClient();
+    const tree = (grid: { cols: number; rows: number }, ownerKnown: boolean) => (
+      <QueryClientProvider client={qc}>
+        <MoreActionsContext.Provider value={more}>
+          <DriveDock termId="abcd1234" harness="omp" viewer={null} row={row(OLD)} measure={() => MEASURE} grid={grid} ownerKnown={ownerKnown} />
+        </MoreActionsContext.Provider>
+      </QueryClientProvider>
+    );
+    m = mount(tree(OLD, true));
+    return (grid, ownerKnown = true) => act(() => m!.root.render(tree(grid, ownerKnown)));
+  }
+
+  it("asks first, as for another owner: no row, or a row of another grid; a refusal sends nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    for (const r of [undefined, row(OLD)]) {
+      confirmMock.mockClear();
+      dock(r, () => MEASURE, { grid: FITTED });
+      await fit();
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(rig.calls).toHaveLength(0);
+      m!.unmount();
+    }
+    m = null;
+  });
+
+  it("a second Fit does not ask while the live grid is the one this dock just took", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    await fit();
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/take-size", "/api/terms/abcd1234/take-size"]);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("asks again once somebody else resized the session, also when the grid comes back to the same size", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    show({ cols: 100, rows: 30 });
+    show(FITTED);
+    await fit();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again after the stream was not live: nobody saw who took the grid meanwhile", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    show(FITTED, false);
+    show(FITTED);
+    await fit();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("DriveDock: composition", () => {
   it("passes the pane's bracketed-paste flag to the composer", async () => {
     dock(row({ bracket_paste_flag: false }));

@@ -3,6 +3,7 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { MORE_ROW, closeMore, enterReadMode, openMore, tapMoreRow } from "./fixtures/phone-more";
+import { GfxFake, placeholderRows, quadPng } from "./spa-terminal-gfx-lib";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -989,6 +990,62 @@ test.describe("FUPHONELINKS tap to open @phone", () => {
     const popup = await popupP;
     await popup.close();
     expect(stats.inputs).toEqual([]);
+  });
+});
+
+// The scroller captures the pointer, so only it knows a tap on a picture from a drag that starts there.
+test.describe("a picture in the phone's terminal @phone", () => {
+  test("a drag from it scrolls, a real tap opens the viewer, Tab stays inside and Escape closes only the viewer", async ({ page }) => {
+    const fake = new GfxFake({ cols: 40, rows: 24 });
+    const id = 0x3a7f21;
+    fake.def({ id, png: quadPng(640, 360), cols: 30, rows: 8 });
+    fake.push("earlier output\r\n".repeat(80) + placeholderRows(id, 30, 8, 3) + "later output\r\n".repeat(4));
+    await fake.install(page);
+    await page.goto(`${BASE}/sessions/${SID}`);
+    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
+    await page.locator('[data-testid="kb-term-open"]').click();
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    const picture = page.locator(".kbgfx-img");
+    const viewer = page.getByRole("dialog", { name: "Picture" });
+    const middle = async (): Promise<{ x: number; y: number }> => {
+      await expect(picture).toBeVisible();
+      const b = (await picture.boundingBox())!;
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+
+    const from = await middle();
+    const vy = await num(page, "vy");
+    await drag(page, { x0: from.x, y0: from.y, x1: from.x, y1: from.y + 40, holdMs: 150 });
+    await expect.poll(() => num(page, "vy")).toBeLessThan(vy);
+    // The viewer opens in the task after the release: two frames later it would be there.
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    await expect(viewer).toHaveCount(0);
+
+    const at = await middle();
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(viewer).toBeVisible();
+    await expect(viewer).toBeFocused();
+    const { width, height } = page.viewportSize()!;
+    const shown = (await viewer.locator("img").boundingBox())!;
+    expect(shown.x).toBeGreaterThanOrEqual(0);
+    expect(shown.y).toBeGreaterThanOrEqual(0);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(width);
+    expect(shown.y + shown.height).toBeLessThanOrEqual(height);
+    const close = page.getByRole("button", { name: "Close picture" });
+    const box = (await close.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    for (const key of ["Shift+Tab", "Tab", "Tab"]) {
+      await page.keyboard.press(key);
+      await expect(close).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await expect(page.locator("[data-kb-sheet]")).toBeVisible();
+
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(viewer).toBeVisible();
+    await close.tap();
+    await expect(viewer).toHaveCount(0);
   });
 });
 

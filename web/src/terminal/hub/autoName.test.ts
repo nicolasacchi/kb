@@ -137,6 +137,9 @@ function live(o: Partial<LiveStatusRow> = {}): LiveStatusRow {
 
 const mem = (o: Partial<AutoNameEntry> = {}): AutoNameEntry => ({ name: "", source: "osc", at: 1, ...o });
 
+/** Unix seconds of a wall-clock time on one day, in whatever time zone the test runs in. */
+const at = (hour: number, minute: number): number => new Date(2026, 0, 5, hour, minute).getTime() / 1000;
+
 function input(o: Partial<TitleInput> = {}): TitleInput {
   return {
     id: "t1",
@@ -148,6 +151,7 @@ function input(o: Partial<TitleInput> = {}): TitleInput {
     project: "kb",
     harness: "claude",
     cwd: "/home/dev/project/kb",
+    started: at(14, 32),
     remembered: undefined,
     ...o,
   };
@@ -205,13 +209,49 @@ describe("resolveTitle ladder", () => {
 
   it("6: the fallback is 'starting…' only for a live pane with no session", () => {
     expect(resolveTitle(input({ bound: false, sid: null }))).toEqual({ title: "starting\u2026", source: "fallback" });
-    expect(resolveTitle(input({ bound: false, sid: null, paneDead: true }))).toEqual({ title: "kb", source: "fallback" });
-    expect(resolveTitle(input({ bound: true }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ bound: false, sid: null, paneDead: true }))).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
+    expect(resolveTitle(input({ bound: true }))).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
+  });
+});
+
+describe("resolveTitle: a row with no name of its own", () => {
+  const ended = { bound: false, sid: null, paneDead: true };
+  const title = (o: Partial<TitleInput>): string => resolveTitle(input({ ...ended, ...o })).title;
+
+  it("is its project, its harness and when it started", () => {
+    expect(title({ harness: "codex", started: at(14, 32) })).toBe("kb, codex, 14:32");
+    expect(title({ harness: "codex", started: at(9, 5) })).toBe("kb, codex, 09:05");
+  });
+
+  it("two of one project differ by harness or by start time, ended or live", () => {
+    expect(title({ harness: "codex" })).not.toBe(title({ harness: "omp" }));
+    expect(title({ started: at(14, 32) })).not.toBe(title({ started: at(14, 40) }));
+    const running = { bound: true, sid: "s", paneDead: false };
+    expect(title({ ...running, started: at(14, 32) })).not.toBe(title({ ...running, started: at(14, 40) }));
+  });
+
+  it("leaves out a part that is not known", () => {
+    expect(title({ started: 0 })).toBe("kb, claude");
+    expect(title({ started: undefined })).toBe("kb, claude");
+    expect(title({ harness: "", sid: "s", bound: true })).toBe("kb, 14:32");
+  });
+
+  it("keeps its name when the terminal ends", () => {
+    expect(title({ bound: true, sid: "s", paneDead: false })).toBe(title({ bound: true, sid: "s", paneDead: true }));
   });
 });
 
 describe("resolveTitle: a row about which nothing is known", () => {
-  const unknown = { id: "deadbeef", harness: "", cwd: "", project: "Not answering", bound: false, sid: null, paneDead: true };
+  const unknown = {
+    id: "deadbeef",
+    harness: "",
+    cwd: "",
+    started: 0,
+    project: "Not answering",
+    bound: false,
+    sid: null,
+    paneDead: true,
+  };
 
   it("is titled by its terminal id, so its card does not repeat its heading", () => {
     expect(resolveTitle(input(unknown))).toEqual({ title: "deadbeef", source: "fallback" });
@@ -223,8 +263,8 @@ describe("resolveTitle: a row about which nothing is known", () => {
     expect(resolveTitle(input({ ...unknown, remembered }))).toEqual({ title: "Fix login", source: "memory" });
   });
 
-  it("a known harness or a bound session keeps the project as the fallback", () => {
-    expect(resolveTitle(input({ ...unknown, harness: "codex" })).title).toBe("Not answering");
+  it("a known harness or a bound session makes the project the head of the fallback", () => {
+    expect(resolveTitle(input({ ...unknown, harness: "codex" })).title).toBe("Not answering, codex");
     expect(resolveTitle(input({ ...unknown, bound: true, sid: "s" })).title).toBe("Not answering");
     // A live pane with no session is still "starting…", whatever its harness.
     expect(resolveTitle(input({ ...unknown, paneDead: false })).title).toBe("starting\u2026");
@@ -256,7 +296,7 @@ describe("resolveTitle: a program title names one session", () => {
 
   it("with nothing else to go on, another session's title alone does not name the row", () => {
     const only = mem({ osc: "Fix login", oscSid: "s" });
-    expect(resolveTitle(input({ sid: "s2", remembered: only }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ sid: "s2", remembered: only }))).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
     expect(resolveTitle(input({ bound: false, sid: null, remembered: only }))).toEqual({
       title: "starting\u2026",
       source: "fallback",
@@ -287,10 +327,10 @@ describe("resolveTitle: a remembered name belongs to one session", () => {
   });
 
   it("a row re-bound to another session does not show the old session's name", () => {
-    expect(resolveTitle(input({ sid: "s2", remembered: kept }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ sid: "s2", remembered: kept }))).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
     // Not even once that other session has ended in the same terminal.
     expect(resolveTitle(input({ sid: "s2", paneDead: true, remembered: kept }))).toEqual({
-      title: "kb",
+      title: "kb, claude, 14:32",
       source: "fallback",
     });
   });
@@ -335,7 +375,7 @@ describe("resolveTitle fall-through", () => {
 
   it("an entry that only holds a useless program title falls to the fallback", () => {
     const remembered = mem({ osc: "zsh" });
-    expect(resolveTitle(input({ remembered }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ remembered }))).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
     expect(resolveTitle(input({ remembered, bound: false, sid: null }))).toEqual({ title: "starting\u2026", source: "fallback" });
   });
 
@@ -346,6 +386,6 @@ describe("resolveTitle fall-through", () => {
         remembered: mem({ osc: `${ASTERISK} Claude Code` }),
       }),
     );
-    expect(r).toEqual({ title: "kb", source: "fallback" });
+    expect(r).toEqual({ title: "kb, claude, 14:32", source: "fallback" });
   });
 });

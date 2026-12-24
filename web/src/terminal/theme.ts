@@ -5,9 +5,46 @@
 // (`THEME_APPLIED_EVENT`), since the tokens it reads are per-theme.
 
 import type { ITheme } from "@xterm/xterm";
+import { FLOOR_NONTEXT, FLOOR_TEXT, contrastRatio, fromOklch, parseHex, repairContrast, toHex, toOklch } from "@kb/ui/themes/derive";
 import { deriveAnsi } from "./ansi";
 
 export type TokenSource = Pick<CSSStyleDeclaration, "getPropertyValue">;
+
+/** What a colour may lose of its contrast when it is written as a hex. */
+const HEX_SLACK = 0.05;
+const LIGHTNESS_STEP = 0.004;
+
+/**
+ * The selection of a terminal WITHOUT the keyboard, which is how a Find hit shows (the focus is in
+ * the Find box), and the colour of selected text. The selection is the accent's hue at the lightness
+ * where it stands off the terminal's ground at 3:1, or as far as leaves room for text on it: in a
+ * theme with a mid-tone ground white or black would not reach 4.5:1 on more. The text is the ink,
+ * moved away from the ground until it does. The theme says it, not xterm's own contrast repair:
+ * that one is off in a terminal that shows pictures. It holds for the focused selection too, which
+ * lies closer to the ground. Null when a colour is not a `#rrggbb`.
+ */
+function selectionColors(background: string, ink: string, accent: string): { ground: string; text: string } | null {
+  try {
+    const bg = parseHex(background);
+    const base = toOklch(bg);
+    const appearance = base.l > 0.6 ? "light" : "dark";
+    const text = FLOOR_TEXT + HEX_SLACK;
+    const extreme = fromOklch({ l: appearance === "light" ? 0 : 1, c: 0, h: 0 });
+    const most = contrastRatio(extreme, bg) / text;
+    const stands = Math.min(FLOOR_NONTEXT + HEX_SLACK, most);
+    const { c, h } = toOklch(parseHex(accent));
+    // From the ground's own lightness, with the accent's full colour at every step: near white or
+    // black no colour fits, and one that is lost there would not come back.
+    let ground = bg;
+    for (let l = base.l; contrastRatio(ground, bg) < stands && l >= 0 && l <= 1; ) {
+      l += appearance === "light" ? -LIGHTNESS_STEP : LIGHTNESS_STEP;
+      ground = fromOklch({ l, c, h });
+    }
+    return { ground: toHex(ground), text: toHex(repairContrast(parseHex(ink), [ground], text, appearance)) };
+  } catch {
+    return null;
+  }
+}
 
 const token = (css: TokenSource, name: string): string => css.getPropertyValue(name).trim();
 
@@ -23,7 +60,7 @@ export function readTheme(profileTheme: unknown, css: TokenSource = getComputedS
   set("cursor", token(css, "--accent"));
   set("cursorAccent", token(css, "--bg-panel-2"));
   set("selectionBackground", token(css, "--accent-bor"));
-  set("selectionInactiveBackground", token(css, "--accent-bg"));
+  set("selectionInactiveBackground", token(css, "--accent-bor"));
   if (profileTheme !== null && typeof profileTheme === "object") {
     // Only string color slots are honored; unknown keys are dropped.
     const slots = profileTheme as Record<string, unknown>;
@@ -39,6 +76,11 @@ export function readTheme(profileTheme: unknown, css: TokenSource = getComputedS
   if (out.background && out.foreground) {
     const ansi = deriveAnsi(css, out.background, out.foreground);
     if (ansi) Object.assign(out, ansi);
+    const selection = selectionColors(out.background, out.foreground, token(css, "--accent"));
+    if (selection) {
+      out.selectionInactiveBackground = selection.ground;
+      out.selectionForeground = selection.text;
+    }
   }
   return out;
 }

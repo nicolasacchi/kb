@@ -10,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import { fetchConversationPage, type ConversationResult } from "../../api/sessions";
 import { conversationKey } from "../../hooks/useConversation";
+import { groupedNumber } from "../../lib/numberText";
 import {
   LOAD_ALL_CAP,
   TOO_MANY_MESSAGE,
@@ -53,7 +54,7 @@ const IDLE: Ui = { busy: null, progress: null, message: null };
 export const CHANGED_MESSAGE = "The session changed while loading; try again.";
 export const FAILED_MESSAGE = "Could not load earlier turns.";
 export const NONE_OLDER_MESSAGE = "No earlier turns could be found.";
-export const CAP_MESSAGE_PREFIX = `Stopped at the ${LOAD_ALL_CAP.toLocaleString("en-US")}-turn limit`;
+export const CAP_MESSAGE_PREFIX = `Stopped at the ${groupedNumber(LOAD_ALL_CAP)}-turn limit`;
 export const capMessage = (loaded: number, total: number): string =>
   `${CAP_MESSAGE_PREFIX}: ${loaded.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} turns loaded.`;
 

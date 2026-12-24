@@ -114,7 +114,7 @@ describe("the mini rail's state block is the same pill", () => {
 });
 
 // The rail's tab count badges (the full strip's and the mini strip's) are small digits in the
-// warn tone. They cover the icon's corner, so their tint is mixed into an opaque surface instead
+// warn tone. They cover the button's corner, so their tint is mixed into an opaque surface instead
 // of transparent; otherwise they are the pill's recipe. Each stylesheet's own numbers are read,
 // held to the pill's and measured.
 describe("rail tab count badges use the pill's recipe", () => {

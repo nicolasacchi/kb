@@ -38,15 +38,21 @@
   opacity: 0.5;
   cursor: default;
 }
+/* Wide enough for the longest label (MAX_LABEL_CHARS); the row's link gives up the room. */
 .kb-hubact__input {
+  box-sizing: border-box;
   min-height: 36px;
-  width: 12em;
+  width: 40ch;
   max-width: 40vw;
   padding: 0 var(--pad-2);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--ink);
+}
+.kb-hubact__input::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
 }
 .kb-hubact__menu {
   position: absolute;
@@ -64,6 +70,12 @@
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
   box-shadow: var(--shadow-card-hover);
+}
+/* No room below the row (HubRowActions sets it when the menu opens). */
+.kb-hubact__menu[data-up] {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 var(--pad-1);
 }
 .kb-hubact__item {
   min-height: 36px;

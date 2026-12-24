@@ -22,7 +22,7 @@ import {
   type MoreVerbId,
 } from "./moreVerbs";
 
-// The phone sheet's rows, top to bottom (MoreSheet.tsx): Fit to phone, Release grid, Font size, Edit quick
+// The phone sheet's rows, top to bottom (MoreSheet.tsx): Fit to phone, Release grid, Text size, Edit quick
 // replies, Commands, Suggestions, host items, Full screen, Icon guide, End terminal. Only the verbs the desktop
 // shares are listed, mapped to their desktop ids.
 const PHONE_SHARED_ORDER: MoreVerbId[] = ["fit", "release", "commands", "fullscreen", "guide", "end"];
@@ -168,7 +168,7 @@ describe("the title bar's icon toolbar (derived from the same list)", () => {
   });
 
   it("the Conversation icon says what it opens, in its tooltip and in the guide", () => {
-    const what = "Read the session as a conversation, full screen. The prompt stays under it.";
+    const what = "Read the session as a conversation. The prompt stays under it.";
     expect(barVerb("conversation").bar.hint).toBe(what);
     expect(BAR_GUIDE.find((g) => g.name === "Conversation")!.what).toBe(what);
   });

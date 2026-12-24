@@ -117,6 +117,15 @@ describe("HubSwitcher", () => {
     );
   });
 
+  it("the header count says one terminal needs you, two need you", () => {
+    setData([mkTerm("a", { blocked: true }), mkTerm("b")]);
+    const { rerender } = mount("b");
+    expect(screen.getByTestId("switch-needs-count").textContent).toBe("1 needs you");
+    setData([mkTerm("a", { blocked: true }), mkTerm("b", { blocked: true })]);
+    rerender(tree("b"));
+    expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
+  });
+
   it("the header tallies the live terminals by run state (the completed ones are not counted)", () => {
     mount("b");
     const tally = screen.getByTestId("switch-tally");
@@ -330,6 +339,68 @@ describe("HubSwitcher", () => {
     expect(renders("c")).toBeGreaterThan(before.c);
     expect(renders("a")).toBe(before.a);
     expect(renders("e")).toBe(before.e);
+  });
+
+  it("a live poll that changes one of three terminals renders one row", () => {
+    const terms = ["a", "b", "c"].map((id) => mkTerm(id, { cwd: "/w/p1", state: "working" }));
+    // Every answer is new objects: a row must not depend on their identity.
+    const answer = (toolOfC: string): LiveStatusRow[] =>
+      ["a", "b", "c"].map((id) =>
+        mkLive(`s-${id}`, { state: "working", last_tool: id === "c" ? toolOfC : "Bash", status: { context_pct: 40 } }),
+      );
+    setData(terms, answer("Bash"));
+    const { rerender } = mount("b");
+    m.peek.mockClear();
+    setData(terms, answer("Read"));
+    rerender(tree("b"));
+    expect(m.peek.mock.calls.map((c) => c[0])).toEqual(["c"]);
+    expect(within(get("c")).getByTestId("switch-headline").textContent).toBe("Last tool started: Read");
+  });
+
+  describe("the list's tab stop", () => {
+    const stops = (): string[] =>
+      [...document.querySelectorAll<HTMLElement>("[data-switch-row]")]
+        .filter((e) => e.tabIndex === 0)
+        .map((e) => e.getAttribute("data-term") ?? "");
+    const summary = (): HTMLElement => screen.getByTestId("switch-ended").querySelector("summary") as HTMLElement;
+    const setOpen = (open: boolean): void => {
+      const details = screen.getByTestId("switch-ended") as HTMLDetailsElement;
+      details.open = open;
+      fireEvent(details, new Event("toggle"));
+    };
+
+    it("is the open terminal's row when it is visible, also after focus was on another row and left", () => {
+      mount("b");
+      expect(stops()).toEqual(["b"]);
+      act(() => get("e").focus());
+      expect(stops()).toEqual(["e"]);
+      act(() => get("e").blur());
+      expect(stops()).toEqual(["b"]);
+    });
+
+    it("is the first visible row while the open terminal is folded away under Completed", () => {
+      const { rerender } = mount("b");
+      setData(fixtureTerms().map((t) => (t.id === "b" ? { ...t, pane_dead: true } : t)));
+      rerender(tree("b"));
+      expect(rowIds(screen.getByTestId("switch-ended"))).toContain("b");
+      const first = screen.getAllByTestId("switch-row")[0].getAttribute("data-term");
+      expect(stops()).toEqual([first]);
+      expect(get(first ?? "").closest("details")).toBeNull();
+      // Unfolded, the open terminal's row is visible and takes the stop; folded again, it gives it back.
+      setOpen(true);
+      expect(stops()).toEqual(["b"]);
+      setOpen(false);
+      expect(stops()).toEqual([first]);
+    });
+
+    it("is the Completed summary when no row is visible", () => {
+      setData([mkTerm("d", { pane_dead: true }), mkTerm("f", { pane_dead: true })]);
+      mount("d");
+      expect(stops()).toEqual([]);
+      expect(summary().tabIndex).toBe(0);
+      setOpen(true);
+      expect(stops()).toEqual(["d"]);
+    });
   });
 
   describe("focus after a switch", () => {

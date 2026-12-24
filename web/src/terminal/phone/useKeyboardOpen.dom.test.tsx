@@ -9,15 +9,18 @@ import { useKeyboardOpen } from "./useKeyboardOpen";
 import { mount, type Mounted } from "./driveTestkit";
 
 let m: Mounted | null = null;
-let vv: { height: number; scale: number; listeners: Map<string, Set<() => void>> };
+let vv: { height: number; offsetTop: number; scale: number; listeners: Map<string, Set<() => void>> };
 
 function install(): void {
-  vv = { height: 800, scale: 1, listeners: new Map() };
+  vv = { height: 800, offsetTop: 0, scale: 1, listeners: new Map() };
   Object.defineProperty(window, "visualViewport", {
     configurable: true,
     value: {
       get height() {
         return vv.height;
+      },
+      get offsetTop() {
+        return vv.offsetTop;
       },
       get scale() {
         return vv.scale;
