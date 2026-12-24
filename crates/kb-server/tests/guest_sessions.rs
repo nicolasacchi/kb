@@ -1262,7 +1262,7 @@ async fn a_secret_a_home_path_a_memory_injection_and_a_kb_result_only_in_the_ter
     ] {
         assert!(!r.body.contains(hidden), "{hidden} leaked: {}", r.body);
     }
-    assert!(r.body.contains("[kb output: not shown]"), "{}", r.body);
+    assert!(r.body.contains("[kb call: not shown]"), "{}", r.body);
     assert!(
         r.body
             .contains("[notes from kb's memory were given to the agent here: not shown]"),
