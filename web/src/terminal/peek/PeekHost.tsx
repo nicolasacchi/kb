@@ -7,6 +7,7 @@
 import { useEffect, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
+import { prepareTerminal } from "../enginePool";
 import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { dismissPeek, hidePeek, movePeek, peekMoved, usePeekTarget, type PeekTarget } from "./peekControl";
@@ -114,6 +115,7 @@ function PeekLayer({ target }: { target: PeekTarget }): ReactElement | null {
   const termId = row.term.id;
   // A click on the card is not swallowed: it opens the terminal the card describes.
   const open = (): void => {
+    prepareTerminal(termId);
     navigate(buildHubUrl({ id: termId }), switchNavOptions(location.state));
     hidePeek();
   };

@@ -13,6 +13,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement 
 import { createPortal } from "react-dom";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
+import { tellOnce } from "../inputLine";
 import { DriveError, sendText, type Drive } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
 import { CAPTION, planSend } from "./planSend";
@@ -210,7 +211,7 @@ export function Composer(props: ComposerProps) {
       // the one failure with its own words; the rest is a toast (invariant #32).
       if (e instanceof DriveError && e.type === "urn:kb:errors:terminal-refused") {
         onCaption(CAPTION.refuse);
-      } else {
+      } else if (tellOnce(e)) {
         toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
       }
     } finally {
@@ -241,7 +242,7 @@ export function Composer(props: ComposerProps) {
         onCaption(dropped > 0 ? `${CAPTION.pastedOnly} ${CAPTION.extraDropped(dropped)}` : CAPTION.pastedOnly);
       }
     } catch (e) {
-      toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
+      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
     } finally {
       attaching.current = false;
       setBusy(false);

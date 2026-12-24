@@ -75,4 +75,31 @@ describe("no static xterm imports", () => {
       .join("\n");
     expect(codeOnly).not.toContain("lazy(");
   });
+
+  it("the engine pool and its list hook, which the hub imports, pull in neither @xterm nor the engine", () => {
+    const dir = here("../../src/terminal/");
+    /** The static imports of `file` that survive the build (no `import type`), relative ones as paths. */
+    const importsOf = (file: string): string[] => {
+      const text = nodeFs.readFileSync(file, "utf8");
+      const re = /^(?:import|export)\s+(?!type\b)(?:[^"';]*?from\s+)?"([^"]+)"/gm;
+      return [...text.matchAll(re)].map((m) => (m[1].startsWith(".") ? new URL(m[1], `file://${file}`).pathname : m[1]));
+    };
+    const all = new Set(walk(SRC));
+    const seen = new Set<string>();
+    const outside = new Set<string>();
+    const queue = [dir + "enginePool.ts", dir + "useOpenTerminals.ts"];
+    for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const spec of importsOf(file)) {
+        const target = [`${spec}.ts`, `${spec}.tsx`, `${spec}/index.ts`].find((p) => all.has(p));
+        if (target) queue.push(target);
+        else outside.add(spec);
+      }
+    }
+    // The walk really follows imports.
+    expect([...seen]).toContain(dir + "ticketStash.ts");
+    expect([...outside].filter((s) => s.startsWith("@xterm/"))).toEqual([]);
+    expect([...seen]).not.toContain(dir + "engine.ts");
+  });
 });

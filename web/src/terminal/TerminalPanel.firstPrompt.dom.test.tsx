@@ -79,6 +79,7 @@ vi.mock("@xterm/xterm", () => ({
             return l ? { translateToString: () => l.text, isWrapped: l.wrapped } : undefined;
           },
         },
+        normal: { length: b.lines.length || b.length },
       };
     }
     hasSelection(): boolean {
@@ -105,6 +106,7 @@ vi.mock("@xterm/xterm", () => ({
     onTitleChange(cb: (t: string) => void): void {
       this.titleCbs.push(cb);
     }
+    blur(): void {}
     scrollLines(): void {}
     constructor(o: {
       cols: number;
@@ -212,27 +214,30 @@ const sessionStart = vi.fn();
 const kickMock = vi.fn();
 const sendInputMock = vi.fn();
 const setHiddenMock = vi.fn();
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: SessionOpts) {
-      lastSession = o;
-    }
-    start = sessionStart;
-    dispose(): void {}
-    kick(): void {
-      kickMock();
-    }
-    sendInput(d: string): boolean {
-      sendInputMock(d);
-      return true;
-    }
-    block(): void {}
-    setHidden(h: boolean): void {
-      setHiddenMock(h);
-    }
-    rejoinFull(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: SessionOpts) {
+        super();
+        lastSession = o;
+      }
+      start(): void {
+        sessionStart();
+      }
+      kick(): void {
+        kickMock();
+      }
+      sendInput(d: string): boolean {
+        sendInputMock(d);
+        return true;
+      }
+      setHidden(h: boolean): void {
+        setHiddenMock(h);
+      }
+    },
+  };
+});
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
@@ -254,6 +259,7 @@ vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock,
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { resetInitialInput } from "./initialInput";
 import { rigFetch, settle } from "./phone/driveTestkit";
 
@@ -270,6 +276,7 @@ const PROFILE = {
 };
 
 beforeEach(() => {
+  clearPool();
   terms.length = 0;
   lastSession = null;
   sessionStart.mockReset();
@@ -305,6 +312,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   // The phone sheet pops its own history entry asynchronously on unmount; let

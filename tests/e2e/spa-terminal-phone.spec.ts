@@ -81,6 +81,9 @@ async function cellHeight(page: Page): Promise<number> {
 
 type Drag = { x0: number; y0: number; x1: number; y1: number; steps?: number; stepMs?: number; holdMs?: number; wobble?: number };
 
+/** A drag with a finger. Its id is not 1: that is the mouse, which still stands where the test clicked
+ * last, and WebKit sends its place again when the layout moves. Ends once the page has written the
+ * new position (it does so once per frame). */
 async function drag(page: Page, d: Drag): Promise<void> {
   await page.evaluate(async (a) => {
     const vp = document.querySelector("[data-kb-term-viewport]") as HTMLElement;
@@ -88,7 +91,7 @@ async function drag(page: Page, d: Drag): Promise<void> {
     const fire = (type: string, x: number, y: number) =>
       vp.dispatchEvent(
         new PointerEvent(type, {
-          pointerId: 1,
+          pointerId: 11,
           pointerType: "touch",
           isPrimary: true,
           bubbles: true,
@@ -108,6 +111,7 @@ async function drag(page: Page, d: Drag): Promise<void> {
     }
     if (a.holdMs) await sleep(a.holdMs);
     fire("pointerup", a.x1, a.y1);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   }, d);
 }
 
@@ -119,7 +123,7 @@ async function pinch(page: Page, d0: number, d1: number): Promise<void> {
       const fire = (type: string, id: number, x: number, y: number) =>
         vp.dispatchEvent(
           new PointerEvent(type, {
-            pointerId: id,
+            pointerId: 10 + id,
             pointerType: "touch",
             isPrimary: id === 1,
             bubbles: true,

@@ -10,13 +10,14 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
   live: { rows: [] as unknown[], loading: false },
-  premint: vi.fn(),
+  prepare: vi.fn(),
   peek: vi.fn(),
 }));
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => m.live }));
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
-vi.mock("../ticketStash", () => ({ premintTicket: m.premint }));
+vi.mock("../enginePool", async () => ({ ...(await import("./openTestKit")), prepareTerminal: m.prepare }));
+vi.mock("../useOpenTerminals", () => import("./openTestKit"));
 vi.mock("../peek", () => ({
   usePeekTrigger: (...args: unknown[]) => {
     m.peek(...args);
@@ -25,6 +26,7 @@ vi.mock("../peek", () => ({
 }));
 
 import { HubSwitcher } from "./HubSwitcher";
+import { closedIds, hold, resetOpen, setLastShown } from "./openTestKit";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { fixtureTerms, mkLive, mkTerm } from "./switchTestKit";
 import { fromHubState } from "./termHub";
@@ -77,12 +79,13 @@ const setData = (terms: TermRow[], live: LiveStatusRow[] = []): void => {
 
 beforeEach(() => {
   setData(fixtureTerms());
-  m.premint.mockClear();
+  m.prepare.mockClear();
   m.peek.mockClear();
   window.localStorage.clear();
 });
 afterEach(() => {
   cleanup();
+  resetOpen();
   act(() => __resetMarks());
 });
 
@@ -306,19 +309,19 @@ describe("HubSwitcher", () => {
     expect(state()).toEqual(fromHubState(2));
   });
 
-  it("pressing a row of another terminal pre-mints its ticket; the open terminal's row never does", () => {
+  it("pressing a row of another terminal prepares it; the open terminal's row never does", () => {
     mount("a");
     fireEvent.pointerDown(get("a"));
     fireEvent.keyDown(get("a"), { key: "Enter" });
-    expect(m.premint).not.toHaveBeenCalled();
+    expect(m.prepare).not.toHaveBeenCalled();
     fireEvent.pointerDown(get("c"));
-    expect(m.premint.mock.calls).toEqual([["c"]]);
+    expect(m.prepare.mock.calls).toEqual([["c"]]);
     fireEvent.keyDown(get("b"), { key: "Enter" });
-    expect(m.premint.mock.calls).toEqual([["c"], ["b"]]);
+    expect(m.prepare.mock.calls).toEqual([["c"], ["b"]]);
     // A press that opens a new tab leaves this page's connection alone.
     fireEvent.pointerDown(get("e"), { ctrlKey: true });
     fireEvent.pointerDown(get("e"), { button: 1 });
-    expect(m.premint).toHaveBeenCalledTimes(2);
+    expect(m.prepare).toHaveBeenCalledTimes(2);
   });
 
   it("every row is a peek trigger on the right, disabled for the open terminal", () => {
@@ -421,6 +424,19 @@ describe("HubSwitcher", () => {
       expect(document.activeElement).toBe(get("a"));
     });
 
+    it("a focused row that joins Open, or leaves it, keeps focus", () => {
+      hold(["b"]);
+      mount("b");
+      act(() => get("c").focus());
+      const before = get("c");
+      act(() => hold(["b", "c"]));
+      expect(get("c")).not.toBe(before);
+      expect(document.activeElement).toBe(get("c"));
+      act(() => hold(["c"]));
+      expect(screen.queryByTestId("switch-open")).toBeNull();
+      expect(document.activeElement).toBe(get("c"));
+    });
+
     it("focus outside the column is left where it is", () => {
       const outside = document.createElement("button");
       document.body.append(outside);
@@ -444,6 +460,127 @@ describe("HubSwitcher", () => {
       setData(fixtureTerms().map((t) => (t.id === "c" ? { ...t, state: "stalled" as const } : t)));
       rerender(tree("b"));
       expect(document.activeElement).toBe(get("e"));
+    });
+  });
+
+  // Fixture: p1 has a (needs) and b (working); p2 has e (needs), c (working) and d (ended).
+  describe("the Open group", () => {
+    const openIds = (): string[] => rowIds(screen.getByTestId("switch-open"));
+    const nameOf = (id: string): string => get(id).querySelector(".kb-hubsw__name")?.textContent ?? "";
+    const closeOf = (id: string): HTMLElement => {
+      const el = get(id).parentElement?.querySelector<HTMLElement>('[data-testid="switch-disconnect"]');
+      if (!el) throw new Error(`no disconnect control for ${id}`);
+      return el;
+    };
+    /** A real press: the button takes focus, then the click lands. */
+    const press = (id: string): void => {
+      act(() => closeOf(id).focus());
+      fireEvent.click(closeOf(id));
+    };
+
+    it("leads the list, in opening order, and its terminals are in no other group", () => {
+      hold(["c", "b"]);
+      mount("b");
+      const open = screen.getByTestId("switch-open");
+      expect(within(open).getByRole("heading").textContent).toBe("Open");
+      expect(within(open).getByTestId("switch-group-summary").textContent).toBe("2 working");
+      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(["c", "b", "a", "e", "d"]);
+      expect(openIds()).toEqual(["c", "b"]);
+      expect(rowIds(screen.getByTestId("switch-this"))).toEqual(["a"]);
+      expect(rowIds(screen.getByTestId("switch-everywhere"))).toEqual(["e"]);
+      const current = screen.getAllByTestId("switch-row").filter((r) => r.getAttribute("aria-current") === "page");
+      expect(current).toEqual([get("b")]);
+      // The header still counts every live terminal.
+      expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
+      expect(screen.getByTestId("switch-tally").textContent?.replace(/\s+/g, " ")).toContain("working 2");
+    });
+
+    it("is not there while fewer than two terminals are held, and no row has a disconnect control", () => {
+      hold(["b"]);
+      mount("b");
+      expect(screen.queryByTestId("switch-open")).toBeNull();
+      expect(screen.queryByTestId("switch-disconnect")).toBeNull();
+      expect(rowIds(screen.getByTestId("hub-switcher"))).toEqual(["a", "b", "e", "c", "d"]);
+    });
+
+    it("keeps a held terminal that ended until it is dropped, without counting it as live", () => {
+      hold(["d", "b"]);
+      mount("b");
+      expect(openIds()).toEqual(["d", "b"]);
+      expect(screen.queryByTestId("switch-ended")).toBeNull();
+      expect(within(screen.getByTestId("switch-open")).getByTestId("switch-group-summary").textContent).toBe("1 working \u00b7 1 ended");
+      expect(screen.getByTestId("switch-tally").textContent).not.toContain("ended");
+      act(() => hold(["b"]));
+      expect(rowIds(screen.getByTestId("switch-ended"))).toEqual(["d"]);
+    });
+
+    it("only its rows have a disconnect control, named for the terminal and outside the link", () => {
+      hold(["c", "b"]);
+      mount("b");
+      expect(screen.getAllByTestId("switch-disconnect")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: `Disconnect ${nameOf("c")}` })).toBe(closeOf("c"));
+      expect(closeOf("c").closest("a")).toBeNull();
+    });
+
+    it("the control is the tab stop after its own row and no other one is", () => {
+      hold(["c", "b", "e"]);
+      mount("b");
+      const stops = (): string[] => ["c", "b", "e"].filter((id) => closeOf(id).tabIndex === 0);
+      expect(stops()).toEqual(["b"]);
+      act(() => get("e").focus());
+      expect(stops()).toEqual(["e"]);
+      // Focus on the control itself keeps its row the stop, so Shift+Tab goes back to that row.
+      act(() => closeOf("c").focus());
+      expect(stops()).toEqual(["c"]);
+      expect(get("c").tabIndex).toBe(0);
+    });
+
+    it("disconnecting another terminal stays on this page; focus goes to the row beside it", () => {
+      hold(["c", "b", "e"]);
+      mount("b");
+      press("c");
+      expect(closedIds()).toEqual(["c"]);
+      expect(openIds()).toEqual(["b", "e"]);
+      expect(document.activeElement).toBe(get("b"));
+      // The last row has none after it: the one before. One terminal is left, so the group goes with it.
+      press("e");
+      expect(screen.queryByTestId("switch-open")).toBeNull();
+      expect(rowIds(screen.getByTestId("switch-this"))).toContain("b");
+      expect(document.activeElement).toBe(get("b"));
+      expect(screen.getByTestId("where").textContent).toBe("/terminals/b");
+      expect(screen.getByTestId("where").getAttribute("data-nav")).toBe("POP");
+    });
+
+    it("disconnecting the terminal on screen opens the one looked at last, in place of this entry", () => {
+      hold(["c", "b", "e"]);
+      setLastShown("e");
+      mount("b", fromHubState(2));
+      press("b");
+      expect(closedIds()).toEqual(["b"]);
+      const where = screen.getByTestId("where");
+      expect(where.textContent).toBe("/terminals/e");
+      expect(where.getAttribute("data-nav")).toBe("REPLACE");
+      expect(JSON.parse(where.getAttribute("data-state") ?? "null")).toEqual(fromHubState(2));
+      expect(document.activeElement).toBe(get("e"));
+    });
+
+    it("focus that was not in the list is left alone", () => {
+      hold(["c", "b", "e"]);
+      mount("b");
+      fireEvent.click(closeOf("c")); // a press that moved no focus
+      expect(closedIds()).toEqual(["c"]);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("a terminal that parks or falls asleep renders no row again; one that opens renders its own row only", () => {
+      hold(["a", "b"]);
+      mount("b");
+      m.peek.mockClear();
+      act(() => hold(["a", "b"], { asleep: true }));
+      expect(m.peek).not.toHaveBeenCalled();
+      act(() => hold(["a", "b", "c"]));
+      expect(new Set(m.peek.mock.calls.map((call) => call[0]))).toEqual(new Set(["c"]));
+      expect(openIds()).toEqual(["a", "b", "c"]);
     });
   });
 

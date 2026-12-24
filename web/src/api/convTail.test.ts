@@ -65,6 +65,19 @@ describe("fetchConvTail", () => {
     expect(r.turns[0].provisional).toBe(true);
   });
 
+  it("sends the cursor it is given and says what kind of answer came back", async () => {
+    const calls = mockFetch(() => json(200, body({ cursor: "ab.2.1.0.-", turns: [], unchanged: true })));
+    const same = await fetchConvTail("term-1", "t-bbbbbbbbbbbb", 12, undefined, "ab.1.1.0.-");
+    expect(calls[0].url).toBe("/api/terms/term-1/conversation/tail?after=t-bbbbbbbbbbbb&from=12&cursor=ab.1.1.0.-");
+    expect(same.available).toBe(true);
+    expect(same.part).toBe("unchanged");
+    expect(same.cursor).toBe("ab.2.1.0.-");
+    expect(parseTail(body({ cursor: "ab.2.1.0.-", delta: true }), null).part).toBe("delta");
+    const old = parseTail(body(), null);
+    expect(old.part).toBeUndefined();
+    expect(old.cursor).toBeUndefined();
+  });
+
   it("omits `after` only when none is held, and `from` when unknown", async () => {
     const calls = mockFetch(() => json(200, body()));
     await fetchConvTail("term-1", null, undefined);

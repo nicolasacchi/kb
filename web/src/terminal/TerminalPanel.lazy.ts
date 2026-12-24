@@ -20,7 +20,10 @@ export interface TerminalPanelProps {
   termId: string;
   sid: string;
   harness: string;
-  /** Close unmounts the panel (disconnect only) via the slot owner. */
+  /**
+   * The panel asks its host to unmount it: the reader pressed Close, or on a phone Hide or Back.
+   * Close also disconnects the terminal; after any other unmount it stays open (`enginePool.ts`).
+   */
   onClose?: () => void;
   /** The program rang the bell while nobody was looking (FUTERMATTN). */
   onBell?: () => void;

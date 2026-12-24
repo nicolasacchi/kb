@@ -151,6 +151,15 @@
   margin: var(--pad-1) 0;
   background: var(--rule-hi);
 }
+/* The terminals this tab holds, as one labelled group. A column of its own keeps the marks on the axis and
+   the spacing of the others; the hairline after it is the ordinary separator. */
+.kb-hubrail__open {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+}
 .kb-hubrail__foot {
   display: flex;
   flex: none;
@@ -250,6 +259,57 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--pad-1) var(--pad-2);
+}
+/* An open row's Disconnect control: over the row's top right corner, always drawn (never on hover only), with
+   the name line kept clear of it. It is a sibling of the row's link, so pressing it never opens the terminal. */
+.kb-hubsw__item--open {
+  position: relative;
+}
+.kb-hubsw__item--open > .kb-hubsw__row > :first-child {
+  padding-right: 24px;
+}
+.kb-hubsw__close {
+  position: absolute;
+  top: var(--pad-1);
+  right: var(--pad-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+/* On a tinted row the muted ink is too quiet: the same rule as --hubsw-quiet below. */
+.kb-hubsw__row[aria-current="page"] + .kb-hubsw__close,
+.kb-hubsw__row[data-run="needs"] + .kb-hubsw__close {
+  color: var(--ink);
+}
+.kb-hubsw__close:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-hubsw__close:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .kb-hubsw__item--open > .kb-hubsw__row {
+    padding-right: var(--touch-min);
+  }
+  .kb-hubsw__item--open > .kb-hubsw__row > :first-child {
+    padding-right: 0;
+  }
+  .kb-hubsw__close {
+    top: 0;
+    right: 0;
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
 }
 /* How many live terminals are in each state, under the title line. */
 .kb-hubsw__tally {

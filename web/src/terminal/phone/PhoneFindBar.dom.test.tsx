@@ -181,6 +181,54 @@ describe("PhoneFindBar", () => {
     outside.remove();
   });
 
+  it("over a short history it asks for the rest and says what it searched; then it counts again, on the same match", () => {
+    let lines = ["beta one", "tail"];
+    let type_ = "normal";
+    const select = vi.fn();
+    const term: FindTerm = {
+      rows: 10,
+      buffer: {
+        get active() {
+          return {
+            type: type_,
+            length: lines.length,
+            baseY: 0,
+            viewportY: 0,
+            getLine: (y: number) => {
+              const text = lines[y];
+              return text === undefined ? undefined : { translateToString: () => text };
+            },
+          };
+        },
+      },
+      scrollLines: () => {},
+      select,
+    };
+    const need = vi.fn();
+    const bar = (history: "whole" | "short" | "loading") => <PhoneFindBar term={term} history={history} onNeedHistory={need} onClose={() => {}} />;
+    const { rerender, unmount } = render(bar("short"));
+    expect(need).toHaveBeenCalled();
+    type("beta");
+    expect(note()).toBe("1+ match in the last 2,000 lines only");
+    rerender(bar("loading"));
+    expect(note()).toBe("1+ match in the last 2,000 lines, loading the rest");
+    fireEvent.click(screen.getByTestId("kb-term-phone-find-next"));
+    expect(select).toHaveBeenLastCalledWith(0, 0, 4);
+    lines = ["old beta", ...lines];
+    rerender(bar("whole"));
+    expect(note()).toBe("2/2");
+    expect(select).toHaveBeenLastCalledWith(0, 1, 4);
+    unmount();
+
+    // A full-screen program's screen has no history: nothing is missing from it.
+    type_ = "alternate";
+    need.mockClear();
+    render(bar("short"));
+    type("beta");
+    expect(note()).toBe("2 matches");
+    expect(need).not.toHaveBeenCalled();
+  });
+
   it("stops listening once the bar unmounts", () => {
     const { term, calls } = fake();
     const outside = document.createElement("textarea");

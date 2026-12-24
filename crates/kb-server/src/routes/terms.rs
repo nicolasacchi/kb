@@ -1136,13 +1136,18 @@ pub async fn paste(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     ensure_spa_viewer(&state, &id).await;
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
         text: parsed.text,
     };
-    match call_operator_input(&state, &id, &req).await {
+    let sent = call_operator_input(&state, &id, &req).await;
+    drop(turn);
+    match sent {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1243,6 +1248,11 @@ pub async fn enter(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    // Before the blocked check, so that it still sees the state after the
+    // keys ahead of this Enter.
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     // T13 — a bound-but-blocked terminal refuses with 409 BEFORE the
     // runner relay; an unbound terminal is NOT blocked (state unknown)
     // and gets an `x-kb-term-state: unbound` header on the relayed reply.
@@ -1259,6 +1269,9 @@ pub async fn enter(
     }
     let unbound = term_gate.bound.is_none();
     ensure_spa_viewer(&state, &id).await;
+    // The runner holds an Enter until the screen is quiet: a Ctrl-C must get
+    // past it.
+    drop(turn);
     // The SPA's Enter is always the composer Enter: after a
     // paste-only paste (`/` or `@`) the runner refuses with
     // `paste-only` (409) and nothing is written.
@@ -1335,13 +1348,18 @@ pub async fn keys(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     ensure_spa_viewer(&state, &id).await;
     let req = RunnerRequest::Keys {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
         input: crate::terminal::wire::KeyInput::Named { named: parsed.keys },
     };
-    match call_operator_input(&state, &id, &req).await {
+    let sent = call_operator_input(&state, &id, &req).await;
+    drop(turn);
+    match sent {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;

@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
   rows: [] as unknown[],
   read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean }>>(),
   prefetch: vi.fn(),
+  prepare: vi.fn(),
   phone: false,
 }));
 vi.mock("../hub/useSwitchRows", () => ({ useSwitchRows: () => m.rows }));
@@ -23,6 +24,7 @@ vi.mock("../../api/terms", async (orig) => ({
   ...(await orig<typeof import("../../api/terms")>()),
   readTermScreen: m.read,
 }));
+vi.mock("../enginePool", () => ({ prepareTerminal: m.prepare }));
 vi.mock("../prefetchPanel", () => ({ prefetchTerminalPanel: m.prefetch }));
 vi.mock("../../hooks/useIsMobile", async (orig) => ({
   ...(await orig<typeof import("../../hooks/useIsMobile")>()),
@@ -121,6 +123,7 @@ beforeEach(() => {
   __resetPeekControl();
   m.phone = false;
   m.rows = [mkRow("a"), mkRow("b")];
+  m.prepare.mockClear();
   m.read.mockReset();
   m.read.mockImplementation(async (id) => ({ text: `$ run ${id}\nline 2 of ${id}\n\n`, truncated: false }));
 });
@@ -535,8 +538,11 @@ describe("PeekHost", () => {
     await show("a");
     expect(screen.getByTestId("where").textContent).toBe("/terminals");
     const inside = screen.getByTestId("term-peek-screen");
+    // Looking at a terminal prepares nothing; opening it does.
+    expect(m.prepare).not.toHaveBeenCalled();
     fireEvent.pointerDown(inside);
     fireEvent.click(inside);
+    expect(m.prepare.mock.calls).toEqual([["a"]]);
     expect(screen.getByTestId("where").textContent).toBe("/terminals/a");
     expect(card()).toBeNull();
     // Not a dismissal: resting on a trigger again shows a card as usual.

@@ -80,6 +80,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_media.json",
         "req_stream.json",
         "req_stream_resume.json",
+        "req_stream_history.json",
         "req_upload.json",
         "req_upload_begin.json",
         "req_upload_append.json",
@@ -357,12 +358,19 @@ fn decode_text_frame_handles_unknown_and_malformed() {
             mseq: 2,
             epoch: "ab".to_string(),
         }),
+        history: Some(2000),
     })
     .expect("to value");
     match decode_text_frame(&serde_json::to_string(&open).expect("to string")).expect("open") {
-        TextFrame::Control(ControlMessage::ViewerOpen { viewer, resume, .. }) => {
+        TextFrame::Control(ControlMessage::ViewerOpen {
+            viewer,
+            resume,
+            history,
+            ..
+        }) => {
             assert_eq!(viewer, "v1");
             assert_eq!(resume.unwrap().offset, 5);
+            assert_eq!(history, Some(2000));
         }
         other => panic!("open must route, got {other:?}"),
     }

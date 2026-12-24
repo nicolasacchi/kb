@@ -748,9 +748,10 @@ export const ConvMarkdown = memo(function ConvMarkdown({
 }): ReactElement {
   const hl = useContext(ConvHighlightContext);
   // CVRICH1: re-render when the lazy math kit arrives; entryFor then rebuilds the entries that waited.
-  useSyncExternalStore(subscribeMath, mathEpoch, mathEpoch);
+  const epoch = useSyncExternalStore(subscribeMath, mathEpoch, mathEpoch);
   const { head, rest } = useMemo(() => splitForCap(text), [text]);
-  const entry = entryFor(head);
+  // A mounted answer keeps its entry: past the cache's size a find step would parse them all again.
+  const entry = useMemo(() => entryFor(head), [head, epoch]);
   const waitsForMath = entry.epoch !== null && mathKit() === null;
   useEffect(() => {
     if (waitsForMath) ensureMath();

@@ -52,8 +52,8 @@ The ruling text lives in the numbered invariants of
 command-catalogue sidecar ledgers), #11 (the operator-intent terminal tier, the
 status beat and the session stats lane), #13 (relays close 1012 on an in-process
 restart), #18 (the files corpus), #23 (terminal bytes never enter the TanStack
-cache; the terminal queries' freshness) and #24 (the per-panel terminal
-WebSocket sits outside the SharedWorker). [live-sessions.md](live-sessions.md) carries the scoped "no
+cache; the terminal queries' freshness) and #24 (the terminal WebSockets sit
+outside the SharedWorker, one per terminal a tab holds). [live-sessions.md](live-sessions.md) carries the scoped "no
 control" exception.
 
 ## Architecture
@@ -325,8 +325,8 @@ detection inside tmux yields no protocol).
   and repaint the whole screen. So the floor is set aside once, when the first
   placeholder run is decorated, and stays aside while pictures scroll in and
   out. It is returned when the terminal is reset (the reset a full join starts
-  with; a picture on the rejoined screen sets it aside again) or the panel
-  closes. Until then text in that terminal is drawn in the program's own
+  with; a picture on the rejoined screen sets it aside again) or this tab lets
+  go of it. Until then text in that terminal is drawn in the program's own
   colours, without the 4.5 floor.
 - **Local mirror:** `kb-term attach` shows each picture as a one-row dim label
   such as `[image 1024x768, on web]` and keeps row counts exact.
@@ -373,6 +373,18 @@ seed was taken at.
 - **A join prefers silence but does not insist on it.** It first waits for 50 ms
   without output. A program that never pauses that long is joined after 250 ms, as
   soon as all the other conditions hold. The seed is just as exact then.
+- **A viewer can ask for a short history.** `history` in `viewer-open` is the most
+  history lines its full joins send (on a resume it counts only if that ends in a full
+  join). The seed then holds the newest lines and says `partial: true`, but only when
+  there are more. `profile.scrollback` stays the same, so a client keeps its terminal
+  when it fetches the rest. Without the field a viewer gets all the history, as before:
+  up to 50,000 lines, 20,000 with the phone profile. `kb-term attach` never asks for less.
+- **Older parts on the way:** a daemon or runner that does not know `history` sends or
+  gets no such field, and the viewer gets all the history. An older runner refuses the
+  field, so kb-server asks it once more without it. A running terminal keeps the tap it
+  was started with, and an older tap closes the connection on the field before it sends a
+  byte. The runner then joins once more without it, and remembers that for as long as this
+  tap lives.
 - **The seed is sent at the viewer's pace,** in 64 KiB steps that stop while the
   socket is full and go on when it drains. Markers and live bytes wait behind it.
   The seed does not count as lag, and until the viewer has caught up after it the
@@ -384,6 +396,19 @@ seed was taken at.
   its first resume would replay every old grid change. It is absent from older taps.
 - **Every binary frame starts with an 8-byte big-endian absolute offset.** Text
   frames are JSON with a `t` tag.
+- **Large binary frames can travel compressed** between kb-server and the browser.
+  A browser that can expand them adds `deflate=1` to the socket URL. kb-server then
+  compresses each binary frame of 16 KiB or more on its own: the steps of a seed, a
+  long replay, a flood of output. The frame is the offset with its top bit set, the
+  length of the plain payload (4 bytes, big-endian), then the payload as raw deflate.
+  A plain offset never has that bit. Smaller frames, text frames and frames that
+  would not shrink stay as they are, so the echo of a key is never compressed.
+  Offsets, `seed.len` and `mseq` always describe the plain bytes. The browser
+  expands frames asynchronously, so everything that arrives behind such a frame waits
+  for it: no frame overtakes another. If a frame does not expand to exactly its
+  length, the browser joins again in full and asks for plain frames. The tap, the
+  runner and `kb-term attach` know nothing of this, and without `deflate=1` the
+  browser gets the bytes of the tap.
 - **Resume:** the browser reconnects with `?from=<offset>&epoch=<epoch>` (and
   `mseq`, the newest marker sequence it applied). The tap keeps a 32 MiB ring of
   post-transform bytes (picture payloads are references, not bytes). It resumes
@@ -408,8 +433,8 @@ seed was taken at.
     other viewer, and one that never had its whole seed, gets the current screen:
     `resize` with the current grid (`seq: 0`), one `imagedef` per picture
     (`seq: 0`), then a `seed` with about 2,000 lines of history and
-    `partial: true`. `partial` means older history exists that this terminal does
-    not have; a full join brings it. An unpark without a park does nothing.
+    `partial: true` if there is more. `partial` means older history exists that this
+    terminal does not have; a full join brings it. An unpark without a park does nothing.
   - The current screen waits for the same quiescent point as a join. If that is not
     reached the tap answers `error{busy}` and closes, and the client resumes by
     offset. A park during that wait returns to silence.
@@ -427,7 +452,8 @@ seed was taken at.
   64 payloads or 256 KiB; a larger payload goes alone), so xterm parses them in
   one task. A reset or a resize seals a batch: it runs after every write queued
   before it and before any queued after it. The applied offset still advances
-  per payload.
+  per payload. When more than 32 MiB wait, the browser closes the socket and
+  resumes from the end of what it queued once most of that is parsed.
 - **Client timers:** the browser's reconnect delay is `min(10 s, 250 ms * 2^n)`
   with jitter, and the attempt count resets only after a connection stayed up for
   5 s. A first-frame watchdog of 6 s covers the time between socket open and the
@@ -450,6 +476,37 @@ seed was taken at.
   showing a frozen screen.
 - **Hidden release:** a tab hidden for 3 minutes closes its socket (1000, no
   reconnect caption) to free a viewer slot and rejoins by resume when shown.
+- **Kept terminals:** a terminal you leave for another one, or for another page, stays
+  open in that browser tab. Its screen, scroll position and selection are kept, and
+  coming back shows them at once. For the first minute (20 s on a phone) its socket stays
+  open, for at most three such terminals (one on a phone); it counts as a viewer. Then
+  the socket is closed as above and the missed output is fetched when you come back
+  (a resume by offset, or a new seed when that is not possible). A terminal not looked at
+  for 30 minutes (10 on a phone) is let go of, as is the oldest one when a seventh is
+  opened (a fourth on a phone) or the kept screens would take more than about 256 MiB
+  (64 MiB). When the browser tab hides, all but the one on screen close their sockets at
+  once. After a server restart only the one on screen reconnects by itself. While
+  nobody looks at a terminal, its program cannot write the clipboard, move the grid or
+  show a notice in the page. For the first 300 ms of a return the page does not say
+  "reconnecting"; keys typed before the stream is live are refused, as on any connect. A
+  reload keeps nothing.
+- **Quiet viewers:** a tap that says `park: true` in `hello` is told `{"t":"park"}` when
+  its terminal leaves the screen, and `{"t":"unpark"}` when it is back. It sends nothing in
+  between, so that socket may stay open until the terminal is let go of. When much was
+  missed it answers with the current screen and a short history.
+- **Newest lines first:** a terminal is opened with its screen and the last 2,000 lines
+  (`history=2000` on the socket URL), on the desktop and on the phone, so the first screen
+  does not wait for the whole history. The older lines are fetched when somebody reads
+  them: when you scroll to the top, open Find, or open the phone's Read view (and so Copy
+  all). That is a new full join, and the view returns to the row it was at. Until they are
+  there, Find counts "3+ matches in the last 2,000 lines, loading the rest", Read says the
+  same under its time, and a copy is labelled "Copied last 2,000 lines only". Then the
+  search is made again and the snapshot is taken again by themselves. Once a terminal has
+  its whole history, its later full joins ask for all of it, until the terminal is let go
+  of. A terminal that comes back after a long absence is treated the same way. When the
+  program clears its history (`CSI 3 J` on the normal screen, or a reset) nothing is
+  missing any more. A terminal that ends while it holds the last 2,000 lines keeps those;
+  closing it and opening it again brings the rest.
 - **Refusal captions:** the relay close reasons are `idle` (1001), `slow consumer`
   (1013) and `service restart` (1012) and the reconnect caption names them; a bare
   1001 with no reason is a plain reconnect, not "idle". A
@@ -815,7 +872,8 @@ named and left running. An old runner (without the `reap` op) makes a stale
 Remove fail with 409 `terminal-reap-unsupported` instead of killing; update the
 runner. Stale rows do not count against `[terminal] max_terms` (nor do pane-dead
 ones); the limit itself is unchanged. Restart on a stale row asks first (the old terminal may be alive), launches the new one, then reaps the old one reap-only.
-Close on the page is a plain disconnect.
+Close on the page is a plain disconnect; leaving the page in any other way keeps
+the terminal open in that browser tab for a while.
 
 ## The web terminal (hub, page, rail)
 
@@ -1220,9 +1278,19 @@ session page's Terminal section is only a door to it.
   "Collapse terminals") switches between them and the choice is remembered in
   this browser (`kb-term-switch-open`: `1` is the list; `0` or nothing stored is
   the mini rail).
+  - **Open.** The terminals this browser tab keeps open lead both modes (and the
+    phone's switcher sheet) as a group named **Open**, once there are two of them.
+    They stay in the order you opened them, so a row or a mark there does not
+    move when a terminal needs you, and none is repeated in another group. A
+    terminal that ended stays there until this tab lets go of it. In the list
+    and in the sheet each open terminal has a **Disconnect** control: it closes
+    this tab's connection and never ends the terminal. Disconnecting the one on
+    screen goes to the open terminal you looked at last, else to the hub, and
+    Back does not return to it. The mini rail has no room for the control. After
+    a reload nothing is held and the group is gone.
   - **Mini rail** (the default, 44 px): one state mark per terminal in the
-    list's order (this project, a separator, everywhere, then after a thin
-    divider the completed ones, dead or stale), with
+    list's order (the open ones, a separator, this project, a separator,
+    everywhere, then after a thin divider the completed ones, dead or stale), with
     the number of terminals that need you at the
     top and a dot on a mark whose terminal asks for you or finished a turn you
     have not seen. A mark is a link: a click switches to that terminal (a history
@@ -1242,7 +1310,8 @@ session page's Terminal section is only a door to it.
     44 px rail costs a wide grid no columns: 201x48 at the 9 px font floor still
     fits beside the open right rail in a 1440 px window.
   - **List**: a header with the needs-you count and a tally of the live
-    terminals by state; the groups **This project** and **Everywhere** (each
+    terminals by state; the **Open** group; the groups **This project** and
+    **Everywhere** (each
     heading with its count per state, needs-you rows first) and a collapsed
     **Completed (n)** group (dead and stale terminals, newest start first). A
     row is the name (and a pin), then the run badge,
@@ -1252,7 +1321,9 @@ session page's Terminal section is only a door to it.
     one, else the open one, else the first that is not folded away; a Completed
     line is a stop of its own); Up, Down, Home and End move
     focus between marks or rows without wrapping, and Enter opens the focused
-    one. The `[` `]` `n` `N` keys below work whichever mode the column is in.
+    one. Tab from an open terminal's row goes to its Disconnect control. After a
+    disconnect the focus is on the row beside it. The `[` `]` `n` `N` keys below
+    work whichever mode the column is in.
 - **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
   xterm's `minimumContrastRatio` is 4.5 (set aside in a terminal that has shown a
   picture; see [Pictures](#pictures)).
@@ -2094,8 +2165,10 @@ or switched off.
   preview](#the-hover-preview). It reads the existing
   terminals and live-status queries; there is no new stream. For the phone header
   it has two opt-in options: an icon-only trigger with a count badge, and a bottom
-  sheet in place of the popover (a **Needs you** group first, 48 px rows with the
-  same two lines, a check on the current terminal, no preview). The sheet overlays the page, so the
+  sheet in place of the popover (the **Open** group first, each row with a 44 px
+  Disconnect control, then **Needs you**, 48 px rows with the
+  same two lines, a check on the current terminal, no preview). The popover has no
+  Open group: the column beside it does. The sheet overlays the page, so the
   terminal is not resized and the keyboard state is untouched; the Alt chords and
   the list keys work the same.
 - **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
@@ -2124,6 +2197,7 @@ or switched off.
   |---|---|---|
   | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
+  | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order they were opened, wrapping; with no other open terminal the key goes to the program |
   | Alt+N | terminal header (while mounted) | next terminal that needs you |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
@@ -2140,6 +2214,9 @@ or switched off.
   listener ignores the pane, text fields, dialogs, modifier chords, repeats and
   composition, so a key typed into the terminal always reaches the terminal.
   They are off while "Single-key shortcuts" is off in Settings > Preferences.
+  The Alt chords work with the terminal focused: the page takes them before the
+  program sees them. Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
+  or not (this project, then everywhere). The `?` sheet lists all of them.
 
 ### Files and Keep in kb
 
@@ -2477,8 +2554,9 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   stalled at once is about 200 MiB.
   The SPA may mint a ticket a moment early: when the operator presses a control
   that opens another terminal (a hub row, a mark or row of the terminals
-  column, a row of the header switcher, an Alt chord; a touch press on a hub or
-  header-switcher row mints nothing), it starts the same mint POST so the next
+  column, a row of the header switcher, the hover preview, an Alt chord, `[` `]`
+  `n` `N`; a touch press on a hub or header-switcher row mints nothing) and this
+  tab does not hold that terminal already, it starts the same mint POST so the next
   panel's first connect need not wait for it. That ticket is held in memory
   (one per terminal, at most 8), handed out at most once and only while it has
   at least 10 s of its lifetime left; otherwise it is discarded and the panel
@@ -2517,7 +2595,9 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
 The panel mounts on the terminal's own page, `/terminals/:id` (see [One page per
 terminal](#one-page-per-terminal)); the session page's Terminal section is only a
 link to it. The panel's own Close disconnects (it never kills the session; End is
-the separate confirmed kill). The sizing and fit rules below describe the pane.
+the separate confirmed kill); switching to another terminal or page does not (see
+**Kept terminals** under [Seed, late join, resume](#seed-late-join-resume)). On a phone, Hide panel, Back and a swipe
+leave the terminal open too. The sizing and fit rules below describe the pane.
 
 - **Sizing.** What changes the grid is listed under "When the grid is taken"
   below. Whatever grid the terminal has, the panel fits the **font** to its
@@ -2985,6 +3065,24 @@ composer stay and Fit to phone floats over the pane.
     in the same invocation instead of pasting. The old sequence spawned four tmux
     processes (flag, load, paste, delete), which cost 0.7-1.3 s on a loaded host.
     What remains on a Send is the 400 ms quiet guard and one round trip.
+  - **Input keeps its order.** Everything one page types into one terminal (keys, Enter,
+    pastes, answers, and text typed straight into the terminal) stands in one line
+    (`web/src/terminal/inputLine.ts`). Two requests can use two connections, so the second
+    could arrive first; the daemon keeps only the order in which input reaches it.
+    - An input that finds the line empty is sent at once. Otherwise it waits for the
+      answer to the one before it. Keys that wait together go in one `keys` request,
+      but nothing joins behind an Esc.
+    - Typing over the WebSocket waits behind a request that is on its way. A request made
+      after such typing first waits for one ping and its pong, which the runner passes
+      on only after the typed input. An older tap has no pong and is not asked.
+    - When an input fails, is refused (also the Enter of a Send) or has no answer after
+      10 s (25 s with an Enter), those that wait for it are **not** sent, and one message
+      says so. The next input starts afresh.
+    - Ctrl-C never waits, and Esc does not wait for an Enter that the runner holds. Both
+      drop what was not sent yet.
+    - An answer to a prompt checks when its turn comes that the prompt is still the same.
+    - Each terminal has its own line, and it goes on when another terminal is shown. Two
+      browser tabs do not know of each other.
   - The key bar sends key **names** from a closed vocabulary (it includes
     Backspace); Ctrl-C and Ctrl-D must be held (600 ms); a held `/` (or the More
     sheet's Commands row) opens the Commands sheet: the harness's effective command catalogue, whose entries
@@ -3365,7 +3463,7 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 - **Query stripping is best effort.** A query padded past a hold-back cap passes
   verbatim; the anchor's responder is the backstop.
 - **Pictures.** A terminal that has shown a picture draws its text without the
-  4.5 contrast floor until it is reset or its panel closes (see
+  4.5 contrast floor until it is reset or this tab lets go of it (see
   [Pictures](#pictures)).
   Pictures are lost while the tap is down until the program redraws; a same-id
   retransmit with different bytes rewrites older rows; IIP and SIXEL are stubbed
@@ -3451,7 +3549,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

@@ -432,11 +432,13 @@ pub(super) async fn read_session(call: &Call<'_>, id: &str) -> Done {
         .filter(|t| is_turn_id(t));
     // The live tail, only through the verified binding of the live row.
     let tail = match live.term.as_deref() {
-        Some(term) => tokio::time::timeout(TAIL_BOUND, bound_tail(call.state, term, after_turn))
-            .await
-            .ok()
-            .map(|(answer, _)| answer)
-            .filter(|a| a.available && a.session_id.as_deref() == Some(id)),
+        Some(term) => {
+            tokio::time::timeout(TAIL_BOUND, bound_tail(call.state, term, after_turn, None))
+                .await
+                .ok()
+                .map(|(answer, _)| answer)
+                .filter(|a| a.available && a.session_id.as_deref() == Some(id))
+        }
         None => None,
     };
 

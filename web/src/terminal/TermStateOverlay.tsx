@@ -14,7 +14,7 @@ export interface TermStateOverlayProps {
   caption: string;
   exitCode: number | null;
   blockedReason: string | null;
-  /** True until the stream has been live once in this mount. */
+  /** True until the stream has been live once, in this panel or an earlier one of the same open terminal. */
   firstConnect: boolean;
   /** Skip the backoff now (the session's `kick()`). */
   onReconnect?: () => void;

@@ -80,9 +80,10 @@ impl Serialize for LeanTurns<'_> {
     }
 }
 
-struct LeanTurn<'a> {
-    turn: &'a Turn,
-    cap_raw: bool,
+/// One turn in the lean shape (also the base of a terminal tail's turn).
+pub(crate) struct LeanTurn<'a> {
+    pub(crate) turn: &'a Turn,
+    pub(crate) cap_raw: bool,
 }
 
 impl Serialize for LeanTurn<'_> {

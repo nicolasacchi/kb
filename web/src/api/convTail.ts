@@ -40,6 +40,12 @@ export interface TailBody {
   next_from: number;
   size: number;
   gap: boolean;
+  /** What the caller now holds; absent from a daemon that predates it. */
+  cursor?: string;
+  /** Asked with a cursor: no turn changed and none is sent. */
+  unchanged?: boolean;
+  /** Asked with a cursor: only the turns closed since and the open one. */
+  delta?: boolean;
   as_of_unix: number;
 }
 
@@ -59,6 +65,12 @@ export interface TailResult {
    * merge uses it to tell an answer that predates a capture from a current one.
    */
   requestedAfter: string | null;
+}
+
+/** One poll's answer: complete, unless `part` says it only continues what the sent cursor names. */
+export interface TailAnswer extends TailResult {
+  cursor?: string;
+  part?: "unchanged" | "delta";
 }
 
 /** The closed answer for everything that is not a usable tail. */
@@ -93,7 +105,7 @@ function isTurnList(v: unknown): v is TailTurnWire[] {
 }
 
 /** Parse a body; anything off-contract is `tail-unavailable` (never a throw). */
-export function parseTail(body: unknown, requestedAfter: string | null): TailResult {
+export function parseTail(body: unknown, requestedAfter: string | null): TailAnswer {
   const b = body as Partial<TailBody> | null;
   if (!b || typeof b !== "object" || b.schema !== CONV_TAIL_SCHEMA || typeof b.available !== "boolean") {
     return unavailableTail(requestedAfter);
@@ -114,23 +126,28 @@ export function parseTail(body: unknown, requestedAfter: string | null): TailRes
     gap: b.gap === true,
     asOfUnix: b.as_of_unix,
     requestedAfter,
+    ...(typeof b.cursor === "string" ? { cursor: b.cursor } : {}),
+    ...(b.unchanged === true ? { part: "unchanged" as const } : b.delta === true ? { part: "delta" as const } : {}),
   };
 }
 
 /**
  * One poll. `after` is the newest non-sidechain turn id the client holds from a capture (always sent
  * when held: the server's own default only works on a view-cache hit); `from` is the previous answer's
- * `next_from` (advisory). Never throws.
+ * `next_from` (advisory); `cursor` is the previous answer's own, sent only when it carried one (a
+ * daemon that does not know the parameter refuses it). Never throws.
  */
 export async function fetchConvTail(
   termId: string,
   after: string | null,
   from: number | undefined,
   signal?: AbortSignal,
-): Promise<TailResult> {
+  cursor?: string,
+): Promise<TailAnswer> {
   const qs = new URLSearchParams();
   if (after) qs.set("after", after);
   if (from !== undefined) qs.set("from", String(from));
+  if (cursor !== undefined) qs.set("cursor", cursor);
   const q = qs.toString();
   try {
     const res = await fetch(

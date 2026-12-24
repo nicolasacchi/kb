@@ -8,7 +8,8 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
-import { findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
+import { beforeMoved, findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
+import { useWholeHistory, type HistoryState } from "../shortHistory";
 import { findNote } from "./phoneFind";
 
 /** The slice of the xterm Terminal the bar uses (a fake in the dom test). */
@@ -16,6 +17,7 @@ export interface FindTerm {
   readonly rows: number;
   readonly buffer: {
     readonly active: {
+      readonly type?: string;
       readonly length: number;
       readonly baseY: number;
       readonly viewportY: number;
@@ -29,6 +31,10 @@ export interface FindTerm {
 
 export interface PhoneFindBarProps {
   term: FindTerm;
+  /** How much of the history the terminal holds (default: all of it). */
+  history?: HistoryState;
+  /** The history is short: fetch the rest. */
+  onNeedHistory?: () => void;
   onClose: () => void;
   /** Called when the bar closes: refocus the direct-typing proxy (the caller knows whether it is on). */
   restoreFocus?: () => void;
@@ -39,7 +45,7 @@ function sourceOf(term: FindTerm): FindLineSource {
   return { length: buf.length, lineToString: (y) => buf.getLine(y)?.translateToString(true) ?? "" };
 }
 
-export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps): ReactElement {
+export function PhoneFindBar({ term, history = "whole", onNeedHistory, onClose, restoreFocus }: PhoneFindBarProps): ReactElement {
   const [query, setQuery] = useState("");
   const [note, setNote] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
@@ -47,6 +53,11 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
   const termRef = useRef(term);
   termRef.current = term;
   const root = useRef<HTMLDivElement | null>(null);
+  // Over a full-screen program its screen is all there is to search.
+  const covered = (): HistoryState => (termRef.current.buffer.active.type === "alternate" ? "whole" : history);
+  const askForRest = (): void => {
+    if (covered() === "short") onNeedHistory?.();
+  };
 
   // A match selection must not outlive the bar's own focus: once focus lands anywhere else (the
   // terminal, the direct-typing proxy) a Ctrl/Cmd+C would copy the match instead of sending ^C.
@@ -106,22 +117,43 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
       setNote("");
       return;
     }
+    askForRest();
     const src = sourceOf(t);
     const next = findNext(src, query, hit.current, dir);
     if (!next) {
-      setNote(findNote(src, query, null));
+      setNote(findNote(src, query, null, covered()));
       return;
     }
     hit.current = next;
     reveal(next);
-    setNote(findNote(src, query, next));
+    setNote(findNote(src, query, next, covered()));
   };
+
+  // The older lines of a short history are fetched as soon as the bar is open. Until they are there the
+  // note says what was searched; then it counts again, and a match it stood on is found again.
+  const count = (value: string): void => setNote(findNote(sourceOf(termRef.current), value, null, covered()));
+  useWholeHistory(history, true, {
+    need: () => {
+      count(query);
+      askForRest();
+    },
+    rows: () => {
+      count(query);
+      return termRef.current.buffer.active.length;
+    },
+    arrived: (added) => {
+      if (hit.current.length === 0) return count(query);
+      hit.current = beforeMoved(hit.current, added);
+      step(1);
+    },
+  });
 
   const onChange = (value: string): void => {
     setQuery(value);
     hit.current = FIND_START;
     termRef.current.clearSelection?.();
-    setNote(findNote(sourceOf(termRef.current), value, null));
+    askForRest();
+    count(value);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
@@ -151,7 +183,7 @@ export function PhoneFindBar({ term, onClose, restoreFocus }: PhoneFindBarProps)
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
       />
-      <span className="kb-term-phone__find-note" role="status" aria-live="polite" data-testid="kb-term-phone-find-note">
+      <span className="kb-term-phone__find-note" data-short={note !== "" && covered() !== "whole" ? "" : undefined} role="status" aria-live="polite" data-testid="kb-term-phone-find-note">
         {note}
       </span>
       <button type="button" className="kb-term-phone__btn" data-testid="kb-term-phone-find-prev" aria-label="Previous match" onClick={() => step(-1)}>

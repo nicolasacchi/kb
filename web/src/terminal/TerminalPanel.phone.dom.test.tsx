@@ -6,7 +6,7 @@
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,20 +23,21 @@ vi.mock("@xterm/addon-image", () => ({ ImageAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
 vi.mock("@xterm/addon-unicode-graphemes", () => ({ UnicodeGraphemesAddon: class {} }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(opts: { callbacks: { onState: (s: Record<string, unknown>) => void } }) {
-      seam.onState = opts.callbacks.onState;
-    }
-    start(): void {}
-    dispose(): void {}
-    kick(): void {}
-    sendInput(d: string): boolean {
-      live.sent.push(d);
-      return true;
-    }
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(opts: { callbacks: { onState: (s: Record<string, unknown>) => void } }) {
+        super();
+        seam.onState = opts.callbacks.onState;
+      }
+      sendInput(d: string): boolean {
+        live.sent.push(d);
+        return true;
+      }
+    },
+  };
+});
 const live = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>>, sent: [] as string[] }));
 vi.mock("../hooks/useLiveSessions", async (orig) => ({
   ...(await orig<typeof import("../hooks/useLiveSessions")>()),
@@ -69,12 +70,16 @@ vi.mock("./gfx", () => ({ attachGfx: () => ({}) }));
 vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 
+beforeEach(clearPool);
+
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   document.body.style.overflow = "";

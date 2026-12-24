@@ -82,7 +82,9 @@ describe("ChoiceBar", () => {
     press(byId(m!.host, "kb-drive-choice-more"));
     const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Enter", "Esc", "Up", "Down"];
     for (const k of names) press(byId(m!.host, `kb-drive-choice-${k}`));
-    await settle(12);
+    // One request at a time, so that the answers arrive in the order of the presses.
+    await vi.waitFor(() => expect(rig.calls).toHaveLength(names.length));
+    await settle();
     expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
     expect(rig.calls.map((c) => c.json?.keys)).toEqual(names.map((k) => [k]));
     for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");

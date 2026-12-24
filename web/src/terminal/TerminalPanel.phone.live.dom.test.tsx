@@ -7,7 +7,7 @@
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,13 +18,7 @@ vi.mock("@xterm/addon-image", () => ({ ImageAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
 vi.mock("@xterm/addon-unicode-graphemes", () => ({ UnicodeGraphemesAddon: class {} }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("./session", () => ({
-  TermSession: class {
-    start(): void {}
-    dispose(): void {}
-    kick(): void {}
-  },
-}));
+vi.mock("./session", async () => ({ TermSession: (await import("./session.testkit")).FakeTermSession }));
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./phone/PhoneTerminal", async () => {
@@ -52,12 +46,16 @@ vi.mock("./gfx", () => ({ attachGfx: () => ({}) }));
 vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 
+beforeEach(clearPool);
+
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   live.rows = [];

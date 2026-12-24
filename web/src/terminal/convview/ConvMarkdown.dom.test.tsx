@@ -288,6 +288,25 @@ describe("ConvMarkdown performance", () => {
     expect(__convMarkdownParses()).toBe(1);
   });
 
+  it("a find step parses no mounted answer again, however many there are", () => {
+    // More answers than the shared cache keeps.
+    const texts = Array.from({ length: 250 }, (_, i) => `answer ${i} with a **quokka**`);
+    const all = (hl: ConvHighlight): ReactElement => (
+      <ConvHighlightContext.Provider value={hl}>
+        {texts.map((t, i) => (
+          <ConvMarkdown key={i} text={t} ctx={EMPTY_CTX} hitKey={`k:${i}`} />
+        ))}
+      </ConvHighlightContext.Provider>
+    );
+    const { container, rerender } = render(all({ query: "", activeKey: null }));
+    expect(__convMarkdownParses()).toBe(250);
+    rerender(all({ query: "quokka", activeKey: "k:3" }));
+    rerender(all({ query: "quokka", activeKey: "k:4" }));
+    expect(__convMarkdownParses()).toBe(250);
+    expect(container.querySelectorAll("mark")).toHaveLength(250);
+    expect(container.querySelectorAll('mark[data-active="true"]')).toHaveLength(1);
+  });
+
   it("an answer over the cap renders the head as Markdown and the rest as plain text with a note", () => {
     const line = "line of **prose** that repeats\n";
     const big = line.repeat(Math.ceil(30_000 / line.length));

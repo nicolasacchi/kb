@@ -12,6 +12,30 @@ test.describe("mobile library landing (OL L6)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   test("Front Page is one column; lead at the title step; coverage below", async ({ page }) => {
+    // The coverage column is there only when there is something in it: an open comment, whichever test runs before.
+    await page.route("**/api/inbox*", (r) =>
+      r.fulfill({
+        json: {
+          total_open: 1,
+          items: [
+            {
+              kb: "canon",
+              artifact_id: "seeded-artifact",
+              source_relative: "kitchen-sink.html",
+              title: "Kitchen sink",
+              comment_id: "seeded-comment",
+              excerpt: "a seeded open comment",
+              author: "you",
+              reply_count: 0,
+              anchor: "file",
+              stale: false,
+              created_at: 1760000000,
+              updated_at: 1760000000,
+            },
+          ],
+        },
+      }),
+    );
     await page.goto(`${base()}/?kb=canon`);
     const band = page.locator('[data-testid="frontpage"]');
     await expect(band).toBeVisible();
@@ -31,9 +55,10 @@ test.describe("mobile library landing (OL L6)", () => {
     ]);
     expect(leadPx).toBe(titlePx);
 
-    const main = await page.locator(".kb-fp__main").boundingBox();
-    const cov = await page.locator(".kb-fp__coverage").boundingBox();
-    if (main && cov) expect(cov.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
+    await expect(page.locator(".kb-fp__coverage")).toBeVisible();
+    const main = (await page.locator(".kb-fp__main").boundingBox())!;
+    const cov = (await page.locator(".kb-fp__coverage").boundingBox())!;
+    expect(cov.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
   });
 
   test("ViewBar controls and Front Page tools are >=44px; the bar is one row", async ({ page }) => {

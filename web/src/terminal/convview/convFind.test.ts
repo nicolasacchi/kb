@@ -91,6 +91,42 @@ describe("buildIndex", () => {
     expect(scan(on, "the answer").hits[0]).toMatchObject({ field: "text", key: `${thinking.id}:0` });
   });
 
+  it("a second build folds only the turn that changed", () => {
+    // Folding a turn reads its items; a turn folded before is not read again.
+    const reads = [0, 0, 0];
+    const counted = (t: Turn, i: number): Turn => {
+      const { items } = t;
+      return Object.defineProperty({ ...t }, "items", {
+        enumerable: true,
+        get: () => {
+          reads[i] += 1;
+          return items;
+        },
+      });
+    };
+    const a = counted(prose(0, "alpha prompt"), 0);
+    const b = counted(tool(1, "run the build", "ok", "a lantern line"), 1);
+    const first = buildIndex([a, b], { includeTools: true });
+    expect(reads.every((n, i) => (i < 2 ? n > 0 : n === 0))).toBe(true);
+    const before = [...reads];
+    const grown = counted(tool(2, "run the tests", "ok", "a lantern too"), 2);
+    const second = buildIndex([a, b, grown], { includeTools: true });
+    expect(reads.slice(0, 2)).toEqual(before.slice(0, 2));
+    expect(reads[2]).toBeGreaterThan(0);
+    expect(second.slice(0, 2)).toEqual(first);
+    expect(scan(second, "lantern").hits.map((h) => h.ordinal)).toEqual([1, 2]);
+    // The two opt-ins do not share an index.
+    expect(scan(buildIndex([a, b, grown], { includeTools: false }), "lantern").hits).toHaveLength(0);
+  });
+
+  it("needs nothing the lean shape leaves off", () => {
+    const full = tool(1, "run the build", "ok preview", "RAW-ONLY-NEEDLE line");
+    const lean = JSON.parse(JSON.stringify(full)) as Record<string, unknown> & { items: Array<Record<string, unknown>> };
+    delete lean.raw_lines;
+    delete lean.items[0].input_view;
+    expect(buildIndex([lean as unknown as Turn], { includeTools: true })).toEqual(buildIndex([full], { includeTools: true }));
+  });
+
   it("is ordinal ordered whatever the input order", () => {
     const idx = buildIndex([prose(5, "needle b"), prose(2, "needle a")], { includeTools: false });
     expect(scan(idx, "needle").hits.map((h) => h.ordinal)).toEqual([2, 5]);

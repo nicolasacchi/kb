@@ -1,5 +1,5 @@
-//! `GET /api/terms/{id}/conversation/tail?after=&from=` (TAILCORE): the
-//! terminal tier's live tail of the Conversation view.
+//! `GET /api/terms/{id}/conversation/tail?after=&from=&cursor=` (TAILCORE):
+//! the terminal tier's live tail of the Conversation view.
 //!
 //! The Conversation view reads landed captures, which trail the session by
 //! minutes (or by the whole turn). This route answers what the transcript
@@ -49,9 +49,13 @@
 //! runner read per second, a 16-slot LRU, and an idle poll (no new bytes) is
 //! answered from the composed answer already held. `from` is advisory: it is
 //! validated and otherwise ignored, so a lost response or a second tab never
-//! re-bootstraps anything. The answer is `Cache-Control: no-store`; nothing
-//! is persisted, no event is emitted and the audit line carries ids and
-//! counts only.
+//! re-bootstraps anything. `cursor` is the one of the caller's last answer:
+//! it is then sent only what follows it (see [`conv_tail_cache`]); one that
+//! is malformed or out of date gets the whole answer, never an error. The
+//! answer is `Cache-Control: no-store`; nothing is persisted, no event is
+//! emitted and the audit line carries ids and counts only.
+//!
+//! [`conv_tail_cache`]: crate::terminal::conv_tail_cache
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -88,7 +92,8 @@ const WINDOW_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// this many calls per poll.
 const MAX_DELTA_CALLS: u32 = 8;
 
-/// `?after=&from=` only: any other parameter (`?raw`, `?scrub`, ...) is a 400.
+/// `?after=&from=&cursor=` only: any other parameter (`?raw`, `?scrub`, ...)
+/// is a 400.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TailQuery {
@@ -96,6 +101,8 @@ pub struct TailQuery {
     after: Option<String>,
     /// The `next_from` of the previous answer (advisory only).
     from: Option<u64>,
+    /// The `cursor` of the previous answer: what the client already holds.
+    cursor: Option<String>,
 }
 
 /// The 200 body: the composed answer plus the instant it describes.
@@ -136,6 +143,7 @@ pub async fn tail(
     let Ok(Query(TailQuery {
         after,
         from: _advisory_from,
+        cursor,
     })) = query
     else {
         return bad_request("invalid query");
@@ -146,20 +154,22 @@ pub async fn tail(
         }
     }
 
-    let (answer, as_of) = bound_tail(&state, &id, after).await;
+    let (answer, as_of) = bound_tail(&state, &id, after, cursor).await;
     respond(&answer, as_of)
 }
 
 /// Everything the route does after its gate and its parameter checks: the
 /// tail of the terminal `id`'s VERIFIED bound session, composed after the
 /// turn `after` (a stable turn id the caller already holds) and the instant it
-/// describes. Never reads a session id from a caller: the binding is the live
+/// describes. `cursor`, from the caller's last answer, leaves out what it still
+/// holds. Never reads a session id from a caller: the binding is the live
 /// registry's, nothing else. The guest tier's session read calls this too,
 /// after its own gate; it adds nothing here and reads nothing else.
 pub(crate) async fn bound_tail(
     state: &Arc<KbHandles>,
     id: &str,
     after: Option<String>,
+    cursor: Option<String>,
 ) -> (Arc<TailAnswer>, i64) {
     let now_unix = chrono::Utc::now().timestamp();
     // The VERIFIED binding only: never the cwd hint, never the client.
@@ -234,7 +244,7 @@ pub(crate) async fn bound_tail(
         );
     }
     let after_eff = after.or_else(|| entry.capture_newest().map(str::to_string));
-    let answer = entry.compose(after_eff.as_deref());
+    let answer = entry.compose_since(after_eff.as_deref(), cursor.as_deref());
     (answer, entry.read_unix())
 }
 

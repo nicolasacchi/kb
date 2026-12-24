@@ -93,7 +93,8 @@
   background: var(--bg-panel);
 }
 
-.kb-term-switcher__row[aria-current="true"] .kb-term-switcher__title {
+.kb-term-switcher__row[aria-current="true"] .kb-term-switcher__title,
+.kb-term-switcher__row[aria-current="page"] .kb-term-switcher__title {
   font-weight: 600;
 }
 
@@ -357,4 +358,43 @@
 .kb-term-switcher--sheet .kb-term-switcher__check {
   grid-area: check;
   color: var(--accent);
+}
+
+/* The sheet's Open group: a link and, beside it, its Disconnect control. The attribute in the link's selector
+ * outweighs the phone bar's `a[href]` rule (sheetTouch.css), which would make the row an inline flex box. */
+.kb-term-switcher--sheet .kb-term-switcher__openlist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-term-switcher__openitem {
+  display: flex;
+  align-items: stretch;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-term-switcher--sheet .kb-term-switcher__openlist .kb-term-switcher__row[href] {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.kb-term-switcher__close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-term-switcher__close:hover {
+  background: var(--bg-panel);
+  color: var(--ink);
 }

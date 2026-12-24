@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendText = vi.hoisted(() => vi.fn());
-const sendKey = vi.hoisted(() => vi.fn());
+const sendChord = vi.hoisted(() => vi.fn());
 const pressEnter = vi.hoisted(() => vi.fn());
 vi.mock("../../phone/driveApi", async () => {
   const actual = await vi.importActual<typeof import("../../phone/driveApi")>("../../phone/driveApi");
-  return { ...actual, sendText, sendKey, pressEnter };
+  return { ...actual, sendText, sendChord, pressEnter };
 });
 
 import { DriveError, type Drive } from "../../phone/driveApi";
@@ -15,7 +15,7 @@ const d: Drive = { termId: "t1", harness: "claude", viewer: null, confirm: async
 
 beforeEach(() => {
   sendText.mockReset().mockResolvedValue({ kind: "sent" });
-  sendKey.mockReset().mockResolvedValue({ kind: "sent" });
+  sendChord.mockReset().mockResolvedValue({ kind: "sent" });
   pressEnter.mockReset();
 });
 
@@ -26,7 +26,7 @@ describe("sendEntry", () => {
     expect(sendText).toHaveBeenCalledTimes(1);
     expect(sendText).toHaveBeenCalledWith(d, "/compact", { enter: false });
     expect(pressEnter).not.toHaveBeenCalled();
-    expect(sendKey).not.toHaveBeenCalled();
+    expect(sendChord).not.toHaveBeenCalled();
   });
 
   it("flattens a multi-line paste-mode text, never a run-mode one", async () => {
@@ -62,13 +62,13 @@ describe("sendEntry", () => {
     });
   });
 
-  it("a chord sends each key in order and stops at the first failure", async () => {
-    await sendEntry(d, { kind: "keys", keys: ["Esc", "Esc"], unverified: false });
-    expect(sendKey.mock.calls.map((c) => c[1])).toEqual(["Esc", "Esc"]);
-    sendKey.mockReset().mockRejectedValueOnce(new DriveError(409, null, "blocked"));
-    const r = await sendEntry(d, { kind: "keys", keys: ["Esc", "Tab", "Enter"], unverified: false });
-    expect(r).toEqual({ kind: "error", detail: "blocked" });
-    expect(sendKey).toHaveBeenCalledTimes(1);
+  it("a chord is one call with all its keys, and says when it is declined or fails", async () => {
+    expect(await sendEntry(d, { kind: "keys", keys: ["Esc", "Esc"], unverified: false })).toEqual({ kind: "sent" });
+    expect(sendChord.mock.calls).toEqual([[d, ["Esc", "Esc"]]]);
+    sendChord.mockResolvedValueOnce({ kind: "declined" });
+    expect(await sendEntry(d, { kind: "keys", keys: ["Left"], unverified: false })).toEqual({ kind: "declined" });
+    sendChord.mockRejectedValueOnce(new DriveError(409, null, "blocked"));
+    expect(await sendEntry(d, { kind: "keys", keys: ["Esc", "Tab"], unverified: false })).toEqual({ kind: "error", detail: "blocked" });
   });
 
   it("incomplete and invalid entries send nothing", async () => {
@@ -76,6 +76,6 @@ describe("sendEntry", () => {
     expect((await sendEntry(d, { kind: "invalid", reason: "bad-item" })).kind).toBe("error");
     expect((await sendEntry(d, { kind: "invalid", reason: "arg-control-char" })).kind).toBe("error");
     expect(sendText).not.toHaveBeenCalled();
-    expect(sendKey).not.toHaveBeenCalled();
+    expect(sendChord).not.toHaveBeenCalled();
   });
 });

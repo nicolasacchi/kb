@@ -7,11 +7,12 @@
 import type { ReactElement } from "react";
 
 /**
- * A note as its number and its words: "18 matches" is "18" + "matches", "0/18" is all number, and
- * a note that does not start with a count stays whole. Pure.
+ * A note as its number and its words: "18 matches" is "18" + "matches", "0/18" is all number, "0+"
+ * is the number of a search that has not seen every line, and a note that does not start with a
+ * count stays whole. Pure.
  */
 export function findNoteParts(note: string): { lead: string; rest: string } {
-  const m = /^(\d+(?:\/\d+)?)\s+(\S.*)$/.exec(note);
+  const m = /^(\d+(?:\+|\/\d+)?)\s+(\S.*)$/.exec(note);
   return m ? { lead: m[1] as string, rest: m[2] as string } : { lead: note, rest: "" };
 }
 

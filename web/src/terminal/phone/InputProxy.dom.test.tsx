@@ -116,6 +116,29 @@ describe("the proxy element", () => {
     expect(el.style.left).toBe("80px");
   });
 
+  it("follows the output once per frame: many writes, one look at the layout", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    const written: Array<() => void> = [];
+    const at = { cursorX: 3, cursorY: 2 };
+    const term: ProxyTerm = {
+      ...fakeTerm(),
+      buffer: { active: at },
+      onWriteParsed: (cb) => {
+        written.push(cb);
+        return { dispose() {} };
+      },
+    };
+    const { el } = mount(DEFAULT_VARIANT, undefined, term);
+    const looks = vi.spyOn(term.element!.querySelector<HTMLElement>(".xterm-screen")!, "getBoundingClientRect");
+    for (at.cursorX = 4; at.cursorX < 14; at.cursorX += 1) for (const cb of written) cb();
+    expect(looks).not.toHaveBeenCalled();
+    for (const cb of frames.splice(0)) cb(0);
+    expect(looks).toHaveBeenCalledTimes(1);
+    // The last position: (30 - 10) + 14 cells of 10 px.
+    expect(el.style.left).toBe("160px");
+  });
+
   it("makes a static viewport positioned and gives it back on unmount", () => {
     const { viewport } = mount(DEFAULT_VARIANT);
     expect(viewport.style.position).toBe("relative");

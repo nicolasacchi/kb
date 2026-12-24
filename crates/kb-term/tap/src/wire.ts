@@ -69,7 +69,9 @@ export interface ResumeInfo {
 }
 
 export type ControlMessage =
-  | { t: 'viewer-open'; viewer: string; profile: 'desktop' | 'phone'; resume: ResumeInfo | null }
+  // `history`: at most this many history lines in a full join's seed. A tap
+  // from before the field closes the connection on it.
+  | { t: 'viewer-open'; viewer: string; profile: 'desktop' | 'phone'; resume: ResumeInfo | null; history?: number }
   | { t: 'viewer-close'; viewer: string }
   | { t: 'typed'; viewer: string }
   | { t: 'stats' };
@@ -311,7 +313,7 @@ function validateControlMessage(o: FieldObj, t: string): void {
   const u64 = (k: string): number => reqUint(o, t, k, Number.MAX_SAFE_INTEGER);
   switch (t) {
     case 'viewer-open': {
-      onlyKeys(o, t, { t: true, viewer: true, profile: true, resume: true });
+      onlyKeys(o, t, { t: true, viewer: true, profile: true, resume: true, history: true });
       reqStr(o, t, 'viewer');
       const profile = reqStr(o, t, 'profile');
       if (profile !== 'desktop' && profile !== 'phone') {
@@ -329,6 +331,7 @@ function validateControlMessage(o: FieldObj, t: string): void {
         reqUint(r, `${t}.resume`, 'mseq', Number.MAX_SAFE_INTEGER);
         reqStr(r, `${t}.resume`, 'epoch');
       }
+      if (o.history !== null && o.history !== undefined) reqUint(o, t, 'history', 0xffffffff);
       return;
     }
     case 'viewer-close':

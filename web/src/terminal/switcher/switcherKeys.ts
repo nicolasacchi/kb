@@ -1,6 +1,6 @@
 // TERMSWITCH — next/previous navigation and the chord grammar, pure.
 
-export type SwitcherChord = "next" | "prev" | "needs";
+export type SwitcherChord = "next" | "prev" | "needs" | "nextOpen" | "prevOpen";
 
 export interface ChordEvent {
   altKey: boolean;
@@ -15,9 +15,16 @@ export interface ChordEvent {
 /**
  * Alt+ArrowDown = next, Alt+ArrowUp = previous, Alt+N = next needs-you. Alt
  * alone: Ctrl, Meta and Shift must all be off, and a bare key never matches.
+ * With Shift added the two arrows step over the open terminals only (the ones
+ * this tab keeps alive).
  */
 export function chordOf(e: ChordEvent): SwitcherChord | null {
-  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing === true) return null;
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.isComposing === true) return null;
+  if (e.shiftKey) {
+    if (e.code === "ArrowDown") return "nextOpen";
+    if (e.code === "ArrowUp") return "prevOpen";
+    return null;
+  }
   if (e.code === "ArrowDown") return "next";
   if (e.code === "ArrowUp") return "prev";
   if (e.code === "KeyN") return "needs";

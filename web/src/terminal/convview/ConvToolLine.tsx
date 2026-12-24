@@ -24,6 +24,13 @@ import { isTruncatedResult, resultSize } from "./leanTurn";
  */
 export const ConvFullContext = createContext<((ordinal: number) => Promise<void>) | null>(null);
 
+/**
+ * What the reader opened or closed inside the tool lines (a full result, a diff), by hit key. The list
+ * holds it: a windowed list unmounts the rows out of sight, and they come back as they were left. A plain
+ * map, read once per mount: nothing renders again when it changes. Null in a bare render.
+ */
+export const ConvOpenedContext = createContext<Map<string, boolean> | null>(null);
+
 export type ToolItem = Extract<Item, { item: "ToolCall" }>;
 export type ToolStatus = "ok" | "err" | "unk";
 
@@ -127,15 +134,20 @@ export function RawResult({
   const phone = useContext(ConvPhoneContext);
   const rawActive = hl.activeKey === `${hitKey}:raw`;
   const isDiff = !noDiff && raw.length <= DIFF_AUTO_OPEN_CHARS && looksLikeDiff(raw);
-  const [open, setOpen] = useState(isDiff);
-  // TOOLVIEW: true while the body is open only because it opened by itself as a diff.
-  const selfOpened = useRef(isDiff);
   const stub = stubBytes !== undefined;
+  const kept = useContext(ConvOpenedContext);
+  const keptKey = `${hitKey}:raw`;
+  // A body that is not here stays closed: opening it is what asks for it.
+  const [left] = useState(() => (stub ? undefined : kept?.get(keptKey)));
+  const [open, setOpen] = useState(left ?? isDiff);
+  // TOOLVIEW: true while the body is open only because it opened by itself as a diff.
+  const selfOpened = useRef(isDiff && left === undefined);
   // A stub opens onto a short wait; a load that returns with the body still absent says so.
   const [settled, setSettled] = useState(false);
   const toggle = (): void => {
     const next = !open;
     selfOpened.current = false;
+    kept?.set(keptKey, next);
     setOpen(next);
     if (next && stub && onLoadFull) {
       setSettled(false);
@@ -217,8 +229,10 @@ export function RawResult({
  */
 function TypedView({ view, ctx, hitKey }: { view: ToolView; ctx: LinkCtx; hitKey: string }): ReactElement {
   const phone = useContext(ConvPhoneContext);
+  const kept = useContext(ConvOpenedContext);
+  const keptKey = `${hitKey}:view`;
   // null until the reader toggles, so a view that arrives later still opens by the rule.
-  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [chosen, setChosen] = useState<boolean | null>(() => kept?.get(keptKey) ?? null);
   const open = chosen ?? (view.view !== "diff" || toolDiffChars(view) <= DIFF_AUTO_OPEN_CHARS);
   return (
     <div className="kb-cvtv-wrap">
@@ -230,7 +244,10 @@ function TypedView({ view, ctx, hitKey }: { view: ToolView; ctx: LinkCtx; hitKey
           aria-expanded={open}
           {...(phone ? { "aria-label": `${open ? "Hide" : "Show"} diff` } : {})}
           onMouseDown={keepFocus}
-          onClick={() => setChosen(!open)}
+          onClick={() => {
+            kept?.set(keptKey, !open);
+            setChosen(!open);
+          }}
         >
           <ConvIcon name="chevron" phone={phone} />
           <span className="kb-convview__disc-label">{phone ? "Diff" : open ? "Hide diff" : "Show diff"}</span>

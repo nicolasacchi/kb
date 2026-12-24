@@ -195,6 +195,42 @@ describe("PhoneTerminal", () => {
     expect(seen).toEqual([vp]);
   });
 
+  it("fifty writes in one frame read the layout once, and the attributes hold what came last", () => {
+    const written: Array<() => void> = [];
+    const f = fakeTerm(false);
+    Object.assign(f.term, {
+      onWriteParsed: (cb: () => void) => {
+        written.push(cb);
+        return { dispose: () => void written.splice(written.indexOf(cb), 1) };
+      },
+    });
+    mount(f.term);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    try {
+      const reads = { pan: 0, width: 0 };
+      Object.defineProperty(q(".kb-term-phone__wrap"), "scrollLeft", { configurable: true, get: () => ((reads.pan += 1), 40) });
+      Object.defineProperty(q("[data-kb-term-viewport]"), "scrollWidth", { configurable: true, get: () => ((reads.width += 1), 0) });
+      const active = f.term.buffer.active as unknown as { viewportY: number };
+      act(() => {
+        for (let i = 1; i <= 50; i += 1) {
+          active.viewportY = i;
+          for (const cb of written) cb();
+        }
+      });
+      expect(reads).toEqual({ pan: 0, width: 0 });
+      act(() => {
+        for (const cb of frames.splice(0)) cb(0);
+      });
+      expect(reads).toEqual({ pan: 1, width: 0 });
+      const vp = q("[data-kb-term-viewport]");
+      expect(vp.getAttribute("data-kb-term-vy")).toBe("50");
+      expect(vp.getAttribute("data-kb-term-sl")).toBe("40");
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
   it("re-parents an already-opened terminal without opening it twice", () => {
     const f = fakeTerm(true);
     const old = document.createElement("div");

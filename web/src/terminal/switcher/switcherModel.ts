@@ -5,7 +5,7 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { joinHub, orderHub, type HubPrefs, type HubRow } from "../hub/termHub";
-import { groupSwitcher } from "../hub/switchModel";
+import { groupSwitcher, heldRows } from "../hub/switchModel";
 import type { RunState } from "../hub/runState";
 import type { TermMarks } from "../notify/attention";
 
@@ -40,6 +40,11 @@ export interface SwitcherModel {
   groups: SwitcherGroup[];
   /** Group order, then row order: the order next/prev and the listbox walk. */
   flat: SwitcherRow[];
+  /**
+   * The terminals this tab keeps alive, in opening order, ended ones included: what the phone sheet's Open
+   * group shows and Alt+Shift+Down / Up walk. The groups above do not depend on it.
+   */
+  held: SwitcherRow[];
   /** Live (not ended) terminals, the current one included. */
   count: number;
   /** Tier-`needs` live terminals: the same count as the hub door badge. */
@@ -57,6 +62,7 @@ export function buildSwitcher(
   prefs: HubPrefs,
   marks: TermMarks,
   currentId: string | null,
+  held: readonly string[] = [],
 ): SwitcherModel {
   const joined = joinHub(terms, live, prefs);
   const ordered = orderHub(joined);
@@ -92,6 +98,7 @@ export function buildSwitcher(
   return {
     groups,
     flat: groups.flatMap((grp) => grp.rows),
+    held: heldRows(ordered.rows, held).map(toRow),
     count: rows.length,
     needs: rows.filter((r) => r.tier === "needs").length,
   };

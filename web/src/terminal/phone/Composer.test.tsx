@@ -608,6 +608,10 @@ describe("FUMINPHONE: picture paste hardening", () => {
       }),
     );
     await settle(12);
+    expect(calls).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    // Answer the paste too: the terminal's line would stay busy for the tests after this one.
+    release(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    await settle();
   });
 
   it("a multi-file paste uploads the first picture and says how many more were dropped", async () => {

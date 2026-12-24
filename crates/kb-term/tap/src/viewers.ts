@@ -188,8 +188,8 @@ interface TwinItem {
   tapOwn: boolean;
 }
 
-/** `full`: hello, profile and the whole history. `refresh`: the current
- * screen for a viewer that already has a hello (unpark). */
+/** `full`: hello, profile and the history the viewer asked for. `refresh`:
+ * the current screen for a viewer that already has a hello (unpark). */
 type JoinKind = 'full' | 'refresh';
 
 /** One waiting join. Compared by identity: a viewer whose `join` is another
@@ -208,6 +208,8 @@ interface SeedJob {
 interface Viewer {
   id: string;
   profile: Profile;
+  /** Most history lines a full join sends it; null = all its profile holds. */
+  history: number | null;
   connection: Connection;
   sentOffset: number;
   lastTypedAt: number;
@@ -910,7 +912,12 @@ export class TapServer {
     // The rest of an unfinished sequence comes as live bytes from X on.
     const tail = this.ground.atGround() ? new Uint8Array(0) : this.unfinishedTail();
     if (!this.ground.atGround() && tail.length === 0) throw new Error('inside a sequence too long to send again');
-    const screen = this.makeSeed(this.twin, kind === 'refresh' ? REFRESH_SCROLLBACK : PROFILE_SCROLLBACK[viewer.profile], X);
+    const whole = PROFILE_SCROLLBACK[viewer.profile];
+    const lines = kind === 'refresh' ? REFRESH_SCROLLBACK : Math.min(viewer.history ?? whole, whole);
+    // Said only when lines are really missing: the viewer fetches them later,
+    // and tells its reader until then.
+    const partial = lines < whole && this.twin.lineCount('normal') - this.twin.rows > lines;
+    const screen = this.makeSeed(this.twin, lines, X);
     const seed = tail.length === 0 ? screen : joinParts([screen, tail], screen.length + tail.length);
     // The seed carries the effect of every marker so far. An exit this viewer
     // is owed follows the seed, so the seed must not claim it.
@@ -934,7 +941,7 @@ export class TapServer {
       this.writeText(conn, viewer.id, encodeServerFrame({ t: 'imagedef', seq: 0, id: def.id, gen: def.gen, sha256: def.sha256, mime: def.mime, w: def.w, h: def.h, cols: def.cols, rows: def.rows, offset: X }));
     }
     const seedFrame: ServerFrame = { t: 'seed', offset: X, len: seed.length, mseq };
-    if (kind === 'refresh') seedFrame.partial = true;
+    if (partial) seedFrame.partial = true;
     this.writeText(conn, viewer.id, encodeServerFrame(seedFrame));
     this.stats.joins++;
     this.serviceViewer(viewer);
@@ -1398,6 +1405,8 @@ export class TapServer {
         const r = rawResume as { offset?: unknown; mseq?: unknown; epoch?: unknown };
         resume = { offset: validOffset(r.offset, 'resume.offset'), mseq: validOffset(r.mseq, 'resume.mseq'), epoch: validEpoch(r.epoch) };
       }
+      // On a resume too: it may still end in a full join.
+      const history = msg.history ?? null;
       const existing = this.viewers.get(id);
       if (existing !== undefined) {
         existing.connection.viewers.delete(id);
@@ -1405,6 +1414,7 @@ export class TapServer {
       const viewer: Viewer = {
         id,
         profile,
+        history,
         connection: conn,
         sentOffset: 0,
         // Never typed: -Infinity keeps the clipboard window closed even on

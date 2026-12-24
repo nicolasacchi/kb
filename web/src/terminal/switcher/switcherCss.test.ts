@@ -18,4 +18,9 @@ describe("switcher sheet rules", () => {
   it("rows are at least 48 px tall", () => {
     expect(rule(".kb-term-switcher--sheet .kb-term-switcher__row")).toMatch(/min-height:\s*48px/);
   });
+  it("an open row's Disconnect control is a whole touch target", () => {
+    const r = rule(".kb-term-switcher__close");
+    expect(r).toMatch(/width:\s*var\(--touch-min\)/);
+    expect(r).toMatch(/min-height:\s*var\(--touch-min\)/);
+  });
 });

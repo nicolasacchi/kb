@@ -47,8 +47,8 @@ describe("graphics layer laziness", () => {
     for (const f of importers) expect(f).toContain("/terminal/");
   });
 
-  it("the walk really sees the panel importing gfx", () => {
-    const panel = nodeFs.readFileSync(SRC + "terminal/TerminalPanel.tsx", "utf8");
-    expect(panel).toMatch(/from\s+"\.\/gfx"/);
+  it("the walk really sees the engine importing gfx", () => {
+    const engine = nodeFs.readFileSync(SRC + "terminal/engine.ts", "utf8");
+    expect(engine).toMatch(/import\s+\{[^}]*\battachGfx\b[^}]*\}\s+from\s+"\.\/gfx"/);
   });
 });

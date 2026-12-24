@@ -154,6 +154,20 @@ describe("buildSwitcher", () => {
     expect(m.flat[0].id).toBe("f");
   });
 
+  it("held rows come in opening order, ended ones included, and change neither the groups nor the counts", () => {
+    const plain = buildSwitcher(terms, live, NO_PREFS, {}, "a");
+    expect(plain.held).toEqual([]);
+    const m = buildSwitcher(terms, live, NO_PREFS, {}, "a", ["c", "d", "gone", "a"]);
+    expect(m.held.map((r) => [r.id, r.current, r.run === "ended"])).toEqual([
+      ["c", false, false],
+      ["d", false, true],
+      ["a", true, false],
+    ]);
+    expect(m.groups).toEqual(plain.groups);
+    expect(m.flat).toEqual(plain.flat);
+    expect(m.count).toBe(plain.count);
+  });
+
   it("empty input yields no groups and zero counts", () => {
     const m = buildSwitcher([], live, NO_PREFS, {}, "a");
     expect(m).toMatchObject({ groups: [], flat: [], count: 0, needs: 0 });

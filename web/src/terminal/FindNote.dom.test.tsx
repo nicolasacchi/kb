@@ -11,6 +11,8 @@ describe("findNoteParts", () => {
     ["1 matches", "1", "matches"],
     ["1234 matches", "1234", "matches"],
     ["3/18 matches", "3/18", "matches"],
+    // Not every line was searched: the number alone says that it can grow.
+    ["0+ matches in the last 2,000 lines only", "0+", "matches in the last 2,000 lines only"],
     // The no-hit note is all number: it has no shorter form.
     ["0/18", "0/18", ""],
     ["", "", ""],

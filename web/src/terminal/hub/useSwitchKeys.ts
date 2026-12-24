@@ -9,6 +9,7 @@
 
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { prepareTerminal } from "../enginePool";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
 import { stepTerm } from "./switchModel";
 
@@ -54,6 +55,7 @@ export function useSwitchKeys(rows: readonly HubRow[], currentId: string | null)
       const next = stepTerm(r, cur, plan.dir, plan.mode);
       if (next === null || next === cur) return;
       e.preventDefault();
+      prepareTerminal(next);
       void navigate(buildHubUrl({ id: next }), switchNavOptions(latest.current.state));
     };
     document.addEventListener("keydown", onKey);

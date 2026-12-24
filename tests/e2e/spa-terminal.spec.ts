@@ -458,6 +458,35 @@ test.describe("T14 — desktop terminal panel", () => {
       .toBe("auto");
   });
 
+  test("opens with the last 2,000 lines; Find on an older line fetches the rest and finds it by itself", async ({ page }) => {
+    const TOTAL = 5000;
+    // More than all lines, so the seed holds every byte of them (the fake counts 8 a line).
+    const stats = await installFakeTerminal(page, { total: TOTAL, seedLines: 2 * TOTAL, shortHistory: true });
+    await openTerminal(page);
+    await expect.poll(async () => (await bufferInfo(page)).lines.at(-1), { timeout: 30_000 }).toBe("L005000");
+    const first = await bufferInfo(page);
+    expect([first.lines[0], first.lines.length]).toEqual(["L003001", 2000]);
+    expect(stats.histories).toEqual([2000]);
+
+    const icon = page.locator('[data-testid="kb-term-find-toggle"]');
+    if (await icon.isVisible()) await icon.click();
+    else {
+      await page.locator('[data-testid="kb-term-more"]').click();
+      await page.locator('.kb-menu__surface [data-testid="kb-term-more-find"]').click();
+    }
+    await page.locator('[data-testid="kb-term-find-input"]').fill("L000100");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-testid="kb-term-find-note"]')).toHaveText("1 matches", { timeout: 30_000 });
+    const all = await bufferInfo(page);
+    expect([all.lines[0], all.lines.length, all.gaps]).toEqual(["L000001", TOTAL, "0"]);
+    expect(stats.histories).toEqual([2000, null]);
+    expect(stats.froms).toEqual([null, null]);
+    // The found line is on screen, selected.
+    expect(
+      await page.evaluate(() => (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { getSelection(): string } }).__kbTerm.getSelection()),
+    ).toBe("L000100");
+  });
+
   test("F6 goes from the terminal to its title bar and back; closing Find gives the keyboard to the control that opened it, not to the terminal", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await openTerminal(page);

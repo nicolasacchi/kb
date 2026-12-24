@@ -71,6 +71,8 @@ import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTi
 import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
 import { resetFirstPromptStash, stashFirstPrompt } from "../terminal/hub/firstPromptStash";
 import { rememberOscTitle, setLabel } from "../terminal/hub/termPrefs";
+import { acquireEngine, clearPool, openTerminals, releaseEngine } from "../terminal/enginePool";
+import { fakeEngine } from "../terminal/enginePool.testkit";
 
 const ROW = {
   id: "t1",
@@ -146,7 +148,44 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearPool();
   vi.unstubAllGlobals();
+});
+
+describe("terminals this tab keeps open", () => {
+  const keep = (id: string): void => releaseEngine(id, acquireEngine(id, "desktop", () => fakeEngine(id)).token);
+  const held = (): string[] => openTerminals().map((t) => t.id);
+
+  it("one whose row left the list is let go of, once the list really was read", async () => {
+    keep("t1");
+    keep("gone");
+    listStatus = 502;
+    mountAt("/terminals/t1");
+    await screen.findByTestId("term-list-error");
+    expect(held()).toEqual(["t1", "gone"]);
+    listStatus = 200;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByTestId("mock-panel");
+    await waitFor(() => expect(held()).toEqual(["t1"]));
+  });
+
+  it("the one on screen goes when the reader leaves it, if its row went meanwhile", async () => {
+    const { token } = acquireEngine("ended", "desktop", () => fakeEngine("ended"));
+    const { unmount } = mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    expect(held()).toEqual(["ended"]);
+    releaseEngine("ended", token);
+    unmount();
+    expect(held()).toEqual([]);
+  });
+
+  it("a caller who is not admitted any more keeps none", async () => {
+    keep("t1");
+    admitted = false;
+    mountAt("/terminals/t1");
+    await screen.findByText("Terminals are not enabled");
+    expect(held()).toEqual([]);
+  });
 });
 
 describe("/terminals/:id", () => {

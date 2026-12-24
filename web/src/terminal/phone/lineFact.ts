@@ -10,6 +10,8 @@
 // the terminal is no longer in the terminal list (`pruneLeftSuppressed`).
 // Browser-local hub/rail-class state: no TanStack, no SSE.
 
+import { lineEmptying } from "../inputLine";
+
 export type LineEvent =
   | { kind: "text" | "paste" | "composer-send-no-enter" | "upload-path" | "typed" }
   | { kind: "submit" | "ctrl-c" | "ctrl-u" | "esc" | "backspace" };
@@ -84,9 +86,9 @@ export function pruneLeftSuppressed(liveIds: readonly string[]): void {
   }
 }
 
-/** The context `needsConfirm` reads for one terminal. */
+/** The context `needsConfirm` reads for one terminal. An Enter or Ctrl-U counts from the press, not from its arrival. */
 export function guardCtx(termId: string): { lineNonEmpty: boolean; leftSuppressed: boolean } {
-  return { lineNonEmpty: lineFact.get(termId), leftSuppressed: isLeftSuppressed(termId) };
+  return { lineNonEmpty: lineFact.get(termId) && !lineEmptying(termId), leftSuppressed: isLeftSuppressed(termId) };
 }
 
 /** What a key sent through the REST key path does to the fact (null: nothing). */

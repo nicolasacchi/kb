@@ -3,6 +3,7 @@
 
 import { createContext, useContext } from "react";
 import { countHits, type FindHit, type FindLineSource } from "../find";
+import { shortCountNote, type HistoryState } from "../shortHistory";
 
 export interface PhoneFind {
   /** Open the find bar above the dock (Watch mode only; a no-op elsewhere). */
@@ -32,10 +33,14 @@ export function hitIndex(source: FindLineSource, query: string, hit: FindHit): n
   return 0;
 }
 
-/** The note beside the field: the count for a fresh query, `i/n` once a match is current. */
-export function findNote(source: FindLineSource, query: string, hit: FindHit | null): string {
+/**
+ * The note beside the field: the count for a fresh query, `i/n` once a match is current. Over a short
+ * history a place in the list means nothing yet: the count, and what it covers.
+ */
+export function findNote(source: FindLineSource, query: string, hit: FindHit | null, history: HistoryState = "whole"): string {
   if (query === "") return "";
   const total = countHits(source, query);
+  if (history !== "whole") return shortCountNote(total, history);
   if (hit === null) return total === 0 ? "0 matches" : `${total} ${total === 1 ? "match" : "matches"}`;
   return `${hitIndex(source, query, hit)}/${total}`;
 }

@@ -1252,8 +1252,9 @@ export async function fetchSessionTurns(
   spec: string,
   signal?: AbortSignal,
 ): Promise<SessionTurns> {
-  // TURNSLIM: a windowed read asks for the lean shape; `turns=all` (Find over tool output) never does.
-  const params = new URLSearchParams({ fields: spec === "all" ? "turns" : "turns,lean", turns: spec });
+  // TURNSLIM: always the lean shape. With `turns=all` (Find over tool output) the daemon keeps every
+  // result body whole, so nothing Find reads is missing. A daemon that predates the token ignores it.
+  const params = new URLSearchParams({ fields: "turns,lean", turns: spec });
   const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
   if (r.status === 404) return { turns: [], turnsTotal: 0, turnsReturned: 0 };
   if (!r.ok) throw new Error(`session turns fetch failed: ${r.status}`);
@@ -1274,10 +1275,9 @@ export async function fetchTurnsWithGen(
   n: number | string,
   signal?: AbortSignal,
 ): Promise<TurnsWithGen | null> {
-  // TURNSLIM: lean unless the whole transcript was asked for. A daemon that predates the token ignores it.
-  const lean = String(n) !== "all";
+  // TURNSLIM: always lean, as in `fetchSessionTurns`.
   const params = new URLSearchParams({
-    fields: lean ? "turns,conversation,lean" : "turns,conversation",
+    fields: "turns,conversation,lean",
     conv_limit: "1",
     turns: String(n),
   });
