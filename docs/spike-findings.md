@@ -2320,3 +2320,17 @@ Lessons.
   file alone.
 - A monthly spend limit silently kills every subagent (workflows return nothing);
   resume scripts recover the work, so check for it before suspecting the code.
+
+## BPH pause drill (pending operator run)
+
+`scripts/term-pause-drill.sh` is the recorded procedure (see
+`docs/terminal-pause.md`, "The host drill"). No drill has been run against a
+build that contains the pause policy yet, so there are no numbers here. After the
+first run, add: the cgroup path of a `kb-term@` unit and whether its memory files
+were readable, the peak user-slice pressure and swap seen during the run, time
+from pause request to the row reading paused on this host's swap, whether any stop
+was forced, and whether the host's killer fired before the policy did. The drill's
+holder-kill and cgroup-SIGKILL probes also settle which result (`signal` or
+`oom-kill`) a main-process kill and an oomd-style kill produce under this host's
+`OOMPolicy=continue`; record both here, because they decide whether "Stopped by the
+out-of-memory killer" ever appears on this host.

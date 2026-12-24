@@ -2408,6 +2408,8 @@ jobs:
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/run-lanes.sh
+          # BPH-S4 - the weekly pause report against a ledger shaped from the real kinds.
+          bash scripts/tests/test-term-pause-report.sh
 
       - name: Skipped (no change in a module this lane is affected by)
         if: steps.impact.outputs.run != 'true'

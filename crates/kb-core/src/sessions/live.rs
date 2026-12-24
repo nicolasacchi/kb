@@ -306,6 +306,16 @@ impl BackgroundCounts {
     }
 }
 
+/// BPH-S4: whether an omp `turn_end` beat says its in-flight subagent count
+/// is trustworthy (`detail.background_known`). Strict: only the JSON boolean
+/// `true` counts; absent, `false`, a string, a number or anything else is
+/// "unknown" and never rejects the beat. Without this marker an omp session
+/// that reports no counts is "unknown", not "0 in flight": the daemon must
+/// not treat it as eligible for an automatic pause.
+pub fn background_known_from_wire(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Bool(true)))
+}
+
 /// Longest `summary` a blocked-beat request may carry, in chars.
 pub const REQUEST_SUMMARY_MAX_CHARS: usize = 120;
 /// Longest `question` a blocked-beat request may carry, in chars.
@@ -2176,6 +2186,56 @@ mod tests {
             json!(null),
         ] {
             assert_eq!(BackgroundCounts::from_wire(&bad), None, "{bad}");
+        }
+    }
+
+    /// BPH-S4: the omp extension reports its in-flight subagents in the
+    /// existing `agent` bucket only (the incident shapes are 4 and 9). The
+    /// wire object kb-beat.sh builds round-trips, a positive count vetoes the
+    /// automatic pause through `total()`, and a malformed count drops the
+    /// whole attribute.
+    #[test]
+    fn omp_in_flight_subagent_counts_round_trip() {
+        use serde_json::json;
+        for n in [4u8, 9, 99] {
+            let got = BackgroundCounts::from_wire(&json!({ "agent": n })).expect("count");
+            assert_eq!(
+                got,
+                BackgroundCounts {
+                    agent: n,
+                    shell: 0,
+                    other: 0
+                }
+            );
+            assert_eq!(got.total(), u16::from(n), "a positive count is a veto");
+        }
+        // 0 in flight is never sent, and an all-zero object is no attribute.
+        assert_eq!(BackgroundCounts::from_wire(&json!({ "agent": 0 })), None);
+        for bad in [json!({ "agent": 150 }), json!({ "agent": "4" })] {
+            assert_eq!(BackgroundCounts::from_wire(&bad), None, "{bad}");
+        }
+    }
+
+    /// BPH-S4: a known zero is not an unknown. The omp extension sends
+    /// `background_known: true` with no counts when it tracked everything and
+    /// nothing is in flight; a missing or malformed flag is unknown.
+    #[test]
+    fn omp_known_zero_is_not_unknown() {
+        use serde_json::json;
+        // known, no counts: the counts parse to nothing, the flag says total 0.
+        assert_eq!(BackgroundCounts::from_wire(&json!({})), None);
+        assert!(background_known_from_wire(Some(&json!(true))));
+        // unknown: flag absent or not a strict boolean true.
+        assert!(!background_known_from_wire(None));
+        for bad in [
+            json!(false),
+            json!("true"),
+            json!(1),
+            json!(null),
+            json!([true]),
+            json!({"known": true}),
+        ] {
+            assert!(!background_known_from_wire(Some(&bad)), "{bad}");
         }
     }
 

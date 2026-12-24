@@ -89,8 +89,9 @@
 #                                 PostToolUse Edit|Write|MultiEdit|
 #                                 NotebookEdit only) even when available.
 #   KB_BEAT_BACKGROUND=0         omit `detail.background` (Claude Stop's
-#                                 `background_tasks`, counted by closed
-#                                 bucket) even when available.
+#                                 `background_tasks`, or omp's in-flight
+#                                 subagent count, by closed bucket) even
+#                                 when available.
 #   (blocked, claude) a Notification of type permission_prompt |
 #                                 elicitation_dialog | elicitation_url_dialog
 #                                 beats `blocked`; any other type sends nothing.
@@ -312,7 +313,8 @@ if [ "$_beat_last_line_ok" -eq 1 ] && [ "$event" = "turn_end" ] \
   last_line="${last_line:0:240}"
 fi
 
-# detail.background — Claude Stop ONLY (AH7). A Claude session whose turn
+# detail.background — Claude Stop (AH7) and omp session_stop (BPH-S4: the
+# extension's own in-flight subagent count, `.background_agents`). A Claude session whose turn
 # ended while background agents were still running read as "waiting on you"
 # in the cockpit and the header chip. This is an ATTRIBUTE of the turn_end
 # event, counts by closed bucket only. `description`/`command` are free shell
@@ -321,6 +323,7 @@ fi
 # the array, so no status filter is needed. Default is the literal `null`: an
 # empty --argjson would make the body builder fail and drop the whole beat.
 detail_background=null
+detail_background_known=false
 if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
   case "$harness" in
     claude)
@@ -337,6 +340,24 @@ if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
             | if (.agent + .shell + .other) > 0 then . else null end
           end' 2>/dev/null)" || detail_background=null
       [ -n "$detail_background" ] || detail_background=null
+      ;;
+    omp)
+      # BPH-S4: omp has no `background_tasks` array. The extension counts its
+      # own in-flight subagents and hands the number as `.background_agents`.
+      # Only a positive INTEGER counts (-> {agent:N}, capped at 99); a zero,
+      # a string, a float or a negative is dropped, and so is an absent key,
+      # so an uncounted turn carries no attribute at all.
+      detail_background="$(printf '%s' "$input" | jq -c '
+        (.background_agents) as $n
+        | if ($n | type) == "number" and $n == ($n | floor) and $n > 0
+          then {agent: (if $n > 99 then 99 else $n end)} else null end' 2>/dev/null)" || detail_background=null
+      [ -n "$detail_background" ] || detail_background=null
+      # `.background_known == true` (strict boolean) says the count is
+      # trustworthy even when it is 0; absent or any other type = unknown.
+      # Independent of the count; KB_BEAT_BACKGROUND=0 suppresses both.
+      if [ "$(printf '%s' "$input" | jq -r '(.background_known == true)' 2>/dev/null)" = "true" ]; then
+        detail_background_known=true
+      fi
       ;;
   esac
 fi
@@ -767,6 +788,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --arg detail_tool "$detail_tool" \
   --argjson detail_paths "$detail_paths" \
   --argjson detail_background "$detail_background" \
+  --argjson detail_background_known "$detail_background_known" \
   --arg detail_phase "$detail_phase" \
   --arg detail_root "$detail_root" \
   --arg detail_project "$detail_project" \
@@ -790,6 +812,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
        + (if $detail_tool != "" then {tool: $detail_tool} else {} end)
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
+       + (if $detail_background_known then {background_known: true} else {} end)
        + (if $request_json != null then {request: $request_json} else {} end)
        + (if ($detail_paths | length) > 0
           then {paths: $detail_paths, root: $detail_root, project: $detail_project}

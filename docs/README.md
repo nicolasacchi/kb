@@ -59,6 +59,7 @@ pin what you changed.
 | [`slate.md`](slate.md) | The per-project blackboard — the twelve post kinds, advisory takes, the digest, exit codes, and how a session reads it at start and after a compaction. |
 | [`live-sessions.md`](live-sessions.md) | The live-sessions cockpit — the working/waiting/finished model, `kb sessions status`, wiring the beat hooks for each harness, and the notification recipes. |
 | [`kb-term.md`](kb-term.md) | Live terminal tier: architecture, security model, install ([`kb-term-install.md`](kb-term-install.md)), phone, host-local `kb-term` tool. |
+| [`terminal-pause.md`](terminal-pause.md) | Pause to free memory: idle terminals are paused before the host's killer picks a victim; vocabulary, eligibility, resume and pin, tuning, the host drill, rollout and rollback. |
 | [`extending.md`](extending.md) | Why kb has no generic plugin SDK, the three extension mechanisms it does have, and the sibling-daemon contract. |
 
 ## Reference
