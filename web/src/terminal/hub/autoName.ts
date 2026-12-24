@@ -85,7 +85,7 @@ export const MAX_TITLE_CHARS = 60;
 export const STARTING_TITLE = "starting…";
 
 /**
- * A terminal in the name of a control that stands beside others of its kind ("Disconnect <this>"). Every
+ * A terminal in the name of a control that stands beside others of its kind ("Open <this> beside"). Every
  * terminal that has not reported yet has the same title, so there the project and the harness are said too.
  */
 export function titleAmongOthers(r: { title: string; project: string; harness: string }): string {
