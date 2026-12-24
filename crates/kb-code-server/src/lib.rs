@@ -348,6 +348,8 @@ pub mod doclens;
 // address. See that module's own doc for why the trust class is computed
 // per request and never stored.
 pub mod entities;
+// The limits every `git` on a configured repository runs under.
+pub mod exec;
 pub mod extract;
 // V70-A1 — bounded, order-preserving concurrent fan-out (kb-server
 // invariant #28's ethos, ported here). `doclens::resolve::resolve_scorecard`
@@ -689,6 +691,11 @@ pub async fn bind_and_spawn(
     config: KbCodeConfig,
     paths: KbPaths,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+    // First of all: the workers started below run git, and what runs before
+    // the gate is set would get the default limits for good.
+    let git_gate = Arc::new(exec::Gate::from_config(&config.server));
+    exec::serve_background(&git_gate);
+
     // W1.5 — `KbPaths::new("kb-code")`'s own `state` field is ALREADY
     // namespaced to `<state-root>/kb-code` (see the `config` module doc),
     // so this is `<state-root>/kb-code/index.db` — one file for every repo
@@ -1065,7 +1072,7 @@ pub async fn bind_and_spawn(
         // `Embedder::spawn_ipc` is genuinely blocking (subprocess spawn +
         // handshake read) — run it off the async runtime, same discipline
         // `embed_ipc`'s own doc calls for.
-        let embedder = tokio::task::spawn_blocking(move || {
+        let embedder = crate::exec::spawn_blocking(move || {
             kb_core::embed::Embedder::spawn_ipc(model_name, cache_dir, nice)
         })
         .await
@@ -1121,13 +1128,10 @@ pub async fn bind_and_spawn(
     // --- V70-A2 — local-daemon hardening state (`crate::security`) ------
     //
     // Built here, once, from config: the Origin/Host allowlist the two
-    // guard middlewares read, the git fan-out semaphore, and the scratch-ODB
-    // root. The secret denylist is built above, before the sink that needs it.
+    // guard middlewares read and the scratch-ODB root. The git gate and the
+    // secret denylist are built above, before the workers that need them.
     let host_policy = security::origin::HostPolicy::from_config(&config);
     host_policy.warn_if_unconfigured(local_addr.ip().is_loopback());
-    let git_fanout = Arc::new(tokio::sync::Semaphore::new(
-        config.server.resolved_git_fanout(),
-    ));
     let scratch_root = paths.state.join(history::scratch::SCRATCH_DIR_NAME);
     if let Err(e) = std::fs::create_dir_all(&scratch_root) {
         // Not fatal: merge-check is the only consumer and it reports its
@@ -1306,7 +1310,7 @@ pub async fn bind_and_spawn(
         // V70-A2 — the local-daemon hardening state (see `crate::security`).
         host_policy,
         secret_policy,
-        git_fanout,
+        git_gate,
         event_streams: Arc::new(tokio::sync::Semaphore::new(routes::MAX_EVENT_STREAMS)),
         scratch_root,
         // V75-M3 — `branch-facts/1`'s per-boot base cache (see `state.rs`).
@@ -1618,9 +1622,7 @@ pub(crate) async fn build_state_for_test(
         secret_policy: security::secrets::SecretPolicy::new(
             &config_for_security.security.secret_globs,
         ),
-        git_fanout: Arc::new(tokio::sync::Semaphore::new(
-            config_for_security.server.resolved_git_fanout(),
-        )),
+        git_gate: Arc::new(exec::Gate::from_config(&config_for_security.server)),
         event_streams: Arc::new(tokio::sync::Semaphore::new(routes::MAX_EVENT_STREAMS)),
         scratch_root: paths.state.join(history::scratch::SCRATCH_DIR_NAME),
         // V75-M3 — `branch-facts/1`'s per-boot base cache (see `state.rs`).
@@ -1734,7 +1736,7 @@ fn salt_sweep_marker_text(fingerprint: &str, cursor: Option<&str>) -> String {
 /// store's write mutex against live requests; and the marker makes a
 /// completed salt set free on every subsequent boot.
 fn spawn_stale_salt_sweep(store: Arc<store::Store>, state_dir: std::path::PathBuf) {
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         let marker_path = state_dir.join(SALT_SWEEP_MARKER);
         let fingerprint = salt_set_fingerprint();
         let existing = std::fs::read_to_string(&marker_path).ok();

@@ -66,7 +66,7 @@ pub struct BootSummary {
 pub fn spawn_boot_job(state: SharedState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let st = state.clone();
-        match tokio::task::spawn_blocking(move || run_boot(&st.review_stores, &st.store)).await {
+        match crate::exec::spawn_blocking(move || run_boot(&st.review_stores, &st.store)).await {
             Ok(s) => tracing::info!(
                 registered = s.registered.len(),
                 refused = s.refused.len(),

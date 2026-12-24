@@ -132,6 +132,11 @@ pub fn facts_for_path(repo_root: &Path, path: &str, now_unix: i64) -> Option<Vec
         }
     }
     let facts = derive(repo_root, path, now_unix);
+    if crate::exec::answer_is_cut() {
+        // A git that was stopped reads as "no churn" here. The request says
+        // so; the next one must not find it remembered.
+        return Some(facts);
+    }
     if let Ok(mut c) = cache().lock() {
         if c.len() >= CACHE_CAP {
             c.clear();

@@ -524,7 +524,7 @@ pub async fn turns_for_hunk(
     // One blocking hop for every git + store read (the 2026-08-31
     // starvation lesson: coarse-wrap the sync ladder, keep async legs out).
     let root = git_ctx.clone();
-    let located = tokio::task::spawn_blocking({
+    let located = crate::exec::spawn_blocking({
         let base = base.clone();
         let tip = tip.clone();
         let wanted = wanted.clone();
@@ -564,7 +564,7 @@ pub async fn turns_for_hunk(
 
     // Which commits carry this hunk?
     let root = git_ctx.clone();
-    let (range_commits, probe_truncated, carrying) = tokio::task::spawn_blocking({
+    let (range_commits, probe_truncated, carrying) = crate::exec::spawn_blocking({
         let base = base.clone();
         let tip = tip.clone();
         let path = path.clone();
@@ -627,7 +627,7 @@ pub async fn turns_for_hunk(
     let transcripts_root = state.transcripts_root.clone();
     let root = repo_root.clone();
     let store = state.store.clone();
-    let (candidates, sessions_truncated) = tokio::task::spawn_blocking(move || {
+    let (candidates, sessions_truncated) = crate::exec::spawn_blocking(move || {
         candidate_edits(
             &store,
             &transcripts_root,

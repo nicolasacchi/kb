@@ -1236,7 +1236,7 @@ pub async fn tree(
     if query_flag(params.worktree.as_deref()) {
         let repo_root = repo.path.clone();
         let path_for_task = path.clone();
-        let entries = tokio::task::spawn_blocking(move || {
+        let entries = crate::exec::spawn_blocking(move || {
             crate::git_status::list_worktree_dir(&repo_root, &path_for_task)
         })
         .await
@@ -1468,7 +1468,7 @@ pub async fn file(
     let git_ctx = bridge_ctx(&state, repo, params.rev.as_deref()).await;
     // A file is up to 10 MiB of disk or git I/O: never on an async worker.
     let (repo_bg, path_bg, rev_bg) = (repo.clone(), params.path.clone(), params.rev.clone());
-    let read = tokio::task::spawn_blocking(move || {
+    let read = crate::exec::spawn_blocking(move || {
         read_repo_file(
             &repo_bg,
             &path_bg,
@@ -2146,7 +2146,7 @@ pub async fn blame(
     let rev = params.rev.clone();
     let path_for_task = path.clone();
     let result =
-        tokio::task::spawn_blocking(move || -> Result<crate::blame::BlameResult, ApiError> {
+        crate::exec::spawn_blocking(move || -> Result<crate::blame::BlameResult, ApiError> {
             let git = GitRepo::open(repo_root.work_tree().path())?;
             crate::blame::blame_file_bridged(
                 &cache,
@@ -2212,7 +2212,7 @@ pub async fn blame_timeline(
     let repo_root = repo.path.clone();
     let line = params.line;
     let path_for_task = path.clone();
-    let entries = tokio::task::spawn_blocking(move || {
+    let entries = crate::exec::spawn_blocking(move || {
         crate::blame::line_timeline(&repo_root, &path_for_task, line, max)
     })
     .await
@@ -2295,7 +2295,7 @@ pub async fn diff_route(
     let from = parse_revspec(&params.from)?;
     let to = params.to.as_deref().map(parse_revspec).transpose()?;
     let diff_text =
-        tokio::task::spawn_blocking(move || diff_one_file(&repo_root, &from, to.as_ref(), &path))
+        crate::exec::spawn_blocking(move || diff_one_file(&repo_root, &from, to.as_ref(), &path))
             .await
             .map_err(|e| {
                 ApiError::new(
@@ -3642,7 +3642,7 @@ async fn assemble_top_level_annotation(
             let git_ctx = GitCtx::resolve_entry(&state.store, repo).await;
             let repo_root = git_ctx.bridged_work_tree();
             let sha_owned = sha.to_string();
-            let full_sha = tokio::task::spawn_blocking(move || {
+            let full_sha = crate::exec::spawn_blocking(move || {
                 crate::history::commit::commit_meta(&repo_root, &sha_owned).map(|m| m.sha)
             })
             .await
@@ -5016,7 +5016,7 @@ pub async fn checkout_route(
     // resolves to `None` here, so `switch_repo` below is byte-identical to
     // before this unit (README §10.1).
     let git_ctx = crate::git::roots::GitCtx::resolve_entry(&state.store, repo).await;
-    let result = tokio::task::spawn_blocking(move || {
+    let result = crate::exec::spawn_blocking(move || {
         crate::checkout::switch_repo(&repo_root, &target, git_ctx.store_root())
     })
     .await
@@ -5148,7 +5148,7 @@ pub async fn commit_route(
 
     let repo_root = repo.path.clone();
     let sha_owned = sha.to_string();
-    let (meta, files) = tokio::task::spawn_blocking(move || {
+    let (meta, files) = crate::exec::spawn_blocking(move || {
         let meta =
             crate::history::commit::commit_meta(&WorkTreeRoot::user_clone(&repo_root), &sha_owned)?;
         let files =
@@ -5265,7 +5265,7 @@ pub async fn compare_route(
     let from = parse_revspec(&params.from)?;
     let to = parse_revspec(&params.to)?;
     let three_dot = params.three_dot;
-    let cmp = tokio::task::spawn_blocking(move || {
+    let cmp = crate::exec::spawn_blocking(move || {
         crate::history::compare::compare(&repo_root, &from, &to, three_dot)
     })
     .await
@@ -5620,18 +5620,9 @@ pub async fn branches_route(
             // does.
             match (Revspec::parse(default_spec), Revspec::parse(&p.revspec)) {
                 (Ok(default_owned), Ok(branch_owned)) => {
-                    // SEC-15 — one permit per git child in this per-branch
+                    // SEC-15 — one place per git child in this per-branch
                     // loop (the second fan-out lane after merge-check).
-                    let permit = state
-                        .git_fanout
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .map_err(|e| {
-                            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-                        })?;
-                    let ab = tokio::task::spawn_blocking(move || {
-                        let _permit = permit;
+                    let ab = crate::exec::fan_out(&state.git_gate, move || {
                         crate::history::branches::ahead_behind(
                             &WorkTreeRoot::user_clone(&repo_root),
                             &RefRange::new(default_owned, branch_owned, true),
@@ -5762,7 +5753,7 @@ pub async fn file_history_route(
     let repo_root = repo.path.clone();
     let path_for_task = path.clone();
     let before = params.before;
-    let (entries, truncated) = tokio::task::spawn_blocking(move || {
+    let (entries, truncated) = crate::exec::spawn_blocking(move || {
         crate::history::file_history::file_history(
             &WorkTreeRoot::user_clone(&repo_root),
             &path_for_task,
@@ -5835,7 +5826,7 @@ pub async fn file_stops_route(
     let path_for_task = path.clone();
     let before = params.before;
     let agent_emails = state.branches.resolved_agent_emails();
-    let page = tokio::task::spawn_blocking(move || {
+    let page = crate::exec::spawn_blocking(move || {
         crate::history::scrub::file_stops(
             &WorkTreeRoot::user_clone(&repo_root),
             &path_for_task,
@@ -5901,7 +5892,7 @@ pub async fn file_at_route(
     let path_for_task = path.clone();
     let at = params.at;
     let agent_emails = state.branches.resolved_agent_emails();
-    let hit = tokio::task::spawn_blocking(move || {
+    let hit = crate::exec::spawn_blocking(move || {
         crate::history::scrub::file_at(
             &WorkTreeRoot::user_clone(&repo_root),
             &path_for_task,
@@ -6033,7 +6024,7 @@ pub async fn stacks_route(
     let (default, branch_tips, truncated) = stack_branch_tips(&repo.path)?;
     let repo_root = repo.path.clone();
     let default_for_task = default.clone();
-    let detected = tokio::task::spawn_blocking(move || {
+    let detected = crate::exec::spawn_blocking(move || {
         crate::history::stacks::detect_stacks(
             &WorkTreeRoot::user_clone(&repo_root),
             &branch_tips,
@@ -6103,7 +6094,7 @@ pub async fn stacks_layer_diff_route(
     let repo_root = repo.path.clone();
     let default_for_task = default.clone();
     let branch = parse_revspec(&params.branch)?;
-    let ld = tokio::task::spawn_blocking(move || {
+    let ld = crate::exec::spawn_blocking(move || {
         crate::history::stacks::layer_diff(
             &WorkTreeRoot::user_clone(&repo_root),
             &branch_tips,
@@ -6178,17 +6169,9 @@ pub async fn merge_check_route(
     let to = parse_revspec(&params.to)?;
     let scratch_root = state.scratch_root.clone();
     // V70-A2 (SEC-15) — merge-check is a git FAN-OUT lane on a documented
-    // IO-bound host, so it takes a permit from the daemon-wide semaphore
-    // before spawning its child. Acquired here (async) rather than inside
-    // the blocking closure so a queued request parks on the semaphore, not
-    // on a blocking-pool thread.
-    let _permit = state
-        .git_fanout
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mc = tokio::task::spawn_blocking(move || {
+    // IO-bound host, so all of its calls run in one place. The wait for it
+    // parks this task, not a blocking-pool thread.
+    let mc = crate::exec::fan_out(&state.git_gate, move || {
         crate::history::merge_check::merge_check(
             &WorkTreeRoot::user_clone(&repo_root),
             &scratch_root,
@@ -6254,7 +6237,7 @@ pub async fn range_diff_route(
     let repo_root = repo.path.clone();
     let old = parse_ref_range(&params.old)?;
     let new = parse_ref_range(&params.new)?;
-    let rd = tokio::task::spawn_blocking(move || {
+    let rd = crate::exec::spawn_blocking(move || {
         crate::history::range_diff::range_diff(&WorkTreeRoot::user_clone(&repo_root), &old, &new)
     })
     .await
@@ -6335,7 +6318,7 @@ pub async fn repo_state_route(
     let repo_root = repo.path.clone();
 
     let rs =
-        tokio::task::spawn_blocking(move || crate::repo_state::repo_state(&repo_root, &git_dir))
+        crate::exec::spawn_blocking(move || crate::repo_state::repo_state(&repo_root, &git_dir))
             .await
             .map_err(|e| {
                 ApiError::new(
@@ -6817,7 +6800,7 @@ pub async fn prs_fetch_route(
         ));
     }
     let (ref_, sha) =
-        tokio::task::spawn_blocking(move || crate::github::fetch_pr_ref(&repo_root, number))
+        crate::exec::spawn_blocking(move || crate::github::fetch_pr_ref(&repo_root, number))
             .await
             .map_err(|e| {
                 ApiError::new(

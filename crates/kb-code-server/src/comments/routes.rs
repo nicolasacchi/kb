@@ -518,7 +518,7 @@ fn state_for(
 /// "this file was in budget but git could not blame it" — a distinct,
 /// honest state from "not in budget", which is an ABSENT key).
 ///
-/// One `git_fanout` permit for the whole batch, one `spawn_blocking` hop,
+/// One `git_fanout` place for the whole batch, one hop to the blocking pool,
 /// blames run sequentially inside it: this is the same bounded-git-child
 /// posture kb-code-server invariant 5 records, and it keeps a 20-file
 /// request from becoming 20 concurrent git children on an IO-bound host.
@@ -545,14 +545,8 @@ async fn blame_for_rows(
         return (BTreeMap::new(), basis);
     }
 
-    let Ok(permit) = state.git_fanout.clone().acquire_owned().await else {
-        // The semaphore is only ever closed at shutdown; degrade to
-        // "nothing blamed" rather than failing the whole read.
-        return (BTreeMap::new(), basis);
-    };
     let cache = state.blame_cache.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    let out = crate::exec::fan_out(&state.git_gate, move || {
         let mut map: BTreeMap<String, Option<FileBlame>> = BTreeMap::new();
         let git = match crate::git::GitRepo::open(&repo_root) {
             Ok(g) => g,
@@ -564,8 +558,10 @@ async fn blame_for_rows(
             }
         };
         for path in planned {
-            let result =
-                crate::blame::blame_file(&cache, &git, repo_id, &repo_root, &path, None, None);
+            // `None` below says it for this file.
+            let result = crate::exec::told(|| {
+                crate::blame::blame_file(&cache, &git, repo_id, &repo_root, &path, None, None)
+            });
             map.insert(path, result.ok().map(|r| FileBlame::new(r.regions)));
         }
         map

@@ -187,7 +187,7 @@ pub async fn review_impact_route(
     let tip = target_ps.tip_sha.clone();
     let tip_for_task = tip.clone();
     let path_for_task = path.clone();
-    let (files, diff_text) = tokio::task::spawn_blocking(move || {
+    let (files, diff_text) = crate::exec::spawn_blocking(move || {
         let files = files_changed(&root, &base, &tip_for_task)?;
         // V70-A2 (SEC-17) — two patchset shas this daemon resolved itself,
         // never caller text, so `Revspec::trusted` is the honest

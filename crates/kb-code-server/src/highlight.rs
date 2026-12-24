@@ -750,7 +750,7 @@ use axum::Json;
 pub async fn highlight_route(
     Json(body): Json<HighlightIn>,
 ) -> std::result::Result<impl IntoResponse, crate::routes::ApiError> {
-    let out = tokio::task::spawn_blocking(move || highlight_snippet(&body))
+    let out = crate::exec::spawn_blocking(move || highlight_snippet(&body))
         .await
         .map_err(|e| {
             crate::routes::ApiError::new(
@@ -775,7 +775,7 @@ pub async fn highlight_route(
 pub async fn highlight_batch_route(
     Json(body): Json<HighlightBatchIn>,
 ) -> std::result::Result<impl IntoResponse, crate::routes::ApiError> {
-    let out = tokio::task::spawn_blocking(move || highlight_batch(&body))
+    let out = crate::exec::spawn_blocking(move || highlight_batch(&body))
         .await
         .map_err(|e| {
             crate::routes::ApiError::new(
@@ -1543,7 +1543,7 @@ mod tests {
     async fn completes_only_via_blocking_pool<T>(request: impl Future<Output = T>) -> T {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let hold = tokio::task::spawn_blocking(move || {
+        let hold = crate::exec::spawn_blocking(move || {
             let _ = started_tx.send(());
             let _ = release_rx.recv();
         });

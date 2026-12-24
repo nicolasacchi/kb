@@ -45,7 +45,7 @@ const COMMIT_FMT: &str = "%x1e%H%x1f%ae%x1f%at";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BehavioralError {
-    #[error("spawn git log: {0}")]
+    #[error("could not run git log: {0}")]
     Spawn(std::io::Error),
     #[error("git log failed: {0}")]
     GitLog(String),
@@ -193,9 +193,11 @@ pub fn walk_commits_capped(
     if let Some(n) = max_count {
         args.push(format!("--max-count={}", n.saturating_add(1)));
     }
-    let output = user_git(repo_root, &args)
-        .output()
-        .map_err(BehavioralError::Spawn)?;
+    let mut git = user_git(repo_root, &args);
+    if max_count.is_none() {
+        git = git.whole_history();
+    }
+    let output = git.output().map_err(BehavioralError::Spawn)?;
     if !output.status.success() {
         return Err(BehavioralError::GitLog(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -292,7 +294,7 @@ fn resolve_head(repo_root: &Path) -> Result<Option<String>> {
     }
 }
 
-fn commit_reachable(repo_root: &Path, sha: &str) -> bool {
+fn commit_reachable(repo_root: &Path, sha: &str) -> Result<bool> {
     // V70-A2 (SEC-17) — `sha` is store-derived, not caller text, but it is
     // still interpolated into argv below. Validating through the ONE
     // validator (`Revspec::parse`) rather than a local `starts_with('-')`
@@ -300,12 +302,13 @@ fn commit_reachable(repo_root: &Path, sha: &str) -> bool {
     // sha never contains whitespace, `..` or `@{` either. Fail-closed —
     // an unvalidatable sha is simply "not reachable".
     if crate::git::Revspec::parse(sha).is_err() {
-        return false;
+        return Ok(false);
     }
+    // A git that gave no answer is not "gone": a rebuild of the whole window
+    // is the last thing an overloaded host needs.
     user_git(repo_root, ["cat-file", "-e", &format!("{sha}^{{commit}}")])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .succeeds()
+        .map_err(BehavioralError::Spawn)
 }
 
 /// Full window rebuild: clear counters, walk `--since`, re-apply, set meta.
@@ -331,8 +334,10 @@ fn backfill_repo_locked(
     let window_secs = (cfg.window_days as i64).saturating_mul(86_400);
     let since = now_unix().saturating_sub(window_secs);
 
-    store.clear_behavioral_stats(repo_id)?;
+    // Walk first: a walk that fails, or is stopped at a limit, must not leave
+    // the repository without the counters it had.
     let commits = walk_commits(&repo.path, None, Some(since))?;
+    store.clear_behavioral_stats(repo_id)?;
     let (path_touches, cochange_updates) =
         apply_commits(store, repo_id, &commits, cfg.max_commit_files)?;
     let head = resolve_head(&repo.path)?;
@@ -397,7 +402,7 @@ pub fn incremental_update(
                 last_commit_sha: Some(head),
             });
         }
-        if commit_reachable(&repo.path, last_sha) {
+        if commit_reachable(&repo.path, last_sha)? {
             let range = format!("{last_sha}..{head}");
             let commits = walk_commits(&repo.path, Some(&range), None)?;
             let (path_touches, cochange_updates) =

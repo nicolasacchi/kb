@@ -221,7 +221,7 @@ pub(crate) async fn patch_text(
     let c = ctx.clone();
     let range = format!("{base_sha}..{tip_sha}");
     let allowed = allowed.to_vec();
-    tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
+    crate::exec::spawn_blocking(move || -> Result<String, ApiError> {
         // Both endpoints are daemon-minted full shas (checked
         // again here — never a name, never caller text).
         let (a, b) = range.split_once("..").unwrap_or(("", ""));
@@ -288,7 +288,7 @@ pub async fn review_diff_route(
 
     let files = {
         let (c, b, t) = (ctx.clone(), ps.base_sha.clone(), ps.tip_sha.clone());
-        tokio::task::spawn_blocking(move || files_changed(&c, &b, &t))
+        crate::exec::spawn_blocking(move || files_changed(&c, &b, &t))
             .await
             .map_err(join_err)??
     };
@@ -392,7 +392,7 @@ pub async fn review_log_route(
     let range = format!("{}..{}", ps.base_sha, ps.tip_sha);
     let max = format!("--max-count={}", MAX_LOG_COMMITS + 1);
     let c = ctx.clone();
-    let raw = tokio::task::spawn_blocking(move || {
+    let raw = crate::exec::spawn_blocking(move || {
         c.read_with_fallback(|root| {
             history::run_git_raw(root, &["log", "--no-color", &max, LOG_FORMAT, &range])
         })
@@ -470,7 +470,7 @@ pub async fn review_cat_route(
     let repo_c = repo.clone();
     let path_c = params.path.clone();
     let sha_c = sha.clone();
-    let read = tokio::task::spawn_blocking(move || {
+    let read = crate::exec::spawn_blocking(move || {
         read_repo_file(
             &repo_c,
             &path_c,

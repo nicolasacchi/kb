@@ -244,7 +244,7 @@ pub async fn hotspots_route(
 
     let repo_path = repo.path.clone();
     let store = state.store.clone();
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         hotspots_sync(
             &store,
             repo_id,
@@ -418,7 +418,7 @@ pub async fn coupling_route(
     let store = state.store.clone();
     let repo_name = params.repo.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let stats = store.path_stats_for(repo_id, &path)?;
         let revisions = stats.map(|s| s.revisions).unwrap_or(0);
         let partners_raw = store.cochange_partners(repo_id, &path)?;
@@ -473,7 +473,7 @@ pub async fn ownership_route(
     let store = state.store.clone();
     let repo_name = params.repo.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let rows = store.author_stats_for(repo_id, &path)?;
         let humans: Vec<_> = rows
             .iter()
@@ -556,7 +556,7 @@ pub async fn age_route(
     let cache = state.blame_cache.clone();
     let repo_name = params.repo.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let git = GitRepo::open(&repo_path).map_err(ApiError::from)?;
         let blamed =
             crate::blame::blame_file(&cache, &git, repo_id, &repo_path, &path, Some("HEAD"), None)
@@ -605,7 +605,7 @@ pub async fn behavioral_backfill_route(
     let store = state.store.clone();
 
     let stats =
-        tokio::task::spawn_blocking(move || ingest::backfill_repo(&repo, repo_id, &cfg, &store))
+        crate::exec::spawn_blocking(move || ingest::backfill_repo(&repo, repo_id, &cfg, &store))
             .await
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
@@ -620,7 +620,7 @@ pub async fn behavioral_backfill_route(
 /// this repo. Missing/unreachable daemon ⇒ no rows written (honest null).
 async fn refresh_session_signals_for_repo(state: &SharedState, repo_id: i64) {
     let store = state.store.clone();
-    let session_ids = match tokio::task::spawn_blocking(move || {
+    let session_ids = match crate::exec::spawn_blocking(move || {
         // Distinct session ids from author_stats dual-author rows.
         let conn_paths = store.list_path_stats(repo_id).unwrap_or_default();
         let mut ids = std::collections::BTreeSet::new();
@@ -656,7 +656,7 @@ async fn refresh_session_signals_for_repo(state: &SharedState, repo_id: i64) {
                 let captured = now_unix();
                 let store2 = store.clone();
                 let sid2 = sid.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::exec::spawn_blocking(move || {
                     store2.upsert_session_signals(
                         repo_id,
                         &sid2,
@@ -697,7 +697,7 @@ pub async fn tainted_route(
     let store = state.store.clone();
     let repo_name = params.repo.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let sigs = store.list_session_signals(repo_id)?;
         if sigs.is_empty() {
             return Err(ApiError::bad_request(
@@ -798,7 +798,7 @@ pub async fn session_coupling_route(
     let repo_name = params.repo.clone();
     let session = params.session.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let paths = store.paths_for_session_author(repo_id, &session)?;
         if paths.is_empty() {
             return Ok::<_, ApiError>(serde_json::json!({
@@ -888,7 +888,7 @@ pub async fn timeseries_route(
     let path = params.path.clone();
     let path_for_note = path.clone();
 
-    let out = tokio::task::spawn_blocking(move || -> Result<TimeseriesOut, ApiError> {
+    let out = crate::exec::spawn_blocking(move || -> Result<TimeseriesOut, ApiError> {
         let (commits, truncated) = match ingest::walk_commits_capped(
             &repo_path,
             None,
@@ -1016,7 +1016,7 @@ pub fn spawn_behavioral_worker(
                     let store2 = store.clone();
                     let cfg2 = cfg.clone();
                     let name = repo_name.clone();
-                    match tokio::task::spawn_blocking(move || {
+                    match crate::exec::spawn_blocking(move || {
                         ingest::incremental_update(&repo_entry, repo_id, &cfg2, &store2)
                     })
                     .await

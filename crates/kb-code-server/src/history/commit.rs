@@ -142,6 +142,7 @@ pub fn commit_meta(repo_root: &dyn GitRoot, sha: &str) -> Result<CommitMeta> {
         ["show", "-s", &format!("--format={COMMIT_META_FMT}")],
     )
     .arg(sha)
+    .cheap()
     .output()
     .map_err(HistoryError::Spawn)?;
     if !output.status.success() {

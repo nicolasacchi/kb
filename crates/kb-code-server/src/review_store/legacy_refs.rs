@@ -199,7 +199,7 @@ pub async fn legacy_refs_route(
     let st = state.clone();
     let n = name.clone();
     let dry_run = body.dry_run;
-    match tokio::task::spawn_blocking(move || legacy_refs_apply(&st, &n, &repo, dry_run)).await {
+    match crate::exec::spawn_blocking(move || legacy_refs_apply(&st, &n, &repo, dry_run)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => e.into_response(),
         Err(e) => internal(e),
@@ -310,7 +310,7 @@ pub async fn export_legacy_route(
     };
     let st = state.clone();
     let n = name.clone();
-    match tokio::task::spawn_blocking(move || export_legacy_apply(&st, &n, &repo)).await {
+    match crate::exec::spawn_blocking(move || export_legacy_apply(&st, &n, &repo)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => e.into_response(),
         Err(e) => internal(e),

@@ -1036,7 +1036,7 @@ pub async fn review_timeline_route(
             let base = ps.base_sha.clone();
             let tip = ps.tip_sha.clone();
             let store = state.store.clone();
-            let rows = tokio::task::spawn_blocking(move || {
+            let rows = crate::exec::spawn_blocking(move || {
                 let files = crate::reviews::files_changed(&root, &base, &tip).unwrap_or_default();
                 let mut out: Vec<store::AnnotationRow> = Vec::new();
                 for f in files {

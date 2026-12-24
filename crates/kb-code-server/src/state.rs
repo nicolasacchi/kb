@@ -258,13 +258,11 @@ pub struct AppState {
     /// `[security] secret_globs`, consulted by every content-returning
     /// read site.
     pub secret_policy: crate::security::secrets::SecretPolicy,
-    /// V70-A2 (SEC-15) — the daemon-wide git-subprocess fan-out semaphore
-    /// (`[server] git_fanout` permits). Acquired by the merge-check route
-    /// and the branches ahead/behind loop before each `git` child, so a
-    /// burst of conflict checks cannot put N processes on a documented
-    /// IO-bound host at once. A `tokio::sync::Semaphore` (not a std one):
-    /// the wait must park a FUTURE, never a blocking-pool thread.
-    pub git_fanout: Arc<tokio::sync::Semaphore>,
+    /// V70-A2 (SEC-15) — the daemon-wide places and limits of `git` children
+    /// (`[server] git_fanout` and its neighbours), so a burst of requests
+    /// cannot put N processes on a documented IO-bound host at once. A route
+    /// never takes a place itself: `crate::exec` does it for every call.
+    pub git_gate: Arc<crate::exec::Gate>,
     /// One permit per open `GET /api/events` stream
     /// ([`crate::routes::MAX_EVENT_STREAMS`]).
     pub event_streams: Arc<tokio::sync::Semaphore>,

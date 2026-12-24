@@ -337,7 +337,7 @@ fn extract_holder(lower: &str, raw: &str) -> Option<String> {
 pub enum WorktreeError {
     #[error("{0}")]
     Refused(String),
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git {} failed: {stderr}", .args.join(" "))]
     GitFailed { args: Vec<String>, stderr: String },

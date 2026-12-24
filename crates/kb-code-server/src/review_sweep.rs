@@ -278,7 +278,7 @@ pub(crate) async fn sweep_one_with(
                 let old2 = old.clone();
                 let new2 = pull.head_sha.clone();
                 let resolved: Result<(String, String), ReviewGitError> =
-                    tokio::task::spawn_blocking(move || {
+                    crate::exec::spawn_blocking(move || {
                         let (old_spec, new_spec) = (
                             reviews::parse_user_ref(&old2)?,
                             reviews::parse_user_ref(&new2)?,
@@ -294,7 +294,7 @@ pub(crate) async fn sweep_one_with(
                 match resolved {
                     Ok((o, n)) => {
                         let root3 = git_ctx.clone();
-                        let count = tokio::task::spawn_blocking(move || {
+                        let count = crate::exec::spawn_blocking(move || {
                             root3.read_with_fallback(|r| reviews::commit_count(r, &o, &n))
                         })
                         .await

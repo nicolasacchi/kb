@@ -40,7 +40,7 @@
 //!
 //! | URN | Guard |
 //! |---|---|
-//! | `urn:kb:errors:origin-refused` | [`origin`] — `Origin`/`Host` not in the allowlist |
+//! | `urn:kb:errors:origin-refused` | [`origin`] — `Origin`/`Host` not in the allowlist, or loaded by a page of another site |
 //! | `urn:kb:errors:missing-request-header` | [`origin`] — mutating request without `X-Kbc-Request: 1` |
 //! | `urn:kb:errors:path-outside-repo` | [`paths`] — a joined path that canonicalises outside the repo root |
 //! | `urn:kb:errors:redacted-by-policy` | [`secrets`] — a denylisted path, with the matched PATTERN named |

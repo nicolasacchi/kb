@@ -183,7 +183,7 @@ pub async fn run(
 /// module doc for the same rationale).
 async fn walk_commits(repo_root: &Path, max_count: usize) -> Result<Vec<LogCommit>, ApiError> {
     let repo_root = repo_root.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<Vec<LogCommit>, ApiError> {
+    crate::exec::spawn_blocking(move || -> Result<Vec<LogCommit>, ApiError> {
         let max = max_count.to_string();
         let out = user_git(
             &repo_root,

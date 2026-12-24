@@ -31,7 +31,7 @@
 //! It computes nothing. Every rule — the base ladder, the view membership,
 //! stale, merged, agent provenance — lives in `history::facts`, which is
 //! pure enough to unit-test without a daemon. This module resolves params,
-//! runs the blocking git work under the `git_fanout` semaphore, folds the
+//! runs the blocking git work in one `git_fanout` place, folds the
 //! store and (optionally) GitHub lanes in, and renders. That split is the
 //! reason `facts.rs` has 30 unit tests and this file has none.
 
@@ -316,7 +316,7 @@ pub struct FactsResponse {
 }
 
 /// The blocking half — everything that shells out to git, in ONE closure
-/// so it takes ONE `git_fanout` permit and one blocking-pool thread.
+/// so it takes ONE `git_fanout` place and one blocking-pool thread.
 struct GitPass {
     default_ref: Option<String>,
     default_sha: Option<String>,
@@ -390,14 +390,7 @@ pub async fn facts_route(
     let cache = state.branch_base_cache.clone();
     let open_reviews_for_git = open_reviews.clone();
     let favourites_for_git = favourites.clone();
-    let permit = state
-        .git_fanout
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let (pass, touches_rule) = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    let (pass, touches_rule) = crate::exec::fan_out(&state.git_gate, move || {
         git_pass(
             &repo_root,
             &repo_name,
@@ -817,7 +810,11 @@ fn git_pass(
                     default_ref.as_deref(),
                     default_sha.as_deref(),
                 );
-                cache.lock().put(key, b.clone());
+                // A git that was stopped reads as "base unknown", which must
+                // not outlive this request.
+                if !crate::exec::answer_is_cut() {
+                    cache.lock().put(key, b.clone());
+                }
                 b
             }
         };
@@ -1134,84 +1131,80 @@ pub async fn conflicts_route(
     let repo_root = repo.path.clone();
     let scratch_root = state.scratch_root.clone();
     let agent_emails = state.branches.resolved_agent_emails();
-    let permit = state
-        .git_fanout
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let out = tokio::task::spawn_blocking(move || -> Result<radar::Radar, ApiError> {
-        let _permit = permit;
-        let against_sha = crate::history::resolve_ref_commit(
-            &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
-            against.as_str(),
-        )
-        .ok_or_else(|| {
-            ApiError::bad_request(format!(
-                "`against` does not resolve to a commit: {:?}",
-                against.as_str()
-            ))
-        })?;
-        let (raw_refs, _src) = facts::enumerate(
-            &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
-            Some(&against_sha),
-        )?;
-        let raw_refs = facts::drop_shadowed_remotes(raw_refs);
-        let now = chrono::Utc::now().timestamp();
-        let mut candidates: Vec<radar::Candidate> = Vec::new();
-        let mut total = 0usize;
-        let mut rows: Vec<(i64, radar::Candidate)> = Vec::new();
-        for raw in raw_refs {
-            // The radar never merges a ref with itself, and a ref already
-            // contained in `against` (0 ahead) cannot conflict with it.
-            if raw.tip_sha == against_sha {
-                continue;
+    let out = crate::exec::fan_out(
+        &state.git_gate,
+        move || -> Result<radar::Radar, ApiError> {
+            let against_sha = crate::history::resolve_ref_commit(
+                &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
+                against.as_str(),
+            )
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "`against` does not resolve to a commit: {:?}",
+                    against.as_str()
+                ))
+            })?;
+            let (raw_refs, _src) = facts::enumerate(
+                &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
+                Some(&against_sha),
+            )?;
+            let raw_refs = facts::drop_shadowed_remotes(raw_refs);
+            let now = chrono::Utc::now().timestamp();
+            let mut candidates: Vec<radar::Candidate> = Vec::new();
+            let mut total = 0usize;
+            let mut rows: Vec<(i64, radar::Candidate)> = Vec::new();
+            for raw in raw_refs {
+                // The radar never merges a ref with itself, and a ref already
+                // contained in `against` (0 ahead) cannot conflict with it.
+                if raw.tip_sha == against_sha {
+                    continue;
+                }
+                if matches!(raw.ahead_behind_default, Some((0, _))) {
+                    continue;
+                }
+                let fact = BranchFact {
+                    agent: facts::agent_provenance(&raw, &agent_emails),
+                    base: facts::BranchBase::unknown(),
+                    ahead: raw.ahead_behind_default.map(|(a, _)| a),
+                    behind: raw.ahead_behind_default.map(|(_, b)| b),
+                    merged: None,
+                    stale: false,
+                    mine: false,
+                    open_review_ids: Vec::new(),
+                    favourite: false,
+                    age_secs: now.saturating_sub(raw.author_time).max(0),
+                    worktree: None,
+                    raw,
+                };
+                if !filter.matches_cheap(&fact) {
+                    continue;
+                }
+                total += 1;
+                rows.push((
+                    fact.raw.author_time,
+                    radar::Candidate {
+                        branch: fact.raw.name.clone(),
+                        full_ref: fact.raw.full_ref.clone(),
+                        tip_sha: fact.raw.tip_sha.clone(),
+                    },
+                ));
             }
-            if matches!(raw.ahead_behind_default, Some((0, _))) {
-                continue;
+            // Newest tip first, so a cap keeps the rows an operator is most
+            // likely asking about.
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.branch.cmp(&b.1.branch)));
+            for (_, c) in rows.into_iter().take(limit) {
+                candidates.push(c);
             }
-            let fact = BranchFact {
-                agent: facts::agent_provenance(&raw, &agent_emails),
-                base: facts::BranchBase::unknown(),
-                ahead: raw.ahead_behind_default.map(|(a, _)| a),
-                behind: raw.ahead_behind_default.map(|(_, b)| b),
-                merged: None,
-                stale: false,
-                mine: false,
-                open_review_ids: Vec::new(),
-                favourite: false,
-                age_secs: now.saturating_sub(raw.author_time).max(0),
-                worktree: None,
-                raw,
-            };
-            if !filter.matches_cheap(&fact) {
-                continue;
-            }
-            total += 1;
-            rows.push((
-                fact.raw.author_time,
-                radar::Candidate {
-                    branch: fact.raw.name.clone(),
-                    full_ref: fact.raw.full_ref.clone(),
-                    tip_sha: fact.raw.tip_sha.clone(),
-                },
-            ));
-        }
-        // Newest tip first, so a cap keeps the rows an operator is most
-        // likely asking about.
-        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.branch.cmp(&b.1.branch)));
-        for (_, c) in rows.into_iter().take(limit) {
-            candidates.push(c);
-        }
-        Ok(radar::radar(
-            &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
-            &scratch_root,
-            &against,
-            &against_sha,
-            &candidates,
-            total,
-        )?)
-    })
+            Ok(radar::radar(
+                &crate::git::roots::WorkTreeRoot::user_clone(&repo_root),
+                &scratch_root,
+                &against,
+                &against_sha,
+                &candidates,
+                total,
+            )?)
+        },
+    )
     .await
     .map_err(|e| {
         ApiError::new(
@@ -1414,16 +1407,10 @@ pub async fn start_branch_review(
 
     let repo_root = repo.path.clone();
     let head_for_task = head.clone();
-    let permit = state
-        .git_fanout
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let explicit_for_task = explicit_base.clone();
-    let (base, base_source) = tokio::task::spawn_blocking(
+    let (base, base_source) = crate::exec::fan_out(
+        &state.git_gate,
         move || -> Result<(facts::BranchBase, &'static str), ApiError> {
-            let _permit = permit;
             if let Some(b) = explicit_for_task {
                 return Ok((
                     facts::BranchBase {

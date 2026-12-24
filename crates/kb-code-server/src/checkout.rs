@@ -58,7 +58,7 @@ pub enum CheckoutError {
     /// prefix stripped).
     #[error("working tree is dirty ({} path(s))", .0.len())]
     Dirty(Vec<String>),
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git {} failed: {stderr}", .args.join(" "))]
     GitFailed { args: Vec<String>, stderr: String },
@@ -103,7 +103,7 @@ pub fn dirty_paths(repo_root: &Path) -> Result<Vec<String>> {
 
 /// `true` if `target` names a local branch (`refs/heads/<target>`) in this
 /// repo — decides `switch` vs `checkout` below.
-fn is_local_branch(repo_root: &Path, target: &str) -> bool {
+fn is_local_branch(repo_root: &Path, target: &str) -> Result<bool> {
     user_git(
         repo_root,
         [
@@ -113,9 +113,8 @@ fn is_local_branch(repo_root: &Path, target: &str) -> bool {
             &format!("refs/heads/{target}"),
         ],
     )
-    .status()
-    .map(|s| s.success())
-    .unwrap_or(false)
+    .succeeds()
+    .map_err(CheckoutError::Spawn)
 }
 
 /// Refuse (`CheckoutError::Dirty`) on a dirty working tree; otherwise run
@@ -149,7 +148,7 @@ pub fn switch_repo(
         return Err(CheckoutError::Dirty(dirty));
     }
     let effective = resolve_target_via_store(repo_root, store, target)?;
-    let detached = !is_local_branch(repo_root, &effective);
+    let detached = !is_local_branch(repo_root, &effective)?;
     let verb = if detached { "checkout" } else { "switch" };
     run_git(repo_root, &[verb, &effective])?;
     Ok(CheckoutOutcome {
@@ -219,12 +218,12 @@ pub(crate) fn resolve_target_via_store(
     let sha = if crate::git::roots::is_object_id(target) {
         target.to_string()
     } else {
-        match rev_parse_commit_in(store.git_dir(), target) {
+        match rev_parse_commit_in(store.git_dir(), target)? {
             Some(sha) => sha,
             None => return Ok(target.to_string()),
         }
     };
-    if !object_exists_locally(repo_root, &sha) {
+    if !object_exists_locally(repo_root, &sha)? {
         fetch_sha_no_ref(repo_root, store.git_dir(), &sha)?;
     }
     Ok(sha)
@@ -233,26 +232,27 @@ pub(crate) fn resolve_target_via_store(
 /// `true` if `repo_root`'s own ODB already has `rev` — checked BEFORE any
 /// store lookup so a repeat checkout/worktree-add of an already-fetched
 /// review tip touches the store exactly zero times.
-fn object_exists_locally(repo_root: &Path, rev: &str) -> bool {
+fn object_exists_locally(repo_root: &Path, rev: &str) -> Result<bool> {
     user_git(repo_root, ["cat-file", "-e", rev])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .succeeds()
+        .map_err(CheckoutError::Spawn)
 }
 
 /// Resolve `rev` to a full commit sha INSIDE `store_git_dir` — never run
 /// against the user repo. `None` means the store doesn't have this name
-/// either (not an error: see [`resolve_target_via_store`]'s doc).
-fn rev_parse_commit_in(store_git_dir: &Path, rev: &str) -> Option<String> {
+/// either (not an error: see [`resolve_target_via_store`]'s doc). A git that
+/// gave no answer IS an error: taken for "not there", it would check out the
+/// clone's own, possibly stale, ref of that name.
+fn rev_parse_commit_in(store_git_dir: &Path, rev: &str) -> Result<Option<String>> {
     let out = user_git(store_git_dir, ["rev-parse", "--verify", "--quiet"])
         .arg(format!("{rev}^{{commit}}"))
         .output()
-        .ok()?;
+        .map_err(CheckoutError::Spawn)?;
     if !out.status.success() {
-        return None;
+        return Ok(None);
     }
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!sha.is_empty()).then_some(sha)
+    Ok((!sha.is_empty()).then_some(sha))
 }
 
 /// `git -C repo_root fetch --no-write-fetch-head <store_git_dir> <sha>` —
@@ -610,7 +610,7 @@ mod tests {
         );
         // The store-only NAME itself still does not exist locally — only
         // the object it pointed to does.
-        assert!(!object_exists_locally(&user, "refs/kbc/review/1/ps1"));
+        assert!(!object_exists_locally(&user, "refs/kbc/review/1/ps1").unwrap());
     }
 
     #[test]

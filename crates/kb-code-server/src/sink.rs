@@ -786,7 +786,7 @@ async fn process_fast(
     let is_rails = is_rails.clone();
     let comment_keywords = comment_keywords.clone();
     let secret_policy = secret_policy.clone();
-    let outcome = tokio::task::spawn_blocking(move || match msg {
+    let outcome = crate::exec::spawn_blocking(move || match msg {
         FastMsg::Upsert { repo, path } => {
             let occurrences_enabled = occurrences.repo_enabled(&repo.name);
             let is_rails_flag = is_rails.get(&repo.name).copied().unwrap_or(false);
@@ -906,7 +906,7 @@ async fn start_reconcile_job(
     };
 
     let store2 = store.clone();
-    let fingerprints: HashMap<String, FileRow> = tokio::task::spawn_blocking(move || {
+    let fingerprints: HashMap<String, FileRow> = crate::exec::spawn_blocking(move || {
         store2
             .list_files(repo_id)
             .map(|rows| rows.into_iter().map(|f| (f.path.clone(), f)).collect())
@@ -950,7 +950,7 @@ async fn step_reconcile_job(
     let store2 = store.clone();
     let comment_keywords2 = comment_keywords.clone();
     let secret_policy = job.secret_policy.clone();
-    let touched = tokio::task::spawn_blocking(move || {
+    let touched = crate::exec::spawn_blocking(move || {
         let gate = ReadGate::new(&repo.root, &secret_policy);
         let mut touched = Vec::new();
         for op in chunk {
@@ -1005,7 +1005,7 @@ async fn start_boot_job(
     let store2 = store.clone();
     let repo_root2 = repo_root.clone();
     let secret_policy = secret_policy.clone();
-    let outcome = tokio::task::spawn_blocking(move || -> ingest::Result<_> {
+    let outcome = crate::exec::spawn_blocking(move || -> ingest::Result<_> {
         // Before anything that can fail on the repository's own state: a
         // repo with no `HEAD` yet can still have stored rows to drop.
         let mut fingerprints: HashMap<String, (String, String)> = HashMap::new();
@@ -1168,7 +1168,7 @@ async fn step_boot_job(
             let repo_name = repo_name.clone();
             let group: Vec<(String, String)> = group.to_vec();
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
+                crate::exec::spawn_blocking(move || {
                     let mut out = Vec::with_capacity(group.len());
                     match GitRepo::open(&repo_root) {
                         Ok(repo) => {
@@ -1219,7 +1219,7 @@ async fn step_boot_job(
     let store2 = store.clone();
     let comment_keywords2 = comment_keywords.clone();
     let repo_name2 = job.repo_name.clone();
-    let (touched, delta) = tokio::task::spawn_blocking(move || {
+    let (touched, delta) = crate::exec::spawn_blocking(move || {
         let mut stats = ingest::WalkStats::default();
         let mut touched = Vec::new();
 
@@ -1312,7 +1312,7 @@ async fn finish_boot_job(
 ) {
     let store2 = store.clone();
     let repo_id = job.repo_id;
-    match tokio::task::spawn_blocking(move || {
+    match crate::exec::spawn_blocking(move || {
         ingest::rebuild_import_edges_for_repo(&store2, repo_id)
     })
     .await
@@ -1348,7 +1348,7 @@ async fn finish_boot_job(
     let store3 = store.clone();
     let symbol_index2 = symbol_index.clone();
     let repo_id2 = job.repo_id;
-    match tokio::task::spawn_blocking(move || symbol_index2.warm(&store3, repo_id2)).await {
+    match crate::exec::spawn_blocking(move || symbol_index2.warm(&store3, repo_id2)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(
             repo = %job.repo_name, error = %e,
@@ -1878,7 +1878,7 @@ mod tests {
     /// REAL caller (`mirror`'s drain thread — a plain `std::thread`, never
     /// a tokio worker) invokes it.
     async fn call_blocking(f: impl FnOnce() + Send + 'static) {
-        tokio::task::spawn_blocking(f).await.unwrap();
+        crate::exec::spawn_blocking(f).await.unwrap();
     }
 
     #[tokio::test]
@@ -2554,7 +2554,7 @@ mod tests {
         let flood_sink = sink.clone();
         let flood_repo_ref = repo_ref.clone();
         let flood_path = a_path.clone();
-        let flood = tokio::task::spawn_blocking(move || {
+        let flood = crate::exec::spawn_blocking(move || {
             for _ in 0..10_000 {
                 flood_sink.upsert_path(&flood_repo_ref, &flood_path);
             }

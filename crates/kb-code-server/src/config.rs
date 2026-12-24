@@ -358,14 +358,28 @@ pub struct ServerSection {
     #[serde(default)]
     pub hostnames: Vec<String>,
 
-    /// V70-A2 (SEC-15) — permits on the daemon-wide git-subprocess fan-out
-    /// semaphore ([`crate::state::AppState::git_fanout`]). Bounds how many
-    /// `git` children the merge-check / branches ahead-behind lanes may
-    /// have in flight AT ONCE across every request on a documented
-    /// IO-bound host; `0` is coerced to 1 (a semaphore with no permits
-    /// would wedge those two routes forever).
+    /// V70-A2 (SEC-15) — how many EXPENSIVE `git` reads (blame, a log, a
+    /// diff of many files, a merge check) all pages together may have
+    /// running at once ([`crate::exec::Gate`]) on a documented IO-bound
+    /// host; `0` is coerced to 1 (no place at all would refuse every such
+    /// page).
     #[serde(default = "ServerSection::default_git_fanout")]
     pub git_fanout: usize,
+
+    /// Seconds one `git` read of a page may run, and also may wait for its
+    /// place, before the page is answered with an error. At least
+    /// [`Self::MIN_GIT_TIMEOUT_SECS`].
+    #[serde(default = "ServerSection::default_git_timeout_secs")]
+    pub git_timeout_secs: u64,
+
+    /// Seconds one `git` call of background work, and one that writes, may
+    /// run. At least [`Self::MIN_GIT_BACKGROUND_TIMEOUT_SECS`].
+    #[serde(default = "ServerSection::default_git_background_timeout_secs")]
+    pub git_background_timeout_secs: u64,
+
+    /// MiB of output one `git` read of a page may print. Between 1 and 1024.
+    #[serde(default = "ServerSection::default_git_output_max_mib")]
+    pub git_output_max_mib: u64,
 }
 
 impl ServerSection {
@@ -379,6 +393,26 @@ impl ServerSection {
     /// lanes this bounds are fan-outs, not single-shot reads.
     pub const DEFAULT_GIT_FANOUT: usize = 4;
 
+    /// Two minutes. A page whose reader has left is stopped at once, so this
+    /// only ends a read that somebody still waits for and that will not
+    /// finish; an ordinary one takes milliseconds, and a loaded disk
+    /// stretches it to seconds, not to minutes.
+    pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 120;
+    /// Below this a loaded host fails pages that are only slow.
+    pub const MIN_GIT_TIMEOUT_SECS: u64 = 5;
+
+    /// Half an hour, the time the review store gives a network fetch: a walk
+    /// over a long history on a slow disk is work, not a fault.
+    pub const DEFAULT_GIT_BACKGROUND_TIMEOUT_SECS: u64 = 1800;
+    /// Below this a first index or a checkout of a large repository could
+    /// never finish.
+    pub const MIN_GIT_BACKGROUND_TIMEOUT_SECS: u64 = 60;
+
+    /// Three times the largest file the reader shows (10 MiB). The bytes are
+    /// copied into a string and again into the reply, so four such pages at
+    /// once stay below half a gigabyte.
+    pub const DEFAULT_GIT_OUTPUT_MAX_MIB: u64 = 32;
+
     fn default_addr() -> String {
         Self::DEFAULT_ADDR.to_string()
     }
@@ -387,9 +421,39 @@ impl ServerSection {
         Self::DEFAULT_GIT_FANOUT
     }
 
+    fn default_git_timeout_secs() -> u64 {
+        Self::DEFAULT_GIT_TIMEOUT_SECS
+    }
+
+    fn default_git_background_timeout_secs() -> u64 {
+        Self::DEFAULT_GIT_BACKGROUND_TIMEOUT_SECS
+    }
+
+    fn default_git_output_max_mib() -> u64 {
+        Self::DEFAULT_GIT_OUTPUT_MAX_MIB
+    }
+
     /// The configured fan-out, coerced to at least one permit.
     pub fn resolved_git_fanout(&self) -> usize {
         self.git_fanout.max(1)
+    }
+
+    pub fn resolved_git_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.git_timeout_secs.max(Self::MIN_GIT_TIMEOUT_SECS))
+    }
+
+    /// Never shorter than what a page gets.
+    pub fn resolved_git_background_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.git_background_timeout_secs
+                .max(Self::MIN_GIT_BACKGROUND_TIMEOUT_SECS),
+        )
+        .max(self.resolved_git_timeout())
+    }
+
+    /// In bytes.
+    pub fn resolved_git_output_max(&self) -> usize {
+        (self.git_output_max_mib.clamp(1, 1024) as usize) << 20
     }
 }
 
@@ -399,6 +463,9 @@ impl Default for ServerSection {
             addr: Self::default_addr(),
             hostnames: Vec::new(),
             git_fanout: Self::default_git_fanout(),
+            git_timeout_secs: Self::default_git_timeout_secs(),
+            git_background_timeout_secs: Self::default_git_background_timeout_secs(),
+            git_output_max_mib: Self::default_git_output_max_mib(),
         }
     }
 }
@@ -2689,6 +2756,27 @@ mod docs_coverage_tests {
     #[test]
     fn every_kb_code_server_key_is_documented() {
         assert_documented("server", &["ServerSection"]);
+    }
+
+    /// A value below its floor would fail every page, or every first index,
+    /// of a loaded host.
+    #[test]
+    fn the_git_limits_keep_their_floors() {
+        let section = |toml: &str| toml::from_str::<super::ServerSection>(toml).unwrap();
+        let secs = std::time::Duration::from_secs;
+
+        let zero = section(
+            "git_timeout_secs = 0\ngit_background_timeout_secs = 0\ngit_output_max_mib = 0\n",
+        );
+        assert_eq!(zero.resolved_git_timeout(), secs(5));
+        assert_eq!(zero.resolved_git_background_timeout(), secs(60));
+        assert_eq!(zero.resolved_git_output_max(), 1 << 20);
+
+        // Background work never has less time than a page.
+        let long_pages = section("git_timeout_secs = 7200\n");
+        assert_eq!(long_pages.resolved_git_timeout(), secs(7200));
+        assert_eq!(long_pages.resolved_git_background_timeout(), secs(7200));
+        assert_eq!(long_pages.resolved_git_output_max(), 32 << 20);
     }
 
     #[test]

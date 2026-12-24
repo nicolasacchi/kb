@@ -328,7 +328,7 @@ pub async fn recipe_run_route(
     let store = state.store.clone();
     let blame_cache = state.blame_cache.clone();
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         run_recipe(
             recipe,
             &store,

@@ -414,6 +414,36 @@ async fn a_foreign_origin_is_refused_and_a_loopback_one_is_not() {
     assert_eq!(resp.status(), 200);
 }
 
+/// A page of another site cannot read a reply, but an image on it still made
+/// the daemon do the work.
+#[tokio::test]
+async fn another_site_can_link_to_a_read_but_not_embed_it() {
+    let repo = fixture_repo();
+    let (_tmp, base) = boot_default(repo.path()).await;
+    let client = reqwest::Client::new();
+    let get = |mode: &'static str, dest: &'static str| {
+        client
+            .get(format!("{base}/api/repos"))
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("Sec-Fetch-Mode", mode)
+            .header("Sec-Fetch-Dest", dest)
+    };
+
+    let image = get("no-cors", "image").send().await.unwrap();
+    assert_problem(image, "urn:kb:errors:origin-refused").await;
+
+    let link = get("navigate", "document").send().await.unwrap();
+    assert_eq!(link.status(), 200);
+
+    // An allowed cross-origin caller is judged by its Origin alone.
+    let allowed = get("cors", "empty")
+        .header("Origin", "http://localhost:3000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), 200);
+}
+
 // --- 4. the mutation header ----------------------------------------------
 
 #[tokio::test]

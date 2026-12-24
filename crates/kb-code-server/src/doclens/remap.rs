@@ -88,7 +88,7 @@ pub const MAX_REMAP_PATHS: usize = 120;
 /// its siblings").
 #[derive(Debug, thiserror::Error)]
 pub enum RemapError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },
@@ -303,7 +303,9 @@ fn rev_parse_commit(root: &Path, sha: &str) -> Result<Option<String>> {
 ///
 /// `pub(crate)` (not private) — CT-F2's "when written" check (`resolve`'s
 /// `DeclaredEraCache`) reuses this SAME direct blob-address lookup rather
-/// than forking a second existence check.
+/// than forking a second existence check. Unlike the other reads of that
+/// check it has no word for "could not look", so a limit reached here is the
+/// request's to report (`crate::exec::told`).
 pub(crate) fn path_exists_at_rev(root: &Path, sha: &str, path: &str) -> Result<bool> {
     let spec = format!("{sha}:{path}");
     let out = user_git(root, ["cat-file", "-e", &spec])
@@ -347,6 +349,7 @@ fn run_diff(root: &Path, sha: &str, path: &str) -> Result<String> {
             path,
         ],
     )
+    .cheap()
     .output()
     .map_err(RemapError::Spawn)?;
     if !out.status.success() {
@@ -386,6 +389,7 @@ fn blob_size_at_rev(root: &Path, sha: &str, path: &str) -> Result<u64> {
 fn show_blob_at_rev(root: &Path, sha: &str, path: &str) -> Result<Vec<u8>> {
     let spec = format!("{sha}:{path}");
     let out = user_git(root, ["show", &spec])
+        .cheap()
         .output()
         .map_err(RemapError::Spawn)?;
     if !out.status.success() {
@@ -408,12 +412,12 @@ pub(crate) fn read_text_at_rev(
     path: &str,
     cap: u64,
 ) -> std::result::Result<String, &'static str> {
-    match blob_size_at_rev(root, sha, path) {
+    match crate::exec::told(|| blob_size_at_rev(root, sha, path)) {
         Ok(size) if size > cap => return Err("file_too_large"),
         Ok(_) => {}
         Err(_) => return Err("unreadable"),
     }
-    match show_blob_at_rev(root, sha, path) {
+    match crate::exec::told(|| show_blob_at_rev(root, sha, path)) {
         Ok(bytes) if bytes.len() as u64 > cap => Err("file_too_large"),
         Ok(bytes) => String::from_utf8(bytes).map_err(|_| "not_text"),
         Err(_) => Err("unreadable"),
@@ -570,7 +574,9 @@ impl RevRemap {
                 return Some(SpanRemap::BudgetExhausted);
             }
             self.budget -= 1;
-            let entry = compute_path_map(&self.root, &sha, path);
+            // `diff_failed` on the wire says it for the one path; the rest of
+            // the lens stands.
+            let entry = crate::exec::told(|| compute_path_map(&self.root, &sha, path));
             self.memo.insert(path.to_string(), entry);
         }
         Some(match self.memo.get(path) {

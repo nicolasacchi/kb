@@ -417,7 +417,7 @@ pub async fn load_set(
     let base = ps.base_sha.clone();
     let tip = ps.tip_sha.clone();
     let (commits, truncated_from) =
-        tokio::task::spawn_blocking(move || commit_list(&repo_root, &base, &tip))
+        crate::exec::spawn_blocking(move || commit_list(&repo_root, &base, &tip))
             .await
             .map_err(|e| {
                 ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())

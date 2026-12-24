@@ -269,7 +269,7 @@ impl Drop for BlockingGuard {
     }
 }
 
-/// `tokio::task::spawn_blocking`, but when called from inside a job body
+/// `exec::spawn_blocking`, but when called from inside a job body
 /// the closure is COUNTED against that job until it has finished. Outside
 /// a job it is exactly `spawn_blocking`. Every blocking call on the
 /// start-pr / sync paths goes through this, so [`sweep`] can tell "the
@@ -280,7 +280,7 @@ where
     R: Send + 'static,
 {
     let guard = BlockingGuard::current();
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         let _in_flight = guard;
         f()
     })
@@ -1195,7 +1195,7 @@ mod tests {
                 .await;
             }),
         ));
-        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+        crate::exec::spawn_blocking(move || started_rx.recv().unwrap())
             .await
             .unwrap();
         task.abort();

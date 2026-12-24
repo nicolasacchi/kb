@@ -2300,7 +2300,7 @@ pub(crate) async fn compose_findings_list(
     // uses for its own git reads, never through `state.store.run_blocking`.
     let touched_by_finding = {
         let root = git_ctx.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::exec::spawn_blocking(move || {
             review_finding_touches::compute_touched_in(&root, &patchsets, &touch_queries)
         })
         .await

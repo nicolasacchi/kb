@@ -1525,7 +1525,7 @@ pub fn spawn_boot_bundle_backup(state: SharedState) -> tokio::task::JoinHandle<(
         };
         let marker = state_dir.join(BOOT_BACKUP_PENDING_FILE);
         let db_path = state_dir.join("index.db");
-        let res = tokio::task::spawn_blocking(move || {
+        let res = crate::exec::spawn_blocking(move || {
             if !marker.exists() {
                 return None;
             }
@@ -2064,7 +2064,7 @@ pub fn spawn_maintenance_worker(state: SharedState) -> tokio::task::JoinHandle<(
                     // Should-fix: log a panicked pass instead of silently
                     // dropping the JoinError — a swallowed panic here would
                     // otherwise look identical to "nothing was due".
-                    if let Err(e) = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = crate::exec::spawn_blocking(move || {
                         run_scheduler_pass(&st.review_stores, &st.store, now)
                     })
                     .await
@@ -2336,7 +2336,7 @@ async fn store_gc_route_inner(state: SharedState, name: String, body: GcBody) ->
     }
     let st = state.clone();
     let n = name.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::exec::spawn_blocking(move || {
         let row = store_row_for(&st, &n)?;
         let now = chrono::Utc::now().timestamp();
         // `run_gc_now` takes the ops lock ITSELF, for the whole
@@ -2399,7 +2399,7 @@ async fn store_maintain_route_inner(
     }
     let st = state.clone();
     let n = name.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::exec::spawn_blocking(move || {
         let row = store_row_for(&st, &n)?;
         let now = chrono::Utc::now().timestamp();
         let tasks: Vec<MaintTask> = match &body.task {
@@ -2492,7 +2492,7 @@ async fn store_restore_route_inner(
     }
     let st = state.clone();
     let n = name.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::exec::spawn_blocking(move || {
         let row = store_row_for(&st, &n)?;
         let now = chrono::Utc::now().timestamp();
         restore_bundle(&st.review_stores, &row, &bundle, now).map_err(|e| {

@@ -419,8 +419,12 @@ impl GitCtx {
         mut f: impl FnMut(&dyn GitRoot) -> Result<T, E>,
     ) -> Result<T, E> {
         if let Some(store) = &self.store {
-            if let Ok(v) = f(store) {
-                return Ok(v);
+            match f(store) {
+                Ok(v) => return Ok(v),
+                // The store was not asked to the end (`crate::exec`): that is
+                // no miss, and the same limit would meet the second try.
+                Err(e) if crate::exec::answer_is_cut() => return Err(e),
+                Err(_) => {}
             }
             self.stats.odb_miss.fetch_add(1, Ordering::Relaxed);
         }

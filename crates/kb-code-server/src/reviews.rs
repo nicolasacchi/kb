@@ -148,7 +148,7 @@ pub fn should_auto_capture(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReviewGitError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },
@@ -885,22 +885,11 @@ fn run_git_stdin(
     args: &[&str],
     stdin: Vec<u8>,
 ) -> Result<Vec<u8>, ReviewGitError> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = user_git(repo_root.git_path(), args)
+    let output = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stdin(stdin)
+        .output()
         .map_err(ReviewGitError::Spawn)?;
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(&stdin)
-        .map_err(ReviewGitError::Spawn)?;
-    let output = child.wait_with_output().map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
         return Err(ReviewGitError::GitFailed {
             status: output.status.code().unwrap_or(-1),

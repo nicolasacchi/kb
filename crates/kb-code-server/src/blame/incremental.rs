@@ -1,4 +1,4 @@
-//! Streamed `git blame --incremental` subprocess wrapper (ADR-4: shells out
+//! `git blame --incremental` subprocess wrapper (ADR-4: shells out
 //! rather than reimplementing git's own blame algorithm — the exact same
 //! precedent `mirror::reconcile::run_git_diff` already established for
 //! diff-shaped work) plus a from-scratch parser for the incremental wire
@@ -39,10 +39,8 @@ use crate::git::user_git;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufRead;
 use std::path::Path;
-use std::process::Stdio;
-use std::thread;
 
 /// One attributed line-group from `git blame --incremental`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -75,7 +73,7 @@ pub struct BlameRegion {
 
 #[derive(Debug, thiserror::Error)]
 pub enum IncrementalError {
-    #[error("failed to spawn git blame: {0}")]
+    #[error("could not run git blame: {0}")]
     Spawn(std::io::Error),
     #[error("git blame failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },
@@ -142,94 +140,40 @@ fn build_args(opts: &BlameOptions<'_>) -> Vec<OsString> {
     args
 }
 
-/// Run `git blame --incremental` per `opts`, invoking `on_region` as each
-/// region completes — the streaming form. Blocking: spawns a real
-/// subprocess and reads its stdout synchronously; an async caller MUST wrap
-/// this in `spawn_blocking` (mirrors every other git-subprocess call in
-/// this crate — see `mirror::reconcile`'s module doc, and note `GitRepo`
-/// itself is `!Send`, so a caller inside `spawn_blocking` cannot share one
-/// across the boundary — reopen fresh inside the blocking closure instead).
-pub fn run_streaming(
-    opts: &BlameOptions<'_>,
-    mut on_region: impl FnMut(BlameRegion),
-) -> Result<()> {
-    let args = build_args(opts);
-    let mut child = user_git(opts.repo_root, &args)
-        .envs(
-            opts.alternates
-                .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir)),
-        )
-        .stdin(if opts.contents.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(IncrementalError::Spawn)?;
+/// Run `git blame --incremental` per `opts` and collect its regions in git's
+/// order. Blocking: spawns a real subprocess and waits for its end; an async
+/// caller MUST wrap this in `spawn_blocking` (mirrors every other
+/// git-subprocess call in this crate — see `mirror::reconcile`'s module doc,
+/// and note `GitRepo` itself is `!Send`, so a caller inside `spawn_blocking`
+/// cannot share one across the boundary — reopen fresh inside the blocking
+/// closure instead).
+pub fn run_collect(opts: &BlameOptions<'_>) -> Result<Vec<BlameRegion>> {
+    let mut git = user_git(opts.repo_root, build_args(opts)).envs(
+        opts.alternates
+            .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir)),
+    );
+    if let Some(bytes) = opts.contents {
+        git = git.stdin(bytes.to_vec());
+    }
+    let output = git.output().map_err(IncrementalError::Spawn)?;
+    if !output.status.success() {
+        return Err(IncrementalError::GitFailed {
+            status: output.status.code().unwrap_or(-1),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
 
-    // Feed `--contents` bytes on a DEDICATED thread rather than inline here.
-    // Writing directly before/while reading stdout risks a classic pipe
-    // deadlock once the payload exceeds the OS pipe buffer (~64 KiB on
-    // Linux): git can block trying to write blame metadata to stdout while
-    // waiting on us to finish writing stdin, and we'd be blocked reading
-    // stdout — neither side ever makes progress. A separate thread sidesteps
-    // that regardless of payload size.
-    let stdin_thread = opts.contents.map(|bytes| {
-        let mut stdin = child
-            .stdin
-            .take()
-            .expect("stdin piped when contents is Some");
-        let bytes = bytes.to_vec();
-        thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
-            // `stdin` drops here, closing the pipe — signals EOF to git.
-        })
-    });
-
-    let stdout = child.stdout.take().expect("stdout always piped");
-    let mut stderr_pipe = child.stderr.take().expect("stderr always piped");
-    let stderr_thread = thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = stderr_pipe.read_to_string(&mut buf);
-        buf
-    });
-
-    let reader = BufReader::new(stdout);
+    let mut out = Vec::new();
     let mut parser = Parser::new();
-    for line in reader.lines() {
+    for line in output.stdout.as_slice().lines() {
         let line = line.map_err(IncrementalError::Io)?;
         if let Some(region) = parser.feed_line(&line)? {
-            on_region(region);
+            out.push(region);
         }
-    }
-
-    if let Some(t) = stdin_thread {
-        let _ = t.join();
-    }
-    let stderr = stderr_thread.join().unwrap_or_default();
-    let status = child.wait().map_err(IncrementalError::Io)?;
-    if !status.success() {
-        return Err(IncrementalError::GitFailed {
-            status: status.code().unwrap_or(-1),
-            stderr,
-        });
     }
     if !parser.is_complete() {
         return Err(IncrementalError::TruncatedOutput);
     }
-    Ok(())
-}
-
-/// Collect-all convenience — `crate::blame`'s v1 service (and the v1
-/// `GET /api/blame` route) uses this rather than the streaming form; a
-/// streaming SSE/chunked upgrade is the documented path if a very large
-/// file's time-to-first-region ever matters (see `crate::blame`'s module
-/// doc note on the v1 scope decision).
-pub fn run_collect(opts: &BlameOptions<'_>) -> Result<Vec<BlameRegion>> {
-    let mut out = Vec::new();
-    run_streaming(opts, |r| out.push(r))?;
     Ok(out)
 }
 
@@ -262,7 +206,7 @@ struct Partial {
 }
 
 /// Streaming state machine over `git blame --incremental`'s line protocol.
-/// Exposed (not just an implementation detail of [`run_streaming`]) so the
+/// Exposed (not just an implementation detail of [`run_collect`]) so the
 /// protocol logic itself is unit-testable against captured transcripts
 /// without spawning a real `git` process.
 #[derive(Debug, Default)]
@@ -808,25 +752,5 @@ filename f.txt
             }
             other => panic!("expected GitFailed, got: {other:?}"),
         }
-    }
-
-    #[test]
-    fn streaming_form_invokes_the_callback_once_per_region() {
-        let repo = multi_author_repo();
-        let opts = BlameOptions {
-            repo_root: repo.path(),
-            path: "f.txt",
-            rev: Some("HEAD"),
-            contents: None,
-            ignore_revs_file: None,
-            line_range: None,
-            alternates: None,
-        };
-        let mut count = 0usize;
-        run_streaming(&opts, |_region| count += 1).unwrap();
-        assert!(count >= 3, "expected at least 3 regions, got {count}");
-
-        let collected = run_collect(&opts).unwrap();
-        assert_eq!(count, collected.len());
     }
 }

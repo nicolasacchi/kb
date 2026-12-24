@@ -53,7 +53,7 @@ use crate::numstat::FileChange;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },

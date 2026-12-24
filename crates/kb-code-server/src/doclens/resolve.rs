@@ -1856,7 +1856,7 @@ pub(crate) async fn resolve_lens(
     // blocking half where `RevRemap::prepare`'s `git rev-parse` is legal.
     let code_rev = d.code_rev.clone();
 
-    let (facts, resolved, rev_remap) = tokio::task::spawn_blocking(move || {
+    let (facts, resolved, rev_remap) = crate::exec::spawn_blocking(move || {
         let facts = repo_facts(&store, repo_id, &root);
         if facts.state != "ready" {
             return (facts, None, None);
@@ -2101,7 +2101,7 @@ pub(crate) async fn resolve_scorecard(
             let root = entry.path.clone();
             let repo_id = state.repo_ids.get(&entry.name).copied();
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
+                crate::exec::spawn_blocking(move || {
                     score_one_repo(&store, &name, &root, repo_id, &rows)
                 })
                 .await

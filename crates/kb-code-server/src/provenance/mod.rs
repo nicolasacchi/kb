@@ -78,7 +78,7 @@ pub(crate) async fn blame_regions(
     let repo_root = repo.path.clone();
     let blame_cache = state.blame_cache.clone();
     let path_owned = path.to_string();
-    let result = tokio::task::spawn_blocking(move || -> blame::Result<blame::BlameResult> {
+    let result = crate::exec::spawn_blocking(move || -> blame::Result<blame::BlameResult> {
         let git = GitRepo::open(&repo_root)?;
         blame::blame_file(
             &blame_cache,
@@ -113,7 +113,7 @@ pub(crate) async fn line_timeline(
     let _ = state; // symmetry with `blame_regions`'s signature; no daemon state needed today.
     let repo_root = repo.path.clone();
     let path_owned = path.to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         blame::line_timeline(&repo_root, &path_owned, line, blame::DEFAULT_MAX_ENTRIES)
     })
     .await

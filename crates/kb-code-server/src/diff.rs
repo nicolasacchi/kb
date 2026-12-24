@@ -18,7 +18,7 @@
 //!
 //! BLOCKING — a real subprocess spawn + synchronous stdout read. Callers
 //! MUST run [`diff_file`] inside `spawn_blocking`, exactly like
-//! `blame::incremental::run_streaming` and `sessiondiff::git_diff`'s own
+//! `blame::incremental::run_collect` and `sessiondiff::git_diff`'s own
 //! docs require.
 //!
 //! # Why `DiffError` isn't shared with its siblings
@@ -57,7 +57,7 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiffError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git diff failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },
@@ -145,6 +145,7 @@ pub fn diff_file_ctx(
     args.push(path);
 
     let output = user_git(repo_root, &args)
+        .cheap()
         .output()
         .map_err(DiffError::Spawn)?;
     // `git diff` exits 0 (no difference) or 1 (differences found) on
@@ -215,6 +216,7 @@ pub fn diff_blob_pair_ctx(
             &to_spec,
         ],
     )
+    .cheap()
     .output()
     .map_err(DiffError::Spawn)?;
     match output.status.code() {
