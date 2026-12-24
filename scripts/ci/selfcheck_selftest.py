@@ -767,6 +767,23 @@ class SelfCheck(unittest.TestCase):
                 self.assertEqual(len(e), 1, (job, label, e))
                 self.assertIn(f"`{job}` needs exactly one step `run: {recipe}`", e[0], label)
 
+    def test_local_embedder_is_used_only_where_the_embedder_lane_tests(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "crates/kb-core/src"))
+
+        def errors(name, text):
+            with open(os.path.join(root, "crates/kb-core/src", name), "w", encoding="utf-8") as f:
+                f.write(text)
+            errs = []
+            selfcheck.check_local_embedder(root, errs)
+            return "\n".join(errs)
+
+        gate = '#[cfg(feature = "local-embedder")]\nfn f() {}\n'
+        self.assertEqual(errors("embed.rs", gate), "")
+        self.assertEqual(errors("other.rs", '// the `local-embedder` feature\n'), "")
+        self.assertIn("crates/kb-core/src/other.rs", errors("other.rs", gate))
+
     def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
         def errors(toml):
             root = tempfile.mkdtemp()

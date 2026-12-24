@@ -30,6 +30,10 @@ retries = 0
 # A red leg reports every failure at once: the next try may wait hours for a runner.
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 3 }
+# ts-rs writes a type's TypeScript file from a generated test, `export_bindings_*`.
+# CI builds the sweep with the `ts-export` features on, so that `just types-check`
+# and `just gen-ts-code-check` need no second build; those recipes run these tests.
+default-filter = 'not test(/export_bindings_/)'
 
 # v0.44 F1 -- machine-readable report for scripts/ci/witness.py: the lane is
 # decided from this file (failed == 0 and executed >= the nextest floor in

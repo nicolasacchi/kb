@@ -61,6 +61,8 @@ without running. Every check reads committed text; nothing builds.
      build-fast computes every such output (check_job_level_skips).
  17. the generated TypeScript types are regenerated and compared by one step
      that can fail its test job (check_generated_types).
+ 18. kb-core uses its `local-embedder` feature only in the files whose tests
+     embedder-test runs (check_local_embedder).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -754,6 +756,20 @@ def check_generated_types(root, errs):
             errs.append(f"ci.yml: `{job}` needs exactly one step `run: {recipe}`, without `continue-on-error` (nothing else compares the generated types)")
 
 
+# The kb-core sources `local-embedder` changes. embedder-test runs the lib tests
+# whose name contains `embed`; workspace-test runs all of them without the feature.
+LOCAL_EMBEDDER_FILES = ("crates/kb-core/src/embed.rs",)
+
+
+def check_local_embedder(root, errs):
+    """A second file under the feature would be compiled by embedder-test and
+    tested by no lane."""
+    for path in sorted(glob.glob(os.path.join(root, "crates/kb-core/**/*.rs"), recursive=True)):
+        rel = os.path.relpath(path, root)
+        if rel not in LOCAL_EMBEDDER_FILES and re.search(r'feature\s*=\s*"local-embedder"', open(path, encoding="utf-8").read()):
+            errs.append(f"{rel}: uses the feature `local-embedder`, but ci.yml's embedder-test runs only the lib tests named `embed*`; widen its filter, then list the file in LOCAL_EMBEDDER_FILES (scripts/ci/selfcheck.py)")
+
+
 def shard_counts():
     """{suite: number of shards}; the suite's name is its lane in ci/test-floors.toml."""
     return {name: suite.shards for name, suite in sibling("e2e-shards.py").SUITES.items()}
@@ -864,6 +880,7 @@ def run(root, today):
     check_gate_conditions(root, errs)
     check_job_level_skips(root, errs)
     check_generated_types(root, errs)
+    check_local_embedder(root, errs)
     check_dev_profile(root, errs)
     return errs
 
@@ -879,7 +896,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI dev profile: ok")
     return 0
 
 
