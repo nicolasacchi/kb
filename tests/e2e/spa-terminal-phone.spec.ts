@@ -406,7 +406,7 @@ test.describe("T17 phone terminal: reconnect @phone", () => {
     expect(await page.locator(VP).getAttribute("data-kb-term-resets")).toBe("1");
     await expect(page.locator('[data-testid="kb-term-phone-jump"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-phone-jump"]').click();
-    expect(await num(page, "vy")).toBe(await num(page, "base"));
+    await expect.poll(async () => (await num(page, "base")) - (await num(page, "vy"))).toBe(0);
   });
 });
 
@@ -466,7 +466,8 @@ test.describe("T17 phone terminal: host and lifecycle @phone", () => {
     expect(stats.sockets).toBe(1);
     expect(stats.tickets).toBe(1);
     expect(await page.locator(VP).getAttribute("data-kb-term-resets")).toBe("1");
-    expect(await num(page, "len")).toBeGreaterThanOrEqual(1500);
+    // The line count is written once per frame, after the offset: wait for it.
+    await expect.poll(() => num(page, "len")).toBeGreaterThanOrEqual(1500);
   });
 });
 

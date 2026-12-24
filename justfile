@@ -439,8 +439,11 @@ types:
 # getrandom loses its `sys_rng` feature, and kb-core + kb-server recompile
 # (3m26s measured in CI). With this selection the build is the one `just ci`
 # / CI's nextest sweep already produced.
+#
+# KB_WORKSPACE_FEATURES: the `--features ...` CI's sweep was built with, for the
+# same reason. Empty locally.
 api-docs:
-    cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test api_docs -- --ignored
+    cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip {{env('KB_WORKSPACE_FEATURES', '')}} --test api_docs -- --ignored
 
 # Drift guard for the route table (same shape as types-check).
 api-docs-check: api-docs

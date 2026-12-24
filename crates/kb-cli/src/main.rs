@@ -1471,8 +1471,8 @@ enum Cmd {
     },
     /// Reader links: issue, list, set and revoke the tokens behind the
     /// `[reader]` surface (an e-ink-friendly view of an allowlist of
-    /// corpora; read-only unless a token is granted comments). Offline:
-    /// edits the token directory named by `[reader] tokens_dir`, no daemon
+    /// corpora; read-only unless a token is granted comments or reads as a
+    /// user). Offline: edits the token directory named by `[reader] tokens_dir`, no daemon
     /// call. The token is shown once at issue.
     Reader {
         #[command(subcommand)]
@@ -1781,26 +1781,36 @@ enum ReaderCmd {
         /// Print the result as JSON (the token is in it).
         #[arg(long)]
         json: bool,
-        /// Let this link read and add comments (only in corpora listed in
-        /// `[reader] comment_corpora`). Off by default.
+        /// Let this link read and add comments and replies (only in corpora
+        /// listed in `[reader] comment_corpora`). Off by default.
         #[arg(long)]
         comments: bool,
+        /// Let this link show and change what USER has read (USER must be in
+        /// `[reader] reading_users`). Anyone holding the link sees it. Off by
+        /// default.
+        #[arg(long, value_name = "USER")]
+        reads_as: Option<String>,
     },
-    /// List tokens (id, label, state, expiry, comments, corpora). Never
-    /// shows a secret.
+    /// List tokens (id, label, state, expiry, comments, reads as, corpora).
+    /// Never shows a secret.
     List {
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
-    /// Change an attribute of an issued token without re-issuing it.
+    /// Change the grants of an issued token without re-issuing it.
+    #[command(group(clap::ArgGroup::new("grant").required(true).multiple(true)))]
     Set {
         /// The id shown by `kb reader list` (or a unique prefix).
         id: String,
         /// Switch the comments grant `on` or `off`.
-        #[arg(long, value_parser = ["on", "off"])]
-        comments: String,
+        #[arg(long, value_parser = ["on", "off"], group = "grant")]
+        comments: Option<String>,
+        /// Let the link show and change what USER has read (USER must be in
+        /// `[reader] reading_users`), or `off`.
+        #[arg(long, value_name = "USER|off", group = "grant")]
+        reads_as: Option<String>,
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
     },
@@ -8387,6 +8397,7 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens_dir,
                 json,
                 comments,
+                reads_as,
             } => commands::reader::issue(commands::reader::IssueArgs {
                 config: cli.config.as_ref(),
                 label: &label,
@@ -8395,15 +8406,18 @@ async fn run(cli: Cli) -> Result<()> {
                 tokens_dir: tokens_dir.as_ref(),
                 json,
                 comments,
+                reads_as: reads_as.as_deref(),
             }),
             ReaderCmd::Set {
                 id,
                 comments,
+                reads_as,
                 tokens_dir,
             } => commands::reader::set(commands::reader::SetArgs {
                 config: cli.config.as_ref(),
                 id: &id,
-                comments: comments == "on",
+                comments: comments.map(|c| c == "on"),
+                reads_as: reads_as.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
             }),
             ReaderCmd::List { tokens_dir, json } => {

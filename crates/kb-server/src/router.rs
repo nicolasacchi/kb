@@ -1268,6 +1268,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/kb/{kb}/history/reading",
             post(routes::history::post_reading),
         )
+        // The read/unread mark of a document: the same person, the same store.
+        .route(
+            "/kb/{kb}/artifacts/{id}/mark",
+            put(routes::history::put_mark),
+        )
         .layer(from_fn_with_state(history_limiter, rate_limit));
 
     let api = api

@@ -339,7 +339,10 @@ to the history append-only invariant (#8) — never an edit path.
 
 Only these two tables are prunable by age. `edges` has no timestamp
 column and cannot be time-pruned — dangling edges are swept by the
-delete cascade + reconcile orphan pass instead.
+delete cascade + reconcile orphan pass instead. `reading_places` (one row per
+person and document: the place, the furthest point and the read/unread mark)
+is kept on purpose: where somebody is in a document does not age, so the
+percentage and the state in the lists outlive the pruned visits.
 
 ```toml
 [retention]
@@ -636,21 +639,24 @@ capped at 256 bytes, refused rather than truncated; raw text is never written.
 
 Reader links: a **second trust boundary** beside the operator tier, for a
 browser that cannot run the SPA (an e-ink reader) and for sharing a view
-without handing out the operator bearer. It is read-only, with ONE opt-in
-exception: a token granted comments may add comments (see "Comments" below). **Off by default**; with no
+without handing out the operator bearer. It is read-only, with TWO opt-in
+exceptions: a token granted comments may comment and reply (see "Comments"
+below), and a token that reads as a user shows and changes that user's reading
+state (see "Reading state" below). **Off by default**; with no
 `[reader]` section, or `enabled = false`, nothing is mounted and the reader
 Host is just an unknown Host.
 
 When enabled, ONE dedicated Host serves hand-rendered, sanitised
-pages (a home page, a corpus list with paging, a single-corpus keyword
-search, a reading view) to anyone holding an unguessable link token in the
+pages (a home page, corpus lists, keyword search, documents in pages, their
+contents and comments) to anyone holding an unguessable link token in the
 URL path, `https://reader.example.com/r/<token>/`. A token names corpora and
-nothing else: it grants no identity, never reaches `/api`, and no header
-(`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The
+its grants: it is no identity, never reaches `/api`, and no header
+(`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The user a
+token may read as is only a key into that user's reading state. The
 reader Host is refused on `/api`, `/capture` and `/metrics`, and is never the
 SPA shell. The only header read for identity is none; `Cookie` is read for
 display preferences only, and `Origin`/`Sec-Fetch-Site` only to refuse a
-foreign comment post. This is a deliberate, narrow amendment to the
+foreign form post. This is a deliberate, narrow amendment to the
 one-trust-tier rule (README Non-goals, invariant #4), not an ACL inside the
 operator tier.
 
@@ -659,15 +665,16 @@ operator tier.
 | `enabled` | bool | `false` | Master switch. |
 | `hostname` | string | `""` | The Host the reader answers on, a bare label such as `reader.example.com` (no scheme, port or path). Required when enabled. It must not appear in `[server] hostnames`, equal the `parent_origin` host, sit under `artifact_host_suffix`, or be a loopback name: the operator surface and the reader surface never share a Host. |
 | `corpora` | list of kb names | `[]` | The CEILING: the only corpora any token can ever read. An explicit allowlist, never a deny list; empty = nothing. Each token's own list is intersected with it. |
-| `tokens_dir` | path | `""` | Directory holding one small JSON record per token (`<id>.json`: id, label, SHA-256 of the token, corpora, created, expires, revoked). Empty = `<state>/reader-tokens/`. `kb reader` writes it (tmp + fsync + atomic rename); the daemon re-lists it at most every 5 seconds and re-reads on a changed inode/mtime/size, so a revocation takes effect within about 5 seconds. A missing directory is an empty store; an unreadable directory, or ANY record that cannot be read or parsed, makes the daemon DENY EVERY TOKEN until it is repaired (fail closed). Records are world-readable on purpose (a hash of a 256-bit value plus a label) so a daemon running as another uid, in a container, can read them. When the CLI and the daemon are on different hosts or containers, share a DIRECTORY by bind mount: a single bind-mounted file keeps pointing at the old inode after a rename and a revocation would silently not apply. |
+| `tokens_dir` | path | `""` | Directory holding one small JSON record per token (`<id>.json`: id, label, SHA-256 of the token, corpora, created, expires, revoked, and the comments and `reads_as` grants when set). Empty = `<state>/reader-tokens/`. `kb reader` writes it (tmp + fsync + atomic rename); the daemon re-lists it at most every 5 seconds and re-reads on a changed inode/mtime/size, so a revocation takes effect within about 5 seconds. A missing directory is an empty store; an unreadable directory, or ANY record that cannot be read or parsed, makes the daemon DENY EVERY TOKEN until it is repaired (fail closed). Records are world-readable on purpose (a hash of a 256-bit value plus a label) so a daemon running as another uid, in a container, can read them. When the CLI and the daemon are on different hosts or containers, share a DIRECTORY by bind mount: a single bind-mounted file keeps pointing at the old inode after a rename and a revocation would silently not apply. |
 | `page_size` | int | `30` | Titles per page on the corpus list (1..=200). |
 | `max_doc_bytes` | int | `400000` | A document larger than this (checked on the raw file, before parsing) shows a "too large for this reader" stub instead of being rendered (1..=5000000). |
-| `rate_per_minute` | int | `60` | Requests per minute per token before 429. |
+| `rate_per_minute` | int | `60` | Requests per minute per token before 429. A page turn with a reading grant costs two (the form and the redirect), and so does opening a document at its place. |
 | `fail_per_minute` | int | `10` | Failed token presentations (a well-shaped token that is wrong, expired or revoked) per minute per client address before another failed one is answered 429. Stray requests on the Host (`/favicon.ico`, scanners, wrong methods) cost nothing, and a token that validates is never refused by this budget. The client address is the TCP peer, or the real client from `X-Forwarded-For` only when the peer is a `[server] trusted_proxies` entry; loopback gets no bypass. |
 | `default_expiry_days` | int | `90` | Lifetime `kb reader issue` applies without `--expires`. |
 | `max_expiry_days` | int | `365` | Longest lifetime `kb reader issue` accepts. Hard maximum 365 whatever is configured. |
-| `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read and add comments. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
-| `comments_per_hour` | int | `20` | Comments one token may add per hour (1..=600). |
+| `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read public comments, add comments and replies, and resolve or reopen its own. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
+| `comments_per_hour` | int | `20` | Comments and replies, counted together, that one token may add per hour (1..=600). |
+| `reading_users` | list of usernames | `[]` | Usernames a link may read as (`kb reader issue --reads-as USER`). Such a link shows and changes what that user has read, in every corpus it names that has `reading_progress` on. Write the name as `kb whoami` prints it for that person: lower case, and never one that ends in `@reader` or `@guest`. Empty = no link shows or records anything about reading. See "Reading state" below. |
 | `frame_ancestors` | list of origins | `[]` | Origins whose pages may show the reader in an `<iframe>`, such as an e-reader's own page (e.g. `http://reader.local:8765`). At most 4 exact origins, `http://host[:port]` or `https://host[:port]`: lower case, no path, no trailing slash, no wildcard. Empty = no page may frame the reader. See "Inside another page" below. |
 | `unsafe_allow_personal_corpora` | bool | `false` | Waive the NAME, default-category, terminal-files and `/capture` refusals below. It does NOT waive the floor: a corpus with `memory_scope` set, and any row in a `memory*` category, is never served, whatever this says. Leave it off. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination (`[server.capture] default_kb`, or the first configured kb when unset) AND that you knowingly expose. A capture target receives whatever a phone shares, so it is refused unless named here. |
@@ -684,7 +691,8 @@ corpora = ["docs", "notes"]
 validation (which gates a reload), the daemon re-runs the `[reader]` checks at
 boot: any hard problem other than a single refused corpus (a bad or shared
 hostname, an out-of-range number, an empty `corpora`, a `comment_corpora`
-entry that is not also in `corpora`, a `frame_ancestors` entry that is not an
+entry that is not also in `corpora`, a `reading_users` entry that is not a
+valid username, a `frame_ancestors` entry that is not an
 exact origin) means the reader is not mounted
 and the Host behaves as an unknown one; a refused corpus is just left
 out of the ceiling. Both are logged at WARN.
@@ -699,12 +707,15 @@ never listed, searched or shown inside an otherwise allowed corpus.
 **Tokens.** `kb reader issue --label ereader --kb docs,notes [--expires 90d]`
 prints the link once (`kbr_` + 32 random bytes, base64url); only its hash is
 stored. `kb reader list` shows id, label, state, expiry, whether the token may
-comment (`COMMENTS`) and corpora and never a secret; `kb reader revoke <id>`
+comment (`COMMENTS`), the user it reads as (`READS AS`) and corpora and never a
+secret; `kb reader revoke <id>`
 ends one. `kb reader issue ... --comments` mints a token that may also read and
-add comments, and `kb reader set <id> --comments on|off` switches that for an
-already-issued token without re-issuing it (the daemon applies it within about
-5 seconds); both refuse when none of the token's corpora is in
-`comment_corpora`. There is no HTTP endpoint that
+add comments, and `--reads-as USER` one that keeps that user's reading state.
+`kb reader set <id> --comments on|off` and `--reads-as USER|off` switch either
+for an already-issued token without re-issuing it (the daemon applies it within
+about 5 seconds). A grant that could have no effect is refused: none of the
+token's corpora is in `comment_corpora`, the user is not in `reading_users`, or
+none of the token's corpora records reading. There is no HTTP endpoint that
 mints or revokes a token. Use one token per device, with a short expiry: a
 lost device holds a working bookmark until it expires or is revoked.
 The daemon records each token's last use (at most one write a minute) in
@@ -716,27 +727,96 @@ was once issued is presented after it died. A record whose `expires` is more
 than 365 days after its `created` is refused by the daemon (and denies the
 whole directory, like any corrupt record), not only by the CLI.
 
-**What the reader serves.** `GET /r/<token>/` (allowed corpora with counts and
-the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
-`/r/<token>/k/<kb>/search?q=` (keyword mode, one corpus, 20 hits, `q` capped at
-200 characters; see "Search" below) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
-is also served without its trailing slash, and every link on a page is
-relative and computed from the depth it was served at, so one bookmark keeps
-working. GET and HEAD, plus ONE POST route,
-`POST /r/<token>/k/<kb>/d/<id>/comment` (below). Query parameters: `fs=1..5`
-(text size), `am=0|1` (article view), `at=end` (return to the view controls
-after the text), `sent=<comment id>` (the notice after a saved comment).
+**What the reader serves.** Every route is listed in
+[http-api.md](http-api.md). With no grant beyond its corpora a link gets:
+
+- Home: the allowed corpora with counts and the 20 most recent documents.
+- The list of a corpus, newest first, in pages of `page_size`. The 12 most used
+  tags stand above it, and one tag at a time cuts the list (`?tag=`). A tag the
+  corpus `[outbound]` rules would rewrite is neither offered nor accepted, and
+  neither is one that is also the name of a folder above its document: the
+  indexer takes such names as tags when a document declares none.
+- Keyword search in one corpus (20 hits) or in all of the link's (10 hits per
+  corpus, each corpus under its own heading, because the scores of two indexes
+  cannot be compared). `q` is capped at 200 characters; see "Search" below.
+- A document in pages ("Pages" below) and its contents, the headings with the
+  page each is on.
+
+The comments grant and the reading grant add to these pages and bring the only
+routes that accept a POST. Every page is also served without its trailing
+slash, and every link on a page is relative and computed from the depth it was
+served at, so one bookmark keeps working.
+
 Every refusal (bad, expired or revoked token,
 wrong method, unknown path, a corpus outside the grant, a missing document, a
-token that grants nothing right now, `/healthz` on this Host, and any comment
-request not granted) is ONE
-byte-identical empty 404. The other statuses are 303 (a preference change or a
-saved comment), 429 and a bare 500 when a corpus listing fails, and, ONLY to a
-token that holds the comments grant, a bare empty 408 (a body that did not
-arrive in time; no page) and 409, 413, 422 and 429/500 pages of the comment
-form. A slash-less `/r/<token>` page links relatively and so
+token that grants nothing right now, `/healthz` on this Host, a request
+whose grant is missing, somebody else's comment) is ONE
+byte-identical empty 404. The other statuses are 303 (a preference change, a
+document opened at its place or at the heading a link names, and every form
+that worked), 429, and a bare 500 when a corpus listing or a store fails; and,
+ONLY to a token that holds the grant of the form, a bare empty 408 (a body that
+did not arrive in time; no page) and the 409, 413, 422 and 429/500 pages of the
+comment forms. A slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
+
+**Pages.** A document is shown in pages of about 700 words, cut on the server.
+The cuts depend only on the document, not on the text size or the article view,
+so page 4 is the same page on every device. A new page starts at a chapter or
+section heading once there is enough on the page, and otherwise before the
+block that would pass 700 words. Paragraphs, and table rows joined by a
+`rowspan`, are never cut. A list goes on with the next number, a table repeats
+a short header, and code is cut every 60 lines. A heading is not left alone at
+the foot of a page. What cannot be cut makes a longer page; no text is dropped.
+A link to a heading leads to the page that heading is on, also from another
+document.
+
+**Reading state.** Off by default, and three things must agree before a link
+shows or records anything about reading: the username in `[reader]
+reading_users`, the token's own `reads_as` (`kb reader issue --reads-as`, `kb
+reader set`), and the corpus's `reading_progress`. Where one is missing,
+documents still come in pages, but Next is a plain link and nothing about
+reading is recorded or shown.
+
+```toml
+[reader]
+reading_users = ["alice"]
+```
+
+A link that reads as `alice` shares one state with her web app, in both
+directions: what is read on the e-reader is read in the Library, and a document
+opens on either where she stopped on the other. (Within 30 minutes of a visit
+the web app restores its exact scroll position, unless she has read on in the
+document on the e-reader since that visit began; then it opens at her place.)
+
+- Home shows what to go on with (the page and the minutes left), new answers to
+  her comments when the link may comment too, the documents that came in since
+  her last visit and are not opened yet, and the number of unread documents per
+  corpus. "Last visit" is her newest visit, in the web app or on the reader,
+  that ended more than four hours ago.
+- Lists show Unread, the percentage or Read, and can be cut to unread, started,
+  read or changed (`?show=`). Changed means that the file is newer than the last
+  time she opened it.
+- **Next** and **Finished** mark the page she leaves as read and move her place;
+  Finished, on the last page, makes it 100%.
+  Previous, the contents and links do neither. Going back is therefore free;
+  Next from an earlier page moves the place there, and the furthest page stays
+  one tap away.
+- **Mark as read** and **Mark as unread** set the state by hand. Unread also
+  takes the place back to the start; the next page turn clears it. Turning
+  pages in a document marked read does not un-read it.
+- Opening a document records a visit, as the web app does, and moves neither
+  the place nor the percentage. A document that was only opened counts as
+  started, at 0%.
+- When a document changes, the place is found again by its heading, or by its
+  percentage when that heading is gone. A change never un-reads a document; its
+  page says "Changed since you read it". A page turn sent from an older version
+  marks nothing and shows the place in the new one.
+
+The percentages count words, up to the furthest point. The time a page was open
+is stored too, at most 15 minutes per page. The username is never on a page, but
+anyone who holds the link sees and changes this state, so give `--reads-as` to a
+link only its user carries.
 
 **Search.** A reader search answers only from text the link may read. A
 document is listed only when EVERY word of the query is in its title or body
@@ -797,27 +877,57 @@ the token itself). Everything works with no JavaScript and with cookies off
 **Comments.** Off by default, and three independent switches must all be on:
 the token's own grant (`kb reader issue --comments`, `kb reader set`), the
 corpus in `[reader] comment_corpora` (a subset of `corpora`), and the
-corpus in the token's own list. A token with the grant sees the document's
-public comments (never private notes; resolved ones folded away; passed through
+corpus in the token's own list. A token with the grant sees the
+public comments of a document on a page of their own (never private notes;
+resolved ones folded away; passed through
 the corpus's `[outbound]` redaction rules, which is NOT the same guarantee as
-the "no filesystem path" one for documents) and a plain form (the comment, and
-an optional quoted passage). A token without it sees nothing about comments
-and its POST is the uniform 404. Authors are shown by role only: "You" (this
-link), "Claude" (an agent), "Reviewer" (the operator tier) and "Another reader"
-(any other link); a stored user name of anybody else is never shown. A comment lands in the SAME review sidecar
-the SPA and `kb comments` use, under the same lock and with the same events,
-as a document-level comment by role `you`, attributed to
-`<label-slug>.<token-id>@reader` and tagged `reader-link`, so it is never mistaken for
+the "no filesystem path" one for documents). In the text, a line after each
+section says how many open comments it has and leads to a form for that
+section (article view leaves these lines out). "My comments" lists the threads
+the link takes part in, in all of its corpora. A token without the grant sees
+nothing about comments
+and its requests are the uniform 404. Authors are shown by role only: "You"
+(this link, and the user it reads as), "Claude" (an agent), "Reviewer" (the
+operator tier) and "Another reader"
+(any other link); a stored user name of anybody else is never shown.
+
+What the grant allows:
+
+- **A comment** on the whole document or on one section, with an optional quoted
+  passage. It is attributed to `<label-slug>.<token-id>@reader`, by role `you`,
+  and tagged `reader-link`. A comment on a section is stored as the web app
+  stores one on a heading.
+- **A reply** to any public comment, attributed in the same way. Replies have no
+  tags; the `@reader` name is what tells them apart.
+- **Resolve and reopen**, only for a comment written through this link or, where
+  the link has a reading grant, by the user it reads as. An agent that works
+  under that user's name does not count as the user.
+
+Nothing can be edited or deleted through a link. With a reading grant as well,
+answers that came after the last look are marked NEW and counted on Home. The
+last look is the last time the document's comments were open on the reader or
+the document in the web app, or a press on "Mark all as seen".
+
+Everything lands in the SAME review sidecar
+the SPA and `kb comments` use, under the same lock and with the same events, so
+it is never mistaken for
 the operator's own; `@reader` is a reserved suffix, and the operator may
 resolve, reply to, retag, edit and delete such a comment. The quoted passage
 is stored as a leading Markdown blockquote. The text is stored as plain text
 (never interpreted as HTML; `![` is neutralised so a remote image cannot be
-fetched by the SPA). Gate order: grant, `Origin`/`Sec-Fetch-Site` (absent,
+fetched by the SPA).
+
+Gate order of a comment or a reply: grant, `Origin`/`Sec-Fetch-Site` (absent,
 `null` or the reader host accepted), form content type, the document resolves
 as for a GET, a body of at most 64 KiB read within 20 seconds, then 4000
-characters of text and 500 of quote, a per-token budget of `comments_per_hour`
-and at most 100 open link comments per document; a repeat of a comment posted
-in the last 10 minutes is not stored twice. The `Origin` check is a second line
+characters of text and 500 of quote, at most 100 open link comments per
+document and 30 link replies per comment, and a per-token budget of
+`comments_per_hour` for both together; a repeat of a text sent
+in the last 10 minutes is not stored twice. The form names a section by its
+number in one version of the file: when the document changed in the meantime,
+the answer is a 409 that keeps the text and offers the whole document instead.
+The forms without text (page turns, marks, resolve, reopen, seen) check the
+grant, the origin and the content type in the same way. The `Origin` check is a second line
 behind the unguessable path, not a CSRF token. Agents read comments: a
 comments grant is in effect permission to leave instructions for the operator's
 agents, so grant it only to links you would trust with that (see
@@ -830,8 +940,10 @@ the document), the corpus's `[outbound]` redaction rules are applied to the
 source and again to the sanitised output, which is then sanitised once more
 (a rule that spans a quote or `>` cannot leave live markup behind), links are rewritten (relative links that
 resolve inside the same corpus become reader links, unresolved ones plain
-text, external ones non-clickable text with the URL printed, `#fragment` kept
-under an `r-` prefix), `data:` images are capped at 256 KiB and limited to
+text, external ones non-clickable text with the URL printed; a `#fragment`
+leads to the page of its heading, and one with no target becomes plain text.
+Headings carry a number as their id, never the document's own id, which could
+hold a value the rules withhold), `data:` images are capped at 256 KiB and limited to
 png/jpeg/gif, inline SVG and MathML become a "[figure omitted]" marker, and an
 allowlist (headings, paragraphs, lists, tables, `pre`/`code`, `blockquote`,
 `figure`, links, images) removes everything else, whole subtrees for
@@ -878,17 +990,18 @@ posting a comment from a browser that sends no `Sec-Fetch-Site`. Serve that page
 over https or from the device itself. It also decides what surrounds the reader
 and could cover a button with its own, so list only a page you control. If the
 frame has a `sandbox`
-attribute, it needs `allow-forms` (search and comments) and
+attribute, it needs `allow-forms` (search, page turns and comments) and
 `allow-same-origin` (without it the browser treats the reader's own pages as
-foreign to each other: a browser that sends `Sec-Fetch-Site` has its comments
-refused, and an old WebKit can block the search form). Do not let the proxy add
+foreign to each other: a browser that sends `Sec-Fetch-Site` has its page turns
+and comments refused, and an old WebKit can block the search form). Do not let the proxy add
 its own `X-Frame-Options` to the reader Host.
 
 **Deployment notes (the daemon cannot do these for you).** Give the reader
 Host its own router at the edge that does NOT attach SSO and does NOT inject
 the operator bearer, strips `Authorization`/`X-Kb-Token`/`Remote-User`, sets a
 tight rate limit and in-flight cap keyed on the client address, forwards `POST`
-with a body of up to 64 KiB on that Host when comments are enabled, and sends
+on that Host when a link may comment or read as a user (a comment has a body of
+up to 64 KiB, and Next is a form), and sends
 `Referrer-Policy: no-referrer`. The token is in the URL path, so: serve it
 over https only (a request typed without `https://` sends the token in
 cleartext before any redirect, and a plain-http hit on the reader Host is
@@ -1256,7 +1369,7 @@ link below it is not followed out of the folder: a file it leads to outside
 | `project_slugs` | array of strings | empty | ux-01 — git main-checkout basenames that resolve to THIS corpus instead of a derived `memory-<basename>`, on both the recall read ladder and the memory write ladder (`kb remember`, `kb recall`, `kb turn`, `kb context`; `kb doctor --hooks` checks it). The daemon does not interpret it; the CLI does. Exposed on `GET /api/kbs` (always an array, empty when unset), so a machine with no local `kb.toml` resolves the same aliases the daemon was started with; the local config remains the fallback for an older or unreachable daemon. |
 | `decay_policy` | string | none | v0.13 — recall decay curve for a memory corpus: `"strict"`, `"balanced"`, or `"loose"`. Only meaningful when `memory_scope` is set; unknown value warns and falls back to the daemon-wide policy cell. |
 | `default_search_category` | string | none | R0 — per-kb default for the `?category` filter on a `scope=one` search when the request omits it (e.g. `"memory-session"` on a sessions corpus). Never applies to `scope=all` (federated search builds its filters from the request alone). |
-| `reading_progress` | bool | `true` | RP-track — per-kb reading-progress capture toggle. `false` makes `POST …/history/reading` a no-op (`204`) for this kb. |
+| `reading_progress` | bool | `true` | RP-track — per-kb reading-progress capture toggle. `false` makes `POST …/history/reading` a no-op (`204`) for this kb, answers `PUT …/artifacts/{id}/mark` with `400`, keeps the web app from continuing at a stored place, makes every list leave out the places and marks stored before (they return when it is on again), and keeps every reader link from showing or recording what has been read here. |
 | `versions` | string | `auto` | Source for the artifact **Versions/Diff** timeline (`kb versions` / `kb diff`, the SPA Versions panel): `auto` (git history when the file is tracked, else kb index snapshots — per-file hybrid), `git`, `index`, `both` (union), or `off`. Index snapshots are captured on each changed-content re-index and pruned to the newest 25 per artifact (memory-session transcripts excluded); a `git`/`off` kb stores none. The deployed container ships `git` but usually sees no `.git` for a bind-mounted subdirectory corpus, so `git`/`auto` degrade cleanly to snapshots / an empty timeline unless you bind the repo with `git_dir` (below). |
 | `git_dir` | path | none | GITX — a directory that CONTAINS the repo's `.git`, used for this kb's git history instead of the ancestor walk. For a bind-mounted **subdirectory** corpus, mount the repo's `.git` read-only at `<git_dir>/.git`, outside every corpus path; see [self-host.md](self-host.md#git-history-for-a-bind-mounted-subdirectory). Stored paths, artifact ids and source slugs do not change. A `git_dir` with no `.git` inside disables git for the kb (logged at boot, and `kb config validate` warns); it never falls back to the walk. Absent = the ancestor walk, exactly as before. |
 | `git_prefix` | string | `""` | GITX — where the corpus directory sits inside the `git_dir` repo, e.g. `docs/research`; a file `<corpus>/a/b.html` is looked up in git as `<git_prefix>/a/b.html`. Relative, `/`-separated, no `..`/`.` segments, no leading `/`; anything else (or a `git_prefix` without `git_dir`) is a hard validation error. Omit when the corpus is the repo root. |

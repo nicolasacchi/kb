@@ -1,4 +1,23 @@
 import type { Anchor } from "../api/client";
+import { isReaderUser } from "./canEditComment";
+
+/// The stored `user` iff this comment or reply was typed through a shared
+/// reader link. Its `author` says `you` all the same, so every text that
+/// leaves for an agent or the clipboard must name it and quote it (the web
+/// twin of kb-core `review.rs` `link_user`).
+export function linkUser(row: { user?: string | null }): string | null {
+  return row.user && isReaderUser(row.user) ? row.user : null;
+}
+
+/// Every line of `body` behind `prefix`, so that no line of it can start with
+/// the markup an export uses for its own structure. A lone CR ends a line in
+/// Markdown too.
+export function quoteLines(body: string, prefix: string): string {
+  return body
+    .split(/\r\n?|\n/)
+    .map((l) => prefix + l)
+    .join("\n");
+}
 
 // Relative "Ns/Nm/Nh/Nd ago" label for a kb-comments/1 ISO timestamp.
 // (History events use lib/time.ts — different shape: unix seconds + a

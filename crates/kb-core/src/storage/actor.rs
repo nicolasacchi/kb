@@ -38,6 +38,7 @@ use crate::cascade::CascadeMode;
 use crate::ids::{ArtifactId, ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
 use crate::metrics::{PipelineMetrics, StorageKind};
+use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
 use crate::storage::lance::{
     CompactStats, DatasetStats, DocSummary, EmbeddingPair, RowFilter, RowKinds, Storage,
 };
@@ -877,8 +878,8 @@ pub enum StorageMsg {
     HistoryDistinctUsers {
         reply: oneshot::Sender<Result<Vec<String>>>,
     },
-    /// RP-track — cheap latest-visit (completion_pct, last_section,
-    /// last_read_at) for recall enrichment.
+    /// RP-track — cheap (completion_pct, last_section, last_read_at) for
+    /// recall enrichment.
     ReadingLatestForArtifact {
         artifact_id: String,
         user: String,
@@ -895,9 +896,9 @@ pub enum StorageMsg {
         reply:
             oneshot::Sender<Result<std::collections::HashMap<String, (u8, Option<String>, i64)>>>,
     },
-    /// Q-track — batched read-state rollup over the whole `history` table
-    /// (newest open visit per artifact + list override overlay). Backs the
-    /// search read-state facet and `opened` / `progress` sorts.
+    /// Q-track — batched read-state rollup of every document the user has
+    /// opened, read into or marked. Backs the library, the search read-state
+    /// facet, the `opened` / `progress` sorts and the reader surface.
     ReadingRollup {
         user: String,
         reply:
@@ -912,19 +913,76 @@ pub enum StorageMsg {
         reply:
             oneshot::Sender<Result<std::collections::HashMap<String, crate::reading::ReadRollup>>>,
     },
-    /// IDEA2 — the caller's web-class visits to one artifact, newest first
-    /// (READ lane; input to `reading::since_visit_baseline`).
+    /// IDEA2 — the caller's own visits (website and reader surface) to one
+    /// artifact, newest first (READ lane; input to
+    /// `reading::since_visit_baseline`).
     HistoryWebVisits {
         artifact_id: String,
         user: String,
         limit: u32,
         reply: oneshot::Sender<Result<Vec<crate::reading::WebVisit>>>,
     },
-    /// IDEA2 — per artifact, the newest web-class open's `started_at` for
-    /// `user` (READ lane; backs `?read=changed`).
+    /// IDEA2 — per artifact, the `started_at` of `user`'s own newest open, on
+    /// the website or the reader surface (READ lane; backs `?read=changed`).
     ReadingLastWebOpen {
         user: String,
         reply: oneshot::Sender<Result<std::collections::HashMap<String, i64>>>,
+    },
+    /// Per artifact, the end of `user`'s newest website visit (READ lane).
+    ReadingLastWebsiteOpen {
+        user: String,
+        reply: oneshot::Sender<Result<std::collections::HashMap<String, i64>>>,
+    },
+    /// Where a user is in a set of documents (READ lane).
+    ReadingPlaces {
+        ids: Vec<String>,
+        user: String,
+        reply: oneshot::Sender<Result<std::collections::HashMap<String, ReadingPlace>>>,
+    },
+    /// End of a user's previous reading session (READ lane).
+    ReadingLastSession {
+        user: String,
+        now_unix: i64,
+        reply: oneshot::Sender<Result<Option<i64>>>,
+    },
+    /// One page turn of the reader surface, in one transaction.
+    ReadingTurn {
+        turn: ReadingTurn,
+        reply: oneshot::Sender<Result<ReadingPlace>>,
+    },
+    /// Move the place after a website beacon was stored for this visit.
+    ReadingPlaceFromVisit {
+        visit_id: i64,
+        reached_end: bool,
+        now_unix: i64,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Set or clear the read/unread mark of a document.
+    ReadingMark {
+        artifact_id: String,
+        user: String,
+        mark: Option<ReadMark>,
+        now_unix: i64,
+        reply: oneshot::Sender<Result<ReadingPlace>>,
+    },
+    /// A document was opened on the reader surface.
+    ReadingOpen {
+        artifact_id: String,
+        user: String,
+        now_unix: i64,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Whether the corpus records reading; decides if stored places are read.
+    SetRecordsReading {
+        on: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// The replies in these documents have been seen up to `now_unix`.
+    ReadingAnswersSeen {
+        ids: Vec<String>,
+        user: String,
+        now_unix: i64,
+        reply: oneshot::Sender<Result<()>>,
     },
     /// v0.33 X2 — INSERT OR IGNORE first-indexed timestamp for one artifact.
     FirstSeenInsertIgnore {
@@ -1814,6 +1872,9 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::ReadingRollupForIds { .. }
             | StorageMsg::HistoryWebVisits { .. }
             | StorageMsg::ReadingLastWebOpen { .. }
+            | StorageMsg::ReadingLastWebsiteOpen { .. }
+            | StorageMsg::ReadingPlaces { .. }
+            | StorageMsg::ReadingLastSession { .. }
             | StorageMsg::FirstSeenForIds { .. }
             | StorageMsg::FirstSeenIsEmpty { .. }
             | StorageMsg::EmbeddingModelGet { .. }
@@ -3347,6 +3408,14 @@ impl StorageActor {
                 // chunks under new_id (even when empty) so a stale orphan's
                 // chunks cannot linger after an overwrite.
                 let old_chunks = self.storage.list_chunks_for_doc(old_id).await?;
+                // Tags the document does not declare come from its folders
+                // (`path_derived_tags`), and the moved file is not indexed
+                // again while its bytes are the same. So they follow here, or
+                // the old folder's name would stay as a tag.
+                let derived = |path: &str| crate::parser::path_derived_tags(path).join(",");
+                if doc.tags_csv == derived(&doc.path) {
+                    doc.tags_csv = derived(new_path);
+                }
                 doc.id = new_id.to_string();
                 doc.path = new_path.to_string();
                 self.storage.upsert_docs(&[doc]).await?;
@@ -4106,6 +4175,63 @@ impl StorageActor {
             }
             StorageMsg::ReadingLastWebOpen { user, reply } => {
                 let _ = reply.send(self.db.reading_last_web_open(&user));
+            }
+            StorageMsg::ReadingLastWebsiteOpen { user, reply } => {
+                let _ = reply.send(self.db.reading_last_website_open(&user));
+            }
+            StorageMsg::ReadingPlaces { ids, user, reply } => {
+                let _ = reply.send(self.db.reading_places(&ids, &user));
+            }
+            StorageMsg::ReadingLastSession {
+                user,
+                now_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.reading_last_session(&user, now_unix));
+            }
+            StorageMsg::ReadingTurn { turn, reply } => {
+                let _ = reply.send(self.db.reading_turn(&turn));
+            }
+            StorageMsg::ReadingPlaceFromVisit {
+                visit_id,
+                reached_end,
+                now_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.reading_place_from_visit(
+                    visit_id,
+                    reached_end,
+                    now_unix,
+                ));
+            }
+            StorageMsg::ReadingMark {
+                artifact_id,
+                user,
+                mark,
+                now_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.reading_mark(&artifact_id, &user, mark, now_unix));
+            }
+            StorageMsg::ReadingOpen {
+                artifact_id,
+                user,
+                now_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.reading_open(&artifact_id, &user, now_unix));
+            }
+            StorageMsg::SetRecordsReading { on, reply } => {
+                self.db.set_records_reading(on);
+                let _ = reply.send(Ok(()));
+            }
+            StorageMsg::ReadingAnswersSeen {
+                ids,
+                user,
+                now_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.reading_answers_seen(&ids, &user, now_unix));
             }
             StorageMsg::ReadingRollupForIds { ids, user, reply } => {
                 let _ = reply.send(self.db.reading_rollup_for_ids(&ids, &user));
@@ -6075,7 +6201,7 @@ impl StorageHandle {
             .await
     }
 
-    /// RP-track — cheap latest-visit reading state for recall enrichment.
+    /// RP-track — cheap reading state for recall enrichment.
     pub async fn reading_latest_for_artifact(
         &self,
         artifact_id: String,
@@ -6089,7 +6215,7 @@ impl StorageHandle {
         .await
     }
 
-    /// RP-track — batched latest-visit reading state for a set of ids (one
+    /// RP-track — batched reading state for a set of ids (one
     /// window pass). Recall enrichment groups hits by kb and calls this once
     /// per kb instead of one round-trip per hit. Scoped to `user`.
     #[allow(clippy::type_complexity)]
@@ -6106,9 +6232,9 @@ impl StorageHandle {
         .await
     }
 
-    /// Q-track — batched read-state rollup over the whole `history` table
-    /// for `user`. One entry per artifact with an open visit or a
-    /// per-user list `read_override`.
+    /// Q-track — batched read-state rollup for `user`: one entry per artifact
+    /// they opened, read into or marked. State and percentage come from
+    /// [`crate::reading::doc_state`].
     pub async fn reading_rollup(
         &self,
         user: String,
@@ -6117,7 +6243,7 @@ impl StorageHandle {
             .await
     }
 
-    /// IDEA2 — the caller's web-class visits to one artifact, newest first
+    /// IDEA2 — the caller's own visits to one artifact, newest first
     /// by `(started_at, id)`, at most `limit`. READ lane, no generation bump.
     pub async fn history_web_visits(
         &self,
@@ -6134,14 +6260,134 @@ impl StorageHandle {
         .await
     }
 
-    /// IDEA2 — per artifact, the newest web-class open's `started_at` for
-    /// `user`. READ lane, no generation bump.
+    /// IDEA2 — per artifact, the `started_at` of `user`'s own newest open, on
+    /// the website or the reader surface. READ lane, no generation bump.
     pub async fn reading_last_web_open(
         &self,
         user: String,
     ) -> Result<std::collections::HashMap<String, i64>> {
         self.send_and_await(|reply| StorageMsg::ReadingLastWebOpen { user, reply })
             .await
+    }
+
+    /// Per artifact, the end of `user`'s newest visit on the website; reader
+    /// visits do not count (they do not show new answers).
+    pub async fn reading_last_website_open(
+        &self,
+        user: String,
+    ) -> Result<std::collections::HashMap<String, i64>> {
+        self.send_and_await(|reply| StorageMsg::ReadingLastWebsiteOpen { user, reply })
+            .await
+    }
+
+    /// Tell the store whether this corpus records reading (`[kb.*]
+    /// reading_progress`; on until told). Off, every read ignores the stored
+    /// places. Called once at bring-up.
+    pub async fn set_records_reading(&self, on: bool) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::SetRecordsReading { on, reply })
+            .await
+    }
+
+    /// Where `user` is in one document. `None` without a row; after "mark as
+    /// unread" the row shows the start of the document.
+    pub async fn reading_place(
+        &self,
+        artifact_id: &str,
+        user: &str,
+    ) -> Result<Option<ReadingPlace>> {
+        let ids = [artifact_id.to_string()];
+        Ok(self.reading_places(&ids, user).await?.remove(artifact_id))
+    }
+
+    /// Batched [`Self::reading_place`]; an artifact without a row is absent.
+    pub async fn reading_places(
+        &self,
+        ids: &[String],
+        user: &str,
+    ) -> Result<std::collections::HashMap<String, ReadingPlace>> {
+        self.send_and_await(|reply| StorageMsg::ReadingPlaces {
+            ids: ids.to_vec(),
+            user: user.to_string(),
+            reply,
+        })
+        .await
+    }
+
+    /// One page turn of the reader surface: visit, time, sections and place in
+    /// one transaction. Safe to repeat. Returns the new place.
+    pub async fn reading_turn(&self, turn: ReadingTurn) -> Result<ReadingPlace> {
+        self.send_and_await(|reply| StorageMsg::ReadingTurn { turn, reply })
+            .await
+    }
+
+    /// Move the person's place after a website beacon was stored for
+    /// `visit_id` (the visit row names person and document).
+    pub async fn reading_place_from_visit(
+        &self,
+        visit_id: i64,
+        reached_end: bool,
+        now_unix: i64,
+    ) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::ReadingPlaceFromVisit {
+            visit_id,
+            reached_end,
+            now_unix,
+            reply,
+        })
+        .await
+    }
+
+    /// Set (`Some`) or clear (`None`) the read/unread mark of a document.
+    /// Clearing an unread mark brings the earlier place back.
+    pub async fn reading_mark(
+        &self,
+        artifact_id: &str,
+        user: &str,
+        mark: Option<ReadMark>,
+        now: i64,
+    ) -> Result<ReadingPlace> {
+        self.send_and_await(|reply| StorageMsg::ReadingMark {
+            artifact_id: artifact_id.to_string(),
+            user: user.to_string(),
+            mark,
+            now_unix: now,
+            reply,
+        })
+        .await
+    }
+
+    /// Record a visit on the reader surface (source `reader`). Changes no
+    /// place and no mark.
+    pub async fn reading_open(&self, artifact_id: &str, user: &str, now: i64) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::ReadingOpen {
+            artifact_id: artifact_id.to_string(),
+            user: user.to_string(),
+            now_unix: now,
+            reply,
+        })
+        .await
+    }
+
+    /// Note that the replies in these documents have been seen up to `now`.
+    pub async fn reading_answers_seen(&self, ids: &[String], user: &str, now: i64) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::ReadingAnswersSeen {
+            ids: ids.to_vec(),
+            user: user.to_string(),
+            now_unix: now,
+            reply,
+        })
+        .await
+    }
+
+    /// End of the newest visit that ended more than
+    /// [`crate::reading::SESSION_GAP_SECS`] ago.
+    pub async fn reading_last_session(&self, user: &str, now: i64) -> Result<Option<i64>> {
+        self.send_and_await(|reply| StorageMsg::ReadingLastSession {
+            user: user.to_string(),
+            now_unix: now,
+            reply,
+        })
+        .await
     }
 
     /// Q-track — [`Self::reading_rollup`] scoped to a candidate id set for
@@ -9017,6 +9263,11 @@ mod tests {
             user: "operator".into(),
             reply
         }));
+        assert!(lane(|reply| StorageMsg::ReadingPlaces {
+            ids: vec!["a".into()],
+            user: "operator".into(),
+            reply
+        }));
         assert!(lane(|reply| StorageMsg::SessionsGet {
             session_id: "s".into(),
             reply
@@ -9087,6 +9338,13 @@ mod tests {
             now_unix: 0,
             source: None,
             user: "operator".into(),
+            reply
+        }));
+        assert!(!lane(|reply| StorageMsg::ReadingMark {
+            artifact_id: "a".into(),
+            user: "operator".into(),
+            mark: None,
+            now_unix: 0,
             reply
         }));
         assert!(!lane(|reply| StorageMsg::ReadingSetActive {
