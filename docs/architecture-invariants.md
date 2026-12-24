@@ -2311,6 +2311,23 @@ it), at a `turn_end` or `end` beat, on another session in the terminal, after 15
 of silence and when nobody looks. It is display only: never a `derive_state`
 input, never merged into a turn.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
+(10) *A session its agent stopped saving (2026-12):* a harness can go on working
+while nothing reaches its own session file any more. The hooks notice it, never
+the daemon: omp's extension compares the entries it holds with the end of the
+file at a turn's end and again 20 s later; for Claude Code a second whole turn
+without one new byte in the transcript is the sign. The outcome is a closed,
+content-free `status.save` note (`saved|behind`, an epoch, whether kb holds a
+copy) that goes the way of `status.capture`: in memory on the live row, scrubbed
+like its neighbours, one `session.status` event per change, surfaced only (live
+row, card `live` lane, terminal title bar, `kb sessions status`), never a
+`derive_state` input, never scored, never persisted. For omp the extension keeps
+a private copy of the session in omp's own format under the hook cache, and
+`kb-capture-omp.sh` reads its bytes from there while the file is an earlier state
+of it; the file's path stays the capture's identity, so the document is the one
+the file would have given. kb never writes the harness's file or its lease. The
+copy goes when the file catches up; one whose process ended is kept for 30 days,
+because the capture is a translation and only the copy can be opened again (`kb
+sessions recover --saved-copy`).
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the

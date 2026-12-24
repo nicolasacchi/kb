@@ -24,7 +24,7 @@
 #   --list  print "<lane> <script>" for every script and exit.
 set -u
 
-EXPECTED=11
+EXPECTED=12
 
 LANE_1=(
   # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
@@ -48,6 +48,8 @@ LANE_3=(
   test-status-tee.sh
   # A6 - the commit-trailer matrix.
   test-git-trailer.sh
+  # A session omp stopped saving: noticed, copied, said once, captured from the copy.
+  test-omp-save.sh
 )
 # Lane 4: the real-socket users (see the header). Keep them in one lane.
 LANE_4=(

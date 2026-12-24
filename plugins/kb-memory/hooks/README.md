@@ -1133,6 +1133,60 @@ omp quirks that shape the above (verified against the installed
   the leaf chain from the last entry (see the `kb-capture-omp.sh` table row).
 - Subagents spawn no extensions of their own, so there is no double-capture.
 
+### When omp stops saving a session
+
+omp writes a session's file only while it holds the right to (its lease). After
+a lost daemon connection it can lose that right and go on working for hours:
+everything new is then in memory only, and gone when omp ends. kb would lose it
+too, because a capture reads the file.
+
+- **Noticing.** At the end of a turn (and at a compaction) `kb-omp.ts` looks for
+  the newest entry omp holds in the last part of its file. Only when the same
+  entry is still missing 20 s later (`KB_SAVE_RECHECK_SECS`) is the file said to
+  be behind. No clock and no size is compared. A session without a file before
+  its first answer, one kept in a remote store, a switch, a branch and a late
+  write are not reported. Nothing runs per tool call.
+- **Saving.** While the file is behind, every turn renews a copy of the whole
+  session in omp's own format: what the file has, byte for byte, then the missing
+  entries from memory, written as omp writes them. It is
+  `<session id>.jsonl` (mode 0600) in `KB_UNSAVED_DIR`, at most 512 MiB.
+  `kb-capture-omp.sh` reads it in the file's place, so the capture is the one the
+  file would have given. omp's file and its lease are never touched. Pictures go
+  into omp's own blob store, as omp does it.
+- **Saying.** A `status.save` beat puts "not saved, since when, and kb keeps a
+  copy" on the live row, the session card and the terminal's title bar, and omp
+  shows one notice per session. `kb doctor --hooks` lists the session. All of it
+  goes when the file has caught up, and so does the copy.
+- **What stays.** A copy whose omp has ended is kept: a capture is a translation,
+  and omp can open only the copy. It goes after 30 days, and at most 32 sessions
+  are kept. When the same session is opened again from its old file, a new copy
+  is written beside the old one (`<session id>.<ms>.jsonl`), never over it.
+- **Limits.** A subagent has no row, so it is only looked at when it ends, and
+  its copy goes once it is captured. Its part inside the parent's capture still
+  comes from its file. An entry that omp rewrites in memory after the file fell
+  behind is copied as the file has it.
+
+**What to do when it happens.** Finish what you are doing, or stop at the next
+good moment; the copy is renewed after every turn. Then:
+
+```sh
+# quit that omp first
+kb sessions recover <session id> --saved-copy --out ~/session.jsonl
+omp --resume ~/session.jsonl
+```
+
+Do not open the old session from omp's own list: it ends where the file stopped,
+and a session that goes on from there is captured from there.
+
+**Claude Code.** A hook sees only the transcript file, so kb can notice and say
+it, but has no copy. `kb-beat.sh` keeps the file's size at each prompt and
+compares it at the end of that turn; a second whole turn without one new byte is
+reported ("kb has no copy"), and the first turn that is written takes it back.
+Ask the agent to write down what matters, then start a new session.
+
+`KB_SAVE_CHECK=0` turns the check off for both.
+Tests: `tests/test-omp-save.sh` (bun lane), `tests/test-beat.sh`.
+
 ### omp's kb slate surface (D26 + D28)
 
 omp is one of the two harnesses the design gives PUSH delivery to, so it
@@ -1654,7 +1708,10 @@ its default unless the row says otherwise.
 | `KB_CAPTURE_SEG_SPOOL_SC_MAX` | 67108864 | `kb-capture-omp.sh` | setting | Largest sidecar payload parked in the spool with a part; a bigger one is regenerated on the next pass. |
 | `KB_CAPTURE_SPOOL` | `$KB_CACHE_DIR/capture-spool`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-spool` | `kb-hook-lib.sh` | setting | Directory of the private capture spool. |
 | `KB_CAPTURE_LOCKS` | `$KB_CACHE_DIR/capture-locks`, else `${XDG_CACHE_HOME:-~/.cache}/kb/capture-locks` | `kb-hook-lib.sh` | setting | Directory of the per-transcript capture locks. |
-| `KB_CACHE_DIR` | unset | `kb-hook-lib.sh` | setting | Base directory for the spool and the locks. |
+| `KB_UNSAVED_DIR` | `$KB_CACHE_DIR/unsaved-sessions`, else `${XDG_CACHE_HOME:-~/.cache}/kb/unsaved-sessions` | `kb-hook-lib.sh`, `kb-omp.ts` | setting | Directory of the private copies of sessions their agent stopped saving. |
+| `KB_SAVE_CHECK` | on | `kb-beat.sh`, `kb-omp.ts` | setting | `0` does not watch whether the agent still saves its session. See "When omp stops saving a session". |
+| `KB_SAVE_RECHECK_SECS` | 20 | `kb-omp.ts` | setting | Time between the two looks that decide that a session file is behind. |
+| `KB_CACHE_DIR` | unset | `kb-hook-lib.sh`, `kb-omp.ts` | setting | Base directory for the spool, the locks and the copies. |
 | `KB_SPOOL_SYNC_SECS` | 10 | `kb-hook-lib.sh` | setting | Time a hook spends replaying the spool inline. |
 | `KB_SPOOL_DRAIN_SECS` | 600 | `kb-hook-lib.sh` | setting | Time the detached spool drain may run. |
 | `KB_CAPTURE_LIVE` | off | `kb-beat.sh`, `kb-capture-throttle.sh`, `kb-beat-throttle.sh`, `kb-omp.ts` | setting | `1`, `true` or `yes` turns on the mid-session captures (the throttled `PostToolUse` and `PreCompact` capture and the blocked-beat capture). |

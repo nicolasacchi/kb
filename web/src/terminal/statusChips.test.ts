@@ -19,6 +19,17 @@ describe("statusChips", () => {
     ]);
   });
 
+  it("leads with the warning that the session is not saved, and only then", () => {
+    const chips = statusChips({ model: "opus", branch: "main", save: { state: "behind", copy: true } });
+    expect(chips.map((c) => [c.id, c.label])).toEqual([
+      ["save", "Not saved"],
+      ["model", "opus"],
+      ["branch", "main"],
+    ]);
+    expect(chips[0]!.title).toContain("kb keeps a copy");
+    expect(statusChips({ model: "opus", save: { state: "saved", copy: false } }).map((c) => c.id)).toEqual(["model"]);
+  });
+
   it("absent or undefined status yields no chips", () => {
     expect(statusChips(undefined)).toEqual([]);
     expect(statusChips(null)).toEqual([]);
