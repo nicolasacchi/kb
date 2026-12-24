@@ -14,7 +14,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use super::wire::{
-    RunnerReply, RunnerRequest, EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS,
+    RunnerReply, RunnerRequest, StreamProfile, EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS,
     EXEC_MIN_TIMEOUT_SECS,
 };
 
@@ -626,10 +626,10 @@ impl TermStream {
 }
 
 /// What a browser asks for on the upgrade query: the resume coordinates of
-/// a reconnect (`from`, `epoch`, `mseq`) and how much history it wants,
-/// forwarded to the runner verbatim. The relay never interprets them, the
-/// tap decides resume vs full join. `epoch` and `mseq` are only meaningful
-/// with `from`.
+/// a reconnect (`from`, `epoch`, `mseq`), how much history it wants and its
+/// profile, forwarded to the runner verbatim. The relay never interprets
+/// them, the tap decides resume vs full join. `epoch` and `mseq` are only
+/// meaningful with `from`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamResume {
     /// Absolute byte offset to resume from; `None` = a full join.
@@ -640,12 +640,16 @@ pub(crate) struct StreamResume {
     pub(crate) mseq: Option<u64>,
     /// Most history lines a full join sends; `None` = all of them.
     pub(crate) history: Option<u32>,
+    /// `None` = a desktop.
+    pub(crate) profile: Option<StreamProfile>,
 }
 
 /// Why one dial of the `stream` op did not open.
 enum DialError {
     /// An older runner does not know the `history` field.
     HistoryUnknown,
+    /// An older runner does not know the `profile` field.
+    ProfileUnknown,
     Stream(StreamError),
 }
 
@@ -662,37 +666,36 @@ impl UnixRunner {
     /// first, so a runner refusal surfaces here as `NotFound` (or
     /// `BadReply`) rather than mid-relay.
     ///
-    /// An older runner refuses a request that names a history. It is dialled
-    /// once more without it: the browser then gets all of it, as it always
-    /// did from that runner.
+    /// An older runner refuses a request that names a history or a profile.
+    /// It is dialled again without the field it refused: the browser then
+    /// gets more history, as it always did from that runner.
     pub(crate) async fn open_stream(
         &self,
         id: &str,
         resume: &StreamResume,
     ) -> Result<TermStream, StreamError> {
-        let mut opened = self.dial_stream(id, resume, resume.history).await;
-        if matches!(opened, Err(DialError::HistoryUnknown)) {
-            opened = self.dial_stream(id, resume, None).await;
+        let mut ask = resume.clone();
+        // Each field is reported as unknown only while it is asked for, so
+        // this ends after one dial per field and one more.
+        loop {
+            match self.dial_stream(id, &ask).await {
+                Ok(stream) => return Ok(stream),
+                Err(DialError::HistoryUnknown) => ask.history = None,
+                Err(DialError::ProfileUnknown) => ask.profile = None,
+                Err(DialError::Stream(e)) => return Err(e),
+            }
         }
-        opened.map_err(|e| match e {
-            DialError::Stream(e) => e,
-            DialError::HistoryUnknown => StreamError::BadReply,
-        })
     }
 
     /// One connection and one `stream` request for [`Self::open_stream`].
-    async fn dial_stream(
-        &self,
-        id: &str,
-        resume: &StreamResume,
-        history: Option<u32>,
-    ) -> Result<TermStream, DialError> {
+    async fn dial_stream(&self, id: &str, resume: &StreamResume) -> Result<TermStream, DialError> {
         let req = RunnerRequest::Stream {
             id: id.to_string(),
             from: resume.from,
             epoch: resume.epoch.clone(),
             mseq: resume.mseq,
-            history,
+            history: resume.history,
+            profile: resume.profile,
         };
         let line = serde_json::to_string(&req).map_err(|_| StreamError::BadReply)?;
         let mut stream = tokio::net::UnixStream::connect(&self.path)
@@ -730,11 +733,18 @@ impl UnixRunner {
                 return Err(StreamError::TooManyViewers.into());
             }
             RunnerReply::Err { code, message }
-                if history.is_some()
+                if resume.history.is_some()
                     && code == "bad-request"
                     && message.contains("unknown field `history`") =>
             {
                 return Err(DialError::HistoryUnknown);
+            }
+            RunnerReply::Err { code, message }
+                if resume.profile.is_some()
+                    && code == "bad-request"
+                    && message.contains("unknown field `profile`") =>
+            {
+                return Err(DialError::ProfileUnknown);
             }
             RunnerReply::Err { .. } => return Err(StreamError::BadReply.into()),
         };
@@ -1246,17 +1256,28 @@ mod tests {
         }
     }
 
-    /// An older runner refuses the `history` field: one more dial without it
-    /// opens the stream. A runner that knows it is dialled once.
+    /// An older runner refuses the first field it does not know: the stream
+    /// is dialled again without that field and keeps the other one. A runner
+    /// that knows both is dialled once.
     #[tokio::test]
-    async fn stream_open_drops_the_history_only_for_a_runner_that_does_not_know_it() {
+    async fn stream_open_drops_only_the_fields_the_runner_does_not_know() {
         const OK: &str = "{\"status\":\"ok\",\"data\":{\"viewer\":\"ws-test0001\"}}\n";
-        const UNKNOWN: &str = "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown field `history`, expected one of `id`, `from`, `epoch`, `mseq`\"}\n";
-        for (old, histories) in [(true, vec![Some(2000), None]), (false, vec![Some(2000)])] {
+        /// The fields the runner does not know, and whether each dial asks for
+        /// (`history`, `profile`).
+        type Case = (&'static [&'static str], Vec<(bool, bool)>);
+        let cases: [Case; 3] = [
+            (&[], vec![(true, true)]),
+            (&["profile"], vec![(true, true), (true, false)]),
+            (
+                &["history", "profile"],
+                vec![(true, true), (false, true), (false, false)],
+            ),
+        ];
+        for (unknown, asked) in cases {
             let dir = tempfile::tempdir().unwrap();
             let sock = dir.path().join("runner.sock");
             let listener = tokio::net::UnixListener::bind(&sock).unwrap();
-            let dials = histories.len();
+            let dials = asked.len();
             let task = tokio::spawn(async move {
                 let mut seen = Vec::new();
                 for _ in 0..dials {
@@ -1266,14 +1287,13 @@ mod tests {
                     reader.read_line(&mut line).await.unwrap();
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap();
                     assert_eq!(req["from"], 7, "the resume is asked for each time");
-                    let history = req.get("history").and_then(|v| v.as_u64());
-                    let reply = if old && history.is_some() {
-                        UNKNOWN
-                    } else {
-                        OK
+                    let refused = unknown.iter().find(|f| req.get(**f).is_some());
+                    let reply = match refused {
+                        Some(f) => format!("{{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown field `{f}`, expected one of `id`, `from`, `epoch`, `mseq`\"}}\n"),
+                        None => OK.to_string(),
                     };
                     reader.write_all(reply.as_bytes()).await.unwrap();
-                    seen.push(history);
+                    seen.push((req["history"] == 2000, req["profile"] == "phone"));
                 }
                 seen
             });
@@ -1281,11 +1301,12 @@ mod tests {
             let resume = StreamResume {
                 from: Some(7),
                 history: Some(2000),
+                profile: Some(StreamProfile::Phone),
                 ..StreamResume::default()
             };
             let opened = runner.open_stream("abcd1234", &resume).await;
-            assert!(opened.is_ok(), "old {old}: {:?}", opened.err());
-            assert_eq!(task.await.unwrap(), histories, "old {old}");
+            assert!(opened.is_ok(), "{unknown:?}: {:?}", opened.err());
+            assert_eq!(task.await.unwrap(), asked, "{unknown:?}");
         }
     }
 

@@ -158,6 +158,13 @@ exact path, so a distro tmux upgrade cannot kill or mismatch any session.
    pick up an upgrade — that ends every live session. Restart `kb-termd`
    only and let new sessions pick up the new tmux.
 
+   The kb daemon and the runner can be upgraded in either order. A daemon
+   that names a phone's profile to an older runner is refused and asks again
+   without it, so a phone that loads all the history gets the long one until
+   `kb-termd` is restarted. Terminals that are already running give the
+   shorter one as soon as both are new. The idle close of hidden clients
+   needs only the `kb-termd` restart.
+
 3. Point the kb container at the runner socket (only `/run/kb-term/runner`
    is bind-mounted — never the per-session holder sockets), then enable
    the surface in the host copy of `kb.toml`:
