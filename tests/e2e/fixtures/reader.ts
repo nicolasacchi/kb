@@ -43,9 +43,14 @@ export async function seedReaderMode(page: Page, mode: ReaderMode): Promise<void
 
 /** Desktop: open the reader by the title bar's Conversation icon (its More row when the icon is folded). */
 export async function openReader(page: Page): Promise<void> {
-  const icon = page.locator(BAR_CONVERSATION);
-  if (await icon.isVisible()) await icon.click();
-  else await pressTermMoreRow(page, MORE_CONVERSATION);
+  // A bar that is getting narrower folds the icon into More while it is being pressed.
+  const pressed =
+    (await page.locator(BAR_CONVERSATION).isVisible()) &&
+    (await page.locator(BAR_CONVERSATION).click({ timeout: 3_000 }).then(
+      () => true,
+      () => false,
+    ));
+  if (!pressed) await pressTermMoreRow(page, MORE_CONVERSATION);
   await expect(page.locator(READER)).toBeVisible({ timeout: 10_000 });
 }
 

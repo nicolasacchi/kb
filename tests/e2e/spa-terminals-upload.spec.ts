@@ -1,5 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // TITLEHUB - (1) the Terminals hub header carries the compact "Upload a file"
@@ -78,11 +79,15 @@ test.describe("TITLEHUB hub upload entry", () => {
     const entry = page.locator('.kb-hub__head [data-testid="upload-entry"]');
     await expect(entry).toBeVisible({ timeout: 20_000 });
     // Header stays one row and nothing overflows horizontally.
-    const head = await page.locator(".kb-hub__head").boundingBox();
-    const btn = await page.locator('[data-testid="upload-entry-btn"]').boundingBox();
-    const nu = await page.locator('[data-testid="hub-new"]').boundingBox();
-    expect(Math.abs(btn!.y - nu!.y)).toBeLessThan(head!.height);
-    expect(btn!.x + btn!.width).toBeLessThanOrEqual(nu!.x);
+    await expect(async () => {
+      const { head, btn, nu } = await boxesOf(page, {
+        head: ".kb-hub__head",
+        btn: '[data-testid="upload-entry-btn"]',
+        nu: '[data-testid="hub-new"]',
+      });
+      expect(Math.abs(btn.y - nu.y)).toBeLessThan(head.height);
+      expect(btn.x + btn.width).toBeLessThanOrEqual(nu.x);
+    }).toPass(SETTLE);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
     await page.locator('[data-testid="upload-entry-input"]').setInputFiles([
       { name: "report.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic") },

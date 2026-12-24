@@ -1692,30 +1692,52 @@ before any session is captured, and the tabs that truly need a capture say
 "Appears after the first capture". The first verified beat replaces the hint.
 
 **Restart: the runner re-attests an idle child.** The live registry and the
-binding are memory-only, so a daemon restart erases the binding of a dispatched
-child that is idle at its prompt (an idle session never beats). The next
-`send`, `interrupt`, `ask` (or an operator approve of one of them), or a read
-of the session's card, re-derives it lazily from the runner's own attestation,
-never from the ledger or the cwd hint, and nothing is persisted. The same
-attestation re-derives the CLAIMED SENDER of a dispatch request (claude only,
-the sender stays `claimed`, never verified; omp has no attestation) and a
+binding are memory-only, so a daemon restart erases the binding of a session
+that waits at its prompt (an idle session never beats). Two things bring it
+back, both from the runner's own attestation and never from the ledger or the
+cwd hint, and nothing is persisted. First, a sweep: about 3 seconds after boot
+(and again at 15 and 60 seconds if the runner did not answer, stopping at the
+first answer) the daemon asks the runner about every terminal once and binds
+each attested Claude or omp session that holds no terminal, so the sessions
+and the terminal's own page know it again without anyone typing; it runs only
+while `[terminal]` is enabled, and it says nothing but a count in the log.
+Second, the lazy path: the next `send`, `interrupt`, `ask` (or an operator
+approve of one of them), or a read of the session's card, re-derives the one
+session it was asked about. The same attestation re-derives the CLAIMED SENDER
+of a dispatch request (the sender stays `claimed`, never verified) and a
 reply's original sender, with one runner call for both parties when the runner
 answers (a runner failure is cached for the same second, so two unbound
 parties wait out one deadline, not two), and none for a request the pause or
 the rate cap refuses. The read-only
 runner op `term_sessions` answers, per terminal, the session id the runner can
-vouch for: only for a `claude` terminal, when the harness's own per-process
-record for the pane pid names that pid, an interactive kind and a plain session
-id, the pane process is alive and started when the record says it did, and the
-record's working directory is the terminal's launch directory. The daemon binds
-a session only when the attested id equals the session it was asked about, the
-terminal is listed by the runner and no other live session holds it; the row
-it creates is idle (waiting) until the session's next beat replaces it. A
-terminal that is gone, attests no session or a different one, a runner that
-predates the op (`bad-request`), or any other harness leaves the target
-`unknown-target` and the card's terminal lane "not running in kb-term", exactly
-as before. A row that already holds a terminal makes no runner call; concurrent
-callers share one call and its answer for one second.
+vouch for. For a `claude` terminal: the harness's own per-process record for
+the pane pid names that pid, an interactive kind and a plain session id, the
+pane process is alive and started when the record says it did, and the
+record's working directory is the terminal's launch directory. For an `omp`
+terminal: the pane process's controlling terminal is a pseudo-terminal and
+names omp's record for that device (`terminal-sessions/pts-<N>` in omp's agent
+folder, a regular file and never a symlink), the record's first line is the
+terminal's launch directory, its second line is a path beneath omp's
+`sessions` folder (no `..`) of an existing session file named
+`<stamp>_<session id>.jsonl` with a plain id, and the record is not older than
+the process, which rejects one left by an earlier process on the same device
+number. omp rewrites the record when the user switches session in that
+terminal; a session switched by a means that does not rewrite it is attested
+as the one written there, and its next beat corrects it. The daemon binds a
+session only when the runner attests it, the terminal is listed by the runner
+and no other live session holds it, and never replaces a binding or revives an
+ended session; the row it creates is idle (waiting) until the session's next
+beat replaces it, so a session that is really working reads as waiting for at
+most one tool heartbeat interval. The pages hear of each new row once, as the
+`session.state` a first beat would have sent. A terminal that is gone, attests
+no session or a different one, a runner that predates the op (`bad-request`),
+or any other harness leaves the target `unknown-target` and the card's
+terminal lane "not running in kb-term", exactly as before. A row that already
+holds a terminal makes no runner call; concurrent callers share one call and
+its answer for one second. A card also believes an
+answer up to a minute old that its session is in no terminal, so a terminal
+started in that minute can show as unbound until its first beat; a session is
+never bound on an answer older than a second.
 
 **Conversation paging, search, bookmarks and notes.** Until a session is paged the tab
 shows the newest 100 turns. **Load earlier** pages backwards and a
@@ -4073,13 +4095,13 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
 | Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
-| Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
+| Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
 | Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |
-| Public gate | `Public gate (whole tree)` in `repo-hygiene.yml` | no private pattern in the tree | - |
+| Public gate | the step `Public gate (whole tree)` of `repo-hygiene.yml` | no private pattern in the tree | - |
 
 Specific pins cited by this page:
 

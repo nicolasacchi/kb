@@ -663,10 +663,12 @@ async fn dispatch_inner<S: Supervisor>(
         Request::TermSessions {} => {
             let entries = discovery::list_sessions(runner).await;
             let dir = term_sessions::sessions_dir();
+            let omp = crate::runner::tail::omp_agent_dir();
             let out = blocking(move || {
-                Ok(term_sessions::attest_all(
+                Ok(term_sessions::attest_all_with(
                     &entries,
                     dir.as_deref(),
+                    omp.as_deref(),
                     std::path::Path::new("/proc"),
                 ))
             })

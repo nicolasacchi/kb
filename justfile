@@ -10,15 +10,15 @@ prio := "nice -n 20 ionice -c 3"
 # (TS wire bindings + the API route table). Not the GitHub ci.yml matrix —
 # the body names the lanes this skips. `just ci-all` runs every lane.
 ci: ci-workspace ci-embedder types-check api-docs-check doc-anchors toolchain-pin-check ci-selfcheck
-    @echo "did not run: code-lint, code-test, code-spa, code-e2e, e2e, web-unit, supply-chain, code-drift, scripts/check-invariants.sh — just ci-all"
+    @echo "did not run: code-lint, code-test (with gen-ts-code-check), code-spa, code-e2e, e2e, web-unit, supply-chain, scripts/check-invariants.sh — just ci-all"
 
 # Every lane .github/workflows/ci.yml runs, as the local recipe that
 # already mirrors it (job → recipe):
 #   workspace-lint + workspace-test → ci-workspace
 #   workspace-lint's invariant step → ci-invariants
 #   workspace-test's route-table step → api-docs-check
-#   drift → types-check
-#   code-drift → gen-ts-code-check
+#   workspace-test's generated-types step → types-check
+#   code-test's generated-types step → gen-ts-code-check
 #   build-fast + e2e-shard → ci-e2e (ci.yml builds the fast-profile
 #     binaries once in build-fast, shards the suite, and ci-gate holds the
 #     verdict over the shards; the recipe is the same build + suite, serial)
@@ -83,10 +83,12 @@ doc-anchors:
 ci-selfcheck:
     python3 scripts/ci/selfcheck.py
     python3 scripts/ci/selfcheck_selftest.py
+    python3 scripts/ci/gate-results.py --self-test
     python3 scripts/ci/nextest-legs.py --self-test
     python3 scripts/ci/nextest-legs.py check
     python3 scripts/ci/e2e-shards.py --self-test
     python3 scripts/ci/e2e-shards.py check
+    python3 scripts/ci/e2e-pair.py --self-test
     python3 scripts/ci/e2e-snapshots-merge.py --self-test
     python3 scripts/ci/impact.py --self-test
     python3 scripts/ci/impact.py check
@@ -378,14 +380,18 @@ ci-code-e2e: ci-code-spa ci-spa && ci-code-e2e-run
     # compiles it once.
     cargo build --profile fast -p kb-code-server -p kb-server
 
-# The Playwright half of `ci-code-e2e`: install web-code/e2e's deps and
-# chromium, run the suite. It depends on NO other recipe, on purpose: it
-# takes target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist
-# as it finds them. ci.yml's code-e2e job unpacks the binaries its
-# build-fast job compiled once for every Playwright lane and runs
-# `just ci-code-spa-build ci-spa ci-code-e2e-run`; a cargo dependency here
-# would recompile both daemons on that runner from a cold target dir.
-ci-code-e2e-run:
+# The Playwright half of `ci-code-e2e`: install, then run the suite. It takes
+# target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist as it
+# finds them.
+ci-code-e2e-run: ci-code-e2e-install
+    cd web-code/e2e && npm test
+
+# web-code/e2e's deps and chromium. ci.yml's code-e2e job calls it alone: it
+# unpacks the binaries its build-fast job compiled once for every Playwright
+# lane and starts the suite's shards itself (scripts/ci/e2e-pair.py). A cargo
+# dependency here would recompile both daemons on that runner from a cold
+# target dir.
+ci-code-e2e-install:
     cd web-code/e2e && npm ci
     # --with-deps shells out to the distro package manager (apt); a host
     # without apt-get (a local Arch dev box) falls back to the browser-only
@@ -398,8 +404,6 @@ ci-code-e2e-run:
     # `cd` scopes over both branches of the fallback (bare `a && b || c`
     # would run `c` from the original directory on failure).
     cd web-code/e2e && (npx playwright install chromium --with-deps || npx playwright install chromium)
-    # KB_PW_ARGS (ci.yml's update_snapshots dispatch input) carries --update-snapshots.
-    cd web-code/e2e && npm test -- ${KB_PW_ARGS:-}
 
 # Regenerate web/src/api/generated/ from the Rust wire types (ts-rs,
 # feature ts-export). TS_RS_LARGE_INT=number — this API serialises
@@ -435,8 +439,11 @@ types:
 # getrandom loses its `sys_rng` feature, and kb-core + kb-server recompile
 # (3m26s measured in CI). With this selection the build is the one `just ci`
 # / CI's nextest sweep already produced.
+#
+# KB_WORKSPACE_FEATURES: the `--features ...` CI's sweep was built with, for the
+# same reason. Empty locally.
 api-docs:
-    cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test api_docs -- --ignored
+    cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip {{env('KB_WORKSPACE_FEATURES', '')}} --test api_docs -- --ignored
 
 # Drift guard for the route table (same shape as types-check).
 api-docs-check: api-docs
@@ -512,7 +519,7 @@ ci-e2e: ci-spa
     # binary (the reading-list import/export round-trip).
     cargo build --profile fast -p kb-cli
     cd tests/e2e && npm ci
-    # Same apt-less-host fallback as `ci-code-e2e-run` above (see its comment):
+    # Same apt-less-host fallback as `ci-code-e2e-install` above (see its comment):
     # --with-deps shells out to apt-get, which a local Arch box doesn't have;
     # fall back to the browser-only install there. CI's ubuntu runner
     # container always takes the first branch.
