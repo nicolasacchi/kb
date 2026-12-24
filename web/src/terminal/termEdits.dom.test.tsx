@@ -54,14 +54,14 @@ import { TermsApiError } from "../api/terms";
 import { peekToasts, __resetToasts } from "../lib/toast";
 import { HubItem } from "./hub/HubItem";
 import { mkTerm } from "./hub/switchTestKit";
-import { joinHub } from "./hub/termHub";
+import { joinHub, type WholeTermRow } from "./hub/termHub";
 import { __resetOscMemo, loadPrefs, setLabel, togglePin } from "./hub/termPrefs";
 import { useSwitchRows } from "./hub/useSwitchRows";
 import { MOVE_RETRY_MS, REBIND_LAG_MS, noteTermTitle, writeTermPrefs } from "./termEdits";
 import { termsQueryOptions } from "./useTerms";
 
 /** A row of a runner that keeps labels, pins and titles. */
-const kept = (id: string, o: Partial<TermRow> = {}): TermRow =>
+const kept = (id: string, o: Partial<WholeTermRow> = {}): TermRow =>
   mkTerm(id, { cwd: "/w/proj", label: null, pinned: false, title: null, ...o });
 const stale = (id: string): TermRow =>
   ({ ...mkTerm(id), harness: null, cwd: null, started_unix: null, cols: null, rows: null, session_id: null, stale: true }) as unknown as TermRow;
