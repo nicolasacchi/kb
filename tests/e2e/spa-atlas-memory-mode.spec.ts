@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // MI-W4.5 — atlas memory mode. The seeded `mem` kb (global-setup.ts) is

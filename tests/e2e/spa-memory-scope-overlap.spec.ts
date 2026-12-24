@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // MI-W4.7 — cross-kb scope overlap: an UpSet-style aggregation over the

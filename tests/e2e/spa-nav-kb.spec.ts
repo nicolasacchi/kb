@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // Regression (plan do-a-big-review-staged-wave): the top buttons + sitewide

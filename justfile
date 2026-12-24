@@ -110,6 +110,8 @@ ci-selfcheck:
     scripts/ci/release-plan-selftest.sh
     scripts/ci/fetch-bun-selftest.sh
     python3 scripts/ci/model-digests.py --self-test
+    scripts/ci/e2e-base-test-selftest.sh
+    scripts/ci/e2e-base-test.sh
     scripts/ci/tree-equiv-selftest.sh
     scripts/ci/run-canaries.sh --check-anchors
     scripts/check-doc-anchors.sh --self-test

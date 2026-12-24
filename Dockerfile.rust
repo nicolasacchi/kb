@@ -11,11 +11,10 @@
 # releases; the value here was current when this file was written and WILL go
 # stale) and change the sha256 with it.
 #
-# RUST_ANALYZER_SHA256 IS NOT FILLED IN YET, and the build stops until it is.
-# Print the value, compare it with the digest the release page shows for the
-# file, and write it into the ARG below:
+# For another version print the value, compare it with the digest the release
+# page shows for the file, and write it into RUST_ANALYZER_SHA256 below:
 #
-#   curl -fsSL https://github.com/rust-lang/rust-analyzer/releases/download/2026-08-25/rust-analyzer-x86_64-unknown-linux-gnu.gz | sha256sum
+#   curl -fsSL https://github.com/rust-lang/rust-analyzer/releases/download/2026-08-24/rust-analyzer-x86_64-unknown-linux-gnu.gz | sha256sum
 #
 # Build (from the repo root, so the builder stage can see the whole
 # workspace — kb-lip is a Cargo workspace member, so `cargo build -p kb-lip`
@@ -57,8 +56,8 @@ RUN cargo build --release -p kb-lip
 # toolchain for nothing.
 FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS runtime
 
-ARG RUST_ANALYZER_VERSION=2026-08-25
-ARG RUST_ANALYZER_SHA256=""
+ARG RUST_ANALYZER_VERSION=2026-08-24
+ARG RUST_ANALYZER_SHA256="c4d409690b98d84ce98174829362a59214825d72304fe2504f4b906a116b51fe"
 RUN test -n "$RUST_ANALYZER_SHA256" \
     || { echo "RUST_ANALYZER_SHA256 is empty: the top of this file says how to get the value"; exit 1; }
 
