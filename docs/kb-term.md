@@ -1715,7 +1715,10 @@ terminal that is gone, attests no session or a different one, a runner that
 predates the op (`bad-request`), or any other harness leaves the target
 `unknown-target` and the card's terminal lane "not running in kb-term", exactly
 as before. A row that already holds a terminal makes no runner call; concurrent
-callers share one call and its answer for one second.
+callers share one call and its answer for one second. A card also believes an
+answer up to a minute old that its session is in no terminal, so a terminal
+started in that minute can show as unbound until its first beat; a session is
+never bound on an answer older than a second.
 
 **Conversation paging, search, bookmarks and notes.** Until a session is paged the tab
 shows the newest 100 turns. **Load earlier** pages backwards and a

@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Wait after the first failed respawn of the liveness probe; it doubles with
+/// every further failure up to [`PROBE_WAIT_MAX`].
+const PROBE_WAIT_MIN: Duration = Duration::from_secs(1);
+/// Longest wait between two respawns the probe tries.
+const PROBE_WAIT_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// IPC request envelope (parent -> child). One per stdin line, NDJSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +97,11 @@ pub struct IpcBackend {
     nice: i32,
     mode: SpawnMode,
     respawns: u64,
+    /// The liveness probe's next attempt; `None` = at once. Only the probe
+    /// waits: a request always tries to respawn ([`Self::ensure_alive`]).
+    next_probe: Option<Instant>,
+    /// The wait the next failed probe will set.
+    probe_wait: Duration,
 }
 
 impl IpcBackend {
@@ -116,6 +128,8 @@ impl IpcBackend {
             nice,
             mode,
             respawns: 0,
+            next_probe: None,
+            probe_wait: PROBE_WAIT_MIN,
         })
     }
 
@@ -258,6 +272,8 @@ impl IpcBackend {
         self.next_req_id = 1;
         self.dead = false;
         self.respawns += 1;
+        self.next_probe = None;
+        self.probe_wait = PROBE_WAIT_MIN;
         tracing::warn!(
             model = %self.model_name,
             respawns = self.respawns,
@@ -284,7 +300,17 @@ impl IpcBackend {
     /// hold the same lock the embed path uses — the ticker probes under
     /// the shared `Arc<Mutex<Embedder>>`, which can't race a concurrent
     /// mid-request respawn.
+    ///
+    /// A respawn loads the model, and the ticker probes every second, so a
+    /// model that cannot start is tried less and less often (1 s, doubling to
+    /// 5 min) and reported dead in between. The request path must NOT wait like
+    /// this: an embed that fails without trying would let a whole ingest queue
+    /// fail three times in minutes and be quarantined.
     pub fn ensure_alive(&mut self) -> bool {
+        self.ensure_alive_at(Instant::now())
+    }
+
+    fn ensure_alive_at(&mut self, now: Instant) -> bool {
         if !self.dead {
             match self.child.try_wait() {
                 Ok(Some(_status)) => self.dead = true, // exited while idle
@@ -294,8 +320,19 @@ impl IpcBackend {
         }
         // Dead (already, or just detected): bring a fresh subprocess up now
         // rather than on the next request. A failed respawn leaves `dead`
-        // set, so the next tick retries.
-        self.respawn().is_ok()
+        // set, so a later tick retries.
+        if self.next_probe.is_some_and(|at| now < at) {
+            return false;
+        }
+        let started = Instant::now();
+        if self.respawn().is_ok() {
+            return true;
+        }
+        // Counted from the end of the attempt: a load that hangs takes minutes
+        // to fail, and must not be due again the moment it has.
+        self.next_probe = Some(now + started.elapsed() + self.probe_wait);
+        self.probe_wait = (self.probe_wait * 2).min(PROBE_WAIT_MAX);
+        false
     }
 
     pub fn embed_one(&mut self, text: &str) -> Result<Vec<f32>> {
@@ -592,7 +629,6 @@ trait WaitTimeoutOrKill {
 
 impl WaitTimeoutOrKill for Child {
     fn wait_timeout_or_kill(&mut self) -> std::io::Result<()> {
-        use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match self.try_wait()? {
@@ -1069,6 +1105,86 @@ done
         assert_eq!(be.respawn_count(), 1, "no extra respawn while live");
         assert_eq!(be.embed_one("hi").unwrap(), vec![0.1, 0.2, 0.3]);
         assert_eq!(be.respawn_count(), 1);
+
+        std::env::remove_var("KB_EMBEDDER_BIN");
+        std::env::remove_var("KB_FAKE_CNT");
+    }
+
+    // A fake embedder that counts its starts and refuses to come up while the
+    // file `$KB_FAKE_CNT.down` exists.
+    #[cfg(unix)]
+    const REFUSING_EMBEDDER: &str = r#"#!/bin/sh
+cnt="$KB_FAKE_CNT"
+n=$(cat "$cnt" 2>/dev/null || echo 0)
+echo "$((n + 1))" > "$cnt"
+if [ -e "$cnt.down" ]; then exit 1; fi
+printf '{"kind":"ready","model":"bge-small-en-v1.5","dim":3}\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"kind":"shutdown"'*) exit 0 ;;
+    *'"kind":"embed"'*)
+      rid=$(printf '%s' "$line" | sed 's/.*"req_id":\([0-9][0-9]*\).*/\1/')
+      printf '{"kind":"embed_ok","req_id":%s,"vectors":[[0.1,0.2,0.3]]}\n' "$rid"
+      ;;
+  esac
+done
+"#;
+
+    /// A model that cannot start is loaded once, then again only after the
+    /// growing wait. A request does not wait, and its success ends the wait.
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_backs_off_and_a_request_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("count");
+        let down = dir.path().join("count.down");
+        let script = dir.path().join("refusing-embedder.sh");
+        std::fs::write(&script, REFUSING_EMBEDDER).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("KB_EMBEDDER_BIN", &script);
+        std::env::set_var("KB_FAKE_CNT", &counter);
+        let starts = || -> u32 {
+            let n = std::fs::read_to_string(&counter).unwrap();
+            n.trim().parse().unwrap()
+        };
+
+        let mut be = IpcBackend::spawn("bge-small-en-v1.5", dir.path(), 19).unwrap();
+        assert_eq!(starts(), 1);
+        std::fs::write(&down, "").unwrap();
+        be.child.kill().unwrap();
+        be.child.wait().unwrap();
+
+        // Ten probes inside the first wait: one attempt.
+        let t0 = Instant::now();
+        for _ in 0..10 {
+            assert!(!be.ensure_alive_at(t0));
+        }
+        assert_eq!(starts(), 2);
+
+        // Each due probe tries once and doubles the wait, up to the limit.
+        let mut now = t0;
+        for (attempt, wait) in [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]
+            .into_iter()
+            .enumerate()
+        {
+            let due = be.next_probe.expect("a failed probe sets the next one");
+            assert!(due >= now + Duration::from_secs(wait));
+            assert!(!be.ensure_alive_at(due - Duration::from_millis(1)));
+            assert_eq!(starts(), 2 + attempt as u32, "not due yet");
+            assert!(!be.ensure_alive_at(due));
+            assert_eq!(starts(), 3 + attempt as u32, "due");
+            now = due;
+        }
+
+        // The model can start again. A request finds out at once.
+        std::fs::remove_file(&down).unwrap();
+        assert!(!be.ensure_alive_at(now), "the probe is still waiting");
+        assert_eq!(be.embed_one("hi").unwrap(), vec![0.1, 0.2, 0.3]);
+        assert!(be.ensure_alive_at(now));
+        assert_eq!(be.next_probe, None);
+        assert_eq!(be.probe_wait, PROBE_WAIT_MIN);
 
         std::env::remove_var("KB_EMBEDDER_BIN");
         std::env::remove_var("KB_FAKE_CNT");

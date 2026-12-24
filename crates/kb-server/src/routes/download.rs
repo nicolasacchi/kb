@@ -23,7 +23,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use kb_core::paths::{doc_folder, doc_rel_path};
+use kb_core::paths::doc_rel_path;
 use kb_core::scrub::OutboundCache;
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -75,8 +75,8 @@ pub async fn get(
         Err(resp) => return resp,
     };
 
-    let rows = match ctx.storage.list_docs(u32::MAX).await {
-        Ok(r) => r,
+    let rows = match super::docs::gallery_snapshot(ctx).await {
+        Ok((rows, _edge_counts)) => rows,
         Err(e) => return error_to_problem_json(&e),
     };
 
@@ -90,15 +90,15 @@ pub async fn get(
         .filter(|f| !f.is_empty());
 
     let mut entries: Vec<(String, String)> = Vec::new(); // (zip name, abs path)
-    for row in &rows {
-        let row_folder = doc_folder(&row.path, &ctx.source_path);
+    for r in rows.iter() {
         let in_scope = match &folder {
             None => true,
-            Some(f) => row_folder == *f || row_folder.starts_with(&format!("{f}/")),
+            Some(f) => r.folder == *f || r.folder.starts_with(&format!("{f}/")),
         };
         if !in_scope {
             continue;
         }
+        let row = &r.doc;
         // A row whose file lies outside the corpus is never read.
         if crate::routes::boundary::confine_source(&ctx.source_path, row).is_err() {
             continue;
