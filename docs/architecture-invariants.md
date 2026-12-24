@@ -373,9 +373,11 @@ kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
-`GET /api/term-prompts/{project}`, `GET /api/term-launches`); mutations use
+`GET /api/term-prompts/{project}`, `GET /api/term-launches`,
+`GET /api/term-push`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
-PATCH and DELETE of the prompt queue and of the saved launches). The static path
+PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
+DELETE of the push devices). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
 Files: an upload is a raw body
@@ -789,6 +791,17 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
   `rev` never goes back. Storing one launches nothing: the page starts it through
   `POST /api/terms` with that route's checks.
+  *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
+  (`kb-term-push/1`) holds the daemon's signing key and one subscription per
+  device, at most 20. It has the same file helper and its own lock (`push_lock`),
+  no `rev` and no event. It is a SECRET, so it is registered as regenerable: never
+  packed into a backup, and a device's address and keys are never served or logged.
+  It is the second thing the daemon dials out for (the first is `[webhooks]`), and
+  only once a device was registered: `terminal::push::send` resolves under the
+  webhook address policy, refuses this host as well, binds the connection to the
+  addresses that passed and follows no redirect. A message carries a kind, the
+  terminal's id, its name and its project, encrypted for the browser (RFC 8291);
+  no text of the session may be added to it.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`

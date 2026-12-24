@@ -596,6 +596,39 @@ describe("NotifyHost NOTIFYWIRE", () => {
   });
 });
 
+describe("a context that is almost full", () => {
+  const ctx = (id: string, pct: number) => lv(id, { status: { context_pct: pct } });
+
+  it("is said once, with a way there; the terminal on screen is named without one", () => {
+    state.live = [ctx("a", 50), ctx("b", 50)];
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [ctx("a", 50), ctx("b", 82.6)]);
+    change(r, "/terminals/a", [ctx("a", 50), ctx("b", 84)]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj): context 82% full");
+    act(() => toastInfo.mock.calls[0][1].onClick());
+    expect(loc).toBe("/terminals/b");
+    toastInfo.mockReset();
+    change(r, "/terminals/b", [ctx("a", 50), ctx("b", 10)]);
+    change(r, "/terminals/b", [ctx("a", 50), ctx("b", 80)]);
+    expect(toastInfo.mock.calls).toEqual([["Title b (proj): context 80% full", undefined]]);
+  });
+
+  it("a burst is one notice, and Off says nothing", () => {
+    const ids = ["a", "b", "c", "d"];
+    state.terms = ids.map((id) => term(id));
+    state.live = ids.map((id) => ctx(id, 10));
+    const r = render(ui("/terminals"));
+    change(r, "/terminals", ids.map((id) => ctx(id, 90)));
+    expect(toastInfo.mock.calls.map((c) => c[0])).toEqual(["4 sessions have an almost full context"]);
+    toastInfo.mockReset();
+    localStorage.setItem("kb-term-context-notice", "off");
+    change(r, "/terminals", ids.map((id) => ctx(id, 10)));
+    change(r, "/terminals", ids.map((id) => ctx(id, 95)));
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
+});
+
 // SNOOZE - a snoozed blocked session asks nobody until it wakes.
 describe("NotifyHost and snooze", () => {
   it("no toast and no asks mark while snoozed; the ask fires when the snooze is lifted", () => {
