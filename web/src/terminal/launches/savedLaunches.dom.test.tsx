@@ -154,7 +154,8 @@ const enter = (repeat = false) => {
 };
 /** The page's clock, which only moves by hand. */
 const clock = () => {
-  let now = performance.now();
+  // A whole number: with a fraction, 700 ms later can come out as 699.9999.
+  let now = Math.ceil(performance.now());
   vi.spyOn(performance, "now").mockImplementation(() => now);
   return (ms: number) => {
     now += ms;
