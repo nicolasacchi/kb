@@ -394,7 +394,12 @@ pub(crate) fn spawn_boot_sweep(state: Arc<KbHandles>) -> tokio::task::JoinHandle
     spawn_boot_sweep_at(state, BOOT_TRIES.to_vec())
 }
 
-fn spawn_boot_sweep_at(state: Arc<KbHandles>, tries: Vec<Duration>) -> tokio::task::JoinHandle<()> {
+/// [`spawn_boot_sweep`] with the times given, so a test need not wait for the
+/// daemon's own.
+pub(crate) fn spawn_boot_sweep_at(
+    state: Arc<KbHandles>,
+    tries: Vec<Duration>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut shutdown = state.shutdown.subscribe();
         let booted = tokio::time::Instant::now();

@@ -3,8 +3,8 @@
 //! runner's `term_sessions` answer once after boot and binds what it attests.
 //! Over the REAL router with a fake unix runner that counts its requests.
 //!
-//! The sweep runs about 3 s after boot, and again at 15 s and 60 s when the
-//! runner did not answer, so these tests wait seconds, not milliseconds.
+//! The fixture sweeps at `TRIES`: late enough for a test to say what the
+//! runner attests first, and the second one past the failure of the first.
 #![allow(dead_code)]
 
 mod common;
@@ -22,6 +22,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const BEAT_ORIGIN: &str = "http://localhost:4000";
+
+/// A call gives up after 5 s and its failure answers for one more.
+const TRIES: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(11)];
 
 fn kb_section(path: std::path::PathBuf) -> KbSection {
     KbSection {
@@ -167,7 +170,7 @@ async fn boot(terminal_enabled: bool, hang_first: usize) -> Stack {
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
-    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+    let (addr, _task) = kb_server::serve_on_random_port_with_boot_sweep(cfg, paths, TRIES.to_vec())
         .await
         .expect("serve");
     common::wait_http_up(addr).await;
@@ -301,7 +304,6 @@ async fn after_boot_the_attested_omp_and_claude_sessions_are_known_with_their_te
             "one session.state for {sid}: {raw}"
         );
     }
-    // Stops at the first answer: one runner call, never the 15 s retry.
     assert_eq!(s.fake.calls(), 1);
 }
 
