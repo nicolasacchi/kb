@@ -96,23 +96,43 @@ fn env_dir(key: &str) -> Option<OsString> {
     std::env::var_os(key).filter(|v| !v.is_empty())
 }
 
-/// OMPTAIL: omp's `sessions` folder from its three inputs (each ignored when
-/// empty): `<agent_dir>/sessions`, else
-/// `<home>/<config_dir or .omp>/agent/sessions`.
-fn omp_sessions_root_from(
+/// OMPTAIL: omp's agent folder from its three inputs (each ignored when
+/// empty): `<agent_dir>`, else `<home>/<config_dir or .omp>/agent`. Its
+/// `sessions` folder holds the transcripts; its `terminal-sessions` folder
+/// holds the per-terminal records OMPATTEST reads.
+fn omp_agent_dir_from(
     agent_dir: Option<OsString>,
     config_dir: Option<OsString>,
     home: Option<OsString>,
 ) -> Option<PathBuf> {
     let set = |v: Option<OsString>| v.filter(|v| !v.is_empty());
-    let agent = match set(agent_dir) {
+    Some(match set(agent_dir) {
         Some(v) => PathBuf::from(v),
         None => {
             let config = set(config_dir).unwrap_or_else(|| OsString::from(".omp"));
             PathBuf::from(set(home)?).join(config).join("agent")
         }
-    };
-    Some(agent.join("sessions"))
+    })
+}
+
+/// OMPTAIL: omp's `sessions` folder: `<agent folder>/sessions`.
+fn omp_sessions_root_from(
+    agent_dir: Option<OsString>,
+    config_dir: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    Some(omp_agent_dir_from(agent_dir, config_dir, home)?.join("sessions"))
+}
+
+/// OMPATTEST: the host's omp agent folder: `$PI_CODING_AGENT_DIR`, else
+/// `$HOME/<$PI_CONFIG_DIR or .omp>/agent`. The one place that rule lives; the
+/// transcript root above is derived from it.
+pub fn omp_agent_dir() -> Option<PathBuf> {
+    omp_agent_dir_from(
+        env_dir("PI_CODING_AGENT_DIR"),
+        env_dir("PI_CONFIG_DIR"),
+        env_dir("HOME"),
+    )
 }
 
 /// OMPTAIL: the host's omp `sessions` folder (one bucket folder per working

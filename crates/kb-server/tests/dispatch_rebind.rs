@@ -500,10 +500,11 @@ async fn an_old_runner_that_rejects_the_op_leaves_the_child_unknown() {
 }
 
 #[tokio::test]
-async fn only_a_claude_terminal_is_ever_rebound() {
+async fn only_a_claude_or_omp_terminal_is_ever_rebound() {
+    // OMPATTEST: omp joined claude; any other harness binds nothing.
     let s = boot_restarted().await;
-    s.fake.list_term(TERM, "omp");
-    s.fake.attests(TERM, "omp", CHILD);
+    s.fake.list_term(TERM, "codex");
+    s.fake.attests(TERM, "codex", CHILD);
     let (st, _) = op_send(s.addr, "d-1", "hello").await;
     assert!(st < 500, "{st}");
     let act = last_send(&s.paths);
@@ -698,7 +699,7 @@ async fn bound_session(s: &Stack, term: &str) -> Option<String> {
 
 #[tokio::test]
 async fn a_sender_the_runner_attests_as_another_session_or_harness_is_not_live() {
-    for (harness, sid) in [("claude", "someone-else"), ("omp", PARENT)] {
+    for (harness, sid) in [("claude", "someone-else"), ("codex", PARENT)] {
         let s = boot_restarted().await;
         s.fake.list_term(TERM, "claude");
         s.fake.list_term_pid(PARENT_TERM, harness, PARENT_PID);

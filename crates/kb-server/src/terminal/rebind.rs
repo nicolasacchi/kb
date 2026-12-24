@@ -9,22 +9,34 @@
 //! (`term_sessions`) and binds a session ONLY when the runner attests it.
 //!
 //! **Evidence accepted** (all checked by the runner, host-side, see
-//! `kb-term`'s `runner::term_sessions`): the terminal's harness is `claude`;
-//! the harness's own per-process record `<pane_pid>.json` names that exact
-//! pid, an interactive kind and a plain session id; the pane process is
-//! alive and its start time equals the record's `procStart`; and the
-//! record's cwd is the terminal's launch cwd. A beat is the harness
-//! asserting `(session id, pid)` which the daemon matches to the runner's
-//! pane pid; here the same harness process asserts the same pair in its own
-//! record and the runner matches it to the same pane pid, with the cwd and
-//! start-time checks a beat does not carry.
+//! `kb-term`'s `runner::term_sessions`): the terminal's harness is `claude`
+//! or `omp`. For Claude the harness's own per-process record
+//! `<pane_pid>.json` names that exact pid, an interactive kind and a plain
+//! session id; the pane process is alive and its start time equals the
+//! record's `procStart`; and the record's cwd is the terminal's launch cwd. A
+//! beat is the harness asserting `(session id, pid)` which the daemon matches
+//! to the runner's pane pid; here the same harness process asserts the same
+//! pair in its own record and the runner matches it to the same pane pid,
+//! with the cwd and start-time checks a beat does not carry. For omp
+//! (OMPATTEST) the evidence is the record omp keeps for the terminal's
+//! device, matched by the runner to the pane process's controlling terminal,
+//! the launch cwd and the process start.
 //!
 //! **Never accepted**: the dispatch ledger (it only names the CANDIDATE
 //! session id and which terminal it once used; it never binds), the cwd
 //! hint, anything a client sent. A terminal the runner no longer lists, an
 //! attestation of a different session, an old runner (`bad-request`), a
-//! terminal another row holds, or any non-claude harness leaves everything as
+//! terminal another row holds, or any other harness leaves everything as
 //! it was: `unknown-target` / "not in kb-term".
+//!
+//! **After a boot** ([`spawn_boot_sweep`]) the daemon does not wait to be
+//! asked: one sweep asks the runner for every terminal once (after about 3 s,
+//! again at 15 s and 60 s if the runner did not answer) and binds every
+//! attested session that holds no terminal, so a session that waits for the
+//! operator and never beats is known to the pages again. The row it creates
+//! is `waiting` (held by the human) whatever the session is doing: a session
+//! that is really working is corrected by its next beat, at most one tool
+//! heartbeat interval later.
 //!
 //! **Cost discipline**: the hot path (a row that already holds a terminal)
 //! makes no runner call. Otherwise one single-flight `term_sessions` call,
@@ -218,10 +230,23 @@ async fn attempt(
             Reason::None
         });
     };
-    let (Some(pane_pid), Some(harness)) = (e.pane_pid, e.harness.as_deref()) else {
+    bind_entry(state, e, now)
+}
+
+/// The harnesses whose attestation the daemon accepts (the runner still
+/// decides; a closed list, so a newer runner's other harness binds nothing).
+const REBINDABLE: [&str; 2] = ["claude", "omp"];
+
+/// Bind the session an attested entry names to its terminal: the one bind
+/// both the lazy path and the boot sweep use. Never replaces a binding and
+/// never revives an ended row (`bind_attested` refuses both).
+fn bind_entry(state: &KbHandles, e: &TermSessionEntry, now: i64) -> Rebind {
+    let (Some(pane_pid), Some(harness), Some(sid)) =
+        (e.pane_pid, e.harness.as_deref(), e.session_id.as_deref())
+    else {
         return Rebind::Refused(Reason::None);
     };
-    if harness != "claude" {
+    if !REBINDABLE.contains(&harness) {
         return Rebind::Refused(Reason::None);
     }
     // The terminal is the runner's: seed the directory so the session's next
@@ -290,6 +315,109 @@ fn remember(
 ) -> Option<Vec<TermSessionEntry>> {
     *rb.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer.clone()));
     answer
+}
+
+/// Bind every attested session of `entries` that holds no terminal (the
+/// boot sweep's core, pure over the runner's answer). Returns how many were
+/// bound; says so to the pages once per row that is new to the registry, with
+/// the `session.state` frame a first beat would have sent (#24). A row that
+/// already existed keeps its state, so no frame: nothing the frame carries
+/// changed.
+fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> usize {
+    let mut bound = 0;
+    for e in entries {
+        let Some(sid) = e.session_id.as_deref().filter(|s| plain_sid(s)) else {
+            continue;
+        };
+        if holds_term(state, sid, now) {
+            continue;
+        }
+        let existed = state.live_registry.known_session_ids().contains(sid);
+        if !matches!(bind_entry(state, e, now), Rebind::Bound(_)) {
+            continue;
+        }
+        bound += 1;
+        let Some((row, live, confidence)) = state.live_registry.session_for_term(&e.id, now) else {
+            continue;
+        };
+        if row.session_id != sid {
+            continue;
+        }
+        let outcome = crate::live_registry::RecordOutcome {
+            previous_state: existed.then_some(live),
+            previous_blocked: existed.then_some(row.blocked),
+            previous_request_fp: row
+                .request
+                .as_ref()
+                .map(kb_core::sessions::live::BlockedRequest::fingerprint),
+            state: live,
+            confidence,
+            row,
+        };
+        if let Some(payload) = crate::routes::sessions::session_state_payload(&outcome) {
+            state.bus.emit("session.state", payload);
+        }
+    }
+    bound
+}
+
+/// One sweep: ask the runner once (the same lock and one-second answer as the
+/// lazy path) and bind what it attests. `None` when the terminal tier is off
+/// or the runner did not answer, so the caller can tell "nothing to bind"
+/// from "could not ask".
+pub(crate) async fn rebind_all(state: &Arc<KbHandles>) -> Option<usize> {
+    if !state.config.read().await.terminal.enabled() {
+        return None;
+    }
+    let _one = state.terminals.rebind.lock.lock().await;
+    let entries = attestations(state, REUSE).await?;
+    Some(bind_entries(
+        state,
+        &entries,
+        chrono::Utc::now().timestamp(),
+    ))
+}
+
+/// When, after boot, the sweep tries (until the runner answers once).
+const BOOT_TRIES: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+];
+
+/// OMPATTEST: the boot sweep, detached. Follows the daemon's other tasks:
+/// it watches the shutdown signal (so an in-process restart ends it, #13) and
+/// is joined in `teardown_tasks`. Stops at the first answer, when
+/// `[terminal]` is off, or after the last try; a runner that never answers
+/// costs three short calls and leaves the daemon as it was.
+pub(crate) fn spawn_boot_sweep(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
+    spawn_boot_sweep_at(state, BOOT_TRIES.to_vec())
+}
+
+/// [`spawn_boot_sweep`] with the times given, so a test need not wait for the
+/// daemon's own.
+pub(crate) fn spawn_boot_sweep_at(
+    state: Arc<KbHandles>,
+    tries: Vec<Duration>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut shutdown = state.shutdown.subscribe();
+        let booted = tokio::time::Instant::now();
+        for at in tries {
+            tokio::select! {
+                _ = shutdown.wait_for(|&d| d) => return,
+                _ = tokio::time::sleep_until(booted + at) => {}
+            }
+            if !state.config.read().await.terminal.enabled() {
+                return;
+            }
+            if let Some(n) = rebind_all(&state).await {
+                tracing::info!(count = n, "terminal sessions rebound after boot");
+                return;
+            }
+        }
+        tracing::debug!("terminal sessions: the runner never answered after boot");
+    })
 }
 
 /// The session a dispatch target token names, and the terminal the ledger
@@ -444,5 +572,129 @@ mod tests {
         // A session token is its own candidate; an unknown act names nothing.
         assert_eq!(candidate(&rows, "s-1"), Some(("s-1".into(), None)));
         assert_eq!(candidate(&rows, "d-999"), None);
+    }
+    // ---- OMPATTEST: the boot sweep's core ----
+
+    fn test_state() -> (tempfile::TempDir, Arc<KbHandles>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "rebind-all"));
+        let state = Arc::new(KbHandles::new(
+            "rebind-all".into(),
+            paths,
+            chrono::Utc::now(),
+        ));
+        (tmp, state)
+    }
+
+    fn attested(term: &str, pid: i64, harness: &str, sid: &str) -> TermSessionEntry {
+        TermSessionEntry {
+            id: term.to_string(),
+            pane_pid: Some(pid),
+            harness: Some(harness.to_string()),
+            cwd: Some("/work/proj".to_string()),
+            session_id: Some(sid.to_string()),
+        }
+    }
+
+    fn told(state: &KbHandles) -> Vec<(String, String)> {
+        state
+            .bus
+            .snapshot_since(0)
+            .iter()
+            .filter(|e| e.type_ == "session.state")
+            .map(|e| {
+                (
+                    e.payload["session_id"].as_str().unwrap().to_string(),
+                    e.payload["state"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Fails if `bind_entries` binds only Claude (the old closed list), binds
+    /// without saying so, or says it twice.
+    #[test]
+    fn the_sweep_binds_omp_and_claude_and_tells_the_pages_once_each() {
+        let (_tmp, state) = test_state();
+        let entries = vec![
+            attested("tomp0001", 101, "omp", "s-omp-1"),
+            attested("tomp0002", 102, "omp", "s-omp-2"),
+            attested("tcla0003", 103, "claude", "s-claude"),
+        ];
+        let now = chrono::Utc::now().timestamp();
+        assert_eq!(bind_entries(&state, &entries, now), 3);
+        for (term, sid) in [
+            ("tomp0001", "s-omp-1"),
+            ("tomp0002", "s-omp-2"),
+            ("tcla0003", "s-claude"),
+        ] {
+            assert_eq!(
+                state.live_registry.term_for_session(sid, now).as_deref(),
+                Some(term)
+            );
+            assert!(state.terminals.term_dir.pane_pid(term).is_some());
+        }
+        let mut heard = told(&state);
+        heard.sort();
+        assert_eq!(
+            heard,
+            vec![
+                ("s-claude".to_string(), "waiting".to_string()),
+                ("s-omp-1".to_string(), "waiting".to_string()),
+                ("s-omp-2".to_string(), "waiting".to_string()),
+            ],
+            "one frame per row, held by the human"
+        );
+        // A second answer binds nothing new and says nothing more.
+        assert_eq!(bind_entries(&state, &entries, now + 1), 0);
+        assert_eq!(told(&state).len(), 3);
+    }
+
+    /// A binding is never replaced, a terminal another live session holds is
+    /// never taken, an ended session is never revived, and a harness outside
+    /// the closed list or an id that is not a plain token binds nothing.
+    #[test]
+    fn the_sweep_never_replaces_steals_or_revives_and_skips_other_harnesses() {
+        let (_tmp, state) = test_state();
+        let now = chrono::Utc::now().timestamp();
+        // s-held already holds tA; the runner now says it is in tB.
+        state
+            .live_registry
+            .bind_attested("ta000001", 11, "s-held", "omp", None, now)
+            .unwrap();
+        let before = told(&state).len();
+        let entries = vec![
+            attested("tb000002", 12, "omp", "s-held"),
+            // s-thief claims the terminal s-held holds.
+            attested("ta000001", 11, "omp", "s-thief"),
+            attested("tc000003", 13, "codex", "s-codex"),
+            attested("td000004", 14, "omp", "../etc"),
+        ];
+        assert_eq!(bind_entries(&state, &entries, now + 1), 0);
+        assert_eq!(
+            state
+                .live_registry
+                .term_for_session("s-held", now + 1)
+                .as_deref(),
+            Some("ta000001")
+        );
+        assert!(!state.live_registry.known_session_ids().contains("s-thief"));
+        assert!(!state.live_registry.known_session_ids().contains("s-codex"));
+        assert_eq!(told(&state).len(), before, "nothing was announced");
+
+        // An ended session stays ended.
+        let _ended = state.live_registry.end_for_term("ta000001", now + 2);
+        assert_eq!(
+            bind_entries(
+                &state,
+                &[attested("te000005", 15, "omp", "s-held")],
+                now + 3
+            ),
+            0
+        );
+        assert!(state
+            .live_registry
+            .term_for_session("s-held", now + 3)
+            .is_none());
     }
 }
