@@ -174,8 +174,8 @@ describe("PulseHost", () => {
 describe("usePulse", () => {
   let seen: PulseSeries | null = null;
   let renders = 0;
-  function Probe({ sid }: { sid: string | undefined }) {
-    seen = usePulse(sid);
+  function Probe({ sid, drawnTo }: { sid: string | undefined; drawnTo?: number }) {
+    seen = usePulse(sid, drawnTo);
     renders += 1;
     return null;
   }
@@ -213,6 +213,33 @@ describe("usePulse", () => {
     act(() => recordLive([lv("s1")], T + 20));
     expect(renders).toBe(before + 1);
     expect(seen).toMatchObject({ spans: [{ run: "working", from: T - 30, to: T + 20 }] });
+  });
+
+  it("a poll that changes nothing renders nothing in a reader that draws up to a fixed moment", () => {
+    const rows = [lv("s1", { status: { context_pct: 42 } })];
+    const tree = (drawnTo: number) => (
+      <QueryClientProvider client={qc}>
+        <PulseHost />
+        <Probe sid="s1" drawnTo={drawnTo} />
+      </QueryClientProvider>
+    );
+    const r = render(tree(T));
+    answer(rows);
+    const before = renders;
+    clock(T + 10);
+    answer(rows);
+    clock(T + 20);
+    answer(rows);
+    expect(renders).toBe(before);
+    // The reader's own tick moves the window on: what the quiet polls recorded is all there.
+    r.rerender(tree(T + 20));
+    expect(seen).toMatchObject({ spans: [{ run: "working", from: T - 30, to: T + 20 }] });
+    // A poll that changes a value is drawn at once.
+    const held = renders;
+    clock(T + 30);
+    answer([lv("s1", { status: { context_pct: 50 } })]);
+    expect(renders).toBe(held + 1);
+    expect(seen?.ctx.at(-1)).toEqual({ t: T + 30, v: 50 });
   });
 
   it("switching the session id switches the series; a forgotten session reads null", () => {

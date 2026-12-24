@@ -22,6 +22,11 @@ export interface TermRailContextValue {
    */
   onPasted?: () => void;
   /**
+   * Open the panels sheet: a row of the phone More sheet, since the sheet's handle is out of sight while More
+   * or the conversation view is open. `opener` gets the focus back when the panels close. Phone shell only.
+   */
+  openPanels?: (opener: HTMLElement | null) => void;
+  /**
    * DK-TERM-A: the desktop shell has no bar of its own; the panel's title bar draws the "Hide panels" /
    * "Show panels" toggle from this. Provided ONLY by a desktop shell that hosts the toolbar in the header
    * (`toolbarInHeader`), never by a phone panel, so a toggle exists in exactly one place or nowhere.

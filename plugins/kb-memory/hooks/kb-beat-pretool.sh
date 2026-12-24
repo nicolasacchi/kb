@@ -8,7 +8,8 @@
 #
 # One beat per change of tool name, or per KB_BEAT_TOOLS_MIN_INTERVAL_SECS
 # (default 180) while the same tool repeats. A marker file holds the last name
-# sent; its mtime is the interval clock. Same fail-open contract as
+# sent and, on its second line, the epoch it was sent at. The tool call never
+# waits for the beat (kb-hook-lib.sh hook_beat_detached). Same fail-open contract as
 # kb-beat-throttle.sh: every failure path is "send nothing, exit 0". A
 # PreToolUse hook must NEVER block or deny a tool, so this script never exits
 # 2 and never prints to stdout (apart from kb-beat.sh's own DRYRUN body).
@@ -29,7 +30,7 @@
 # KB_BEAT_TOOLS=0 (only this).
 #
 # Usage: kb-beat-pretool.sh <harness>   (stdin = the PreToolUse payload,
-# forwarded to `kb-beat.sh <harness> tool start` unmodified when sent)
+# forwarded to `kb-beat.sh <harness> tool start` when sent)
 set -u
 export KB_BEAT_PID="$PPID" # the harness, not this script (see kb-beat.sh)
 
@@ -48,26 +49,18 @@ command -v jq >/dev/null 2>&1 || exit 0
 MIN_INTERVAL="${KB_BEAT_TOOLS_MIN_INTERVAL_SECS:-180}"
 case "$MIN_INTERVAL" in '' | *[!0-9]*) MIN_INTERVAL=180 ;; esac
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 0
+HOOK_DIR="${BASH_SOURCE[0]%/*}"
+[ "$HOOK_DIR" != "${BASH_SOURCE[0]}" ] || HOOK_DIR=.
 . "$HOOK_DIR/kb-hook-lib.sh" 2>/dev/null || exit 0
 BEAT_SH="$HOOK_DIR/kb-beat.sh"
 
 harness="${1:-claude}"
 
-input="$(cat 2>/dev/null)" || input=""
-[ -n "$input" ] || exit 0
-
-# ONE jq call. The separator is the ASCII unit separator, NOT a tab: tab is IFS
-# whitespace, so `read` would collapse an empty tool_name into the next field
-# and a subagent payload could be mistaken for a main-thread one.
-fields="$(printf '%s' "$input" | jq -r '[.session_id, .tool_name, .agent_id] | map(if type == "string" then . else "" end) | join("\u001f")' 2>/dev/null)" || exit 0
-sid=""
-tool=""
-agent=""
-IFS=$'\x1f' read -r sid tool agent <<<"$fields" || true
-[ -n "$sid" ] || exit 0
+hook_tool_input || exit 0
+tool="$in_tool"
+[ -n "$in_sid" ] || exit 0
 [ -n "$tool" ] || exit 0
-[ -z "$agent" ] || exit 0
+[ -z "$in_agent" ] || exit 0
 
 # GLANCE2: a pending question / plan approval is a block carrying its request.
 if [ "$harness" = "claude" ]; then
@@ -75,7 +68,7 @@ if [ "$harness" = "claude" ]; then
     AskUserQuestion | ExitPlanMode)
       content=1
       [ "${KB_BEAT_CONTENT:-}" != "0" ] || content=0
-      beat_in="$(printf '%s' "$input" | jq -c --argjson content "$content" '
+      beat_in="$(printf '%s' "$in_payload" | jq -c --argjson content "$content" '
         def clean: if type != "string" then ""
           else gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
                | sub("^ +"; "") | sub(" +$"; "") end;
@@ -108,21 +101,20 @@ if [ "$harness" = "claude" ]; then
 fi
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
-mkdir -p "$marker_dir" 2>/dev/null || exit 0
-marker="$marker_dir/beat-tool-$(hook_sid_key "$sid")"
+[ -d "$marker_dir" ] || mkdir -p "$marker_dir" 2>/dev/null || exit 0
+marker="$marker_dir/beat-tool-$(hook_sid_key "$in_sid")"
+now="${EPOCHSECONDS:-$(date +%s)}"
+[ -n "$now" ] || exit 0
 
-send=1
 if [ -f "$marker" ]; then
-  last="$(cat "$marker" 2>/dev/null)" || last=""
-  if [ "$last" = "$tool" ]; then
-    now="$(date -u +%s)" || exit 0
-    mtime="$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker" 2>/dev/null || echo 0)"
-    case "$mtime" in '' | *[!0-9]*) mtime=0 ;; esac
-    [ $((now - mtime)) -ge "$MIN_INTERVAL" ] || send=0
+  last=""
+  last_at=""
+  { IFS= read -r last; IFS= read -r last_at; } 2>/dev/null <"$marker" || true
+  if [ "$last" = "$tool" ] && hook_marker_fresh "$marker" "$last_at" "$now" "$MIN_INTERVAL"; then
+    exit 0
   fi
 fi
-[ "$send" -eq 1 ] || exit 0
 
-printf '%s' "$input" | "$BEAT_SH" "$harness" tool start
-printf '%s' "$tool" >"$marker" 2>/dev/null || true
+{ printf '%s\n%s\n' "$tool" "$now" >"$marker"; } 2>/dev/null || true
+hook_beat_detached "$in_payload" "$BEAT_SH" "$harness" tool start
 exit 0

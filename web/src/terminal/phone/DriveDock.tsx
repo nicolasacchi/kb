@@ -35,6 +35,8 @@ export { LANDSCAPE_PHONE_QUERY };
 /** How long the guard line holds a key's answer while direct typing is on (no composer to keep it). */
 export const GUARD_LINE_MS = 5000;
 
+const gridKey = (g: { cols: number; rows: number }): string => `${g.cols}x${g.rows}`;
+
 export interface DriveDockProps {
   termId: string;
   harness: string;
@@ -136,25 +138,46 @@ export function DriveDock(props: DriveDockProps) {
   const blocked = liveRow?.blocked === true;
   // The owner the runner/list can vouch for; unknown (undefined) while the row is
   // behind the live grid. Release needs a vouched web owner; the chip says "checking".
-  const vouched: string | null | undefined = ownerHint ? ownerHint.owner : liveGrid ? trustedOwner(row, liveGrid) : (row?.grid_owner ?? null);
-  const owner = vouched ?? null;
+  const vouched: string | null | undefined = ownerHint ? ownerHint.owner : trustedOwner(row, liveGrid);
 
-  const grid = useMemo<GridCtx>(
-    () => ({
-      drive,
-      owner,
-      say: (message) => {
-        said.current = message;
-        setCaption(message);
-      },
-      owned: onOwner,
-      refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
-    }),
-    [drive, owner, onOwner, queryClient],
-  );
+  // The grid this dock's last accepted take set, with the owner the runner named for it: `then` is the live
+  // grid when the take was accepted, `shown` says the live grid has been the take's since. Forgotten once the
+  // live grid is neither (somebody else resized the session: a grid of the same size later is not ours) and
+  // while the stream is not live.
+  const mine = useRef<{ termId: string; grid: string; then: string; shown: boolean; owner: string | null | undefined } | null>(null);
+  const liveKey = liveGrid ? gridKey(liveGrid) : "";
+  const liveKeyRef = useRef(liveKey);
+  useEffect(() => {
+    liveKeyRef.current = liveKey;
+    const m = mine.current;
+    if (m === null) return;
+    if (m.termId !== termId || !ownerKnown) mine.current = null;
+    else if (liveKey === m.grid) m.shown = true;
+    else if (m.shown || liveKey !== m.then) mine.current = null;
+  }, [termId, liveKey, ownerKnown]);
+
+  const grid: GridCtx = {
+    drive,
+    owner: vouched,
+    say: (message) => {
+      said.current = message;
+      setCaption(message);
+    },
+    sized: (set) => {
+      const key = gridKey(set);
+      const then = liveKeyRef.current;
+      mine.current = { termId, grid: key, then, shown: then === key, owner: undefined };
+    },
+    owned: (owner) => {
+      if (mine.current) mine.current.owner = owner;
+      onOwner?.(owner);
+    },
+    refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
+  };
 
   // The shared take helper owns the ruling (no confirm for a free, web or
-  // local-attach owner; one for any other class) and says every outcome.
+  // local-attach owner; one for any other class and for an unknown owner)
+  // and says every outcome.
   const fit = async (): Promise<void> => {
     // The view is measured as it is at rest: without the line of an earlier answer, which is about to go.
     flushSync(() => setCaption(null));
@@ -165,7 +188,9 @@ export function DriveDock(props: DriveDockProps) {
     }
     setFitting(true);
     try {
-      if (await takeGrid(grid, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) {
+      // The list row is behind the grid of our own take for a moment: the runner's answer to that take holds.
+      const owner = vouched === undefined && mine.current?.shown ? mine.current.owner : vouched;
+      if (await takeGrid({ ...grid, owner }, dims, { title: "Fit the terminal to this phone?", confirmLabel: "Fit to phone" })) {
         setFitLine(said.current);
         onTyped?.();
       }
@@ -186,7 +211,7 @@ export function DriveDock(props: DriveDockProps) {
 
   // PHUI-TERM: the More sheet's Fit to phone / Release grid rows run the very same handlers; Release is
   // offered only while the web owns the grid and the owner is known (the old head row's rule).
-  const canRelease = ownerKnown && ownerClass(owner) === "web";
+  const canRelease = ownerKnown && ownerClass(vouched) === "web";
   useRegisterGridActions(
     () => void fit(),
     canRelease ? () => void release() : null,

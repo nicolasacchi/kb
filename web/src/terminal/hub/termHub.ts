@@ -202,6 +202,7 @@ export function joinHub(
       project,
       harness: term.harness,
       cwd: term.cwd,
+      started: term.started_unix,
       remembered: own(prefs.names, term.id),
     });
     const needsSince =

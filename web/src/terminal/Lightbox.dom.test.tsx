@@ -64,6 +64,36 @@ describe("Lightbox", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("Tab goes round inside it, in both directions", () => {
+    // jsdom lays nothing out: without a box the trap takes a control for hidden.
+    const boxed = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockReturnValue(document.body);
+    render(<Harness media={cache()} />);
+    fireEvent.click(screen.getByTestId("opener"));
+    const dialog = screen.getByRole("dialog");
+    const closeButton = screen.getByLabelText("Close picture");
+    // Backwards from the dialog itself, where the focus starts: false = the browser's own step was prevented.
+    expect(fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(closeButton);
+    expect(fireEvent.keyDown(closeButton, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(closeButton);
+    expect(fireEvent.keyDown(closeButton, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(closeButton);
+    boxed.mockRestore();
+  });
+
+  it("no key pressed in it reaches what holds it, and Escape is left to nobody else", () => {
+    const behind = vi.fn();
+    render(
+      <div onKeyDown={behind}>
+        <Harness media={cache()} />
+      </div>,
+    );
+    fireEvent.click(screen.getByTestId("opener"));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "F6" });
+    expect(fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })).toBe(false);
+    expect(behind).not.toHaveBeenCalled();
+  });
+
   it("backdrop click closes, a click inside the image does not", async () => {
     const media = cache();
     render(<Harness media={media} />);

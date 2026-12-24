@@ -6,17 +6,20 @@
 // the focus lives on the input proxy, so the soft keyboard would drop and the viewport would jump. This panel
 // follows `CommandSheet` instead: rows act on click after `pointerdown`/`mousedown` were cancelled (focus stays
 // where it was), the panel takes focus only when nothing editable has it, and closing hands it back to the
-// proxy (direct typing) or to the More button. Android Back and Escape close it through `useCloseRequest`
+// proxy (direct typing) or to the More button. It is modal all the same: its scrim lies over everything else, and
+// Tab goes round inside it (a Tab typed into the proxy is still the program's).
+// Android Back and Escape close it through `useCloseRequest`
 // (a CloseWatcher, never a history entry); it deliberately owns no `useSheetHistory` entry, because the
 // terminal sheet already owns the page's one entry and a second hook would ADOPT that entry, so a Back would
 // close the whole panel instead of just this sheet.
 //
 // The verbs live elsewhere: Fit/Release (dock), Commands (key bar) and Edit quick replies (replies) arrive
-// through the phone-local action registry (`moreActions.ts`); font size and full screen are the panel's own
-// and arrive as props; End and any host rows arrive as `onRequestEnd` / `menuItems`. Suggestions (the keyboard
-// suggestions preference of KBDSUGG) is that preference's own store, read here directly.
+// through the phone-local action registry (`moreActions.ts`); text size and full screen are the panel's own
+// and arrive as props, as does Panels (the shell's sheet); End and any host rows arrive as `onRequestEnd` /
+// `menuItems`. Suggestions (the keyboard suggestions preference of KBDSUGG) is that preference's own store,
+// read here directly.
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { refocusTermInput } from "../commands/palette/CommandList";
@@ -36,6 +39,8 @@ export interface MoreSheetProps {
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
   /** Read mode, where the title bar's reading slot holds the Conversation view; absent = it is in the bar. */
   readMode?: { on: boolean; toggle: () => void } | undefined;
+  /** Close More and open the panels sheet; the owner leaves the focus where it is. Absent = no panels here. */
+  onPanels?: (() => void) | undefined;
   onRequestEnd?: (() => void) | undefined;
   menuItems?: readonly MoreItem[] | undefined;
   /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
@@ -48,6 +53,18 @@ const keep = {
   onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
 };
 
+/** Tab from the last control goes to the first (Shift+Tab the other way), and from outside the panel into it. */
+function wrapTab(e: { shiftKey: boolean; preventDefault(): void }, panel: HTMLElement): void {
+  const controls = panel.querySelectorAll<HTMLElement>("button:not([disabled])");
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const at = document.activeElement;
+  const atEdge = e.shiftKey ? at === first || at === panel : at === last;
+  if (!atEdge && panel.contains(at)) return;
+  e.preventDefault();
+  (e.shiftKey ? last : first)?.focus();
+}
+
 interface RowProps {
   testId: string;
   icon: ReactNode;
@@ -59,12 +76,14 @@ interface RowProps {
   checked?: boolean | undefined;
   disabled?: boolean | undefined;
   title?: string | undefined;
+  buttonRef?: Ref<HTMLButtonElement>;
   onSelect: () => void;
 }
 
-function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title, onSelect }: RowProps) {
+function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title, buttonRef, onSelect }: RowProps) {
   return (
     <button
+      ref={buttonRef}
       type="button"
       className={`kb-term-more__row${tone === "warn" ? " kb-term-more__row--warn" : ""}`}
       data-testid={testId}
@@ -86,7 +105,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onRequestEnd, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -94,13 +113,30 @@ export function MoreSheet(props: MoreSheetProps) {
   const suggestShown = directOn && kbdPlatform(typeof navigator === "undefined" ? {} : navigator) !== "ios";
   const [view, setView] = useState<"menu" | "guide">("menu");
   const panel = useRef<HTMLDivElement | null>(null);
+  /** The row that turns to the other view: Icon guide in the menu, Back in the guide. */
+  const turn = useRef<HTMLButtonElement | null>(null);
+  const seen = useRef(view);
   useCloseRequest(true, onClose);
   // Focus goes into the panel only when nothing editable holds it: with direct typing the proxy keeps it
-  // (soft keyboard up, viewport unchanged), and a composer keeps its caret.
+  // (soft keyboard up, viewport unchanged), and a composer keeps its caret. The same when the menu and the
+  // guide change places: the pressed row is gone, so the focus goes to the row that leads back to it.
   useEffect(() => {
     const ae = document.activeElement;
     const editable = ae instanceof HTMLElement && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable);
-    if (!editable) panel.current?.focus({ preventScroll: true });
+    const turned = seen.current !== view;
+    seen.current = view;
+    if (editable) return;
+    if (turned) turn.current?.focus();
+    else panel.current?.focus({ preventScroll: true });
+  }, [view]);
+  // A Tab pressed outside the panel (a composer kept its caret, a focused step was disabled) goes into it.
+  useEffect(() => {
+    const onTab = (e: globalThis.KeyboardEvent): void => {
+      if (e.key !== "Tab" || e.defaultPrevented || !panel.current || panel.current.contains(document.activeElement)) return;
+      wrapTab(e, panel.current);
+    };
+    document.addEventListener("keydown", onTab);
+    return () => document.removeEventListener("keydown", onTab);
   }, []);
 
   const finish = (fn: () => void): (() => void) => () => {
@@ -108,6 +144,12 @@ export function MoreSheet(props: MoreSheetProps) {
     fn();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === "Tab") {
+      // The terminal's own sheet, around this one, would take the round to its handle.
+      e.stopPropagation();
+      wrapTab(e, e.currentTarget);
+      return;
+    }
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
@@ -124,7 +166,7 @@ export function MoreSheet(props: MoreSheetProps) {
         className="kb-term-more"
         data-testid="kb-term-more-sheet"
         role="dialog"
-        aria-modal="false"
+        aria-modal="true"
         aria-label="More"
         tabIndex={-1}
         onKeyDown={onKeyDown}
@@ -132,11 +174,12 @@ export function MoreSheet(props: MoreSheetProps) {
         <div className="kb-drive__sr" role="status" aria-live="polite" data-testid="kb-term-more-live">
           {cropped ? "Terminal is cropped" : ""}
         </div>
+        {/* Keyed: without it the Back button's element lives on as the menu's first verb, with the focus on it. */}
         {view === "guide" ? (
-          <div className="kb-term-more__list" data-testid="kb-term-icon-guide">
-            <Row testId="kb-term-icon-guide-back" icon={<Icon.ArrowLeft />} label="Icon guide" sub="Back to More" onSelect={() => setView("menu")} />
+          <div key="guide" className="kb-term-more__list" data-testid="kb-term-icon-guide">
+            <Row testId="kb-term-icon-guide-back" buttonRef={turn} icon={<Icon.ArrowLeft />} label="Icon guide" sub="Back to More" onSelect={() => setView("menu")} />
             <ul className="kb-term-more__guide">
-              {phoneIconGuide(readMode ? "conversation" : "read").map((g) => {
+              {phoneIconGuide(readMode ? "conversation" : "read", onPanels !== undefined).map((g) => {
                 const G = Icon[g.icon];
                 return (
                   <li key={g.name} className="kb-term-more__guide-row">
@@ -153,11 +196,11 @@ export function MoreSheet(props: MoreSheetProps) {
             </ul>
           </div>
         ) : (
-          <div className="kb-term-more__list">
+          <div key="menu" className="kb-term-more__list">
             {fit ? (
               <Row
                 testId="kb-term-more-fit"
-                icon={<Icon.Frame />}
+                icon={<Icon.FitWindow />}
                 label="Fit to phone"
                 sub={grid ? `${grid.cols}x${grid.rows}, ${cropped ? "cropped" : "free"}` : undefined}
                 disabled={fit.busy}
@@ -167,19 +210,19 @@ export function MoreSheet(props: MoreSheetProps) {
             {fit?.release ? (
               <Row testId="kb-term-more-release" icon={<Icon.Swap />} label="Release grid" disabled={fit.busy} onSelect={finish(fit.release)} />
             ) : null}
-            <div className="kb-term-more__row kb-term-more__row--font" role="group" aria-label="Font size">
+            <div className="kb-term-more__row kb-term-more__row--font" role="group" aria-label="Text size">
               <span className="kb-term-more__ico" aria-hidden="true">
                 <Icon.Type />
               </span>
               <span className="kb-term-more__txt">
-                <span className="kb-term-more__label">Font size</span>
+                <span className="kb-term-more__label">Text size</span>
               </span>
               <button
                 type="button"
                 className="kb-term-more__step"
                 data-testid="kb-term-phone-font-down"
-                aria-label="Smaller font"
-                title="Smaller font"
+                aria-label="Smaller text"
+                title={`Smaller text, now ${font.size} px`}
                 disabled={!font.canDown}
                 {...keep}
                 onClick={font.down}
@@ -187,14 +230,14 @@ export function MoreSheet(props: MoreSheetProps) {
                 <Icon.Minus aria-hidden="true" />
               </button>
               <span className="kb-term-more__size" data-testid="kb-term-phone-font-size">
-                {font.size}
+                {`${font.size} px`}
               </span>
               <button
                 type="button"
                 className="kb-term-more__step"
                 data-testid="kb-term-phone-font-up"
-                aria-label="Larger font"
-                title="Larger font"
+                aria-label="Larger text"
+                title={`Larger text, now ${font.size} px`}
                 disabled={!font.canUp}
                 {...keep}
                 onClick={font.up}
@@ -212,6 +255,7 @@ export function MoreSheet(props: MoreSheetProps) {
                 onSelect={finish(readMode.toggle)}
               />
             ) : null}
+            {onPanels ? <Row testId="kb-term-more-panels" icon={<Icon.Panel />} label="Panels" onSelect={onPanels} /> : null}
             {state.replies ? (
               <Row testId="kb-term-more-replies" icon={<Icon.Pen />} label="Edit quick replies" onSelect={finish(state.replies)} />
             ) : null}
@@ -256,7 +300,7 @@ export function MoreSheet(props: MoreSheetProps) {
                 onSelect={finish(fullscreen.toggle)}
               />
             ) : null}
-            <Row testId="kb-term-more-guide" icon={<Icon.Info />} label="Icon guide" onSelect={() => setView("guide")} />
+            <Row testId="kb-term-more-guide" buttonRef={turn} icon={<Icon.Info />} label="Icon guide" onSelect={() => setView("guide")} />
             {onRequestEnd ? (
               <>
                 <hr className="kb-term-more__rule" />

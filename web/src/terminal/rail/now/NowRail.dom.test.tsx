@@ -261,6 +261,19 @@ describe("NowRail", () => {
     expect(convMock.calls.at(-1)).toBe(SID);
   });
 
+  it("shows the pending request under its kind and tool", () => {
+    const request = { kind: "permission", tool: "Bash", summary: "Run cargo test" };
+    live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90, request })];
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-needs-body").textContent).toBe("Permission needed Bash 1m agoRun cargo test");
+  });
+
+  it("says \"Waiting for you\" once when nothing else is known", () => {
+    live.rows = [liveRow({ blocked: true, blocked_since_unix: NOW - 90 })];
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-needs-body").textContent).toBe("Waiting for you 1m ago");
+  });
+
   it("does not read the conversation while the session is not blocked", () => {
     render(<NowRail />, { wrapper: wrap(SID) });
     expect(convMock.calls.every((c) => c === undefined)).toBe(true);

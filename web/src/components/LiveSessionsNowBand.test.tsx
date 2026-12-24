@@ -708,7 +708,8 @@ describe("LiveSessionsNowBand - By folder (GLANCE3)", () => {
     localStorage.clear();
     const rows = fleet();
     renderWithQuery(<LiveSessionsNowBand rows={rows} now={NOW_MS} />);
-    expect(screen.getByTestId("now-summary-needyou").textContent).toBe(`${blockedCount(rows)} need you`);
+    expect(blockedCount(rows)).toBe(1);
+    expect(screen.getByTestId("now-summary-needyou").textContent).toBe("1 needs you");
     expect(screen.getByTestId("now-summary-working").textContent).toBe("1 working");
     expect(screen.getByTestId("now-summary-idle").textContent).toBe("1 idle");
   });
@@ -844,15 +845,27 @@ describe("LiveSessionsNowBand - By folder needs-you count (GLANCE5)", () => {
     expect(bodies.filter((b) => b?.hasAttribute("hidden"))).toHaveLength(3);
     const needs = screen.getAllByTestId("nowf-group-needyou");
     expect(needs).toHaveLength(1);
-    expect(needs[0].textContent).toBe("1 need you");
+    expect(needs[0].textContent).toBe("1 needs you");
     expect(needs[0].closest("button")).toBe(toggles.find((t) => t.getAttribute("aria-expanded") === "true"));
-    expect(needs[0].closest("button")?.textContent).toContain("1 need you");
+    expect(needs[0].closest("button")?.textContent).toContain("1 needs you");
     const closed = toggles.find((t) => t.getAttribute("aria-expanded") === "false") as HTMLElement;
     const closedBody = document.getElementById(closed.getAttribute("aria-controls") as string);
     expect(closedBody?.hasAttribute("hidden")).toBe(true);
     fireEvent.click(closed);
     expect(closed.getAttribute("aria-expanded")).toBe("true");
     expect(closedBody?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("two blocked sessions need you, in the group head and in the summary; none need you too", () => {
+    localStorage.clear();
+    phoneMedia();
+    const second = row({ session_id: "b2", state: "working", blocked: true, project: "alpha", cwd: "/w/alpha" });
+    renderWithQuery(<LiveSessionsNowBand rows={[...fleet(), second]} now={NOW_MS} />);
+    expect(screen.getByTestId("nowf-group-needyou").textContent).toBe("2 need you");
+    expect(screen.getByTestId("now-summary-needyou").textContent).toBe("2 need you");
+    cleanup();
+    renderWithQuery(<LiveSessionsNowBand rows={fleet().slice(1)} now={NOW_MS} />);
+    expect(screen.getByTestId("now-summary-needyou").textContent).toBe("0 need you");
   });
 
   it("the desktop band has neither the toggle nor the count", () => {

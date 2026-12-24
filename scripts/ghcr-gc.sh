@@ -7,6 +7,15 @@
 # selected; untagged versions (multi-arch child manifests) are never selected
 # either, because deleting one corrupts the index that points at it.
 #
+# BPH-A3 pin contract: the deploy tooling pins an image by ADDING a second tag
+# `deployed-<sha12>` to the version that already carries `main-<sha12>`
+# (`docker buildx imagetools create --tag <image>:deployed-<sha12>
+# <image>:main-<sha12>`; same for kb-code). That makes the version "mixed", so
+# it is never selected here; unpinning (removing the tag) makes it a normal
+# main-* version again. `hotfix-<sha12>` images (build-image.yml, hotfix/**)
+# and `spa-hotfix-*` overlay images carry no main-* tag and are never selected
+# either; prune them by hand.
+#
 # The newest KEEP qualifying versions (by created_at) are kept.
 #
 # Environment:

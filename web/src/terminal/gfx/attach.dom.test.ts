@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import { FAILURE_COOLDOWN_MS } from "./media";
-import { attachGfx, TAP_MAX_MS, type GfxHandle, type OpenPicture } from "./attach";
+import { attachGfx, openPictureAt, TAP_MAX_MS, type GfxHandle, type OpenPicture } from "./attach";
 import { FakeTerm } from "./fakeTerm";
 import type { ImageDefFrame } from "../wire";
 
@@ -148,6 +148,24 @@ describe("attachGfx tap to open", () => {
     await tick();
     expect(s.opened).toEqual([]);
     expect(s.fake.listenerCount).toBe(0);
+  });
+});
+
+describe("openPictureAt, for a view that owns the gestures", () => {
+  it("opens the picture under the point and says whether there was one", async () => {
+    stubRects({ left: 20, top: 20, right: 60, bottom: 80 });
+    const s = setup();
+    await loadedPicture(s);
+    expect(openPictureAt(s.fake.element, 150, 150)).toBe(false);
+    expect(openPictureAt(undefined, 30, 30)).toBe(false);
+    s.fake.selection = true;
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(false);
+    s.fake.selection = false;
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(true);
+    await tick();
+    expect(s.opened.map((p) => p.id)).toEqual([ID]);
+    s.handle.dispose();
+    expect(openPictureAt(s.fake.element, 30, 30)).toBe(false);
   });
 });
 

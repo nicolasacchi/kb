@@ -17,6 +17,12 @@
 # `latest`, or any other tag beside a main-* tag is never selected. Untagged
 # versions (multi-arch child manifests) are never selected either.
 #
+# BPH-A3: versions that carry a `deployed-<sha12>` tag (the deploy script adds
+# it next to `main-<sha12>` to pin the running image and its rollback target),
+# a `hotfix-<sha12>` tag, an `spa-hotfix-*` tag or a semver/release tag are
+# never selected: the rule above already excludes any version with a
+# non-main-* tag, and scripts/ci/ghcr-gc-selftest.sh pins each of these shapes.
+#
 # Runs on GitHub-hosted Ubuntu. Only ghcr.io/GitHub-API traffic is needed;
 # the checkout is only for scripts/ghcr-gc.sh.
 name: ghcr-gc

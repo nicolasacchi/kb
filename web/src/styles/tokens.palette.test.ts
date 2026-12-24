@@ -23,7 +23,7 @@ describe("web tokens.css palette", () => {
   it("declares no hand-written palette blocks", () => {
     expect(code).not.toMatch(/:root\[data-theme="dark"\]\s*[,{]/);
     expect(code).not.toMatch(/:root\[data-theme="system"\]\s*\{[^}]*--bg:/);
-    for (const role of ["bg", "bg-panel", "bg-card", "ink", "ink-mute", "rule", "accent", "warn", "green", "red", "blue"]) {
+    for (const role of ["bg", "bg-panel", "bg-card", "ink", "ink-mute", "rule", "accent", "accent-fill", "accent-fill-fg", "warn", "green", "red", "blue"]) {
       expect(code, `--${role} must come from the generated theme`).not.toMatch(
         new RegExp(`^\\s*--${role}:`, "m"),
       );
@@ -33,7 +33,7 @@ describe("web tokens.css palette", () => {
   it("re-expresses the kb-only roles without raw hex", () => {
     for (const role of [
       "paper", "paper-ink", "paper-rule", "card-bg", "card-bg-end", "card-ring",
-      "collage-bg", "term-bg", "accent-fill", "accent-fill-fg", "ink-strong",
+      "collage-bg", "term-bg", "ink-strong",
     ]) {
       const m = code.match(new RegExp(`--${role}:([^;]+);`));
       expect(m, `--${role} is declared`).toBeTruthy();
