@@ -300,8 +300,8 @@ index_rebuild_min_secs = 300
 
 Related maintenance behavior (not knobs): after every successful index
 update and after `compact_all`, kb garbage-collects orphaned
-`<table>.lance/_indices/<uuid>` dirs — superseded index builds lance's own
-cleanup never reaps. Only uuid-shaped dirs not referenced by the current
+`<table>.lance/_indices/<uuid>` dirs — superseded index builds, which lance's
+own cleanup removes only with the last version that names them. Only uuid-shaped dirs not referenced by the current
 manifest and older than a 60-minute grace window are removed; reclamations
 are logged at INFO (`orphan index GC reclaimed …`).
 
