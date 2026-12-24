@@ -67,7 +67,7 @@ describe("shownLines", () => {
 
 describe("text that hides or reorders itself", () => {
   it("shows as marks: the command reads here as it reads to the program", () => {
-    expect(shownLines(["rm \u202e-rf\u202c \u2066a\u2069 b\u200bc\ufeff"])).toEqual(["rm \ufffd-rf\ufffd \ufffda\ufffd b\ufffdc\ufffd"]);
+    expect(shownLines(["rm \u202e-rf\u202c \u2066a\u2069 b\u200bc\ufeff\u00ad"])).toEqual(["rm \ufffd-rf\ufffd \ufffda\ufffd b\ufffdc\ufffd\ufffd"]);
   });
 });
 
