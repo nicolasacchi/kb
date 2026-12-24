@@ -60,6 +60,25 @@
 //! case asserts exactly that weaker-but-real invariant (no unrelated path,
 //! no repeats) rather than an unconditional zero, which is not achievable
 //! under adversarial OS scheduling for an operation with no PRE-signal.
+//!
+//! # Directories that appear while running
+//!
+//! `notify` watches a new directory only after it appeared and reports
+//! nothing for the files it already holds. [`scan_new_dirs`] therefore lists
+//! those files once and sends them through the same skip, hold and quiet
+//! rules as live events. A top-level directory is first added to the watch
+//! set, because the root watch is not recursive.
+//!
+//! Inside the quiet window a new directory is watched but not listed: the
+//! reconcile that opened the window already reported what git wrote.
+//!
+//! # Lost events
+//!
+//! When the kernel queue overflows, `notify` sends one event that asks for a
+//! rescan. [`recover_lost_events`] then arms the working tree again and
+//! reports every tracked, untracked and deleted file to the sink.
+//! [`Recoveries`] keeps a recovery from arming, and so overflowing, again
+//! and again.
 
 mod gate;
 mod reconcile;
@@ -72,14 +91,18 @@ pub use watchset::{git_dir_watch_set, working_tree_watch_set, WatchEntry};
 use crate::git::GitRepo;
 use anyhow::Context;
 use gate::RepoGate;
-use notify::event::{EventKind, ModifyKind, RenameMode};
+use notify::event::{CreateKind, EventKind, ModifyKind, RenameMode};
 use notify::RecursiveMode;
 use notify_debouncer_full::{
     new_debouncer, new_debouncer_opt, DebounceEventResult, DebouncedEvent, RecommendedCache,
 };
+use parking_lot::Mutex;
+use std::collections::{HashSet, VecDeque};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 /// Default debounce window (`notify-debouncer-full`'s coalescing window).
 pub const DEFAULT_DEBOUNCE_MS: u64 = 250;
@@ -103,7 +126,8 @@ pub trait MirrorSink: Send + Sync + 'static {
     /// This working-tree path should be (re)indexed — a plain edit, or one
     /// leaf of a reconcile's uncommitted-dirty set.
     fn upsert_path(&self, repo: &RepoRef, path: &Path);
-    /// This working-tree path is gone.
+    /// This working-tree path was removed: a file, or a directory with all it
+    /// held. Something may be there again by now, so the disk decides.
     fn remove_path(&self, repo: &RepoRef, path: &Path);
     /// `repo`'s resolved HEAD changed from `old` to `new`. `old` is `None`
     /// only at true startup (no prior observation exists yet). Always
@@ -186,14 +210,63 @@ pub fn parse_watch_mode(s: &str) -> WatchMode {
 /// Active watcher — drop the value to stop watching (mirrors
 /// `kb_core::watcher::Watcher`'s RAII shape).
 pub struct MirrorWatcher {
-    _debouncer: HeldDebouncer,
+    _debouncer: Arc<Mutex<HeldDebouncer>>,
     _drain_thread: std::thread::JoinHandle<()>,
 }
 
-#[allow(dead_code)] // held purely for RAII; the inner debouncer is never read back
 enum HeldDebouncer {
     Native(notify_debouncer_full::Debouncer<notify::RecommendedWatcher, RecommendedCache>),
     Poll(notify_debouncer_full::Debouncer<notify::PollWatcher, RecommendedCache>),
+}
+
+impl HeldDebouncer {
+    fn arm(&mut self, entries: &[WatchEntry]) {
+        match self {
+            HeldDebouncer::Native(d) => arm_entries(d, entries),
+            HeldDebouncer::Poll(d) => arm_entries(d, entries),
+        }
+    }
+}
+
+/// The drain thread's access to the running debouncer. Weak, because the
+/// thread ends only when the debouncer is dropped with [`MirrorWatcher`].
+struct WatchHandle(Weak<Mutex<HeldDebouncer>>);
+
+impl WatchHandle {
+    /// Run `f` on the debouncer, or do nothing when it is already dropped.
+    fn with(&self, f: impl FnOnce(&mut HeldDebouncer)) {
+        if let Some(debouncer) = self.0.upgrade() {
+            f(&mut debouncer.lock());
+        }
+    }
+
+    fn arm(&self, entries: &[WatchEntry]) {
+        self.with(|held| held.arm(entries));
+    }
+
+    /// Drop the watch of a removed top-level directory. Only the poll
+    /// backend needs it: it reports an error on every pass for a watched
+    /// path that is gone, while the native one drops the watch itself.
+    fn forget(&self, path: &Path) {
+        self.with(|held| {
+            if let HeldDebouncer::Poll(d) = held {
+                // Fails for a path that was a file, which has no watch.
+                let _ = d.unwatch(path);
+            }
+        });
+    }
+
+    /// Return once the native backend has watched every directory whose
+    /// creation it already reported. It adds those watches after it read the
+    /// whole queue and answers requests only then; this request changes
+    /// nothing.
+    fn catch_up(&self) {
+        self.with(|held| {
+            if let HeldDebouncer::Native(d) = held {
+                let _ = d.configure(notify::Config::default());
+            }
+        });
+    }
 }
 
 impl MirrorWatcher {
@@ -229,16 +302,29 @@ impl MirrorWatcher {
 
         let mut entries = Vec::new();
         for (repo, git_dir, common_dir) in &boot {
-            entries.extend(watchset::working_tree_watch_set(&repo.root));
+            entries.push(WatchEntry {
+                path: repo.root.clone(),
+                recursive: false,
+            });
             entries.extend(watchset::git_dir_watch_set(git_dir, common_dir));
         }
-        let entries = watchset::dedup(entries);
-
-        let (debouncer, rx) = arm(&config, &entries)?;
+        let (mut debouncer, rx) = new_held_debouncer(&config)?;
+        debouncer.arm(&watchset::dedup(entries));
+        // Listed after the roots are watched, so a top-level directory that
+        // appears in between is seen by one of the two.
+        let dirs: Vec<WatchEntry> = boot
+            .iter()
+            .flat_map(|(repo, ..)| watchset::working_tree_watch_set(&repo.root))
+            .filter(|entry| entry.recursive)
+            .collect();
+        debouncer.arm(&dirs);
+        let debouncer = Arc::new(Mutex::new(debouncer));
+        let watches = WatchHandle(Arc::downgrade(&debouncer));
+        let settle = config.debounce * 2;
 
         let drain_thread = std::thread::Builder::new()
             .name("kb-code-mirror".to_string())
-            .spawn(move || drain_loop(rx, boot, sink))
+            .spawn(move || drain_loop(rx, boot, sink, watches, settle))
             .context("mirror watcher thread spawn")?;
 
         Ok(Self {
@@ -248,9 +334,8 @@ impl MirrorWatcher {
     }
 }
 
-fn arm(
+fn new_held_debouncer(
     config: &MirrorConfig,
-    entries: &[watchset::WatchEntry],
 ) -> anyhow::Result<(
     HeldDebouncer,
     std::sync::mpsc::Receiver<DebounceEventResult>,
@@ -258,7 +343,7 @@ fn arm(
     let (tx, rx) = std::sync::mpsc::channel::<DebounceEventResult>();
     let debouncer = if config.mode == WatchMode::Poll {
         let ncfg = notify::Config::default().with_poll_interval(config.poll_interval);
-        let mut d = new_debouncer_opt::<_, notify::PollWatcher, _>(
+        let d = new_debouncer_opt::<_, notify::PollWatcher, _>(
             config.debounce,
             None,
             tx,
@@ -266,11 +351,9 @@ fn arm(
             ncfg,
         )
         .context("notify poll debouncer init")?;
-        arm_entries(&mut d, entries);
         HeldDebouncer::Poll(d)
     } else {
-        let mut d = new_debouncer(config.debounce, None, tx).context("notify debouncer init")?;
-        arm_entries(&mut d, entries);
+        let d = new_debouncer(config.debounce, None, tx).context("notify debouncer init")?;
         HeldDebouncer::Native(d)
     };
     Ok((debouncer, rx))
@@ -327,30 +410,108 @@ fn arm_entries<T: notify::Watcher>(
 /// operations under ordinary load, not as a hard guarantee.
 const POST_RECONCILE_QUIET: Duration = Duration::from_millis(3000);
 
+/// An overflow reported this soon after a recovery is put down to it.
+const RECOVERY_ECHO: Duration = Duration::from_secs(1);
+/// Pause between the end of a recovery and the next one.
+const RECOVERY_PAUSE: Duration = Duration::from_secs(10);
+
+/// Decides when lost events are recovered.
+///
+/// Arming a tree opens every directory, on the one thread that also reads
+/// the queue, and `notify` watches for opens. So arming a large tree can
+/// overflow the queue itself. Such an overflow is answered without arming.
+#[derive(Default)]
+struct Recoveries {
+    /// When the latest overflow without an answer was reported.
+    lost_at: Option<Instant>,
+    /// Start and end of the last recovery.
+    last: Option<(Instant, Instant)>,
+}
+
+impl Recoveries {
+    /// Note an overflow. One from before the last recovery started is
+    /// already answered by it.
+    fn request(&mut self, lost_at: Instant) {
+        if self.last.is_none_or(|(started, _)| lost_at > started) {
+            self.lost_at = self.lost_at.max(Some(lost_at));
+        }
+    }
+
+    /// When the next recovery is due, and whether it arms the watches.
+    fn pending(&self) -> Option<(Instant, bool)> {
+        let lost_at = self.lost_at?;
+        Some(match self.last {
+            None => (lost_at, true),
+            Some((_, ended)) => (ended + RECOVERY_PAUSE, lost_at > ended + RECOVERY_ECHO),
+        })
+    }
+
+    /// Start the recovery that is due at `now`, if any, and return whether
+    /// it arms the watches.
+    fn start(&mut self, now: Instant) -> Option<bool> {
+        let (_, arm) = self.pending().filter(|(due, _)| *due <= now)?;
+        self.lost_at = None;
+        self.last = Some((now, now));
+        Some(arm)
+    }
+
+    fn finish(&mut self, now: Instant) {
+        if let Some((_, ended)) = &mut self.last {
+            *ended = now;
+        }
+    }
+}
+
 /// Per-repo mutable runtime state — the gate plus whatever's needed to act
 /// on it (the repo's own paths, the dirty-check cache, the
-/// [`POST_RECONCILE_QUIET`] deadline, and the working-tree event skip
-/// patterns).
+/// [`POST_RECONCILE_QUIET`] deadline, the working-tree event skip patterns,
+/// and whether events were lost since the last reconcile).
 struct RepoRuntime {
     repo_ref: RepoRef,
     git_dir: PathBuf,
     common_dir: PathBuf,
     gate: RepoGate,
     dirty_cache: reconcile::DirtyCache,
-    quiet_until: Option<std::time::Instant>,
+    quiet_until: Option<Instant>,
     /// Working-tree events under these path patterns are dropped before
     /// they can reach the sink (see `watchset::event_skip_patterns`'s doc —
     /// git-ignored directory churn: agent-session worktrees, log/, tmp/,
-    /// nested build output). Computed ONCE at watcher start; a `.gitignore`
-    /// edit takes effect at the next daemon restart, the same trade
-    /// `working_tree_watch_set`'s boot-time registration already makes.
+    /// nested build output). Read at watcher start and again before new
+    /// directories are listed, so a directory ignored a moment before it was
+    /// created is not indexed. Any other `.gitignore` edit takes effect at
+    /// the next of these reads.
     event_skips: Vec<String>,
+    /// The kernel dropped events, so the next reconcile looks at every file.
+    events_lost: bool,
+}
+
+impl RepoRuntime {
+    fn new(repo_ref: RepoRef, git_dir: PathBuf, common_dir: PathBuf) -> Self {
+        let event_skips = watchset::event_skip_patterns(&repo_ref.root);
+        Self {
+            repo_ref,
+            git_dir,
+            common_dir,
+            gate: RepoGate::new(),
+            dirty_cache: reconcile::DirtyCache::new(),
+            quiet_until: None,
+            event_skips,
+            events_lost: false,
+        }
+    }
+
+    fn in_quiet_window(&self) -> bool {
+        self.quiet_until
+            .is_some_and(|deadline| Instant::now() < deadline)
+    }
 }
 
 fn drain_loop(
     rx: std::sync::mpsc::Receiver<DebounceEventResult>,
     boot: Vec<(RepoWatchConfig, PathBuf, PathBuf)>,
     sink: Arc<dyn MirrorSink>,
+    watches: WatchHandle,
+    settle: Duration,
 ) {
     let mut runtimes: Vec<RepoRuntime> = Vec::new();
     for (cfg, git_dir, common_dir) in boot {
@@ -360,15 +521,7 @@ fn drain_loop(
         };
         match GitRepo::open(&cfg.root) {
             Ok(repo) => {
-                let mut rt = RepoRuntime {
-                    repo_ref,
-                    git_dir,
-                    common_dir,
-                    gate: RepoGate::new(),
-                    dirty_cache: reconcile::DirtyCache::new(),
-                    quiet_until: None,
-                    event_skips: watchset::event_skip_patterns(&cfg.root),
-                };
+                let mut rt = RepoRuntime::new(repo_ref, git_dir, common_dir);
                 // Startup does an initial full reconcile per repo — "HEAD
                 // tree vs nothing = everything, but expressed as the same
                 // call" (`committed_delta`'s `old = None` shape).
@@ -382,9 +535,52 @@ fn drain_loop(
         }
     }
 
-    while let Ok(result) = rx.recv() {
+    // Files from a scan, with the time to look at them again.
+    let mut unsettled: VecDeque<(Instant, Vec<(usize, PathBuf)>)> = VecDeque::new();
+    let mut recoveries = Recoveries::default();
+    loop {
+        while unsettled
+            .front()
+            .is_some_and(|(due, _)| *due <= Instant::now())
+        {
+            if let Some((_, files)) = unsettled.pop_front() {
+                report_vanished(&mut runtimes, files, sink.as_ref());
+            }
+        }
+        if let Some(arm) = recoveries.start(Instant::now()) {
+            tracing::warn!(
+                arm,
+                "mirror watcher: the event queue overflowed; reconciling every repo",
+            );
+            for rt in &mut runtimes {
+                recover_lost_events(rt, sink.as_ref(), &watches, arm);
+            }
+            recoveries.finish(Instant::now());
+        }
+        let recheck = unsettled.front().map(|(due, _)| *due);
+        let recovery = recoveries.pending().map(|(due, _)| due);
+        let result = match recheck.into_iter().chain(recovery).min() {
+            Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(result) => result,
+                Err(_) => break,
+            },
+        };
         match result {
-            Ok(events) => process_flush(&mut runtimes, events, sink.as_ref()),
+            Ok(events) => {
+                let overflows = events.iter().filter(|event| event.need_rescan());
+                if let Some(lost_at) = overflows.map(|event| event.time).max() {
+                    recoveries.request(lost_at);
+                }
+                let scanned = process_flush(&mut runtimes, events, sink.as_ref(), &watches);
+                if !scanned.is_empty() {
+                    unsettled.push_back((Instant::now() + settle, scanned));
+                }
+            }
             Err(errors) => {
                 for e in errors {
                     tracing::warn!(error = %e, "mirror watcher error");
@@ -430,7 +626,18 @@ fn startup_reconcile(rt: &mut RepoRuntime, repo: &GitRepo, sink: &dyn MirrorSink
 /// path within the flush (a final Remove beats an earlier Touched, and
 /// vice versa) — order-preserving so ties resolve the same way the events
 /// themselves arrived.
-fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink: &dyn MirrorSink) {
+///
+/// A path that was removed and is there again is reported as removed first:
+/// a new directory may lack files of the old one.
+///
+/// Returns the files that only a scan of a new directory reported, for
+/// [`report_vanished`].
+fn process_flush(
+    runtimes: &mut [RepoRuntime],
+    events: Vec<DebouncedEvent>,
+    sink: &dyn MirrorSink,
+    watches: &WatchHandle,
+) -> Vec<(usize, PathBuf)> {
     // Order-preserving dedup by `(repo idx, path)` for BOTH domains: `order`
     // gets a push only the FIRST time a key is seen (the `seen`/`latest` map
     // is the dedup gate), preserving arrival order. This is NOT a cosmetic
@@ -449,12 +656,15 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
     let mut git_dir_seen: std::collections::HashSet<(usize, PathBuf)> =
         std::collections::HashSet::new();
     let mut wt_order: Vec<(usize, PathBuf)> = Vec::new();
-    let mut wt_latest: std::collections::HashMap<(usize, PathBuf), bool> =
+    let mut wt_latest: std::collections::HashMap<(usize, PathBuf), Seen> =
         std::collections::HashMap::new();
+    let mut new_dirs: Vec<(usize, PathBuf)> = Vec::new();
 
     for event in &events {
+        let adds_entry = may_add_dir(&event.kind);
         for (path, op) in classify_event_paths(&event.event) {
-            route_path(
+            let dir = (adds_entry && op == PathOp::Touched).then(|| path.clone());
+            let owner = route_path(
                 runtimes,
                 path,
                 op,
@@ -463,6 +673,16 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
                 &mut wt_order,
                 &mut wt_latest,
             );
+            if let (Some(idx), Some(dir)) = (owner, dir) {
+                // The patterns come before the disk: they cost no system
+                // call, and an install creates thousands of ignored
+                // directories. The root itself is not a new directory, also
+                // when it was gone for a moment.
+                let rt = &runtimes[idx];
+                if dir != rt.repo_ref.root && !is_dir_skipped(rt, &dir) && is_real_dir(&dir) {
+                    new_dirs.push((idx, dir));
+                }
+            }
         }
     }
 
@@ -470,11 +690,24 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
         handle_git_dir_event(&mut runtimes[idx], &path, sink);
     }
 
-    for key in wt_order {
-        let removed = wt_latest[&key];
+    // After the git-dir events, so that a reconcile from this flush already
+    // opened its quiet window.
+    let first_scanned = wt_order.len();
+    for key in scan_new_dirs(runtimes, new_dirs, watches) {
+        note_seen(&mut wt_order, &mut wt_latest, key, false);
+    }
+
+    for key in &wt_order {
+        let seen = wt_latest[key];
         let (idx, path) = key;
-        let rt = &mut runtimes[idx];
-        if is_event_skipped(rt, &path) {
+        let rt = &mut runtimes[*idx];
+        // Before the skip check, because a directory can become ignored
+        // after it was watched. One that is back keeps its watch.
+        let top_level = path.parent() == Some(rt.repo_ref.root.as_path());
+        if seen.removed && top_level && is_gone(path) && !is_real_dir(path) {
+            watches.forget(path);
+        }
+        if is_event_skipped(rt, path) {
             // Git-ignored directory churn (agent-session worktrees, log/,
             // tmp/, nested build output — see `watchset::event_skip_patterns`).
             // Dropped BEFORE the suspended/quiet dispatch below: ignored
@@ -486,20 +719,27 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
             // `.claude/worktrees/` or `apps/server/log/`.
             continue;
         }
-        let quiet = rt
-            .quiet_until
-            .is_some_and(|deadline| std::time::Instant::now() < deadline);
         if rt.gate.suspended {
             // Held — deduped by path, dropped (never replayed) at the next
             // reconcile.
-            rt.gate.held.insert(path);
-        } else if quiet {
+            rt.gate.held.insert(path.clone());
+            continue;
+        }
+        if rt.in_quiet_window() {
             tracing::trace!(
                 repo = %rt.repo_ref.name, path = %path.display(),
                 "mirror watcher: dropping working-tree event inside the post-reconcile quiet \
                  window (presumably a residual write from the operation just reconciled)",
             );
-        } else if !removed && path.is_dir() {
+            continue;
+        }
+        if seen.was_removed {
+            sink.remove_path(&rt.repo_ref, path);
+        }
+        if seen.removed {
+            continue;
+        }
+        if path.is_dir() {
             // A directory's own mtime bump (PollWatcher notices a child was
             // added/removed and re-stats the parent too) is not a file
             // content event — never a valid upsert candidate. A REMOVE is
@@ -509,11 +749,179 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
                 repo = %rt.repo_ref.name, path = %path.display(),
                 "mirror watcher: dropping a directory-path event (not a file)",
             );
-        } else if removed {
-            sink.remove_path(&rt.repo_ref, &path);
         } else {
-            sink.upsert_path(&rt.repo_ref, &path);
+            sink.upsert_path(&rt.repo_ref, path);
         }
+    }
+    wt_order.split_off(first_scanned)
+}
+
+/// What one flush said about a working-tree path.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// Its last event was a remove.
+    removed: bool,
+    /// Any of its events was a remove.
+    was_removed: bool,
+}
+
+fn note_seen(
+    order: &mut Vec<(usize, PathBuf)>,
+    latest: &mut std::collections::HashMap<(usize, PathBuf), Seen>,
+    key: (usize, PathBuf),
+    removed: bool,
+) {
+    if let Some(seen) = latest.get_mut(&key) {
+        seen.removed = removed;
+        seen.was_removed |= removed;
+    } else {
+        order.push(key.clone());
+        let was_removed = removed;
+        latest.insert(
+            key,
+            Seen {
+                removed,
+                was_removed,
+            },
+        );
+    }
+}
+
+/// No file is at `path` any more. An error that does not say so, such as a
+/// missing permission, counts as still there.
+pub(crate) fn is_gone(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(meta) => !meta.is_file(),
+        Err(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
+/// Whether an event of this kind can put a directory in place.
+fn may_add_dir(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Create(kind) => *kind != CreateKind::File,
+        EventKind::Modify(ModifyKind::Name(_)) => true,
+        _ => false,
+    }
+}
+
+/// A directory itself, not a link to one.
+fn is_real_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+}
+
+/// Watch the directories that appeared in one flush where the watch set does
+/// not cover them, and return the files they already hold. Each directory is
+/// read at most once per flush.
+fn scan_new_dirs(
+    runtimes: &mut [RepoRuntime],
+    mut dirs: Vec<(usize, PathBuf)>,
+    watches: &WatchHandle,
+) -> Vec<(usize, PathBuf)> {
+    if dirs.is_empty() {
+        return Vec::new();
+    }
+    keep_outermost(&mut dirs);
+    // The watches come before the listing, so a file written in between is
+    // seen by one of them.
+    watches.catch_up();
+
+    let mut files = Vec::new();
+    let mut refreshed = None;
+    for (idx, dir) in dirs {
+        let rt = &mut runtimes[idx];
+        if refreshed != Some(idx) {
+            rt.event_skips = watchset::event_skip_patterns(&rt.repo_ref.root);
+            refreshed = Some(idx);
+        }
+        if !belongs_to_repo(rt, &dir) {
+            continue;
+        }
+        if dir.parent() == Some(rt.repo_ref.root.as_path()) {
+            watches.arm(&[WatchEntry {
+                path: dir.clone(),
+                recursive: true,
+            }]);
+        }
+        if rt.gate.suspended || !rt.in_quiet_window() {
+            let found = watchset::files_under(dir, |sub| {
+                is_dir_skipped(rt, sub) || watchset::is_foreign_dir(sub)
+            });
+            files.extend(found.into_iter().map(|file| (idx, file)));
+        }
+    }
+    files
+}
+
+/// Drop every directory that lies inside another one of the same repo.
+fn keep_outermost(dirs: &mut Vec<(usize, PathBuf)>) {
+    // Paths order by component, so a directory sorts right before its
+    // descendants.
+    dirs.sort();
+    dirs.dedup_by(|dir, kept| dir.0 == kept.0 && dir.1.starts_with(&kept.1));
+}
+
+/// Whether the files of `dir` are this repo's own: nothing on the way down
+/// from the root is ignored, a link, or a checkout of its own.
+fn belongs_to_repo(rt: &RepoRuntime, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(&rt.repo_ref.root) else {
+        return false;
+    };
+    if is_dir_skipped(rt, dir) {
+        return false;
+    }
+    let mut at = rt.repo_ref.root.clone();
+    rel.components().all(|part| {
+        at.push(part);
+        is_real_dir(&at) && !watchset::is_foreign_dir(&at)
+    })
+}
+
+/// Report scanned files that are gone again. The debouncer drops the create
+/// and the remove of a file that lived shorter than its window, so a file
+/// the scan caught in between has no remove event.
+fn report_vanished(
+    runtimes: &mut [RepoRuntime],
+    files: Vec<(usize, PathBuf)>,
+    sink: &dyn MirrorSink,
+) {
+    for (idx, path) in files {
+        if !is_gone(&path) {
+            continue;
+        }
+        let rt = &mut runtimes[idx];
+        if rt.gate.suspended {
+            rt.gate.held.insert(path);
+        } else {
+            sink.remove_path(&rt.repo_ref, &path);
+        }
+    }
+}
+
+/// The kernel dropped events, so any of them may be missing: a new
+/// directory, a HEAD move, a marker or an edit. During a git operation the
+/// reconcile waits for its end, as always. See [`Recoveries`] for `arm`.
+fn recover_lost_events(
+    rt: &mut RepoRuntime,
+    sink: &dyn MirrorSink,
+    watches: &WatchHandle,
+    arm: bool,
+) {
+    if arm {
+        watches.arm(&working_tree_watch_set(&rt.repo_ref.root));
+    }
+    rt.events_lost = true;
+    let was_suspended = rt.gate.suspended;
+    rt.gate.suspended = gate::markers_present(&rt.git_dir);
+    if rt.gate.suspended {
+        return;
+    }
+    let (head, quiet_until) = (rt.gate.last_head, rt.quiet_until);
+    reconcile_now(rt, sink);
+    if !was_suspended && rt.gate.last_head == head {
+        // No git operation ran, so the next events are real edits and not
+        // residue of one.
+        rt.quiet_until = quiet_until;
     }
 }
 
@@ -522,6 +930,7 @@ fn process_flush(runtimes: &mut [RepoRuntime], events: Vec<DebouncedEvent>, sink
 /// can match MULTIPLE repos (the linked-worktree shared-common-dir shape);
 /// working-tree domain picks exactly one owner — the longest-prefix
 /// `root` match, so a pathologically nested repo root doesn't double-count.
+/// Returns that owner, or `None` for a git-dir path and a path of no repo.
 fn route_path(
     runtimes: &[RepoRuntime],
     path: PathBuf,
@@ -529,8 +938,8 @@ fn route_path(
     git_dir_order: &mut Vec<(usize, PathBuf)>,
     git_dir_seen: &mut std::collections::HashSet<(usize, PathBuf)>,
     wt_order: &mut Vec<(usize, PathBuf)>,
-    wt_latest: &mut std::collections::HashMap<(usize, PathBuf), bool>,
-) {
+    wt_latest: &mut std::collections::HashMap<(usize, PathBuf), Seen>,
+) -> Option<usize> {
     let mut matched_git_dir = false;
     for (idx, rt) in runtimes.iter().enumerate() {
         if path.starts_with(&rt.git_dir) || path.starts_with(&rt.common_dir) {
@@ -542,20 +951,15 @@ fn route_path(
         }
     }
     if matched_git_dir {
-        return;
+        return None;
     }
-    let owner = runtimes
+    let (idx, _) = runtimes
         .iter()
         .enumerate()
         .filter(|(_, rt)| path.starts_with(&rt.repo_ref.root))
-        .max_by_key(|(_, rt)| rt.repo_ref.root.as_os_str().len());
-    if let Some((idx, _)) = owner {
-        let key = (idx, path);
-        if !wt_latest.contains_key(&key) {
-            wt_order.push(key.clone());
-        }
-        wt_latest.insert(key, op == PathOp::Removed);
-    }
+        .max_by_key(|(_, rt)| rt.repo_ref.root.as_os_str().len())?;
+    note_seen(wt_order, wt_latest, (idx, path), op == PathOp::Removed);
+    Some(idx)
 }
 
 /// `true` if a working-tree event for `path` (absolute) falls under one of
@@ -568,22 +972,7 @@ fn route_path(
 /// skipped here (it will be rejected downstream by `sink::relativize`
 /// anyway).
 fn is_event_skipped(rt: &RepoRuntime, path: &Path) -> bool {
-    if rt.event_skips.is_empty() {
-        return false;
-    }
-    let Ok(rel) = path.strip_prefix(&rt.repo_ref.root) else {
-        return false;
-    };
-    let rel = if cfg!(windows) {
-        rel.to_string_lossy().replace('\\', "/")
-    } else {
-        rel.to_string_lossy().into_owned()
-    };
-    let basename = rel.rsplit('/').next().unwrap_or(rel.as_str());
-    let skipped = rt
-        .event_skips
-        .iter()
-        .any(|pat| kb_core::watcher::path_matches_skip_pattern(&rel, basename, pat));
+    let skipped = matches_event_skip(rt, path, "");
     if skipped {
         tracing::trace!(
             repo = %rt.repo_ref.name, path = %path.display(),
@@ -591,6 +980,28 @@ fn is_event_skipped(rt: &RepoRuntime, path: &Path) -> bool {
         );
     }
     skipped
+}
+
+/// `true` if [`is_event_skipped`] would drop every file inside the directory
+/// `dir`. An any-depth pattern matches only what lies below its directory,
+/// hence the slash.
+fn is_dir_skipped(rt: &RepoRuntime, dir: &Path) -> bool {
+    matches_event_skip(rt, dir, "/")
+}
+
+fn matches_event_skip(rt: &RepoRuntime, path: &Path, suffix: &str) -> bool {
+    let Ok(rel) = path.strip_prefix(&rt.repo_ref.root) else {
+        return false;
+    };
+    let mut rel = rel.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        rel = rel.replace('\\', "/");
+    }
+    rel.push_str(suffix);
+    let basename = rel.rsplit('/').next().unwrap_or(rel.as_str());
+    rt.event_skips
+        .iter()
+        .any(|pat| kb_core::watcher::path_matches_skip_pattern(&rel, basename, pat))
 }
 
 fn handle_git_dir_event(rt: &mut RepoRuntime, path: &Path, sink: &dyn MirrorSink) {
@@ -658,7 +1069,7 @@ fn reconcile_now(rt: &mut RepoRuntime, sink: &dyn MirrorSink) {
             // quiet window — the op that just exited may have left residual
             // working-tree writes in flight.
             rt.gate.held.clear();
-            rt.quiet_until = Some(std::time::Instant::now() + POST_RECONCILE_QUIET);
+            rt.quiet_until = Some(Instant::now() + POST_RECONCILE_QUIET);
         }
     }
 }
@@ -679,20 +1090,32 @@ fn do_reconcile(
         &changed,
         &removed,
     );
-    for p in dirty_changed {
-        if !changed.contains(&p) {
-            changed.push(p);
-        }
-    }
-    for p in dirty_removed {
-        if !removed.contains(&p) {
-            removed.push(p);
+    // `dirty_check` left out what the committed delta already holds.
+    changed.extend(dirty_changed);
+    removed.extend(dirty_removed);
+    if std::mem::take(&mut rt.events_lost) {
+        // Any file may have changed unseen. The sink skips the ones whose
+        // size and mtime it already knows.
+        let root = &rt.repo_ref.root;
+        let known: HashSet<PathBuf> = changed.iter().chain(&removed).cloned().collect();
+        for rel in reconcile::working_tree_files(root) {
+            let path = root.join(&rel);
+            if is_event_skipped(rt, &path) {
+                continue;
+            }
+            if is_gone(&path) {
+                // Not through `removed`, which deletes without another look
+                // at the disk: the file may be back by then.
+                sink.remove_path(&rt.repo_ref, &path);
+            } else if !known.contains(&rel) {
+                changed.push(rel);
+            }
         }
     }
     sink.full_reconcile(&rt.repo_ref, changed, removed);
     // Opens (or extends) the post-reconcile quiet window — see
     // `POST_RECONCILE_QUIET`'s doc.
-    rt.quiet_until = Some(std::time::Instant::now() + POST_RECONCILE_QUIET);
+    rt.quiet_until = Some(Instant::now() + POST_RECONCILE_QUIET);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,6 +1208,15 @@ mod tests {
     struct RecordingSink {
         upserts: std::sync::Mutex<Vec<PathBuf>>,
         removes: std::sync::Mutex<Vec<PathBuf>>,
+        reconciles: std::sync::Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>)>>,
+    }
+
+    impl RecordingSink {
+        fn sorted_upserts(&self) -> Vec<PathBuf> {
+            let mut upserts = self.upserts.lock().unwrap().clone();
+            upserts.sort();
+            upserts
+        }
     }
 
     impl MirrorSink for RecordingSink {
@@ -795,17 +1227,49 @@ mod tests {
             self.removes.lock().unwrap().push(path.to_path_buf());
         }
         fn head_moved(&self, _repo: &RepoRef, _old: Option<gix::ObjectId>, _new: gix::ObjectId) {}
-        fn full_reconcile(&self, _repo: &RepoRef, _changed: Vec<PathBuf>, _removed: Vec<PathBuf>) {}
+        fn full_reconcile(&self, _repo: &RepoRef, changed: Vec<PathBuf>, removed: Vec<PathBuf>) {
+            self.reconciles.lock().unwrap().push((changed, removed));
+        }
+    }
+
+    fn runtime(root: &Path) -> RepoRuntime {
+        RepoRuntime::new(
+            RepoRef {
+                name: "fixture".to_string(),
+                root: root.to_path_buf(),
+            },
+            root.join(".git"),
+            root.join(".git"),
+        )
+    }
+
+    /// `process_flush` with no running watcher behind it.
+    fn flush(
+        runtimes: &mut [RepoRuntime],
+        events: Vec<DebouncedEvent>,
+        sink: &RecordingSink,
+    ) -> Vec<(usize, PathBuf)> {
+        process_flush(runtimes, events, sink, &WatchHandle(Weak::new()))
+    }
+
+    fn event(kind: EventKind, path: PathBuf) -> DebouncedEvent {
+        DebouncedEvent::new(notify::Event::new(kind).add_path(path), Instant::now())
     }
 
     fn wt_modify_event(path: PathBuf) -> DebouncedEvent {
-        DebouncedEvent::new(
-            notify::Event::new(EventKind::Modify(ModifyKind::Data(
-                notify::event::DataChange::Any,
-            )))
-            .add_path(path),
-            std::time::Instant::now(),
+        event(
+            EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
+            path,
         )
+    }
+
+    fn dir_event(path: PathBuf) -> DebouncedEvent {
+        event(EventKind::Create(CreateKind::Folder), path)
+    }
+
+    fn write(path: PathBuf) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x\n").unwrap();
     }
 
     #[test]
@@ -815,21 +1279,10 @@ mod tests {
         // The observed shape: a multi-segment agent-worktree pattern plus a
         // bare log/ churn dir — neither expressible at watch registration.
         std::fs::write(root.join(".gitignore"), ".claude/worktrees/\nlog/\n").unwrap();
-        let mut runtimes = vec![RepoRuntime {
-            repo_ref: RepoRef {
-                name: "fixture".to_string(),
-                root: root.clone(),
-            },
-            git_dir: root.join(".git"),
-            common_dir: root.join(".git"),
-            gate: RepoGate::new(),
-            dirty_cache: reconcile::DirtyCache::new(),
-            quiet_until: None,
-            event_skips: watchset::event_skip_patterns(&root),
-        }];
+        let mut runtimes = vec![runtime(&root)];
         let sink = RecordingSink::default();
 
-        process_flush(
+        flush(
             &mut runtimes,
             vec![
                 wt_modify_event(root.join(".claude/worktrees/agent-x/src/lib.rs")),
@@ -852,23 +1305,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join(".gitignore"), ".claude/worktrees/\n").unwrap();
-        let mut rt = RepoRuntime {
-            repo_ref: RepoRef {
-                name: "fixture".to_string(),
-                root: root.clone(),
-            },
-            git_dir: root.join(".git"),
-            common_dir: root.join(".git"),
-            gate: RepoGate::new(),
-            dirty_cache: reconcile::DirtyCache::new(),
-            quiet_until: None,
-            event_skips: watchset::event_skip_patterns(&root),
-        };
+        let mut rt = runtime(&root);
         rt.gate.suspended = true;
         let sink = RecordingSink::default();
         let mut runtimes = vec![rt];
 
-        process_flush(
+        flush(
             &mut runtimes,
             vec![wt_modify_event(
                 root.join(".claude/worktrees/agent-x/src/lib.rs"),
@@ -893,21 +1335,10 @@ mod tests {
             "[submodule \"legacy\"]\n\tpath = legacy\n\turl = https://example.com/legacy.git\n",
         )
         .unwrap();
-        let mut runtimes = vec![RepoRuntime {
-            repo_ref: RepoRef {
-                name: "fixture".to_string(),
-                root: root.clone(),
-            },
-            git_dir: root.join(".git"),
-            common_dir: root.join(".git"),
-            gate: RepoGate::new(),
-            dirty_cache: reconcile::DirtyCache::new(),
-            quiet_until: None,
-            event_skips: watchset::event_skip_patterns(&root),
-        }];
+        let mut runtimes = vec![runtime(&root)];
         let sink = RecordingSink::default();
 
-        process_flush(
+        flush(
             &mut runtimes,
             vec![
                 wt_modify_event(root.join("legacy/hotel/old.rb")),
@@ -920,6 +1351,395 @@ mod tests {
             *sink.upserts.lock().unwrap(),
             vec![root.join("src/lib.rs")],
             "submodule churn must not reach the sink; the gitlink leaf is reconcile's job",
+        );
+    }
+
+    // --- directories that appear while running ----------------------------
+
+    #[test]
+    fn a_new_directory_reports_its_own_files_and_nothing_ignored_or_foreign() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let mut runtimes = vec![runtime(&root)];
+        // Written after the watcher started, as a tool does that ignores a
+        // directory and then creates it.
+        std::fs::write(root.join(".gitignore"), "log/\n/dist\n").unwrap();
+        write(root.join("new/a.rs"));
+        write(root.join("new/deep/er/b.rs"));
+        write(root.join("new/log/app.log"));
+        write(root.join("new/node_modules/pkg/index.js"));
+        write(root.join("dist/bundle.js"));
+        write(root.join("node_modules/pkg/index.js"));
+        // A linked worktree has a `.git` file at its top.
+        write(root.join("new/checkout/.git"));
+        write(root.join("new/checkout/src/lib.rs"));
+        write(root.join(".venv/lib/site.py"));
+        std::fs::write(root.join(".venv/.gitignore"), "# Created by venv\n*\n").unwrap();
+        let sink = RecordingSink::default();
+
+        flush(
+            &mut runtimes,
+            vec![
+                dir_event(root.join("new")),
+                dir_event(root.join("dist")),
+                dir_event(root.join("node_modules")),
+                dir_event(root.join(".venv")),
+                // Reported on its own, without its parents in this flush.
+                dir_event(root.join("new/node_modules/pkg")),
+            ],
+            &sink,
+        );
+        assert_eq!(
+            sink.sorted_upserts(),
+            vec![root.join("new/a.rs"), root.join("new/deep/er/b.rs")],
+        );
+
+        sink.upserts.lock().unwrap().clear();
+        flush(
+            &mut runtimes,
+            vec![dir_event(root.join("new/checkout/src"))],
+            &sink,
+        );
+        assert_eq!(
+            sink.sorted_upserts(),
+            Vec::<PathBuf>::new(),
+            "a directory inside another checkout is not this repo's",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_directory_is_not_listed_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path().join("sub/secret.rs"));
+        write(root.join("new/a.rs"));
+        std::os::unix::fs::symlink(outside.path(), root.join("new/linked")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+
+        let scanned = flush(
+            &mut runtimes,
+            vec![
+                dir_event(root.join("new")),
+                dir_event(root.join("linked")),
+                dir_event(root.join("linked/sub")),
+            ],
+            &sink,
+        );
+
+        assert_eq!(scanned, vec![(0, root.join("new/a.rs"))]);
+    }
+
+    #[test]
+    fn keep_outermost_leaves_one_entry_per_new_tree() {
+        let mut dirs: Vec<(usize, PathBuf)> = [
+            (0, "/r/a/b/c"),
+            (0, "/r/a-b"),
+            (0, "/r/a"),
+            (1, "/r/a/b"),
+            (0, "/r/a/b"),
+            (0, "/r/a"),
+        ]
+        .into_iter()
+        .map(|(idx, path)| (idx, PathBuf::from(path)))
+        .collect();
+
+        keep_outermost(&mut dirs);
+
+        assert_eq!(
+            dirs,
+            vec![
+                (0, PathBuf::from("/r/a")),
+                (0, PathBuf::from("/r/a-b")),
+                (1, PathBuf::from("/r/a/b")),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_new_directory_during_a_git_op_is_held_and_one_after_it_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(root.join("new/a.rs"));
+        let mut runtimes = vec![runtime(&root)];
+        runtimes[0].gate.suspended = true;
+        let sink = RecordingSink::default();
+
+        flush(&mut runtimes, vec![dir_event(root.join("new"))], &sink);
+        assert!(
+            runtimes[0].gate.held.contains(&root.join("new/a.rs")),
+            "the reconcile at the end of the operation must check the file",
+        );
+        assert!(sink.upserts.lock().unwrap().is_empty());
+
+        runtimes[0].gate.suspended = false;
+        runtimes[0].quiet_until = Some(Instant::now() + Duration::from_secs(3600));
+        let scanned = flush(&mut runtimes, vec![dir_event(root.join("new"))], &sink);
+        assert!(
+            scanned.is_empty(),
+            "the reconcile that just ran already reported the file",
+        );
+        assert!(sink.upserts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_scanned_file_that_vanished_without_an_event_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(root.join("new/kept.rs"));
+        write(root.join("new/short-lived.tmp"));
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+        let scanned = flush(&mut runtimes, vec![dir_event(root.join("new"))], &sink);
+
+        std::fs::remove_file(root.join("new/short-lived.tmp")).unwrap();
+        report_vanished(&mut runtimes, scanned, &sink);
+
+        assert_eq!(
+            *sink.removes.lock().unwrap(),
+            vec![root.join("new/short-lived.tmp")],
+        );
+    }
+
+    /// A missing permission says nothing about the file. A user it does not
+    /// apply to sees the file, so the result is the same for root.
+    #[cfg(unix)]
+    #[test]
+    fn a_scanned_file_that_cannot_be_checked_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let dir = root.join("new");
+        write(dir.join("a.rs"));
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+        let scanned = flush(&mut runtimes, vec![dir_event(dir.clone())], &sink);
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        report_vanished(&mut runtimes, scanned, &sink);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(sink.removes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_path_removed_and_back_in_one_flush_is_reported_as_removed_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(root.join("dir/a.rs"));
+        write(root.join("was-a-dir"));
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+        let removed = EventKind::Remove(notify::event::RemoveKind::Folder);
+
+        flush(
+            &mut runtimes,
+            vec![
+                event(removed, root.join("dir")),
+                dir_event(root.join("dir")),
+                event(removed, root.join("was-a-dir")),
+                event(EventKind::Create(CreateKind::File), root.join("was-a-dir")),
+            ],
+            &sink,
+        );
+
+        assert_eq!(
+            *sink.removes.lock().unwrap(),
+            vec![root.join("dir"), root.join("was-a-dir")],
+        );
+        assert_eq!(
+            sink.sorted_upserts(),
+            vec![root.join("dir/a.rs"), root.join("was-a-dir")],
+        );
+    }
+
+    /// Poll mode reports the root as created when a mount comes back.
+    #[test]
+    fn a_root_that_comes_back_does_not_hide_its_new_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(root.join("new/a.rs"));
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+
+        flush(
+            &mut runtimes,
+            vec![dir_event(root.clone()), dir_event(root.join("new"))],
+            &sink,
+        );
+
+        assert_eq!(sink.sorted_upserts(), vec![root.join("new/a.rs")]);
+    }
+
+    // --- lost events ------------------------------------------------------
+
+    /// A repo with one commit that holds `a.rs`, and the runtime of a
+    /// watcher that already reconciled it.
+    fn committed_repo() -> (tempfile::TempDir, PathBuf, RepoRuntime) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(root.join("a.rs"));
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "c1"],
+        ] {
+            git(&root, args);
+        }
+        let mut rt = runtime(&root);
+        rt.gate.last_head = Some(GitRepo::open(&root).unwrap().resolve("HEAD").unwrap());
+        (tmp, root, rt)
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+
+    fn recover(rt: &mut RepoRuntime, sink: &RecordingSink) {
+        recover_lost_events(rt, sink, &WatchHandle(Weak::new()), true);
+    }
+
+    fn overflow_event() -> DebouncedEvent {
+        DebouncedEvent::new(
+            notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn a_recovery_reconciles_every_file_and_keeps_live_events_flowing() {
+        let (_tmp, root, rt) = committed_repo();
+        write(root.join("staged.rs"));
+        git(&root, &["add", "staged.rs"]);
+        write(root.join("new/untracked.rs"));
+        write(root.join("node_modules/pkg/index.js"));
+        // A clone inside the repo, which git lists as `clone/`.
+        write(root.join("clone/x.rs"));
+        git(&root.join("clone"), &["init", "-q"]);
+        let mut runtimes = vec![rt];
+        let sink = RecordingSink::default();
+
+        recover(&mut runtimes[0], &sink);
+        let (mut changed, removed) = sink.reconciles.lock().unwrap().remove(0);
+        changed.sort();
+        assert_eq!(
+            changed,
+            ["a.rs", "new/untracked.rs", "staged.rs"].map(PathBuf::from)
+        );
+        assert!(removed.is_empty());
+
+        // No git operation ran, so this is an edit and not its residue.
+        flush(
+            &mut runtimes,
+            vec![wt_modify_event(root.join("a.rs"))],
+            &sink,
+        );
+        assert_eq!(sink.sorted_upserts(), vec![root.join("a.rs")]);
+    }
+
+    #[test]
+    fn a_recovery_removes_a_tracked_file_that_is_deleted() {
+        let (_tmp, root, mut rt) = committed_repo();
+        std::fs::remove_file(root.join("a.rs")).unwrap();
+        let sink = RecordingSink::default();
+
+        recover(&mut rt, &sink);
+
+        assert_eq!(*sink.removes.lock().unwrap(), vec![root.join("a.rs")]);
+    }
+
+    /// The boot walk stores such a file from `HEAD`, so its row stays.
+    #[test]
+    fn a_recovery_keeps_a_file_that_a_sparse_checkout_leaves_out() {
+        let (_tmp, root, mut rt) = committed_repo();
+        git(&root, &["update-index", "--skip-worktree", "a.rs"]);
+        std::fs::remove_file(root.join("a.rs")).unwrap();
+        let sink = RecordingSink::default();
+
+        recover(&mut rt, &sink);
+
+        assert!(sink.removes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn overflow_events_from_before_a_recovery_share_it() {
+        let (_tmp, root, _rt) = committed_repo();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(vec![overflow_event()])).unwrap();
+        tx.send(Ok(vec![overflow_event()])).unwrap();
+        drop(tx);
+        let sink = Arc::new(RecordingSink::default());
+        let cfg = RepoWatchConfig {
+            name: "fixture".to_string(),
+            root: root.clone(),
+        };
+        let boot = vec![(cfg, root.join(".git"), root.join(".git"))];
+
+        // Returns once the channel is empty.
+        drain_loop(
+            rx,
+            boot,
+            sink.clone(),
+            WatchHandle(Weak::new()),
+            Duration::ZERO,
+        );
+
+        let reconciles = sink.reconciles.lock().unwrap().len();
+        assert_eq!(reconciles, 2, "one at startup and one for both overflows");
+    }
+
+    #[test]
+    fn an_overflow_caused_by_arming_does_not_arm_again() {
+        let secs = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut recoveries = Recoveries::default();
+        recoveries.request(t0);
+        assert_eq!(recoveries.start(t0), Some(true));
+        recoveries.finish(t0 + secs(5));
+
+        // Both come from arming: one while it ran, one right after it.
+        recoveries.request(t0 + secs(3));
+        recoveries.request(t0 + secs(5));
+        assert_eq!(recoveries.start(t0 + secs(14)), None);
+        assert_eq!(recoveries.start(t0 + secs(15)), Some(false));
+        recoveries.finish(t0 + secs(16));
+        assert_eq!(recoveries.start(t0 + secs(60)), None, "both are answered");
+
+        // One that no recovery caused arms again, after the same pause.
+        recoveries.request(t0 + secs(18));
+        assert_eq!(recoveries.start(t0 + secs(25)), None);
+        assert_eq!(recoveries.start(t0 + secs(26)), Some(true));
+    }
+
+    #[test]
+    fn an_overflow_during_a_git_op_reconciles_when_the_op_ends() {
+        let (_tmp, root, rt) = committed_repo();
+        let mut runtimes = vec![rt];
+        let sink = RecordingSink::default();
+        // The event for this marker is among the lost ones.
+        let marker = root.join(".git/MERGE_HEAD");
+        std::fs::write(&marker, "x").unwrap();
+
+        recover(&mut runtimes[0], &sink);
+        assert!(sink.reconciles.lock().unwrap().is_empty());
+
+        std::fs::remove_file(&marker).unwrap();
+        let ended = event(EventKind::Remove(notify::event::RemoveKind::File), marker);
+        flush(&mut runtimes, vec![ended], &sink);
+        assert_eq!(
+            *sink.reconciles.lock().unwrap(),
+            vec![(vec![PathBuf::from("a.rs")], Vec::new())],
         );
     }
 }

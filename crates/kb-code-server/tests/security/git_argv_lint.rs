@@ -155,6 +155,9 @@ const GIT_SPAWNING_FILES: &[&str] = &[
     // only other interpolated argv entries are shas the daemon read out of
     // its OWN `git log` output and re-validated as 40 hex characters.
     "lanes/git_behavior.rs",
+    // `#[cfg(test)]` fixture helper only (fixed arguments, a temporary repo);
+    // the watcher's own listing is in `mirror/reconcile.rs`.
+    "mirror/mod.rs",
     "mirror/reconcile.rs",
     "provenance/report.rs",
     "recipes.rs",

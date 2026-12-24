@@ -1438,6 +1438,7 @@ mod tests {
         write(paths.memory_policy_file(), b"{}");
         write(paths.tombstone_era_file(), b"{\"era\":1}");
         // Not persistent: must never be packed.
+        write(paths.kb_deletes_held_file(&kb), b"");
         write(
             paths.guest_access_dir().join("access.jsonl"),
             b"{\"seq\":1}\n",
@@ -1485,6 +1486,7 @@ mod tests {
             );
         }
         for never in [
+            ".deletes-held",
             "query-embed-cache.json",
             "kb-daemon.pid",
             "state-instance",

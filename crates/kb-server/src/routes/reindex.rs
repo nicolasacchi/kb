@@ -40,11 +40,11 @@ pub async fn post(
         return error_to_problem_json(&err);
     }
 
-    let re_embed = match re_embed_requested(&params, &body) {
+    let params = match requested(params, &body) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
-    spawn_walk(ctx, re_embed).await
+    spawn_walk(ctx, params).await
 }
 
 /// v0.6 — kb-level reindex shortcut. Each kb currently has a single
@@ -68,39 +68,55 @@ pub async fn kb_post(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let re_embed = match re_embed_requested(&params, &body) {
+    let params = match requested(params, &body) {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
-    spawn_walk(ctx, re_embed).await
+    spawn_walk(ctx, params).await
 }
 
-/// `re_embed` query param or JSON field. Either `true` forces a real embed.
-/// Absent body and absent query keep the default: reuse stored vectors.
-///
-/// The CLI (`crates/kb-cli/src/commands/reindex.rs`, wired from
-/// `crates/kb-cli/src/main.rs`) POSTs with no query and no body, so it gets
-/// reuse. A `--re-embed` flag would require those files; this route param
-/// is the hatch.
+/// Options of a reindex, each a query param or a JSON field. Either `true`
+/// turns it on; both default to off. The CLI sends them as query params
+/// (`kb reindex --re-embed`, `--accept-deletes`).
 #[derive(Debug, Default, Deserialize)]
 pub struct ReindexParams {
+    /// Force a real embed instead of reusing stored vectors.
     #[serde(default)]
     re_embed: bool,
+    /// Delete the documents whose file is missing even if reconcile holds
+    /// them back. Good for this one run.
+    #[serde(default)]
+    accept_deletes: bool,
 }
 
-fn re_embed_requested(query: &ReindexParams, body: &[u8]) -> Result<bool, Box<Response<Body>>> {
+fn requested(query: ReindexParams, body: &[u8]) -> Result<ReindexParams, Box<Response<Body>>> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
-        return Ok(query.re_embed);
+        return Ok(query);
     }
     let parsed: ReindexParams = serde_json::from_slice(body).map_err(|e| {
         Box::new(error_to_problem_json(&kb_core::Error::BadRequest(format!(
             "reindex body: {e}"
         ))))
     })?;
-    Ok(query.re_embed || parsed.re_embed)
+    Ok(ReindexParams {
+        re_embed: query.re_embed || parsed.re_embed,
+        accept_deletes: query.accept_deletes || parsed.accept_deletes,
+    })
 }
 
-async fn spawn_walk(ctx: &crate::state::KbContext, re_embed: bool) -> Response<Body> {
+async fn spawn_walk(ctx: &crate::state::KbContext, params: ReindexParams) -> Response<Body> {
+    let ReindexParams {
+        re_embed,
+        accept_deletes,
+    } = params;
+    // A missing folder is never taken for deleted files, so say so instead of
+    // accepting a request that would do nothing.
+    if accept_deletes && tokio::fs::read_dir(&ctx.source_path).await.is_err() {
+        return error_to_problem_json(&kb_core::Error::Conflict(format!(
+            "source folder {} is missing; mount or recreate it first",
+            ctx.source_path.display()
+        )));
+    }
     let run = RunId::new();
 
     // Spawn a background walk that pushes a force `WatchWork` for each
@@ -118,11 +134,19 @@ async fn spawn_walk(ctx: &crate::state::KbContext, re_embed: bool) -> Response<B
     let skips = ctx.skip_patterns.clone();
     let storage = ctx.storage.clone();
     let kb = ctx.kb_name.clone();
+    let last_reconcile = ctx.last_reconcile.clone();
     tokio::spawn(async move {
-        // OL FX1 — an operator reindex also repairs a corpus that already
-        // holds duplicate rows for one artifact id (keeps the newest). Runs
-        // ahead of the walk on the single writer; failure only logs.
-        kb_core::indexer::heal_duplicate_rows(&storage, kb.as_str(), "reindex").await;
+        // The walk only finds files. A reconcile pass also removes the rows of
+        // files that are gone (with `reconcile_secs = 0` nothing else does) and
+        // duplicate rows. It goes first: the walk can block on the queue for
+        // minutes, and the operator accepted what is missing now.
+        let (sink, root, patterns) = (ingest.clone(), path.clone(), skips.clone());
+        let summary = if accept_deletes {
+            kb_core::indexer::reconcile_accepting_deletes(sink, storage, root, patterns).await
+        } else {
+            kb_core::indexer::reconcile(sink, storage, root, patterns).await
+        };
+        crate::record_reconcile(&kb, &path, &last_reconcile, summary);
         let _ = tokio::task::spawn_blocking(move || {
             // `force = true`: explicit operator reindex bypasses the indexer's
             // byte-identical early return so parse, edges, anchors, and
@@ -147,4 +171,26 @@ async fn spawn_walk(ctx: &crate::state::KbContext, re_embed: bool) -> Response<B
         axum::http::HeaderValue::from_static("application/json"),
     );
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deleting on request must be asked for, and by the right name.
+    #[test]
+    fn accept_deletes_is_off_unless_the_query_or_the_body_asks() {
+        let accepts = |query: bool, body: &str| {
+            let query = ReindexParams {
+                re_embed: false,
+                accept_deletes: query,
+            };
+            requested(query, body.as_bytes()).unwrap().accept_deletes
+        };
+        assert!(!accepts(false, ""));
+        assert!(!accepts(false, r#"{"re_embed":true}"#));
+        assert!(accepts(false, r#"{"accept_deletes":true}"#));
+        assert!(accepts(true, ""));
+        assert!(accepts(true, "{}"));
+    }
 }

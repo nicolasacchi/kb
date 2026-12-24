@@ -980,7 +980,7 @@ kb index-page --kb NAME [--filter k=v] [--group-by FIELD] [--out PATH]
                                     group by kb-status|kb-category|kb-severity
 
 — Index maintenance & ops —
-kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
+kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
@@ -993,7 +993,18 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
                                     change run with --re-embed (sends
-                                    re_embed=true; costs one embed per doc)
+                                    re_embed=true; costs one embed per doc).
+                                    Also removes the documents of deleted
+                                    files. When the source folder is empty, or
+                                    more files are missing at once than are
+                                    left (more than 10, or at least 3 if no
+                                    indexed document has its file left), they
+                                    are kept until the files are back or you
+                                    confirm with --accept-deletes (sends
+                                    accept_deletes=true): one run that deletes
+                                    them with their comments, attachments and
+                                    reading history. A missing folder is an
+                                    error
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old

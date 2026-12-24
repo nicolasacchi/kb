@@ -61,8 +61,8 @@ pub struct KbStats {
     pub open_errors: u64,
     pub last_index_at: Option<i64>,
     /// R1 — wall-clock unix seconds of the most recent reconciler
-    /// pass. `None` until the first pass completes; stays `None`
-    /// forever when `reconcile_secs = 0`.
+    /// pass. `None` until the first pass completes. With
+    /// `reconcile_secs = 0` only a reindex runs one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_reconcile_at: Option<i64>,
@@ -79,6 +79,15 @@ pub struct KbStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_reconcile_duration_ms: Option<u64>,
+    /// Set while the documents of missing files are kept, because the files
+    /// look lost and not deleted: `root_missing` (the source folder is gone or
+    /// unreadable), `root_empty` (it holds no document while the index does,
+    /// as an unmounted disk leaves it) or `files_missing` (more files are gone
+    /// than are left, or some still are after one of these). `accept_deletes`
+    /// on a reindex deletes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub last_reconcile_held_by: Option<&'static str>,
     /// R1 — configured reconciler interval in seconds. `0` means the
     /// reconciler is disabled for this kb. Returned alongside
     /// `last_reconcile_at` so callers can compute staleness.
@@ -146,6 +155,9 @@ pub async fn cross(State(state): State<Arc<KbHandles>>) -> Json<CrossStats> {
                 last_reconcile_files: reconcile_snapshot.map(|s| s.files_walked),
                 last_reconcile_deletes: reconcile_snapshot.map(|s| s.deletes_emitted),
                 last_reconcile_duration_ms: reconcile_snapshot.map(|s| s.duration_ms),
+                last_reconcile_held_by: reconcile_snapshot
+                    .and_then(|s| s.held_by)
+                    .map(|h| h.as_str()),
                 reconcile_secs: ctx.reconcile_secs,
                 decode_skips,
                 cost_census: cost_census(
@@ -199,6 +211,9 @@ pub async fn per_kb(State(state): State<Arc<KbHandles>>, Path(kb): Path<String>)
         last_reconcile_files: reconcile_snapshot.map(|s| s.files_walked),
         last_reconcile_deletes: reconcile_snapshot.map(|s| s.deletes_emitted),
         last_reconcile_duration_ms: reconcile_snapshot.map(|s| s.duration_ms),
+        last_reconcile_held_by: reconcile_snapshot
+            .and_then(|s| s.held_by)
+            .map(|h| h.as_str()),
         reconcile_secs: ctx.reconcile_secs,
         decode_skips,
         cost_census: cost_census(

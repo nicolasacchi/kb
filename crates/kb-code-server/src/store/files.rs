@@ -195,57 +195,67 @@ impl Store {
     /// and the reason the table is named in this ONE registry rather than
     /// relying on a foreign key it does not have.
     pub fn delete_file(&self, repo_id: i64, path: &str) -> Result<()> {
+        self.delete_files(repo_id, &[path])
+    }
+
+    /// [`Store::delete_file`] for many paths, in one transaction.
+    pub fn delete_files<P: AsRef<str>>(&self, repo_id: i64, paths: &[P]) -> Result<()> {
+        const DELETES: [&str; 6] = [
+            "DELETE FROM files WHERE repo_id = ?1 AND path = ?2",
+            "DELETE FROM file_opens WHERE repo_id = ?1 AND path = ?2",
+            "DELETE FROM rails_edges WHERE repo_id = ?1 AND src_path = ?2",
+            // V71-G0 — `entity_defs` is `(repo_id, worktree, path)`-keyed, so
+            // the same reasoning that puts `rails_edges` in this transaction
+            // applies verbatim: its reads are path-keyed, not blob-keyed, and
+            // a deleted file's rows would otherwise answer `?ent=` queries
+            // with definition sites that no longer exist. Deliberately NOT
+            // scoped to a worktree — a path deleted from this repo id is gone
+            // from every checkout that repo id covers.
+            "DELETE FROM entity_defs WHERE repo_id = ?1 AND path = ?2",
+            // V72-H4a — `lane_facts` joins the same id-lifecycle registry, for
+            // the same reason `rails_edges` and `entity_defs` are here: its
+            // reads are `(repo_id, path)`-keyed, so a deleted file's facts
+            // would keep answering `GET /api/lanes/facts` forever, and the
+            // per-request classing would have no current blob to grade them
+            // against — every one of them a permanent orphan nobody can clear.
+            // The owning `lane_runs` row is left alone deliberately: it is the
+            // provenance of an ingest that really happened, and the retention
+            // sweep is what ages it out.
+            "DELETE FROM lane_facts WHERE repo_id = ?1 AND path = ?2",
+            // V72-J1 — `comments` is `(repo_id, path)`-keyed for exactly the
+            // same reason `rails_edges`/`entity_defs` are, so it joins the same
+            // one id-lifecycle registry. `todo_items` (which this table
+            // subsumes) rode `ON DELETE CASCADE` from `files(id)`; these rows
+            // do not reference `files` at all, so the cascade is here in Rust,
+            // inside the same transaction.
+            "DELETE FROM comments WHERE repo_id = ?1 AND path = ?2",
+        ];
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM files WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
-        tx.execute(
-            "DELETE FROM file_opens WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
-        tx.execute(
-            "DELETE FROM rails_edges WHERE repo_id = ?1 AND src_path = ?2",
-            params![repo_id, path],
-        )?;
-        // V71-G0 — `entity_defs` is `(repo_id, worktree, path)`-keyed, so
-        // the same reasoning that puts `rails_edges` in this transaction
-        // applies verbatim: its reads are path-keyed, not blob-keyed, and
-        // a deleted file's rows would otherwise answer `?ent=` queries
-        // with definition sites that no longer exist. Deliberately NOT
-        // scoped to a worktree — a path deleted from this repo id is gone
-        // from every checkout that repo id covers.
-        tx.execute(
-            "DELETE FROM entity_defs WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
-        // V72-H4a — `lane_facts` joins the same id-lifecycle registry, for
-        // the same reason `rails_edges` and `entity_defs` are here: its
-        // reads are `(repo_id, path)`-keyed, so a deleted file's facts
-        // would keep answering `GET /api/lanes/facts` forever, and the
-        // per-request classing would have no current blob to grade them
-        // against — every one of them a permanent orphan nobody can clear.
-        // The owning `lane_runs` row is left alone deliberately: it is the
-        // provenance of an ingest that really happened, and the retention
-        // sweep is what ages it out.
-        tx.execute(
-            "DELETE FROM lane_facts WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
-        // V72-J1 — `comments` is `(repo_id, path)`-keyed for exactly the
-        // same reason `rails_edges`/`entity_defs` are, so it joins the same
-        // one id-lifecycle registry. `todo_items` (which this table
-        // subsumes) rode `ON DELETE CASCADE` from `files(id)`; these rows
-        // do not reference `files` at all, so the cascade is here in Rust,
-        // inside the same transaction.
-        tx.execute(
-            "DELETE FROM comments WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
+        for sql in DELETES {
+            let mut stmt = tx.prepare(sql)?;
+            for path in paths {
+                stmt.execute(params![repo_id, path.as_ref()])?;
+            }
+        }
         tx.commit()?;
         self.bump_generation();
         Ok(())
+    }
+
+    /// Every stored path below the directory `dir`. A range and not `LIKE`,
+    /// which ignores case, reads `_` as a wildcard and cannot use the index.
+    pub fn paths_below(&self, repo_id: i64, dir: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        // `0` is the character right after `/`.
+        let mut stmt = conn.prepare(
+            "SELECT path FROM files \
+             WHERE repo_id = ?1 AND path >= ?2 || '/' AND path < ?2 || '0'",
+        )?;
+        let rows = stmt
+            .query_map(params![repo_id, dir], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     // --- file_opens (frecency, W2.1) --------------------------------------

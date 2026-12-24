@@ -97,6 +97,24 @@ pub fn git_blob_hash(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// [`git_blob_hash`] of the first `len` bytes of the file at `path`, without
+/// holding them in memory.
+pub fn git_blob_hash_of_file(path: &std::path::Path, len: u64) -> std::io::Result<String> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?.take(len);
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {len}\0"));
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&chunk[..read]);
+    }
+}
+
 /// `meta`'s modification time as unix seconds, for `files.mtime`
 /// (V77-P1) — the fs-read sink paths' (`sink::handle_upsert`/
 /// `handle_full_reconcile`) fingerprint. `None` on a platform/filesystem
@@ -1363,6 +1381,19 @@ mod tests {
             assert_eq!(got.len(), 40);
             assert!(got.chars().all(|c| c.is_ascii_hexdigit()));
         }
+    }
+
+    #[test]
+    fn git_blob_hash_of_file_matches_the_hash_of_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big");
+        // More than one read, and not a multiple of its size.
+        let bytes: Vec<u8> = (0..200_001u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            git_blob_hash_of_file(&path, bytes.len() as u64).unwrap(),
+            git_blob_hash(&bytes)
+        );
     }
 
     #[test]
