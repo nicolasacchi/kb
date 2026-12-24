@@ -75,6 +75,17 @@ export function writeMark(sid: string, mark: LookedMark): void {
   // The one just looked at goes to the end: the front is the oldest.
   next.delete(sid);
   next.set(sid, mark);
+  store(next);
+}
+
+/** The session's mark is again what it was; null: it had none. */
+export function restoreMark(sid: string, was: LookedMark | null): void {
+  if (was !== null) return writeMark(sid, was);
+  const next = new Map(load());
+  if (next.delete(sid)) store(next);
+}
+
+function store(next: ReadonlyMap<string, LookedMark>): void {
   const kept = [...next].slice(-MAX_LOOKED).map(([id, m]) => [id, m.at, m.turn]);
   try {
     window.localStorage.setItem(LOOKED_KEY, JSON.stringify(kept));
@@ -95,6 +106,11 @@ function subscribe(fn: () => void): () => void {
     listeners.delete(fn);
     if (listeners.size === 0) window.removeEventListener("storage", onStorage);
   };
+}
+
+/** Every mark, for a list of sessions. The same map until one changes. */
+export function useLookedMarks(): ReadonlyMap<string, LookedMark> {
+  return useSyncExternalStore(subscribe, load, load);
 }
 
 /** When the session was last looked at (epoch milliseconds); null for one that never was, or none. */

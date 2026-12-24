@@ -1,0 +1,252 @@
+/* The To review page (ReviewPage.tsx). The answers bring the Conversation view's own styles, the reply the phone
+ * dock's; this lays the cards out. Tokens only. */
+
+.kb-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: var(--pad-3);
+  /* The page keeps the reading place itself (keepPlace.ts), in every browser. */
+  overflow-anchor: none;
+}
+.kb-review--phone {
+  gap: var(--pad-2h);
+  padding: var(--pad-1) var(--pad-3) 0;
+}
+:where(.kb-review) button {
+  font-family: inherit;
+}
+
+.kb-review__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+}
+.kb-review__title {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.kb-review__count {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-review__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-review__btn svg {
+  width: 16px;
+  height: 16px;
+}
+.kb-review__btn:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  text-decoration: none;
+}
+.kb-review__btn:focus-visible,
+.kb-review__asks:focus-visible,
+.kb-review__worker:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-review__btn--end {
+  margin-left: auto;
+}
+
+/* What asks is one line that leads to where it is answered. */
+.kb-review__asks {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: 36px;
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: var(--fs-md);
+  text-decoration: none;
+}
+.kb-review__asks svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.kb-review__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  scroll-margin-top: var(--pad-2);
+}
+.kb-review--phone .kb-review__card {
+  padding: var(--pad-2h);
+}
+.kb-review__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-review__name {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kb-review__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-2h);
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-review__answer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-review__prompt {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-review__you {
+  color: var(--ink-mute);
+}
+.kb-review__note,
+.kb-review__files,
+.kb-review__quiet,
+.kb-review__empty {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-review__empty {
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+/* Room for a text that is on its way, so the cards below it do not move far. */
+.kb-review__quiet--wait {
+  min-height: 12rem;
+}
+.kb-review__file {
+  color: var(--ink);
+}
+
+.kb-review__fold {
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+}
+.kb-review__fold[data-folded] {
+  -webkit-mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 48px), transparent);
+}
+/* The Conversation view's root lies over a terminal; here its text stands in the page, and the page scrolls. */
+.kb-convview.kb-review__text {
+  position: static;
+  z-index: auto;
+  padding: var(--pad-2h);
+  overflow: visible;
+  border-bottom: 0;
+  animation: none;
+}
+
+/* The dock is a bar at a screen's edge; here it is a part of the card. */
+.kb-review .kb-review__reply {
+  padding: 0;
+  border-top: 0;
+  background: transparent;
+}
+/* What it says is the reason a reply did not go: it is not muted here. */
+.kb-review .kb-review__reply .kb-drive__caption {
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-review__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+
+.kb-review__sub {
+  margin: 0 0 var(--pad-1);
+  font-size: var(--fs-md);
+}
+.kb-review__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-review__worker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2h);
+  min-height: 32px;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+.kb-review__workername {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-review__btn,
+  .kb-review__asks,
+  .kb-review__worker {
+    min-height: var(--touch-min);
+  }
+}
+
+/* Forced colours: a mask would fade the system's own text. The fold is said by its button. */
+@media (forced-colors: active) {
+  .kb-review__fold[data-folded] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
