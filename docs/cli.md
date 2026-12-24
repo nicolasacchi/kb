@@ -31,7 +31,11 @@ kb daemon doctor [--endpoint URL]   green/yellow/red health report
                                     token in its environment; and
                                     decode-skips, a yellow warning for rows
                                     the storage layer dropped from results:
-                                    try `kb reindex`)
+                                    try `kb reindex`; and browser: `browser
+                                    errors since boot: N (latest HH:MM
+                                    label)` from `GET /api/client-errors`,
+                                    yellow when N > 0, skipped on a daemon
+                                    that has no such route)
 kb daemon log-level [FILTER]        read (no arg) or set the daemon's FILE
    [--endpoint URL] [--json]        log filter (the ndjson layer) live —
                                     no restart, stderr/RUST_LOG untouched.

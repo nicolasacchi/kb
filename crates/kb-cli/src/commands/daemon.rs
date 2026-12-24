@@ -823,6 +823,9 @@ async fn run_doctor_once(endpoint: Option<&str>, bearer: Option<&str>) -> Result
             }
         }
 
+        // 5b) browser errors since boot (BPH-B2).
+        report.push(browser_errors_check(&client, &base).await);
+
         // 6) event bus — subscribe briefly, look for any frame within 3s.
         let bus_status = poke_event_bus(&base, bearer).await;
         report.push(bus_status);
@@ -835,6 +838,8 @@ enum Status {
     Ok,
     Warn,
     Fail,
+    /// The probe does not apply (e.g. the route is absent on an older daemon).
+    Skip,
 }
 
 struct Check {
@@ -855,6 +860,13 @@ impl Check {
         Self {
             name,
             status: Status::Warn,
+            detail,
+        }
+    }
+    fn skip(name: &'static str, detail: String) -> Self {
+        Self {
+            name,
+            status: Status::Skip,
             detail,
         }
     }
@@ -913,6 +925,7 @@ fn print_human(report: &DoctorReport) {
             Status::Ok => "✓",
             Status::Warn => "⚠",
             Status::Fail => "✗",
+            Status::Skip => "-",
         };
         println!("  {glyph}  {:<10} {}", c.name, c.detail);
     }
@@ -946,6 +959,7 @@ fn print_json(report: &DoctorReport) {
                     Status::Ok => "ok",
                     Status::Warn => "warn",
                     Status::Fail => "fail",
+                    Status::Skip => "skip",
                 },
                 "detail": c.detail,
             })
@@ -995,6 +1009,57 @@ fn errors_detail(
         ));
     }
     d
+}
+
+/// BPH-B2 -- `GET /api/client-errors`: errors the SPA's beacon reported since
+/// the daemon booted. SKIP when the route is absent (older daemon).
+async fn browser_errors_check(client: &reqwest::Client, base: &str) -> Check {
+    let url = format!("{base}/api/client-errors");
+    match client.get(&url).send().await {
+        Ok(r) if r.status().as_u16() == 404 => Check::skip(
+            "browser",
+            "daemon has no /api/client-errors (older build)".into(),
+        ),
+        Ok(r) if r.status().is_success() => {
+            let body: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+            browser_errors_from_body(&body)
+        }
+        Ok(r) => Check::skip(
+            "browser",
+            format!("HTTP {} from /api/client-errors", r.status()),
+        ),
+        Err(e) => Check::skip("browser", format!("client-errors probe failed: {e}")),
+    }
+}
+
+/// Pure half of [`browser_errors_check`]: "browser errors since boot: N
+/// (latest HH:MM label)", WARN when N > 0, OK when 0.
+fn browser_errors_from_body(body: &serde_json::Value) -> Check {
+    let total = body
+        .pointer("/since_boot/total")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if total == 0 {
+        return Check::ok("browser", "browser errors since boot: 0".into());
+    }
+    let latest = body
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first());
+    let label = latest
+        .and_then(|e| e.get("label"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    let hhmm = latest
+        .and_then(|e| e.get("at_unix"))
+        .and_then(|v| v.as_i64())
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "??:??".into());
+    Check::warn(
+        "browser",
+        format!("browser errors since boot: {total} (latest {hhmm} {label})"),
+    )
 }
 
 /// Build the decode-skips check from a parsed `/api/stats` body.
@@ -1114,6 +1179,27 @@ mod tests {
         assert!(share_token_check(&off).is_none());
         assert!(share_token_check(&serde_json::json!({"name": "kb"})).is_none());
         assert!(share_token_check(&serde_json::Value::Null).is_none());
+    }
+
+    #[test]
+    fn browser_errors_check_ok_warn_and_wording() {
+        let none = serde_json::json!({"since_boot": {"total": 0}, "errors": []});
+        let c = browser_errors_from_body(&none);
+        assert_eq!(c.status, Status::Ok);
+        assert_eq!(c.detail, "browser errors since boot: 0");
+        let some = serde_json::json!({
+            "since_boot": {"total": 3},
+            "errors": [{"label": "shell", "at_unix": 1_700_000_000}]
+        });
+        let c = browser_errors_from_body(&some);
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail
+                .starts_with("browser errors since boot: 3 (latest ")
+                && c.detail.ends_with(" shell)"),
+            "{}",
+            c.detail
+        );
     }
 
     #[test]

@@ -295,6 +295,30 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 export const fetchIdentity = (signal?: AbortSignal) =>
   get<Identity>("/api/identity", signal);
+/// BPH-B2 -- one accepted browser error report as `GET /api/client-errors`
+/// returns it (scrubbed server-side; the route is a hand-built JSON value, so
+/// there is no generated type to import).
+export type ClientErrorEntry = {
+  fingerprint: string;
+  kind: string;
+  label: string;
+  name: string;
+  message: string;
+  stack: string;
+  component_stack: string;
+  build_sha: string;
+  path: string;
+  ua_family: string;
+  at_unix: number;
+  count: number;
+};
+export type ClientErrorsResponse = {
+  schema: string;
+  since_boot: { total: number; distinct: number; by_kind: Record<string, number> };
+  errors: ClientErrorEntry[];
+};
+export const fetchClientErrors = (signal?: AbortSignal) =>
+  get<ClientErrorsResponse>("/api/client-errors", signal);
 export const fetchKbs = (signal?: AbortSignal) =>
   get<KbSummary[]>("/api/kbs", signal);
 

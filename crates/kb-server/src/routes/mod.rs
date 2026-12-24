@@ -144,6 +144,7 @@ pub mod boards;
 pub(crate) mod boundary;
 pub mod capture;
 pub mod changes;
+pub mod client_errors;
 pub mod coderefs;
 pub mod comments;
 pub mod compact;

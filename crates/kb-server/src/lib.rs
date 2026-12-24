@@ -7,6 +7,7 @@
 //! boot). kb-cli's `kb daemon` subcommand + the standalone `kb-server` binary
 //! both call `serve_loop`; `serve(config)` is a single-shot convenience.
 
+pub mod client_errors;
 pub mod dispatch_delivery;
 pub mod dispatch_keys;
 pub mod dispatch_rules;
