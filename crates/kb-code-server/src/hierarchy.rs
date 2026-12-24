@@ -111,7 +111,7 @@ pub fn extract_call_sites(lang_id: &str, source: &[u8], symbols: &[Symbol]) -> V
     if !supports_hierarchy(lang_id) {
         return Vec::new();
     }
-    let Ok((tree, _)) = lang::parse(lang_id, source) else {
+    let Ok(tree) = lang::parse(lang_id, source) else {
         return Vec::new();
     };
     // (name, qualifier, line, col, arg_count)
@@ -151,7 +151,7 @@ pub fn extract_type_relations(lang_id: &str, source: &[u8]) -> Vec<TypeRelation>
     if !supports_hierarchy(lang_id) {
         return Vec::new();
     }
-    let Ok((tree, _)) = lang::parse(lang_id, source) else {
+    let Ok(tree) = lang::parse(lang_id, source) else {
         return Vec::new();
     };
     let mut raw: Vec<(String, String, String, u32)> = Vec::new();
