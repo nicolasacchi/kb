@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // X1 — invariant #31: scroll restoration is keyed on the FULL gallery URL

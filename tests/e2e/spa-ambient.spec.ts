@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT, BASE } from "./helpers";
 
 // Unit 2 — the e-ink daycard (`GET /api/kb/{kb}/daycard`, `routes/

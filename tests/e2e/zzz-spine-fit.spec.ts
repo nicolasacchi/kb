@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // FUSPINE -- the shared Spine fits every window from 861 to 1280 px: the bar's

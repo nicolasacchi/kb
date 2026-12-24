@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 import { SETTLE, boxesOf } from "./fixtures/boxes";
 

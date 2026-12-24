@@ -160,6 +160,22 @@ async fn kill_inner<S: Supervisor>(
             };
         }
     }
+    stop_holder(runner, id, grace, true).await
+}
+
+/// The stop itself, after the holder has been probed and the per-id lock is
+/// held by the caller: the profile exit steps (or the flat key list), a wait
+/// for `pane_dead` up to `grace` seconds, then the supervisor's whole-holder
+/// stop. `remove_files` removes the terminal's socket AND its directory (a
+/// kill); without it only the holder's socket is removed and the directory,
+/// with its launch and exit records, stays (a pause, BPH-S1).
+pub(crate) async fn stop_holder<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    grace: u64,
+    remove_files: bool,
+) -> Result<KillOutcome, RunnerError> {
+    let sock = runner.holder_socket(id);
     // Read after the probe: a reap-only call (and a stale kill) never needs
     // them, and must not spend a tmux round trip on a holder that is gone.
     let steps = discovery::exit_steps(runner, id).await;
@@ -233,7 +249,11 @@ async fn kill_inner<S: Supervisor>(
             },
         )
         .await?;
-    crate::runner::launch::remove_session_files(runner, id).await;
+    if remove_files {
+        crate::runner::launch::remove_session_files(runner, id).await;
+    } else {
+        let _ = tokio::fs::remove_file(runner.holder_socket(id)).await;
+    }
     Ok(KillOutcome {
         exit_code,
         forced: forced_kill(pane_died, sigkill_ran),

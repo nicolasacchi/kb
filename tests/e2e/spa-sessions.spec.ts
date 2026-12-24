@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { appendFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { join } from "node:path";
