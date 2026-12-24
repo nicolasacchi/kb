@@ -1014,7 +1014,11 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old
-                                    manifest versions. Synchronous
+                                    manifest versions. Synchronous. The
+                                    daemon also runs it by itself on a
+                                    fragmented kb; after a pass that merged
+                                    nothing it waits an hour, or until the
+                                    fragment count has moved by 32
 kb exclude <target> [--kb NAME] [--rm] [--list] [--note TEXT] [--json]
                                     v0.24 X3: per-file index exclusion.
                                     Excluded = dropped from the index but

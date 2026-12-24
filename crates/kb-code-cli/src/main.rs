@@ -8226,6 +8226,41 @@ fn daemon_status_error(
     anyhow::Error::new(err).context(out)
 }
 
+/// The message of a request that ran out of the client's time, `None` for any
+/// other failure. It is not "the daemon is down": the usual cause is a read
+/// that takes longer than the client waits, and the daemon goes on with it.
+/// It does not claim the daemon was reached either, because the overall time
+/// limit also covers a connection nobody answered.
+fn timeout_message(method: &str, url: &str, daemon: &str, err: &reqwest::Error) -> Option<String> {
+    if !err.is_timeout() || err.is_connect() {
+        return None;
+    }
+    let mut out = format!(
+        "{method} {url} — no answer within the client's time limit; kb-code-server at {daemon} \
+         may be busy and still working on it"
+    );
+    if method != "GET" {
+        out.push_str(" (the change may still be applied: check before repeating it)");
+    }
+    Some(out)
+}
+
+/// The shared HTTP helpers' failed send. `err` stays the cause:
+/// [`envelope::exit_code_for`] reads the exit code (5, unreachable) off it.
+fn send_error(method: &str, url: &str, daemon: &str, err: reqwest::Error) -> anyhow::Error {
+    let msg = timeout_message(method, url, daemon, &err)
+        .unwrap_or_else(|| format!("{method} {url} — is kb-code-server running at {daemon}?"));
+    anyhow::Error::new(err).context(msg)
+}
+
+/// The shared HTTP helpers' unreadable body: the time limit covers the body
+/// too, and running out of it there is not a parse failure.
+fn body_error(method: &str, url: &str, daemon: &str, err: reqwest::Error) -> anyhow::Error {
+    let msg = timeout_message(method, url, daemon, &err)
+        .unwrap_or_else(|| format!("parse {url} response as JSON"));
+    anyhow::Error::new(err).context(msg)
+}
+
 async fn get_json(
     client: &reqwest::Client,
     daemon: &str,
@@ -8238,7 +8273,7 @@ async fn get_json(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("GET {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("GET", &url, daemon, e))?;
     // `error_for_status_ref` — not the consuming `error_for_status` it
     // replaces — hands the status error over WITHOUT taking the response,
     // so the body underneath it is still readable. The `.err()` is its own
@@ -8251,7 +8286,7 @@ async fn get_json(
     }
     resp.json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))
+        .map_err(|e| body_error("GET", &url, daemon, e))
 }
 
 /// V71-D1b — the unified search box's own client timeout. D1's bench
@@ -8318,14 +8353,14 @@ async fn post_json(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     if let Some(status_err) = resp.error_for_status_ref().err() {
         let text = resp.text().await.unwrap_or_default();
         return Err(daemon_status_error("POST", &url, status_err, &text));
     }
     resp.json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))
+        .map_err(|e| body_error("POST", &url, daemon, e))
 }
 
 async fn identity(daemon: &str, json: bool) -> Result<()> {
@@ -14162,12 +14197,12 @@ async fn get_json_raw(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("GET {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("GET", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("GET", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -14185,7 +14220,7 @@ async fn put_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PUT {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PUT", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14501,7 +14536,7 @@ async fn delete_json_raw(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("DELETE {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("DELETE", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let body = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
@@ -14520,7 +14555,7 @@ async fn delete_json_body_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("DELETE {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("DELETE", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14745,7 +14780,7 @@ async fn post_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14815,7 +14850,7 @@ async fn post_json_query_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14837,12 +14872,12 @@ async fn patch_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PATCH {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PATCH", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("PATCH", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -21000,12 +21035,12 @@ async fn patch_json_path(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PATCH {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PATCH", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("PATCH", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -32356,5 +32391,72 @@ mod tests {
             }
             other => panic!("expected Cmd::Search, got {other:?}"),
         }
+    }
+
+    // --- a timeout is not a daemon that is down ------------------------------
+
+    /// A listener that reads a request, answers `head` and then says nothing
+    /// more, and a client that waits 200 ms for it.
+    async fn stalled_daemon(head: &'static str) -> (String, reqwest::Client) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let daemon = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut sock, _)) = listener.accept().await {
+                // An answer sent before the request is a protocol error.
+                let _request = sock.read(&mut [0u8; 4096]).await;
+                sock.write_all(head.as_bytes()).await.ok();
+                held.push(sock);
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        (daemon, client)
+    }
+
+    #[tokio::test]
+    async fn a_timeout_is_told_from_a_daemon_that_is_not_running() {
+        const HALF_A_BODY: &str =
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 99\r\n\r\n{";
+        for head in ["", HALF_A_BODY] {
+            let (daemon, client) = stalled_daemon(head).await;
+            let get = get_json(&client, &daemon, "/api/reviews", &[]).await;
+            let raw = get_json_raw(&client, &daemon, "/api/reviews", &[]).await;
+            for err in [get.unwrap_err(), raw.unwrap_err()] {
+                let msg = err.to_string();
+                assert!(msg.contains("within the client's time limit"), "{msg}");
+                assert!(!msg.contains("is kb-code-server running"), "{msg}");
+                assert!(!msg.contains("may still be applied"), "{msg}");
+                assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
+            }
+        }
+
+        let (daemon, client) = stalled_daemon("").await;
+        let body = serde_json::json!({});
+        let err = post_json_raw(&client, &daemon, "/api/annotations", &body)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("may still be applied"), "{err}");
+        assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_still_asks_whether_the_daemon_is_running() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let daemon = "http://127.0.0.1:1";
+        let err = get_json(&client, daemon, "/api/reviews", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "GET http://127.0.0.1:1/api/reviews — is kb-code-server running at http://127.0.0.1:1?"
+        );
+        assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
     }
 }

@@ -52,7 +52,9 @@ type S = 'ground' | 'esc' | 'csi' | 'osc' | 'dcsh' | 'dcsd' | 'str';
 export function parse(buf: number[] | Uint8Array): Act[] {
   const b = Array.from(buf);
   const acts: Act[] = [];
-  let st: S = 'ground';
+  // Widened on purpose: `startEsc` sets 'esc' from a closure, which the
+  // compiler does not follow when it narrows a variable by assignment.
+  let st = 'ground' as S;
   let i = 0;
   // working registers
   let escInter = '';
