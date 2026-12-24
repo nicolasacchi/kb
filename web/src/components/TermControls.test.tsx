@@ -203,6 +203,13 @@ describe("End terminal", () => {
     expect(String(endConfirm(target()).body)).toContain("its process stops");
   });
 
+  it("the confirm names the terminal when it has a name: two of one harness in one folder read differently", () => {
+    for (const over of [{}, { ended: true }, { stale: true }]) {
+      expect(String(endConfirm(target({ ...over, name: "Fix login" })).body)).toContain("“Fix login”");
+      expect(String(endConfirm(target(over)).body)).not.toContain("“");
+    }
+  });
+
   it("an ended row's Remove says it clears the ended entry and its exit status", async () => {
     confirmMock.mockResolvedValue(true);
     mount(target({ ended: true }));

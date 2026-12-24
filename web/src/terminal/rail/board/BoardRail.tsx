@@ -16,6 +16,7 @@ import { toast } from "../../../lib/toast";
 import { orderCards } from "../../../lib/slateLanes";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { PresumedCaption } from "../../BindingChip";
+import { useDraft, useSending } from "../../drafts";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
 import { boardAsOf, flattenAsks, freshness, isNoSlate, isOpenAsk, ownPostsDetailed, splitAsks } from "./boardRows";
@@ -28,23 +29,35 @@ const bare = (c: SlateBoardCard): SlateBoardCard => ({ ...c, body: null, has_ske
 
 function AnswerForm({
   card,
+  termId,
+  field,
+  takeFocus,
   onSubmit,
   onCancel,
 }: {
   card: SlateBoardCard;
+  termId: string;
+  /** Where the unsent answer is kept (`drafts.ts`). */
+  field: string;
+  /** The reader opened the form just now: it is not one that came back with its text. */
+  takeFocus: boolean;
   onSubmit: (line: string) => Promise<boolean>;
   onCancel: () => void;
 }): ReactElement {
-  const [line, setLine] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [line, setLine] = useDraft(termId, field);
+  const [busy, setBusy] = useSending(termId, field);
   const id = useId();
   const canSubmit = line.trim().length > 0 && !busy;
+  const cancel = (): void => {
+    setLine("");
+    onCancel();
+  };
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     if (!canSubmit) return;
     setBusy(true);
     try {
-      if (await onSubmit(line.trim())) onCancel();
+      if (await onSubmit(line.trim())) cancel();
     } finally {
       setBusy(false);
     }
@@ -61,14 +74,14 @@ function AnswerForm({
         type="text"
         maxLength={MAX_ANSWER}
         value={line}
-        autoFocus
+        autoFocus={takeFocus}
         onChange={(e) => setLine(e.target.value)}
       />
       <div className="kb-boardrail__formtools">
         <button type="submit" className="kb-boardrail__btn" data-testid="board-answer-send" disabled={!canSubmit}>
           Send answer
         </button>
-        <button type="button" className="kb-boardrail__btn" data-testid="board-answer-cancel" onClick={onCancel}>
+        <button type="button" className="kb-boardrail__btn" data-testid="board-answer-cancel" onClick={cancel}>
           Cancel
         </button>
       </div>
@@ -101,14 +114,20 @@ function Section({
 }
 
 export function BoardRail(): ReactElement {
-  const { sid, harness } = useTermRail();
+  const { sid, harness, termId } = useTermRail();
   // BINDFIX: the project is the session card's (verified) or the terminal's own cwd (nothing
   // bound, no capture yet, or a presumed binding): never the hinted session's detail.
   const tp = useTermProject();
   const slug = tp.project ?? "";
   const { board, loading, error } = useSlateBoard(slug);
   const phone = usePhonePanel();
-  const [answering, setAnswering] = useState<number | null>(null);
+  // The ask being answered, by board and post: the same number is another post on another board.
+  const [answering, setAnswering] = useDraft(termId, "board-ask");
+  const [opened, setOpened] = useState<string | null>(null);
+  const openAnswer = (ask: string): void => {
+    setAnswering(ask);
+    setOpened(ask);
+  };
   const post = useSlatePost(slug, {
     // The rail never overrides a refusal: a friction prompt is shown as the toast it is.
     confirm: async (o) => {
@@ -163,6 +182,7 @@ export function BoardRail(): ReactElement {
       <Section id="asks" title="Asks" cards={asks}>
         {asks.map((c) => {
           const open = isOpenAsk(c);
+          const ask = `${slug}#${c.seq}`;
           return (
             <li
               key={c.seq}
@@ -172,11 +192,15 @@ export function BoardRail(): ReactElement {
               data-to={c.to ?? "any"}
               data-open={open ? "1" : "0"}
             >
-              {card(c, open ? { onAnswer: (x) => setAnswering(x.seq) } : undefined)}
-              {open && answering === c.seq ? (
+              {card(c, open ? { onAnswer: () => openAnswer(ask) } : undefined)}
+              {open && answering === ask ? (
                 <AnswerForm
+                  key={ask}
                   card={c}
-                  onCancel={() => setAnswering(null)}
+                  termId={termId}
+                  field={`board-answer ${ask}`}
+                  takeFocus={opened === ask}
+                  onCancel={() => setAnswering((now) => (now === ask ? "" : now))}
                   onSubmit={async (line) =>
                     (await post(
                       { kind: "answer", line, re: c.seq, ...(c.topic ? { topic: c.topic } : {}), prov: SPA_PROV },

@@ -16,9 +16,11 @@ import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { prepareTerminal } from "../enginePool";
+import { focusOnOpen } from "../focusIntent";
 import { needWord } from "../needs/needsYou";
 import { useTermAttention } from "../notify/attention";
 import { usePeekTrigger } from "../peek";
+import { useBesideId } from "../split/splitPage";
 import { opensHere, railMarkName, rovingIndex, rovingStop } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
@@ -34,6 +36,8 @@ interface RailMarkProps {
   asks: boolean;
   finished: boolean;
   current: boolean;
+  /** The other terminal of the page, beside the current one. */
+  beside: boolean;
   tabbable: boolean;
   /**
    * Router state the link navigates with, stable per location: the from-hub marker one deeper for a switch;
@@ -52,6 +56,7 @@ const RailMark = memo(function RailMark({
   asks,
   finished,
   current,
+  beside,
   tabbable,
   navState,
   onFocusMark,
@@ -67,7 +72,8 @@ const RailMark = memo(function RailMark({
       data-term={id}
       data-run={run}
       aria-current={current ? "page" : undefined}
-      aria-label={railMarkName({ title, run, project, asks, finished })}
+      data-beside={beside ? "" : undefined}
+      aria-label={railMarkName({ title, run, project, asks, finished, onPage: beside })}
       tabIndex={tabbable ? 0 : -1}
       {...peek}
       onFocus={(e: FocusEvent<HTMLAnchorElement>) => {
@@ -88,6 +94,7 @@ const RailMark = memo(function RailMark({
               if (e.key === "Enter") prepareTerminal(id);
             }
       }
+      onClick={(e) => focusOnOpen(e, id)}
     >
       <StateMark state={run} size={run === "ended" ? "sm" : "md"} />
       {asks || finished ? (
@@ -105,6 +112,7 @@ const RailMark = memo(function RailMark({
 export function HubRail({ currentId }: { currentId: string | null }): ReactElement {
   const { rows, groups } = useSwitchGroups(currentId);
   const attention = useTermAttention();
+  const besideId = useBesideId();
   const location = useLocation();
   const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   const needs = useMemo(() => rows.reduce((n, r) => n + (r.run === "needs" ? 1 : 0), 0), [rows]);
@@ -156,6 +164,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         asks={att?.asks === true}
         finished={att?.finishedUnseen === true}
         current={id === currentId}
+        beside={id === besideId && id !== currentId}
         tabbable={id === stop}
         navState={id === currentId ? (location.state as unknown) : navState}
         onFocusMark={setFocusId}

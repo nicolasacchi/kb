@@ -8,4 +8,7 @@ export type TermSwitcherProps = {
   /** Present the switcher list as a bottom sheet instead of a popover.
    *  Default false. */
   sheet?: boolean;
+  /** Counts the "Open beside" presses of the title bar's More menu: each new one opens the list to
+   *  ask which terminal opens beside this one. Popover only. */
+  askBeside?: number;
 };

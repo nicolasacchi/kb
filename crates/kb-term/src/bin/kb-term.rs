@@ -1,4 +1,4 @@
-//! `kb-term` operator-local client binary: `attach|new|ls|kill` (the
+//! `kb-term` operator-local client binary: `attach|new|ls|label|kill` (the
 //! local mirror — see [`kb_term::attach`]) and `doctor` (host-local
 //! diagnostics).
 
@@ -155,6 +155,31 @@ fn cli() -> Command {
                 .arg(runner_sock_arg()),
         )
         .subcommand(
+            Command::new("label")
+                .about("set the label every device shows for a session")
+                .long_about(
+                    "Set the label of a session: the name the web app shows for it \
+                    on every device and `ls` prints at the end of its row. It lives \
+                    as long as the session does. The runner removes control and \
+                    text-direction characters and cuts it at 40 characters; an \
+                    empty label (\"\") clears it.\n\nExit codes: 0 done; 1 failure; \
+                    2 usage (bad id); 3 runner unreachable; 4 session not found.",
+                )
+                .arg(
+                    Arg::new("id")
+                        .value_name("ID")
+                        .required(true)
+                        .help("session id"),
+                )
+                .arg(
+                    Arg::new("label")
+                        .value_name("LABEL")
+                        .required(true)
+                        .help("the new label (\"\" clears it; after `--` it may start with `-`)"),
+                )
+                .arg(runner_sock_arg()),
+        )
+        .subcommand(
             Command::new("ls")
                 .about("list sessions")
                 .arg(
@@ -223,6 +248,14 @@ fn main() {
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };
             block_on(kb_term::attach::run_kill(args))
+        }
+        Some(("label", sub)) => {
+            let args = kb_term::attach::LabelArgs {
+                id: sub.get_one::<String>("id").cloned().unwrap_or_default(),
+                label: sub.get_one::<String>("label").cloned().unwrap_or_default(),
+                runner_sock: sub.get_one::<String>("runner-sock").cloned(),
+            };
+            block_on(kb_term::attach::run_label(args))
         }
         Some(("ls", sub)) => {
             let args = kb_term::attach::LsArgs {

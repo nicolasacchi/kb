@@ -39,6 +39,17 @@ describe("buildSwitcher", () => {
     term("d", { cwd: "/work/p", started_unix: 40, pane_dead: true }),
   ];
 
+  it("names and orders rows by the server's label and pin", () => {
+    const shared = terms.map((t) => ({ ...t, label: t.id === "a" ? "release" : null, pinned: t.id === "a", title: null }));
+    const m = buildSwitcher(shared, live, { labels: { a: "local" }, pins: new Set() }, {}, "c");
+    expect(m.flat.map((r) => [r.id, r.title === "local", r.hub.pinned])).toEqual([
+      ["c", false, false],
+      ["a", false, true],
+      ["b", false, false],
+    ]);
+    expect(m.flat[1].title).toBe("release");
+  });
+
   it("groups by the current row's project and excludes ended rows", () => {
     const m = buildSwitcher(terms, live, NO_PREFS, {}, "a");
     expect(m.groups.map((g) => g.key)).toEqual(["project", "everywhere"]);

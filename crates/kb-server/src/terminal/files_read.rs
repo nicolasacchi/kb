@@ -92,9 +92,9 @@ pub(crate) const ERR_TERMINAL_UNKNOWN_ROOT: &str = "urn:kb:errors:terminal-unkno
 /// `urn:kb:errors:terminal-denied` — the path is on the runner's hard deny
 /// list (dotenv files, private keys, git objects).
 pub(crate) const ERR_TERMINAL_DENIED: &str = "urn:kb:errors:terminal-denied";
-/// `urn:kb:errors:terminal-runner-too-old` — the runner does not know the
-/// `browse_roots` field (version skew); only ever answered to a request
-/// that carried extra roots.
+/// `urn:kb:errors:terminal-runner-too-old` — the runner does not know what
+/// the request needs (version skew): here the `browse_roots` field or the
+/// `fs_recent` op, in `routes::terms::set_meta` the `set_meta` op.
 pub(crate) const ERR_TERMINAL_RUNNER_TOO_OLD: &str = "urn:kb:errors:terminal-runner-too-old";
 
 /// Longest `path` accepted, in bytes (the Linux `PATH_MAX`, as in the runner).

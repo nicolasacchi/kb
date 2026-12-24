@@ -1244,6 +1244,8 @@ describe("full screen", () => {
     const onClose = vi.fn();
     let sentWhenClosed = -1;
 
+    // The presses on Close are not awaited: the wait for the inline box is a timer, which on a slow machine would be over
+    // before the next line.
     async function mountClosable(): Promise<void> {
       sentWhenClosed = -1;
       onClose.mockReset();
@@ -1278,7 +1280,7 @@ describe("full screen", () => {
       await enterFull();
       // The page's box again, as soon as full screen is left.
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Not closed in the click: the inline box has to be measured first.
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
@@ -1295,9 +1297,9 @@ describe("full screen", () => {
       await mountClosable();
       await enterFull();
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Full screen is off now; the close is waiting for the inline box.
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1315,7 +1317,7 @@ describe("full screen", () => {
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
       const before = rig.calls.length;
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1327,7 +1329,7 @@ describe("full screen", () => {
       await enterFull();
       act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);

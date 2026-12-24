@@ -8,8 +8,10 @@
 // - a change of the groups alone: the terminal just opened joins "Open", a held
 //   one is dropped. Focus is put back on the same terminal's row or mark.
 //
-// When focus was anywhere else (the terminal, a dialog, the page), or the
-// focused element is still there, it is left alone.
+// When focus was anywhere else (the terminal, a dialog, the page), has gone
+// there meanwhile, or the focused element is still there, it is left alone. A
+// switch by a mouse or pen click goes on from the row or mark into the terminal
+// once that is live (`focusIntent.ts`).
 
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
@@ -38,12 +40,13 @@ export function useFocusAfterSwitch(ref: RefObject<HTMLElement | null>, currentI
     const w = want.current;
     if (w === null) return;
     want.current = null;
+    const active = document.activeElement;
+    const lost = active === null || active === document.body;
     if (w.switched) {
-      ref.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+      if (lost || ref.current?.contains(active)) ref.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
       return;
     }
-    const active = document.activeElement;
-    if (active !== null && active !== document.body) return;
+    if (!lost) return;
     for (const el of ref.current?.querySelectorAll<HTMLElement>("[data-term]") ?? []) {
       if (el.dataset.term === w.id) return el.focus();
     }

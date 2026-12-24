@@ -3,22 +3,27 @@
 // project" / "Everywhere" with a collapsed Completed group, needs-you first.
 // Above them, once this tab holds two terminals or more, "Open": the held ones
 // in the order they were opened, each with a control that disconnects it.
+// Every row of a terminal that is not on the page also has a control that opens
+// it beside the active one (`split/`); the other terminal of the page is tagged.
 // Each row says what its terminal is doing: the automatic name, the run state
 // in a word with its elapsed time, TERMNOTIFY's attention marks, the activity
 // headline and the context meter. Fetches nothing of its own (useSwitchRows
 // reads the two shared hooks). The `terminals` key scope is mounted by
 // HubFrame, so the keys work whether the column is open or collapsed.
 
-import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { Meter, RunTally, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
+import { focusOnOpen } from "../focusIntent";
 import { needWord } from "../needs/needsYou";
 import { usePeekTrigger } from "../peek";
+import { openBeside, useBesideId } from "../split/splitPage";
 import { AttentionMarks } from "./AttentionMarks";
+import { titleAmongOthers } from "./autoName";
 import { RunBadge } from "./RunBadge";
 import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
@@ -44,6 +49,8 @@ interface SwitchRowProps {
   since: number | null;
   contextPct: number | null;
   current: boolean;
+  /** The other terminal of the page, beside the current one. */
+  beside: boolean;
   tabbable: boolean;
   /** The clock tick, for the badge's elapsed time only. */
   now: number;
@@ -56,6 +63,8 @@ interface SwitchRowProps {
   onFocusRow: (id: string) => void;
   /** A row of the Open group: let go of its terminal. Null in every other group. */
   onDisconnect: ((id: string) => void) | null;
+  /** Open it beside the active terminal. Null where no terminal is open. */
+  onBeside: ((e: MouseEvent, id: string) => void) | null;
   /** What that control is called: no two rows of the group share it. */
   disconnectName?: string;
 }
@@ -73,11 +82,13 @@ const SwitchRow = memo(function SwitchRow({
   since,
   contextPct,
   current,
+  beside,
   tabbable,
   now,
   navState,
   onFocusRow,
   onDisconnect,
+  onBeside,
   disconnectName,
 }: SwitchRowProps): ReactElement {
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
@@ -89,9 +100,12 @@ const SwitchRow = memo(function SwitchRow({
       {title}
     </span>
   );
+  const canBeside = onBeside !== null && !current && !beside;
+  // One class per control: the name line and, under a finger, the row keep clear of them.
+  const cls = `kb-hubsw__item${onDisconnect === null ? "" : " kb-hubsw__item--open"}${canBeside ? " kb-hubsw__item--beside" : ""}`;
   // No aria-label: the link is named by its content, which reads title, run word, project and harness in order.
   return (
-    <li className={onDisconnect === null ? "kb-hubsw__item" : "kb-hubsw__item kb-hubsw__item--open"}>
+    <li className={cls}>
       <Link
         className="kb-hubsw__row"
         to={buildHubUrl({ id })}
@@ -101,6 +115,7 @@ const SwitchRow = memo(function SwitchRow({
         data-term={id}
         data-tier={tier}
         data-run={run}
+        data-beside={beside ? "" : undefined}
         aria-current={current ? "page" : undefined}
         tabIndex={tabbable ? 0 : -1}
         {...peek}
@@ -122,6 +137,7 @@ const SwitchRow = memo(function SwitchRow({
                 if (e.key === "Enter") prepareTerminal(id);
               }
         }
+        onClick={(e) => focusOnOpen(e, id)}
       >
         {pinned ? (
           <span className="kb-hubsw__top">
@@ -136,6 +152,11 @@ const SwitchRow = memo(function SwitchRow({
         <span className="kb-hubsw__sub">
           <RunBadge run={run} since={since} now={now} />
           <AttentionMarks termId={id} />
+          {beside ? (
+            <span className="kb-hubsw__onpage" data-testid="switch-on-page">
+              on this page
+            </span>
+          ) : null}
           {meta !== "" ? <span className="kb-hubsw__meta">{meta}</span> : null}
         </span>
         <span className="kb-hubsw__line" data-testid="switch-headline" dir="auto">
@@ -164,6 +185,20 @@ const SwitchRow = memo(function SwitchRow({
           onClick={() => onDisconnect(id)}
         >
           <Icon.X aria-hidden="true" />
+        </button>
+      ) : null}
+      {canBeside ? (
+        <button
+          type="button"
+          className="kb-hubsw__close kb-hubsw__close--beside"
+          data-testid="switch-beside"
+          aria-label={`Open ${titleAmongOthers({ title, project, harness })} beside`}
+          title="Open beside"
+          tabIndex={tabbable ? 0 : -1}
+          onFocus={() => onFocusRow(id)}
+          onClick={(e) => onBeside(e, id)}
+        >
+          <Icon.SplitView aria-hidden="true" />
         </button>
       ) : null}
     </li>
@@ -196,6 +231,18 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
   // In this order: a disconnect has its own place for the focus, and the regrouping hook acts only on a focus
   // that would otherwise be lost.
   const disconnect = useDisconnect(listRef, currentId, groups.open);
+  const besideId = useBesideId();
+  const navigate = useNavigate();
+  const { state } = location;
+  const openNext = useCallback(
+    (e: MouseEvent, id: string): void => {
+      if (currentId === null) return;
+      focusOnOpen(e, id);
+      prepareTerminal(id);
+      openBeside(navigate, currentId, id, switchNavOptions(state));
+    },
+    [navigate, currentId, state],
+  );
   useFocusAfterSwitch(listRef, currentId, groups);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [endedOpen, setEndedOpen] = useState(false);
@@ -243,11 +290,13 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
       since={r.activity.since}
       contextPct={r.activity.contextPct}
       current={r.term.id === currentId}
+      beside={r.term.id === besideId && r.term.id !== currentId}
       tabbable={r.term.id === stop}
       now={now}
       navState={r.term.id === currentId ? (location.state as unknown) : navState}
       onFocusRow={setFocusId}
       onDisconnect={onDisconnect}
+      onBeside={currentId === null ? null : openNext}
       disconnectName={closeNames.get(r.term.id)}
     />
   );

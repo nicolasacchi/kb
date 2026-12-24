@@ -1299,7 +1299,7 @@ async fn connect_tap(
     })
 }
 
-// ------------------------------------------------------------ new/ls/kill
+// ------------------------------------------------------ new/ls/kill/label
 
 /// Arguments for `kb-term kill`.
 #[derive(Debug, Clone)]
@@ -1333,9 +1333,10 @@ fn render_kill_reply(id: &str, reply: &serde_json::Value) -> String {
     }
 }
 
-/// The exit code for a runner error on `kill`: 4 not found (same as
-/// `attach`), 2 an id the runner refuses as malformed, 1 anything else.
-fn kill_error_exit(code: Option<&str>) -> u8 {
+/// The exit code for a runner error on `kill` and `label`: 4 not found
+/// (same as `attach`), 2 an id the runner refuses as malformed, 1 anything
+/// else.
+fn runner_error_exit(code: Option<&str>) -> u8 {
     match code {
         Some("not-found") => 4,
         Some("invalid-id") => 2,
@@ -1406,7 +1407,71 @@ async fn run_kill_with(args: KillArgs, budget: Option<Duration>) -> u8 {
         Err(e @ RunnerClientError::Unreachable(_)) => unreachable(&e),
         Err(e) => {
             eprintln!("kb-term: {e}");
-            kill_error_exit(e.code())
+            runner_error_exit(e.code())
+        }
+    }
+}
+
+/// Arguments for `kb-term label`.
+#[derive(Debug, Clone)]
+pub struct LabelArgs {
+    /// Session id.
+    pub id: String,
+    /// The new label; an empty one clears it.
+    pub label: String,
+    /// Runner socket path (flag/env override).
+    pub runner_sock: Option<String>,
+}
+
+/// What an older runner's `bad-request` says to the `set_meta` op.
+const SET_META_UNKNOWN_OP: &str = "unknown variant `set_meta`";
+
+/// The one line `kb-term label` prints: the label as the runner kept it.
+fn render_label_reply(id: &str, reply: &serde_json::Value) -> String {
+    match reply.get("label").and_then(serde_json::Value::as_str) {
+        Some(label) => format!("{id} is labelled {label}"),
+        None => format!("{id} has no label"),
+    }
+}
+
+/// `kb-term label <id> <text>`: set the label every device shows for the
+/// session, or clear it with an empty text. Exit codes: 0 done; 1 other
+/// failure; 2 usage (bad id); 3 runner unreachable; 4 not found.
+pub async fn run_label(args: LabelArgs) -> u8 {
+    if !crate::wire::is_valid_term_id(&args.id) {
+        eprintln!("kb-term: invalid session id");
+        return 2;
+    }
+    let runner_sock = crate::runner_client::resolve_runner_socket(args.runner_sock.as_deref());
+    let request = Request::SetMeta {
+        id: args.id.clone(),
+        label: Some(args.label),
+        pinned: None,
+    };
+    let answer = match RunnerClient::connect(&runner_sock).await {
+        Ok(mut runner) => runner.call(&request).await,
+        Err(e) => Err(e),
+    };
+    match answer {
+        Ok(reply) => {
+            println!("{}", render_label_reply(&args.id, &reply));
+            0
+        }
+        Err(e @ RunnerClientError::Unreachable(_)) => {
+            eprintln!("kb-term: {e}");
+            eprintln!(
+                "kb-term: the kb-termd user unit may not be running (socket: {})",
+                runner_sock.display()
+            );
+            3
+        }
+        Err(RunnerClientError::Code { message, .. }) if message.contains(SET_META_UNKNOWN_OP) => {
+            eprintln!("kb-term: this runner does not know labels; update kb-termd");
+            1
+        }
+        Err(e) => {
+            eprintln!("kb-term: {e}");
+            runner_error_exit(e.code())
         }
     }
 }
@@ -1504,7 +1569,15 @@ fn render_ls_row(row: &serde_json::Value, out: &mut Vec<String>) {
         .get("resume_sid")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("-");
-    out.push(format!("{id} {harness} {size} {state} {grid} {bound}"));
+    // The label is free text, so it stands last and only when there is one.
+    let label = row
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .map(|label| format!(" {label}"))
+        .unwrap_or_default();
+    out.push(format!(
+        "{id} {harness} {size} {state} {grid} {bound}{label}"
+    ));
 }
 
 fn render_ls_rows(rows: &[serde_json::Value]) -> Vec<String> {
@@ -1650,10 +1723,82 @@ mod tests {
             ),
             "removed stale session abcd1234 (no holder answered)"
         );
-        assert_eq!(kill_error_exit(Some("not-found")), 4);
-        assert_eq!(kill_error_exit(Some("invalid-id")), 2);
-        assert_eq!(kill_error_exit(Some("bad-request")), 1);
-        assert_eq!(kill_error_exit(None), 1);
+        assert_eq!(runner_error_exit(Some("not-found")), 4);
+        assert_eq!(runner_error_exit(Some("invalid-id")), 2);
+        assert_eq!(runner_error_exit(Some("bad-request")), 1);
+        assert_eq!(runner_error_exit(None), 1);
+    }
+
+    /// `label` sends the text as it was typed (the runner cleans it), says
+    /// what the runner kept, and maps each refusal to its exit code; a bad
+    /// id is refused before anything is dialled.
+    #[tokio::test]
+    async fn label_sends_one_set_meta_and_maps_the_answer_to_an_exit_code() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let old = "bad request: unknown variant `set_meta`, expected one of `list`";
+        for (reply, want) in [
+            (
+                serde_json::json!({"status":"ok","data":{"label":"release","pinned":false}}),
+                0,
+            ),
+            (
+                serde_json::json!({"status":"err","code":"not-found","message":"no session"}),
+                4,
+            ),
+            (
+                serde_json::json!({"status":"err","code":"bad-request","message":old}),
+                1,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("r.sock");
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (st, _) = listener.accept().await.unwrap();
+                let (r, mut w) = st.into_split();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                let mut req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let mut reply = reply;
+                reply["v"] = serde_json::json!(1);
+                reply["id"] = req["id"].take();
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                req
+            });
+            let code = run_label(LabelArgs {
+                id: "abcd1234".to_string(),
+                label: " release ".to_string(),
+                runner_sock: Some(sock.display().to_string()),
+            })
+            .await;
+            assert_eq!(code, want);
+            let req = server.await.unwrap();
+            assert_eq!(req["op"], "set_meta");
+            assert_eq!(req["label"], " release ");
+            assert!(req.get("pinned").is_none(), "the pin is left alone: {req}");
+        }
+        for (id, want) in [("../x", 2), ("abcd1234", 3)] {
+            let code = run_label(LabelArgs {
+                id: id.to_string(),
+                label: String::new(),
+                runner_sock: Some("/nonexistent-kb-term-test/runner.sock".to_string()),
+            })
+            .await;
+            assert_eq!(code, want, "id {id:?}");
+        }
+    }
+
+    #[test]
+    fn label_reply_lines() {
+        use serde_json::json;
+        assert_eq!(
+            render_label_reply("abcd1234", &json!({"label": "two words", "pinned": true})),
+            "abcd1234 is labelled two words"
+        );
+        assert_eq!(
+            render_label_reply("abcd1234", &json!({"label": null, "pinned": true})),
+            "abcd1234 has no label"
+        );
     }
 
     /// A malformed id never reaches the runner: exit 2 with no socket
@@ -1836,7 +1981,8 @@ mod tests {
             serde_json::json!({
                 "id": "efgh5678", "harness": "claude", "cols": 80, "rows": 24,
                 "pane_dead": true, "stale": false, "grid_owner": foreign_local,
-                "resume_sid": null, "exit_code": 3
+                "resume_sid": null, "exit_code": 3,
+                "label": "two words", "pinned": true, "title": "a title"
             }),
             serde_json::json!({
                 "id": "ijkl9012", "harness": null, "cols": null, "rows": null,
@@ -1848,7 +1994,7 @@ mod tests {
             render_ls_rows(&rows),
             vec![
                 "abcd1234 omp 201x48 running self deadbeefcafe",
-                "efgh5678 claude 80x24 exited 3 other -",
+                "efgh5678 claude 80x24 exited 3 other - two words",
                 "ijkl9012 ? - stale none -",
             ]
         );

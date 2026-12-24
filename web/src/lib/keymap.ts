@@ -254,6 +254,7 @@ export const REGISTRY: readonly Binding[] = [
   // The one key a terminal does not send to its program (`terminal/barFocus.ts`): the way out of the pane by
   // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
   { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },
+  { keys: "Shift+F6", scope: "terminals", group: "Terminals", label: "Go to the other terminal, with two on the page", actionId: "terminals.otherPane", when: "terminal/split/useOtherPaneKey.ts, /terminals/:id?beside=, also with the terminal focused; the program gets the key while one terminal is open" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a

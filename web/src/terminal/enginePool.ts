@@ -9,8 +9,9 @@
 // imports nothing from `@xterm/*`, nor anything that does: the hub's lists call it from the entry
 // chunk (`no-static-xterm.test.ts`). Nothing here is written to browser storage.
 //
-// The page's own signals are bound once, here, for every engine: only the shown one reconnects when
-// the network or the tab comes back, so a returning tab costs one ticket, not one per terminal.
+// The page's own signals are bound once, here, for every engine: only the shown ones reconnect when
+// the network or the tab comes back, so a returning tab costs one ticket for each terminal on screen
+// (one, or two side by side), not one per terminal it holds.
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { bindNetworkKicks } from "./networkKicks";
@@ -164,7 +165,7 @@ function drop(e: Entry): void {
   }
 }
 
-/** The next one to go: an ended one first, then the one not looked at for longest. Never the shown one. */
+/** The next one to go: an ended one first, then the one not looked at for longest. Never a shown one. */
 function victim(): Entry | null {
   let worst: Entry | null = null;
   for (const e of pool.values()) {
@@ -307,7 +308,7 @@ export function prepareTerminal(termId: string): void {
   changed();
 }
 
-/** Ids whose rows left the list: their engines go, except the shown one. */
+/** Ids whose rows left the list: their engines go, except the shown ones. */
 export function forgetMissing(present: ReadonlySet<string>): void {
   for (const e of [...pool.values()]) if (!e.shown && !present.has(e.termId)) drop(e);
   changed();
@@ -320,7 +321,7 @@ export function lastShownOther(termId: string): string | null {
   return last?.termId ?? null;
 }
 
-/** For lists: the held terminals, in opening order, the shown one included. Stable identity until something changes. */
+/** For lists: the held terminals, in opening order, the shown ones included. Stable identity until something changes. */
 export function openTerminals(): readonly OpenTerminal[] {
   return snapshot;
 }

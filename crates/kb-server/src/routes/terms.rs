@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
 use crate::state::KbHandles;
+use crate::terminal::files_read::ERR_TERMINAL_RUNNER_TOO_OLD;
 use crate::terminal::gate::{
     gate, gate_read, Problem, ERR_TERMINAL_BAD_REPLY, ERR_TERMINAL_BAD_REQUEST,
     ERR_TERMINAL_CONFLICT, ERR_TERMINAL_NOT_FOUND, ERR_TERMINAL_PAYLOAD_TOO_LARGE,
@@ -1461,6 +1462,76 @@ pub async fn kill(
         .await;
     }
     relay(reply)
+}
+
+// ------------------------------------------------------------ label and pin
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetaBody {
+    /// Absent leaves the label as it is; `null` or an empty one clears it.
+    #[serde(default, deserialize_with = "super::lists::double_option")]
+    label: Option<Option<String>>,
+    /// Absent leaves the pin as it is.
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+/// What an older runner's `bad-request` says to the `set_meta` op (serde's
+/// unknown-variant wording, pinned in kb-term like [`EXISTS_UNKNOWN_OP`]).
+const SET_META_UNKNOWN_OP: &str = "unknown variant `set_meta`";
+
+/// `PATCH /api/terms/{id}`: write the label and the pin. The runner keeps
+/// them with the terminal and cleans the label, so the answer is what it
+/// kept; the daemon stores nothing and only tells the open pages to read
+/// the list again. The label is the operator's text and is never logged.
+pub async fn set_meta(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    if !check_id(&id) {
+        return bad_request("invalid terminal id");
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return payload_too_large("request body over 256 KiB");
+    }
+    let parsed: MetaBody = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return bad_request("malformed label and pin body"),
+    };
+    if parsed.label.is_none() && parsed.pinned.is_none() {
+        return bad_request("nothing to change: send `label` or `pinned`");
+    }
+    let req = RunnerRequest::SetMeta {
+        id: id.clone(),
+        label: parsed.label.map(Option::unwrap_or_default),
+        pinned: parsed.pinned,
+    };
+    match call(&state, &req).await {
+        Err(e) => e,
+        Ok(RunnerReply::Err { code, message })
+            if code == "bad-request" && message.contains(SET_META_UNKNOWN_OP) =>
+        {
+            no_store(Problem::response(
+                ERR_TERMINAL_RUNNER_TOO_OLD,
+                StatusCode::CONFLICT,
+                "Conflict",
+                "update kb-termd".to_string(),
+            ))
+        }
+        Ok(reply) => {
+            if matches!(reply, RunnerReply::Ok { .. }) {
+                crate::terminal::events::emit_row_changed(&state, &id);
+            }
+            relay(reply)
+        }
+    }
 }
 
 // ---------------------------------------------------------------- take-size
