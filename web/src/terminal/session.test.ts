@@ -60,7 +60,14 @@ const PROFILE = {
   scroll_on_erase_in_display: true, cell_px_w: 9, cell_px_h: 18, theme: null,
 };
 
-function setup(opts: { random?: () => number; callbacks?: Partial<SessionCallbacks>; profile?: "phone" } = {}) {
+interface SetupOptions {
+  random?: () => number;
+  callbacks?: Partial<SessionCallbacks>;
+  profile?: "phone";
+  inflate?: SessionEffects["inflate"];
+}
+
+function setup(opts: SetupOptions = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
   const sink: TermSink = {
     write: (data, done) => {
@@ -103,6 +110,7 @@ function setup(opts: { random?: () => number; callbacks?: Partial<SessionCallbac
       (h as FakeTimer).cleared = true;
     },
     random: opts.random ?? (() => 0.5),
+    inflate: opts.inflate,
   };
   const session = new TermSession({
     termId: "t1",
@@ -255,12 +263,12 @@ describe("TermSession", () => {
       return h.urls.map((u) => new URL(u).search);
     };
     expect(await queries("phone")).toEqual([
-      "?ticket=tick-1&profile=phone",
+      "?ticket=tick-1&profile=phone&history=2000",
       "?ticket=tick-2&from=105&epoch=E1&profile=phone",
       "?ticket=tick-3&profile=phone",
     ]);
     expect(await queries()).toEqual([
-      "?ticket=tick-1",
+      "?ticket=tick-1&history=2000",
       "?ticket=tick-2&from=105&epoch=E1",
       "?ticket=tick-3",
     ]);
@@ -882,6 +890,93 @@ async function goLivePong(h: ReturnType<typeof setup>): Promise<FakeSocket> {
 }
 
 const PING = '{"t":"ping"}';
+
+describe("whether typed input has arrived", () => {
+  it("costs one ping and the pong to it says yes; afterwards nothing is in doubt", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    expect(h.session.typedArrived()).toBeNull();
+    h.session.sendInput("x");
+    const arrived = h.session.typedArrived();
+    expect(s.sent).toEqual(['{"t":"input","data":"x"}', PING]);
+    s.pushText({ t: "pong" });
+    expect(await arrived).toBe(true);
+    expect(h.session.typedArrived()).toBeNull();
+    expect(s.sent).toHaveLength(2);
+  });
+
+  it("who asks while the answer is still open waits for the same pong", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    h.session.sendInput("x");
+    const both = [h.session.typedArrived(), h.session.typedArrived()];
+    expect(both).not.toContain(null);
+    expect(s.sent.filter((f) => f === PING)).toHaveLength(1);
+    s.pushText({ t: "pong" });
+    expect(await Promise.all(both)).toEqual([true, true]);
+    expect(h.session.typedArrived()).toBeNull();
+  });
+
+  it("the pong to a ping sent before the input says nothing about it", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    h.advance(12_000);
+    h.session.kick();
+    h.session.sendInput("x");
+    let told: boolean | null = null;
+    void h.session.typedArrived()?.then((ok) => {
+      told = ok;
+    });
+    s.pushText({ t: "pong" });
+    await flush();
+    expect(told).toBeNull();
+    s.pushText({ t: "pong" });
+    await flush();
+    expect(told).toBe(true);
+  });
+
+  it("no pong says no, but not while other frames still come in", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    h.session.sendInput("x");
+    let told: boolean | null = null;
+    void h.session.typedArrived()?.then((ok) => {
+      told = ok;
+    });
+    h.advance(100);
+    s.pushBinary(105, "y");
+    h.fire(2500);
+    await flush();
+    expect(told).toBeNull();
+    h.fire(2500);
+    await flush();
+    expect(told).toBe(false);
+  });
+
+  it("a connection that went away right after says no; long after, nobody is in doubt any more", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    h.session.sendInput("x");
+    s.closeFromServer(1006);
+    expect(await h.session.typedArrived()).toBe(false);
+    expect(h.session.typedArrived()).toBeNull();
+
+    const later = setup();
+    const s2 = await goLivePong(later);
+    later.session.sendInput("x");
+    s2.closeFromServer(1006);
+    later.advance(5001);
+    expect(later.session.typedArrived()).toBeNull();
+  });
+
+  it("a tap that does not answer pings is not asked", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    h.session.sendInput("x");
+    expect(h.session.typedArrived()).toBeNull();
+    expect(s.sent).toHaveLength(1);
+  });
+});
 
 describe("FUTERMLIVE liveness probe", () => {
   it("a quiet live session probed by a kick, with no pong, reconnects and resumes from applied", async () => {
@@ -1536,6 +1631,195 @@ describe("markers a resume repeats", () => {
     };
     await goLive(h);
     expect(seen).toEqual(["reset", "write", "seeded"]);
+  });
+});
+
+describe("a short history", () => {
+  const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null };
+  const asks = (url: string): Array<string | null> => {
+    const q = new URL(url).searchParams;
+    return [q.get("from"), q.get("history")];
+  };
+
+  function joined(s: FakeSocket, partial: boolean): void {
+    s.pushText(HELLO);
+    s.pushText(PROFILE);
+    s.pushText({ t: "seed", offset: 105, len: 5, ...(partial ? { partial: true } : {}) });
+    s.pushBinary(105, "hello");
+  }
+
+  /** A new session whose first seed left older lines out. */
+  async function short() {
+    const seen: string[] = [];
+    const h = setup({ callbacks: { onHistory: (x) => seen.push(x) } });
+    h.session.start();
+    await flush();
+    joined(h.sockets[0], true);
+    await flush();
+    return { h, seen };
+  }
+
+  it("is asked for until all of it is fetched; from then on every join asks for all of it", async () => {
+    const { h, seen } = await short();
+    expect(asks(h.urls[0])).toEqual([null, "2000"]);
+    expect(seen).toEqual(["short"]);
+    // A resume can end in a full join: that one would be short as well.
+    h.sockets[0].closeFromServer(1006);
+    h.fire(250);
+    await flush();
+    expect(asks(h.urls[1])).toEqual(["105", "2000"]);
+    h.sockets[1].pushText(HELLO);
+
+    h.session.loadHistory();
+    h.session.loadHistory();
+    await flush();
+    expect(seen).toEqual(["short", "loading"]);
+    expect(h.sockets[1].closeCodes).toEqual([1000]);
+    expect(h.sockets).toHaveLength(3);
+    expect(asks(h.urls[2])).toEqual([null, null]);
+    joined(h.sockets[2], false);
+    await flush();
+    expect(seen).toEqual(["short", "loading", "whole"]);
+
+    // A gap: the next join starts over.
+    h.sockets[2].pushBinary(999, "far");
+    h.fire(500);
+    await flush();
+    expect(asks(h.urls[3])).toEqual([null, null]);
+  });
+
+  it("changes only once the seed is parsed, after the reader's place is restored", async () => {
+    const seen: string[] = [];
+    const h = setup({ callbacks: { onSeeded: () => void seen.push("seeded"), onHistory: (x) => void seen.push(x) } });
+    let parsed: () => void = () => {};
+    h.sink.write = (_data, done) => {
+      parsed = done;
+    };
+    h.session.start();
+    await flush();
+    joined(h.sockets[0], true);
+    await flush();
+    expect(seen).toEqual([]);
+    parsed();
+    await flush();
+    expect(seen).toEqual(["seeded", "short"]);
+  });
+
+  it("is whole once the program has cleared it: there is nothing left to fetch", async () => {
+    const { h, seen } = await short();
+    h.session.historyCleared();
+    h.session.loadHistory();
+    await flush();
+    expect(seen).toEqual(["short", "whole"]);
+    expect(h.sockets).toHaveLength(1);
+    // What was printed since is all in this terminal: a later full join must not cut it.
+    h.sockets[0].pushBinary(999, "far");
+    h.fire(250);
+    await flush();
+    expect(asks(h.urls[1])).toEqual([null, null]);
+  });
+
+  it("does not stay on its way when the terminal ends before it comes", async () => {
+    const { h, seen } = await short();
+    h.session.loadHistory();
+    await flush();
+    h.sockets[1].pushText(HELLO);
+    h.sockets[1].pushText({ t: "exit", seq: 1, code: 0, offset: 105 });
+    await flush();
+    expect(seen).toEqual(["short", "loading", "short"]);
+  });
+});
+
+describe("compressed frames", () => {
+  const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null };
+
+  /** A session whose compressed frames expand only when the test says so. */
+  async function join() {
+    const jobs: Array<{ into: Uint8Array; resolve: () => void; reject: (e: Error) => void }> = [];
+    const h = setup({
+      inflate: (_body, into) => new Promise<void>((resolve, reject) => void jobs.push({ into, resolve, reject })),
+    });
+    h.session.start();
+    await flush();
+    const s = h.sockets[0];
+    s.pushText(HELLO);
+    /** The daemon's form of a frame: top bit of the offset set, payload length, deflate data. */
+    const pushDeflated = (offset: number, size: number): void => {
+      const frame = new Uint8Array(13);
+      frame.set(encodeBinaryFrame(offset, new Uint8Array(0)));
+      frame[0] |= 0x80;
+      new DataView(frame.buffer).setUint32(8, size);
+      s.handlers.onMessageBinary(frame);
+    };
+    const expand = async (job: number, text: string): Promise<void> => {
+      jobs[job].into.set(new TextEncoder().encode(text));
+      jobs[job].resolve();
+      await flush();
+    };
+    return { h, s, jobs, pushDeflated, expand };
+  }
+  const bytes = (text: string): number[] => Array.from(new TextEncoder().encode(text));
+
+  it("nothing overtakes a frame that is still being expanded, the close included", async () => {
+    const { h, s, pushDeflated, expand } = await join();
+    s.pushText({ t: "seed", offset: 100, len: 5 });
+    pushDeflated(100, 5);
+    s.pushBinary(100, "live");
+    s.pushText({ t: "resize", seq: 1, offset: 104, cols: 90, rows: 20 });
+    s.pushBinary(104, "!");
+    s.closeFromServer(1012);
+    await flush();
+    expect(h.calls).toEqual([["reset"]]);
+    expect(h.session.getState()).toMatchObject({ phase: "live", applied: 0 });
+
+    await expand(0, "seed.");
+    expect(h.calls).toEqual([
+      ["reset"], ["write", bytes("seed.")], ["write", bytes("live")], ["resize", 90, 20], ["write", bytes("!")],
+    ]);
+    // Offsets count plain bytes: the resume asks for what follows the last one.
+    expect(h.session.getState()).toMatchObject({ phase: "reconnecting", applied: 105, gaps: 0 });
+    h.fire(250);
+    await flush();
+    expect(h.urls.map((u) => new URL(u).search)).toEqual([
+      "?ticket=tick-1&history=2000&deflate=1",
+      "?ticket=tick-2&from=105&epoch=E1&mseq=1&deflate=1",
+    ]);
+  });
+
+  it("each piece of a seed is shown as soon as the ones before it are, whichever expands first", async () => {
+    const { h, s, pushDeflated, expand } = await join();
+    s.pushText({ t: "seed", offset: 100, len: 6 });
+    for (let i = 0; i < 3; i += 1) pushDeflated(100, 2);
+    await expand(1, "cd");
+    expect(h.calls).toEqual([["reset"]]);
+    await expand(0, "ab");
+    expect(h.calls).toEqual([["reset"], ["write", bytes("ab")], ["write", bytes("cd")]]);
+    await expand(2, "ef");
+    expect(h.calls.at(-1)).toEqual(["write", bytes("ef")]);
+    expect(h.session.getState().applied).toBe(100);
+  });
+
+  it("a frame that does not expand brings a full join that asks for plain frames", async () => {
+    const { h, s, jobs, pushDeflated } = await join();
+    s.pushText({ t: "seed", offset: 100, len: 6 });
+    pushDeflated(100, 6);
+    s.pushBinary(100, "live");
+    jobs[0].reject(new Error("broken"));
+    await flush();
+    expect(h.calls).toEqual([["reset"]]);
+    expect(h.session.getState()).toMatchObject({ phase: "reconnecting", applied: 0, gaps: 1 });
+    expect(s.closeCodes).toEqual([1000]);
+    h.fire(250);
+    await flush();
+    // No seed came whole, so it still asks for the short history.
+    expect(new URL(h.urls[1]).search).toBe("?ticket=tick-2&history=2000");
+  });
+
+  it("a declared length no frame can have is refused before any room is made for it", async () => {
+    const { h, jobs, pushDeflated } = await join();
+    pushDeflated(100, 0xffff_ffff);
+    expect(jobs).toEqual([]);
+    expect(h.session.getState().gaps).toBe(1);
   });
 });
 

@@ -473,6 +473,10 @@ pub enum RunnerRequest {
         /// Newest marker sequence the client applied; absent = 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. An
+        /// older runner answers `bad-request` (unknown field `history`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
 }
 
@@ -877,6 +881,10 @@ mod tests {
             (
                 "req_stream_resume",
                 include_str!("../../../kb-term/tests/golden/req_stream_resume.json"),
+            ),
+            (
+                "req_stream_history",
+                include_str!("../../../kb-term/tests/golden/req_stream_history.json"),
             ),
             (
                 "req_take_size",

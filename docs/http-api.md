@@ -2928,7 +2928,17 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
                                             name is 400
                                             `urn:kb:errors:bad-key`;
                                             more than 32 entries is
-                                            400.
+                                            400. `paste`, `enter` and
+                                            `keys` for one terminal go
+                                            to the runner one after the
+                                            other, in the order the
+                                            daemon got them. An Enter
+                                            that waits for a quiet pane
+                                            holds nobody up, so a later
+                                            key can arrive before it. A
+                                            request that waits 10 s for
+                                            the ones before it is a 503
+                                            and nothing is written.
 POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             successful kill also closes
                                             the relay's `spa` viewer
@@ -3010,7 +3020,8 @@ POST   /api/terms/{id}/viewer-close         Body `{}`. Closes the
 GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             stream upgrade (T12).
                                             `?ticket=<t>&from=<offset>
-                                            &epoch=<e>&mseq=<n>` (all
+                                            &epoch=<e>&mseq=<n>
+                                            &history=<lines>` (all
                                             optional except ticket). A
                                             resume carries the tap
                                             epoch the client's last
@@ -3019,12 +3030,21 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             and the newest marker seq it
                                             applied (`mseq`: decimal, at
                                             most 2^53-1; 0/absent =
-                                            none). The relay forwards
-                                            them to the runner's
+                                            none). `history` is the most
+                                            history lines a full join
+                                            sends (decimal, below 2^32;
+                                            absent = all of them), with
+                                            or without `from`; a seed
+                                            that left lines out carries
+                                            `partial: true`. The relay
+                                            forwards them to the runner's
                                             `stream` request (`{id, from,
-                                            epoch?, mseq?}`, both new
-                                            keys optional and omitted
-                                            when absent) and the runner
+                                            epoch?, mseq?, history?}`,
+                                            the last three omitted when
+                                            absent; a runner that does
+                                            not know `history` is asked
+                                            again without it) and the
+                                            runner
                                             puts them into the tap's
                                             `ResumeFrom`: the tap
                                             resumes from its ring only
@@ -3048,7 +3068,8 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             (403) -> missing ticket /
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
-                                            `epoch`/`mseq` parse (400)
+                                            `epoch`/`mseq`/`history`
+                                            parse (400)
                                             -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;
@@ -3074,7 +3095,16 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             byte-for-byte (binary frames
                                             keep their 8-byte BE offset
                                             header; text frames pass
-                                            through verbatim, in order);
+                                            through verbatim, in order).
+                                            With `&deflate=1` (any other
+                                            value counts as absent) a
+                                            binary frame of 16 KiB or
+                                            more that shrinks is sent
+                                            as `[offset, top bit
+                                            set][4-byte big-endian
+                                            payload length][payload as
+                                            raw deflate]`; order and
+                                            offsets do not change. And
                                             a join the tap defers with
                                             `error{busy}` before the
                                             first `hello`, `seed` or binary

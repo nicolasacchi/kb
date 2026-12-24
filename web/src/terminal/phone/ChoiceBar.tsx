@@ -8,8 +8,8 @@
 // answering a blocked dialog IS pressing Enter.
 //
 // OMPKEYS: what a button sends comes from the pure per-harness map (`choiceKeys.ts`); a harness/kind pair that
-// was never observed renders the options as read-only text. A press first re-reads the live row and sends only
-// if the request this bar was rendered from is still the current one.
+// was never observed renders the options as read-only text. A press re-reads the live row when its turn comes,
+// after the input made before it, and sends only if the request this bar was rendered from is still the current one.
 //
 // PHUI-TERM: ONE 52 px row (a 2 px warn rule, a one-line caption that ellipsizes, the 44 px keys). A truncated
 // caption stays whole in the DOM and is the group's accessible description, so nothing is lost to the ellipsis.
@@ -20,6 +20,7 @@ import { Icon } from "@kb/ui/icons";
 import { fetchLiveStatus } from "../../api/sessions";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
+import { tellOnce } from "../inputLine";
 import { choiceKeysFor, requestKey, type ChoiceButton } from "./choiceKeys";
 import { DriveError, sendKeys, type Drive } from "./driveApi";
 
@@ -42,24 +43,24 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
   const plan = choiceKeysFor(drive.harness, row.request);
   const renderedFrom = requestKey(row);
 
+  const stillAsked = async (): Promise<boolean> => {
+    const fresh = await fetchLiveStatus().catch(() => {
+      throw new DriveError(0, null, "Could not check the prompt. Nothing was sent.");
+    });
+    const cur = fresh.find((r) => r.term === drive.termId);
+    return cur !== undefined && cur.blocked && requestKey(cur) === renderedFrom;
+  };
+
   const send = async (b: ChoiceButton): Promise<void> => {
     try {
-      const fresh = await fetchLiveStatus();
-      const cur = fresh.find((r) => r.term === drive.termId);
-      if (!cur || !cur.blocked || requestKey(cur) !== renderedFrom) {
+      const r = await sendKeys(drive, b.seq, stillAsked);
+      if (r.kind === "sent") onTyped?.();
+      if (r.kind === "stale") {
         void qc?.invalidateQueries({ queryKey: LIVE_SESSIONS_KEY });
         toast.err(STALE_PROMPT_COPY);
-        return;
       }
-    } catch {
-      toast.err("Could not check the prompt. Nothing was sent.");
-      return;
-    }
-    try {
-      const r = await sendKeys(drive, b.seq);
-      if (r.kind === "sent") onTyped?.();
     } catch (e: unknown) {
-      toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
     }
   };
 

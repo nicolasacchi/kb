@@ -770,6 +770,7 @@ mod parse_tests {
                 from: None,
                 epoch: None,
                 mseq: None,
+                history: None,
             }
         );
         let kill = parse_request(br#"{"v":1,"op":"kill","id":"abcd1234","grace_secs":null}"#)

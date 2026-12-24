@@ -18,6 +18,11 @@ interface FakeTerm {
   buf: { type: string; viewportY: number; baseY: number };
   /** The program asked for focus reports. */
   reports: boolean;
+  /** What the rows read, from the top; none = empty rows. */
+  lines: string[];
+  select: ReturnType<typeof vi.fn>;
+  /** The program sent a control sequence with this final byte. */
+  sequence(final: string, params: number[]): void;
   typed(data: string): void;
   scrolled(): void;
   resize: ReturnType<typeof vi.fn>;
@@ -36,9 +41,16 @@ vi.mock("@xterm/xterm", () => ({
     options: Record<string, unknown>;
     element: HTMLElement | undefined;
     unicode = { versions: ["15-graphemes"], activeVersion: "" };
-    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    private hooks: Array<{ prefix?: string; final: string; run: (params: number[]) => boolean }> = [];
+    private hook = (id: { prefix?: string; final: string }, run: (params: number[]) => boolean) => {
+      this.hooks.push({ ...id, run });
+      return { dispose() {} };
+    };
+    parser = { registerOscHandler: () => ({ dispose() {} }), registerCsiHandler: this.hook, registerEscHandler: this.hook };
     selection = "";
     reports = false;
+    lines: string[] = [];
+    select = vi.fn();
     buf = { type: "normal", viewportY: 0, baseY: 0 };
     private dataCb: (d: string) => void = () => {};
     private scrollCb: () => void = () => {};
@@ -50,9 +62,19 @@ vi.mock("@xterm/xterm", () => ({
     }
     get buffer() {
       return {
-        active: { ...this.buf, length: this.buf.baseY + this.rows, getLine: () => undefined },
+        active: {
+          ...this.buf,
+          length: this.lines.length > 0 ? this.lines.length : this.buf.baseY + this.rows,
+          getLine: (y: number) => {
+            const text = this.lines[y];
+            return text === undefined ? undefined : { translateToString: () => text, isWrapped: false };
+          },
+        },
         normal: { length: this.buf.baseY + this.rows },
       };
+    }
+    sequence(final: string, params: number[]): void {
+      for (const h of this.hooks) if (h.final === final && h.prefix === undefined) h.run(params);
     }
     typed(data: string): void {
       this.dataCb(data);
@@ -158,6 +180,8 @@ import { TermEngine, type EngineView } from "./engine";
 import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
 import { askFocus, dropFocusIntent } from "./focusIntent";
 import { tap } from "./focusTestKit";
+import { toast } from "../lib/toast";
+import { inLine } from "./inputLine";
 import { TerminalPanel } from "./TerminalPanel";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
@@ -406,6 +430,91 @@ describe("away and back", () => {
   });
 });
 
+describe("a terminal opened with its newest lines only", () => {
+  const seed = (more: Record<string, unknown> = {}): Record<string, unknown> => ({ t: "seed", offset: 900, len: 0, mseq: 6, ...more });
+  const note = (): string | null | undefined => host.querySelector('[data-testid="kb-term-find-note"]')?.textContent;
+  const search = (query: string): void => {
+    const input = host.querySelector<HTMLInputElement>('[data-testid="kb-term-find-input"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  };
+  async function openShort(id: string): Promise<{ term: FakeTerm; ws: FakeWs }> {
+    await look(id);
+    const ws = FakeWs.all[FakeWs.all.length - 1];
+    ws.says(HELLO, PROFILE, seed({ partial: true }));
+    await settle();
+    return { term: terms[terms.length - 1], ws };
+  }
+
+  it.each([
+    // Nothing found before: the search as it would have been made.
+    ["old", "0+ matches in the last 2,000 lines, loading the rest", [0, 0, 3], "2 matches"],
+    // It stood on a match: it still does, two rows further down.
+    ["new", "2+ matches in the last 2,000 lines, loading the rest", [0, 2, 3], "3 matches"],
+  ] as const)("Find fetches the rest, says so meanwhile, and searches again by itself (%s)", async (query, meanwhile, at, after) => {
+    const { term, ws } = await openShort("aaaa");
+    expect(ws.query.get("history")).toBe("2000");
+    // Nobody reads the history yet.
+    expect(FakeWs.all).toHaveLength(1);
+    term.lines = ["new one", "new two"];
+    act(() => host.querySelector<HTMLElement>('[data-testid="kb-term-find-toggle"]')!.click());
+    await settle();
+    expect(ws.closed).toEqual([1000]);
+    const full = FakeWs.all[1];
+    expect([full.query.get("from"), full.query.get("history")]).toEqual([null, null]);
+    search(query);
+    expect(note()).toBe(meanwhile);
+
+    term.lines = ["old line, new then", "older", "new one", "new two"];
+    full.says(HELLO, PROFILE, seed());
+    await settle();
+    expect(note()).toBe(after);
+    expect(term.select).toHaveBeenLastCalledWith(...at);
+    expect(FakeWs.all).toHaveLength(2);
+    // The same terminal: the profile of a short join is that of a long one.
+    expect(terms).toHaveLength(1);
+  });
+
+  it("Find that opens while the connection is away fetches the rest once it is back", async () => {
+    const { ws } = await openShort("aaaa");
+    ws.drops(1006);
+    act(() => host.querySelector<HTMLElement>('[data-testid="kb-term-find-toggle"]')!.click());
+    await pass(300);
+    await settle();
+    const back = FakeWs.all[1];
+    expect([back.query.get("from"), back.query.get("history")]).toEqual(["900", "2000"]);
+    back.says(HELLO);
+    await settle();
+    expect(back.closed).toEqual([1000]);
+    expect([FakeWs.all[2].query.get("from"), FakeWs.all[2].query.get("history")]).toEqual([null, null]);
+  });
+
+  it("at the top nothing is fetched once the program has cleared its history; on the alternate screen it clears nothing", async () => {
+    const { term, ws } = await openShort("aaaa");
+    const toTop = async (): Promise<void> => {
+      term.buf = { type: "normal", viewportY: 0, baseY: 40 };
+      act(() => term.scrolled());
+      await settle();
+    };
+    act(() => term.sequence("J", [2]));
+    term.buf = { type: "alternate", viewportY: 0, baseY: 0 };
+    act(() => term.sequence("J", [3]));
+    await toTop();
+    expect(ws.closed).toEqual([1000]);
+    // The rest is there; then a long absence, and only the newest lines again.
+    FakeWs.all[1].says(HELLO, PROFILE, seed(), seed({ partial: true }));
+    await settle();
+    term.buf = { type: "normal", viewportY: 0, baseY: 0 };
+    act(() => term.sequence("J", [3]));
+    await toTop();
+    expect(FakeWs.all).toHaveLength(2);
+    expect(FakeWs.all[1].closed).toEqual([]);
+  });
+});
+
 describe("while nobody looks", () => {
   it("a parked terminal takes output and grid changes and does nothing to the page", async () => {
     const a = await openNew("aaaa");
@@ -449,6 +558,53 @@ describe("while nobody looks", () => {
     expect(box().contains(rebuilt.element)).toBe(true);
     expect(terms).toHaveLength(3);
     expect(overlay()).toBeNull();
+  });
+});
+
+describe("keys typed behind a request", () => {
+  it("wait for its answer, also when the reader looks at another terminal meanwhile, whose keys do not wait", async () => {
+    const a = await openNew("aaaa");
+    let answered: () => void = () => {};
+    const paste = inLine<void>("aaaa", {
+      send: () =>
+        new Promise<void>((resolve) => {
+          answered = resolve;
+        }),
+    });
+    act(() => a.term.typed("x"));
+    act(() => a.term.typed("\r"));
+    expect(a.ws.sent).toEqual([]);
+
+    const b = await openNew("bbbb");
+    act(() => b.term.typed("y"));
+    expect(b.ws.sent).toEqual(['{"t":"input","data":"y"}']);
+    expect(a.ws.sent).toEqual([]);
+
+    answered();
+    await paste;
+    await settle();
+    expect(a.ws.sent).toEqual(['{"t":"input","data":"x"}', '{"t":"input","data":"\\r"}']);
+  });
+
+  it("are not sent when the request fails", async () => {
+    const a = await openNew("aaaa");
+    let fail: (e: Error) => void = () => {};
+    const paste = inLine<void>("aaaa", {
+      send: () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    }).catch(() => {});
+    vi.mocked(toast.err).mockClear();
+    act(() => a.term.typed("x"));
+    act(() => a.term.typed("\r"));
+    fail(new Error("offline"));
+    await paste;
+    await settle();
+    expect(a.ws.sent).toEqual([]);
+    expect(toast.err).toHaveBeenCalledTimes(1);
+    act(() => a.term.typed("z"));
+    expect(a.ws.sent).toEqual(['{"t":"input","data":"z"}']);
   });
 });
 

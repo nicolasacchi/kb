@@ -35,7 +35,7 @@ const ENVELOPE = ['env_ssc_text', 'env_ssc_binary', 'env_control'];
 // Control + request/response/session goldens land with merged units; the
 // shared dir is asserted in full so both language mirrors pin the same set.
 const CONTROL = ['ctrl_viewer_open', 'ctrl_viewer_close', 'ctrl_typed', 'ctrl_stats'];
-const REQUEST = ['req_list', 'req_launch', 'req_kill', 'req_resize', 'req_ping', 'req_paste', 'req_enter', 'req_keys', 'req_history', 'req_read', 'req_take_size', 'req_media', 'req_grid', 'req_release_size', 'req_viewer_close', 'req_viewer_open', 'req_stream', 'req_stream_resume', 'req_upload', 'req_upload_begin', 'req_upload_append', 'req_upload_commit', 'req_upload_abort', 'req_fs_ls', 'req_fs_get', 'req_fs_diff', 'req_fs_recent', 'req_term_sessions', 'req_fs_tail', 'req_fs_tail_window', 'req_fs_ls_browse', 'req_fs_get_browse', 'req_typed', 'req_exec', 'req_exec_timeout', 'req_exists', 'req_set_meta', 'req_set_meta_pin'];
+const REQUEST = ['req_list', 'req_launch', 'req_kill', 'req_resize', 'req_ping', 'req_paste', 'req_enter', 'req_keys', 'req_history', 'req_read', 'req_take_size', 'req_media', 'req_grid', 'req_release_size', 'req_viewer_close', 'req_viewer_open', 'req_stream', 'req_stream_resume', 'req_upload', 'req_upload_begin', 'req_upload_append', 'req_upload_commit', 'req_upload_abort', 'req_fs_ls', 'req_fs_get', 'req_fs_diff', 'req_fs_recent', 'req_term_sessions', 'req_fs_tail', 'req_fs_tail_window', 'req_fs_ls_browse', 'req_fs_get_browse', 'req_typed', 'req_exec', 'req_exec_timeout', 'req_exists', 'req_set_meta', 'req_set_meta_pin', 'req_stream_history'];
 
 test('wire_server_goldens_roundtrip_byte_identical', () => {
   for (const name of SERVER) {
@@ -153,6 +153,14 @@ test('wire_known_frames_validate_required_fields_and_types', () => {
   expect(() => decodeTextFrame('{"t":"seed","offset":1000,"len":"4"}')).toThrow(FrameError);
   expect(() => decodeTextFrame('{"t":"seed","offset":1000.5,"len":4}')).toThrow(FrameError);
   expect(() => decodeTextFrame('{"t":"resumefrom","offset":"1000","mseq":0,"epoch":"e"}')).toThrow(FrameError);
+  // The history a viewer asks for is optional, and a count.
+  const open = (extra: string) => `{"t":"viewer-open","viewer":"v1","profile":"desktop","resume":null${extra}}`;
+  for (const extra of ['', ',"history":null', ',"history":0', ',"history":2000']) {
+    expect(decodeTextFrame(open(extra)).kind, extra).toBe('known');
+  }
+  for (const extra of [',"history":-1', ',"history":1.5', ',"history":"2000"', ',"history":4294967296', ',"lines":2000']) {
+    expect(() => decodeTextFrame(open(extra)), extra).toThrow(FrameError);
+  }
   // Client + control frames reject unknown fields (deny_unknown_fields).
   expect(() => decodeTextFrame('{"t":"resumefrom","offset":1000,"mseq":0,"epoch":"e","extra":1}')).toThrow(FrameError);
   expect(() => decodeTextFrame('{"t":"ping","extra":1}')).toThrow(FrameError);
