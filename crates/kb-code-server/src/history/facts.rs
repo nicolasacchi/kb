@@ -143,7 +143,8 @@ const AHEAD_BEHIND_FIELD: usize = BASE_FIELDS;
 /// gets read as the wrong thing.)
 const FORMAT_BASE: &str = concat!(
     "%(refname)%1f",
-    "%(objectname)%1f",
+    // The commit, also for a branch ref that holds an annotated tag.
+    "%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%1f",
     "%(upstream:short)%1f",
     "%(upstream:track)%1f",
     "%(worktreepath)%1f",

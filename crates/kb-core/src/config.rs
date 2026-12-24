@@ -351,6 +351,11 @@ pub struct GuestSection {
     /// Corpora that are the `/capture` destination AND that the operator
     /// knowingly exposes anyway.
     pub acknowledge_capture_corpora: Vec<String>,
+    /// Absolute directories whose sessions in progress a key issued with
+    /// `--sessions` may follow (read only). Empty = the feature does not
+    /// exist. The last component of each entry is the project name the guest
+    /// sees.
+    pub session_roots: Vec<String>,
 }
 
 impl Default for GuestSection {
@@ -375,6 +380,7 @@ impl Default for GuestSection {
             drops_per_day: 50,
             poll_min_seconds: 300,
             acknowledge_capture_corpora: Vec::new(),
+            session_roots: Vec::new(),
         }
     }
 }
@@ -392,6 +398,69 @@ impl GuestSection {
     pub fn default_expiry_days(&self) -> u32 {
         self.default_expiry_days.clamp(1, self.max_expiry_days())
     }
+
+    /// `session_roots` as used: a trailing `/` dropped, and an entry that is
+    /// not a valid root (see [`session_root_problem`]) left out, so a value
+    /// the validator would refuse can never widen what a guest sees.
+    pub fn session_roots_clean(&self) -> Vec<String> {
+        self.session_roots
+            .iter()
+            .map(|r| r.trim_end_matches('/').to_string())
+            .filter(|r| session_root_problem(r).is_none())
+            .collect()
+    }
+
+    /// The project names a session-following key sees: the last component of
+    /// each valid root, in configured order.
+    pub fn session_projects(&self) -> Vec<String> {
+        self.session_roots_clean()
+            .iter()
+            .filter_map(|r| session_root_name(r))
+            .collect()
+    }
+
+    /// The project name whose root contains `cwd`, or `None`. `cwd` must be an
+    /// absolute path with no `..` component; the comparison is by path
+    /// COMPONENTS (`/a/kb2` is not under `/a/kb`). The longest matching root
+    /// wins, so the answer does not depend on configured order.
+    pub fn session_project_of(&self, cwd: &str) -> Option<String> {
+        use std::path::{Component, Path};
+        let p = Path::new(cwd);
+        if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return None;
+        }
+        self.session_roots_clean()
+            .into_iter()
+            .filter(|r| p.starts_with(r))
+            .max_by_key(|r| r.len())
+            .and_then(|r| session_root_name(&r))
+    }
+}
+
+/// The last component of a (clean) session root.
+fn session_root_name(root: &str) -> Option<String> {
+    root.rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+}
+
+/// Why `root` (trailing `/` already dropped) is not a usable session root, or
+/// `None`: it must be absolute, not `/`, with no empty, `.` or `..` component.
+pub fn session_root_problem(root: &str) -> Option<&'static str> {
+    if !root.starts_with('/') {
+        return Some("must be an absolute path");
+    }
+    if root.chars().any(char::is_control) {
+        return Some("must not contain a control character");
+    }
+    if root[1..]
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Some("must not contain an empty, `.` or `..` component");
+    }
+    None
 }
 
 impl KbConfig {
@@ -3650,6 +3719,40 @@ impl KbConfig {
             "poll_min_seconds",
             "must be between 30 and 86400",
         );
+        let mut seen: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for (i, raw) in g.session_roots.iter().enumerate() {
+            let root = raw.trim_end_matches('/');
+            let ptr = format!("/guest/session_roots/{i}");
+            if let Some(why) = session_root_problem(root) {
+                issues.push(ValidationIssue::hard(
+                    ptr,
+                    format!("`{raw}` is not a usable session root: it {why}"),
+                ));
+                continue;
+            }
+            if seen.iter().any(|s| s == root) {
+                issues.push(ValidationIssue::hard(
+                    ptr,
+                    format!("`{raw}` is listed twice"),
+                ));
+                continue;
+            }
+            seen.push(root.to_string());
+            if let Some(name) = session_root_name(root) {
+                if names.contains(&name) {
+                    issues.push(ValidationIssue::hard(
+                        ptr,
+                        format!(
+                            "`{raw}` has the same last component (`{name}`) as another root: \
+                             the guest sees the project by that name alone"
+                        ),
+                    ));
+                } else {
+                    names.push(name);
+                }
+            }
+        }
     }
 }
 
@@ -7350,6 +7453,77 @@ path = "/tmp/guest-gamma"
             "{ENABLED}corpora = [\"beta\"]\nmax_expiry_days = 90\ndefault_expiry_days = 90\nmax_read_bytes = 1024\nbytes_per_day = 1024\npoll_min_seconds = 30\n"
         ));
         assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn session_roots_default_empty_and_round_trip() {
+        assert!(cfg("[guest]\n").guest.session_roots.is_empty());
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/home/op/alpha/\", \"/home/op/beta\"]\n"
+        ));
+        assert!(hard(&c).is_empty(), "{:?}", hard(&c));
+        let back: KbConfig = toml::from_str(&c.to_string_pretty().unwrap()).unwrap();
+        assert_eq!(back.guest.session_roots, c.guest.session_roots);
+        // The trailing `/` is dropped.
+        assert_eq!(
+            back.guest.session_roots_clean(),
+            vec!["/home/op/alpha".to_string(), "/home/op/beta".to_string()]
+        );
+        assert_eq!(
+            back.guest.session_projects(),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+    }
+
+    #[test]
+    fn session_roots_hard_errors() {
+        for bad in [
+            "\"relative/dir\"",
+            "\"/\"",
+            "\"/home/op/../etc\"",
+            "\"/home/op/./alpha\"",
+            "\"/home//alpha\"",
+            "\"\"",
+        ] {
+            let c = cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\nsession_roots = [{bad}]\n"
+            ));
+            assert!(has(&c, "/guest/session_roots/0"), "{bad}: {:?}", hard(&c));
+        }
+        let dup = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/a/x/\"]\n"
+        ));
+        assert!(has(&dup, "/guest/session_roots/1"));
+        let same_name = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/b/x\"]\n"
+        ));
+        assert!(has(&same_name, "/guest/session_roots/1"));
+        let ok = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nsession_roots = [\"/a/x\", \"/b/y\"]\n"
+        ));
+        assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn a_cwd_is_under_a_root_only_by_whole_components() {
+        let c = cfg("[guest]\nsession_roots = [\"/a/kb\", \"/a/kb/inner\"]\n");
+        let of = |p: &str| c.guest.session_project_of(p);
+        assert_eq!(of("/a/kb").as_deref(), Some("kb"));
+        assert_eq!(of("/a/kb/").as_deref(), Some("kb"));
+        assert_eq!(of("/a/kb/src/x").as_deref(), Some("kb"));
+        // The longest root wins.
+        assert_eq!(of("/a/kb/inner/z").as_deref(), Some("inner"));
+        // A sibling that shares the prefix is NOT under the root.
+        assert_eq!(of("/a/kb2"), None);
+        assert_eq!(of("/a/kb2/x"), None);
+        assert_eq!(of("/a"), None);
+        // `..`, a relative path and an empty one are never inside.
+        assert_eq!(of("/a/kb/../other"), None);
+        assert_eq!(of("/a/other/../kb/x"), None);
+        assert_eq!(of("a/kb"), None);
+        assert_eq!(of(""), None);
+        // Nothing configured, nothing visible.
+        assert_eq!(cfg("[guest]\n").guest.session_project_of("/a/kb"), None);
     }
 
     #[test]

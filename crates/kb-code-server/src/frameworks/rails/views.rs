@@ -90,7 +90,7 @@ const RESPONSE_CALL_NAMES: &[&str] = &[
 /// `namespace` DSL chain (both sides of the MVC triangle agree without
 /// either needing to track the other's representation).
 pub fn extract_controller(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let Some(controller_path) = controller_identity(path) else {
@@ -238,7 +238,7 @@ fn implicit_render_view_edge(
 /// `path` must already be gated to `app/views/**/*.erb` by the caller
 /// (`rails::is_erb_view_file`).
 pub fn extract_erb(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("erb", bytes) else {
+    let Ok(tree) = crate::lang::parse("erb", bytes) else {
         return Vec::new();
     };
     let Some(view_dir) = path.rfind('/').map(|i| path[..i].to_string()) else {
@@ -291,8 +291,7 @@ fn walk_erb_template(
     if matches!(node.kind(), "directive" | "output_directive") {
         if let Some(code_node) = find_code_child(node) {
             if let Ok(code_text) = code_node.utf8_text(source) {
-                if let Ok((ruby_tree, _language)) = crate::lang::parse("ruby", code_text.as_bytes())
-                {
+                if let Ok(ruby_tree) = crate::lang::parse("ruby", code_text.as_bytes()) {
                     // `code_node`'s row is ALREADY absolute within the whole
                     // `.erb` file (tree-sitter tracks position within the
                     // node's own tree, not relative to some ancestor) — the

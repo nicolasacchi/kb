@@ -533,7 +533,7 @@ pub fn looks_like_code(lang_id: &str, lines: &[String]) -> bool {
     if trimmed.is_empty() || !has_code_signal(trimmed) {
         return false;
     }
-    let Ok((tree, _)) = crate::lang::parse(lang_id, text.as_bytes()) else {
+    let Ok(tree) = crate::lang::parse(lang_id, text.as_bytes()) else {
         return false;
     };
     let root = tree.root_node();

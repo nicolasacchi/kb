@@ -154,19 +154,42 @@ pub async fn tail(
         }
     }
 
+    let (answer, as_of) = bound_tail(&state, &id, after, cursor).await;
+    respond(&answer, as_of)
+}
+
+/// Everything the route does after its gate and its parameter checks: the
+/// tail of the terminal `id`'s VERIFIED bound session, composed after the
+/// turn `after` (a stable turn id the caller already holds) and the instant it
+/// describes. `cursor`, from the caller's last answer, leaves out what it still
+/// holds. Never reads a session id from a caller: the binding is the live
+/// registry's, nothing else. The guest tier's session read calls this too,
+/// after its own gate; it adds nothing here and reads nothing else.
+pub(crate) async fn bound_tail(
+    state: &Arc<KbHandles>,
+    id: &str,
+    after: Option<String>,
+    cursor: Option<String>,
+) -> (Arc<TailAnswer>, i64) {
     let now_unix = chrono::Utc::now().timestamp();
     // The VERIFIED binding only: never the cwd hint, never the client.
-    let Some((row, _state, _confidence)) = state.live_registry.session_for_term(&id, now_unix)
+    let Some((row, _state, _confidence)) = state.live_registry.session_for_term(id, now_unix)
     else {
-        return respond(&TailAnswer::unavailable(REASON_UNBOUND, None), now_unix);
+        return (
+            Arc::new(TailAnswer::unavailable(REASON_UNBOUND, None)),
+            now_unix,
+        );
     };
     let harness = match row.harness.as_str() {
         "claude" => Harness::Claude,
         // OMPTAIL: omp's own JSONL, translated inside the cache entry.
         "omp" => Harness::Omp,
         _ => {
-            return respond(
-                &TailAnswer::unavailable(REASON_UNSUPPORTED_HARNESS, Some(row.session_id)),
+            return (
+                Arc::new(TailAnswer::unavailable(
+                    REASON_UNSUPPORTED_HARNESS,
+                    Some(row.session_id),
+                )),
                 now_unix,
             );
         }
@@ -175,7 +198,7 @@ pub async fn tail(
     let sid = row.session_id.clone();
     let cwd = row.cwd.clone().unwrap_or_default();
 
-    let slot = state.terminals.conv_tail.slot(&id);
+    let slot = state.terminals.conv_tail.slot(id);
     // Single-flight: a concurrent poll of this terminal waits here and then
     // finds the answer the first one produced.
     let mut entry = slot.lock().await;
@@ -190,8 +213,8 @@ pub async fn tail(
     let mut outcome = "cached";
     let mut bytes = 0u64;
     if entry.read_due(now) {
-        let runner = runner_for(&state).await;
-        let capture = capture_newest_turn(&state, &sid).await;
+        let runner = runner_for(state).await;
+        let capture = capture_newest_turn(state, &sid).await;
         entry.set_capture_newest(capture);
         let after_eff = after
             .clone()
@@ -215,14 +238,14 @@ pub async fn tail(
         "conversation tail polled"
     );
     if let Some(reason) = entry.failure() {
-        return respond(
-            &TailAnswer::unavailable(reason, Some(sid)),
+        return (
+            Arc::new(TailAnswer::unavailable(reason, Some(sid))),
             entry.read_unix(),
         );
     }
     let after_eff = after.or_else(|| entry.capture_newest().map(str::to_string));
     let answer = entry.compose_since(after_eff.as_deref(), cursor.as_deref());
-    respond(&answer, entry.read_unix())
+    (answer, entry.read_unix())
 }
 
 /// What one refresh did.

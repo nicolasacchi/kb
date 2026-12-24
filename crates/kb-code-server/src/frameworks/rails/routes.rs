@@ -237,7 +237,7 @@ fn resource_action_addr(action: &str, base: &[String], plural: bool) -> Option<R
 /// Entry point — see the module doc. `path` is the source-relative path
 /// (used verbatim as `FrameworkEdge::src_path`).
 pub fn extract(path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let root = tree.root_node();
@@ -1039,7 +1039,7 @@ const DEVISE_OVERRIDE_CONTROLLERS: &[&str] = &[
 /// top-level and unnamespaced, so this covers the actual target repo
 /// exactly).
 pub fn extract_devise_overrides(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
