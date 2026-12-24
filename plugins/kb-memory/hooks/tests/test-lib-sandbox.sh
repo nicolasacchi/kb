@@ -93,7 +93,8 @@ PATH="$KB_BIN_DIR:$PATH"
 echo "== control: the parked item can be landed =="
 mkdir -p "$TMPROOT/control-spool" "$TMPROOT/control-out"
 cp "$TMPROOT/pristine.jsonl" "$TMPROOT/control-spool/$SID.jsonl"
-cp "$TMPROOT/pristine.meta" "$TMPROOT/control-spool/$SID.meta"
+# An item from before the corpus was recorded: it lands in --out.
+grep -v '^sessions_dir=' "$TMPROOT/pristine.meta" >"$TMPROOT/control-spool/$SID.meta"
 KB_CAPTURE_SPOOL="$TMPROOT/control-spool" kb sessions capture --replay-spool --out "$TMPROOT/control-out" >/dev/null 2>&1
 n="$(find "$TMPROOT/control-out" -name 'session-*.html' 2>/dev/null | wc -l | tr -d ' ')"
 [ "$n" = 1 ] && ok "control: exactly one capture landed" || bad "control: exactly one capture landed ($n)"

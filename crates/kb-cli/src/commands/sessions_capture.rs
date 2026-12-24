@@ -211,8 +211,11 @@ pub struct ReplaySummary {
 }
 
 /// Replay every spooled item (`<key>.jsonl` + optional `<key>.meta` carrying
-/// `session_id=` / `cwd=` lines) through [`capture`] — the scrubbing path —
-/// and delete each on success. A failure leaves the item for the next run.
+/// `session_id=` / `cwd=` / `stamp=` / `sessions_dir=` lines) through
+/// [`capture`] — the scrubbing path — and delete each on success. A failure
+/// leaves the item for the next run. An item lands in the corpus it records
+/// (created when missing, as a live capture does); `out_dir` is only for items
+/// that record none, never a second choice for a corpus that cannot be written.
 pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary> {
     let mut sum = ReplaySummary::default();
     let rd = match std::fs::read_dir(spool) {
@@ -227,7 +230,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
     items.sort();
     for jsonl in items {
         let meta = jsonl.with_extension("meta");
-        let (mut sid, mut cwd, mut stamp) = (None, None, None);
+        let (mut sid, mut cwd, mut stamp, mut own_dir) = (None, None, None, None);
         if let Ok(m) = std::fs::read_to_string(&meta) {
             for line in m.lines() {
                 match line.split_once('=') {
@@ -237,6 +240,11 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
                     // replayed capture keeps its start time in the filename.
                     // An invalid value is ignored (never fails the replay).
                     Some(("stamp", v)) if valid_compact_stamp(v) => stamp = Some(v.to_string()),
+                    // The last line wins, an empty one too: the hook writes
+                    // this key last, after values that may hold a newline.
+                    Some(("sessions_dir", v)) => {
+                        own_dir = Some(expand_tilde(PathBuf::from(v))).filter(|p| p.is_absolute());
+                    }
                     _ => {}
                 }
             }
@@ -252,7 +260,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
             &jsonl,
             sid.as_deref(),
             cwd.as_deref(),
-            out_dir,
+            own_dir.as_deref().unwrap_or(out_dir),
             false,
             stamp.as_deref(),
             snap,
@@ -304,6 +312,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
     Ok(sum)
 }
 
+/// `--replay-spool`. `out` is where items that record no corpus land.
 pub async fn run_replay_spool(out: Option<PathBuf>, json: bool) -> Result<()> {
     let out_dir = resolve_out_dir(out)?;
     let Some(spool) = spool_dir() else {
@@ -1835,6 +1844,85 @@ mod tests {
         format!(
             "{{\"sessionId\":\"{sid}\",\"type\":\"user\",\"timestamp\":\"2026-03-01T09:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"start\"}},\"promptSource\":\"typed\"}}\n"
         )
+    }
+
+    /// The spool is shared by every project of the host: an item lands in the
+    /// corpus it was parked for, not in that of whoever replays it.
+    #[tokio::test]
+    async fn replay_spool_lands_each_item_in_its_own_corpus() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spool = tmp.path().join("spool");
+        let out_dir = tmp.path().join("out");
+        // Not there yet: created, as a live capture would.
+        let own = tmp.path().join("project a=b/sessions");
+        let own_line = format!("sessions_dir={}\n", own.display());
+        for (sid, line) in [
+            ("sess-own", own_line.as_str()),
+            ("sess-old-item", ""),
+            ("sess-unknown", "sessions_dir=\n"),
+            ("sess-relative", "sessions_dir=some/dir\n"),
+        ] {
+            write(&spool, &format!("{sid}.jsonl"), &one_line_jsonl(sid));
+            let meta = format!("session_id={sid}\nstamp=20260301T090000Z\n{line}");
+            write(&spool, &format!("{sid}.meta"), &meta);
+        }
+        let sum = replay_spool(&spool, &out_dir).await.unwrap();
+        assert_eq!((sum.replayed, sum.failed), (4, 0));
+        assert_eq!(
+            html_names(&own),
+            ["session-20260301T090000Z-sess-own.html"],
+            "its own corpus holds it, and nothing else"
+        );
+        assert_eq!(count_html(&out_dir), 3, "{:?}", html_names(&out_dir));
+    }
+
+    /// A corpus that cannot be written keeps its item spooled; `--out` belongs
+    /// to another project and is no second choice.
+    #[tokio::test]
+    async fn replay_spool_never_moves_an_item_to_another_corpus() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spool = tmp.path().join("spool");
+        let out_dir = tmp.path().join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let blocked = write(tmp.path(), "a-file", "x");
+        let meta = format!("session_id=sess-a\nsessions_dir={}\n", blocked.display());
+        write(&spool, "sess-a.jsonl", &one_line_jsonl("sess-a"));
+        write(&spool, "sess-a.meta", &meta);
+        write(&spool, "sess-b.jsonl", &one_line_jsonl("sess-b"));
+        write(&spool, "sess-b.meta", "stamp=20260301T090000Z\n");
+        let sum = replay_spool(&spool, &out_dir).await.unwrap();
+        assert_eq!((sum.replayed, sum.failed), (1, 1));
+        assert!(spool.join("sess-a.jsonl").exists());
+        assert!(spool.join("sess-a.meta").exists());
+        assert_eq!(
+            html_names(&out_dir),
+            ["session-20260301T090000Z-sess-b.html"]
+        );
+    }
+
+    /// The hook writes the key last, so a line forged by a newline in an
+    /// earlier value loses, also against an empty one.
+    #[tokio::test]
+    async fn replay_spool_takes_the_last_sessions_dir_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spool = tmp.path().join("spool");
+        let out_dir = tmp.path().join("out");
+        let (own, forged) = (tmp.path().join("own"), tmp.path().join("forged"));
+        for (sid, last) in [
+            ("sess-a", own.display().to_string()),
+            ("sess-b", String::new()),
+        ] {
+            write(&spool, &format!("{sid}.jsonl"), &one_line_jsonl(sid));
+            let meta = format!(
+                "session_id={sid}\ncwd=/x\nsessions_dir={}\nsessions_dir={last}\n",
+                forged.display()
+            );
+            write(&spool, &format!("{sid}.meta"), &meta);
+        }
+        let sum = replay_spool(&spool, &out_dir).await.unwrap();
+        assert_eq!((sum.replayed, sum.failed), (2, 0));
+        assert!(!forged.exists());
+        assert_eq!((count_html(&own), count_html(&out_dir)), (1, 1));
     }
 
     fn html_names(dir: &Path) -> Vec<String> {

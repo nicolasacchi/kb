@@ -91,6 +91,9 @@ intents() { find "$rig/locks" -name '*.intent*' 2>/dev/null | wc -l | tr -d ' ';
 intents_is() { [ "$(intents)" = "$1" ]; }
 age_intents() { find "$rig/locks" -name '*.intent*' -exec touch -d "@$(($(date +%s) - 900))" {} +; }
 spooled() { [ -f "$rig/spool/sess-a.jsonl" ]; }
+state_failed() { grep -q '^state=failed' "$rig/cache/kb/capture-state-sess-a" 2>/dev/null; }
+# Every worker of this rig has ended (the rig's path is on its command line).
+workers_gone() { ! pgrep -f "$rig/hooks/kb-capture.sh" >/dev/null 2>&1; }
 
 for mode in flock mkdir; do
   echo "== attended Stop ($mode lock) =="
@@ -211,7 +214,6 @@ setup_rig failing-big
 export MOCK_KB_RC=1 KB_CAPTURE_SEGMENT_BYTES=1
 stop
 wait_for "first attempt" calls_is 1
-state_failed() { grep -q '^state=failed' "$rig/cache/kb/capture-state-sess-a" 2>/dev/null; }
 wait_for "recorded as failed" state_failed
 sleep 0.5
 spooled && bad "a segment-sized transcript was spooled" || ok "a segment-sized transcript is not spooled"
@@ -226,9 +228,56 @@ sweep
 sleep 0.5
 check "no fourth attempt" "3" "$(calls)"
 
+echo "== every worker of a turn was killed: giving up leaves a failed record =="
+# What the last of them leaves behind: a claimed intent with no try left.
+used_up() {
+  (. "$rig/hooks/kb-hook-lib.sh"; b="$(hook_intent_base "$tr")"; mkdir -p "$rig/locks"
+    _hook_intent_write "$b.intent-run.999999" "$(_hook_intent_json "$tr" sess-a "$rig" 3)")
+  age_intents
+}
+setup_rig used-up
+used_up
+KB_SESSIONS_DIR="$rig/sessions-b" sweep
+wait_for "recorded as failed" state_failed
+wait_for "the transcript is parked in the spool" spooled
+check "for its own corpus" "sessions_dir=$rig/sessions" "$(tail -n 1 "$rig/spool/sess-a.meta" 2>/dev/null)"
+wait_for "and the intent is gone" intents_is 0
+wait_for "its worker ends" workers_gone
+check "without a fourth capture" "0" "$(calls)"
+
+setup_rig used-up-big
+export KB_CAPTURE_SEGMENT_BYTES=1
+used_up
+sweep
+wait_for "a segment-sized one is recorded as failed" state_failed
+wait_for "and its intent is gone" intents_is 0
+wait_for "its worker ends" workers_gone
+spooled && bad "a segment-sized transcript was spooled" || ok "but not spooled"
+check "without a fourth capture" "0" "$(calls)"
+
+setup_rig used-up-live
+# The last try is slow, not dead: it holds the lock while another session sweeps.
+export MOCK_KB_SLEEP=4
+stop
+wait_for "the last try is running" calls_is 1
+used_up
+sweep
+swept_gone() { [ "$(pgrep -fc "$rig/hooks/kb-capture.sh --worker --nowait")" = 0 ]; }
+sleep 0.5
+wait_for "the swept worker ends" swept_gone
+ended && bad "the rig was starved: the last try ended first" || ok "while the last try still runs"
+[ -n "$(find "$rig/locks" -name '*.intent-run.999999')" ] && ok "its intent is not taken from it" || bad "the sweep dropped the intent of a running try"
+state_failed && bad "a running try was recorded as failed" || ok "nor is it recorded as failed"
+wait_for "it lands" pub_is v1
+
+setup_rig used-up-turn
+# A new turn is no retry of the old one: it always captures.
+used_up
+CLAUDE_CODE_SESSION_ATTENDED=0 stop
+pub_is v1 && ok "a synchronous Stop still captures" || bad "a synchronous Stop gave up on its own turn"
+check "and clears the intent" "0" "$(intents)"
+
 echo "== a turn end with nothing new captures nothing, and its intent is cleared =="
-# Every worker of this rig has ended (the rig's path is on its command line).
-workers_gone() { ! pgrep -f "$rig/hooks/kb-capture.sh" >/dev/null 2>&1; }
 turn() { # <desc> <captures so far>: one attended Stop, its worker, its intent
   stop
   wait_for "$1: the worker ends" workers_gone
