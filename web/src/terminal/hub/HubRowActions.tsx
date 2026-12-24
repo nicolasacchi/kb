@@ -81,7 +81,7 @@ export function HubRowActions({
   const doKeep = (): Promise<void> => pauseCtl.keep(term.id, !kept);
   const doPause = (): Promise<void> =>
     pauseCtl.pause(term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true });
-  const openConversation = (): void => navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
+  const openConversation = (): void => void navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
   const showConversation = (kind === "paused" || kind === "killed") && convSid !== null;
   // A resumable paused/killed row restarts through Resume, not through the old Restart.
   const showRestart = ended && !resumable;
