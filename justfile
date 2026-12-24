@@ -564,7 +564,14 @@ redeploy-code:
     # stuck at an old build (2026-09-25) while the daemon gained verbs the
     # CLI could not call (review sync/find/retrack/verify). One cargo
     # invocation so the two binaries always come from the same tree.
-    {{prio}} cargo build --release -p kb-code-server -p kb-code-cli
+    # The server bin reads its version stamp from the environment at compile
+    # time (it does not link kb-buildstamp, PF-B1); unset, `--version` and
+    # /api/identity report 0.0.0-dev. The same values as crates/kb-buildstamp/
+    # build.rs; empty without git, which falls back to the dev stamp.
+    sha="$(git rev-parse --short=12 HEAD 2>/dev/null || true)"
+    [ -z "$sha" ] || [ -z "$(git status --porcelain)" ] || sha="$sha-dirty"
+    version="$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || true)"
+    KB_BUILD_VERSION="$version" KB_BUILD_SHA="$sha" {{prio}} cargo build --release -p kb-code-server -p kb-code-cli
     echo ">>> building web-code SPA bundle"
     # Always `npm ci` here (not `redeploy`'s `[ -d node_modules ] || npm ci`
     # shortcut) — a pull that only bumps package-lock.json without touching

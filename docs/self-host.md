@@ -864,6 +864,10 @@ the swap to `scripts/redeploy-units.sh`:
   port, and `GET /healthz` answers (`KB_REDEPLOY_WAIT` seconds, default 20).
   Otherwise the recipe exits non-zero and points at the log.
 
+`redeploy-code` also stamps the build (`KB_BUILD_VERSION` and `KB_BUILD_SHA`,
+taken from git), so `kb-code-server --version` and `GET /api/identity` name the
+commit. A server built by hand without the two variables reports `0.0.0-dev`.
+
 `scripts/redeploy-units-selftest.sh` exercises all of this against stub
 `systemctl`, `ss` and `curl`; it runs in `just ci-selfcheck`.
 
