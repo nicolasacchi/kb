@@ -63,27 +63,26 @@ def junit(path):
     return ran, failed
 
 
-def playwright(report, bad=("unexpected", "flaky")):
-    """(tests run, names of those whose status is in `bad`) of a Playwright JSON report."""
-    ran, failed = 0, set()
-
+def tests_of(report):
+    """(name, test) of each test of a Playwright JSON report that was not skipped."""
     def walk(suite, titles):
-        nonlocal ran
         for spec in suite.get("specs", []):
             for test in spec["tests"]:
-                if test["status"] == "skipped":
-                    continue
-                ran += 1
-                if test["status"] in bad:
-                    name = " › ".join([*titles, spec["title"]])
-                    failed.add(f"{spec['file']} › {name} [{test['projectName']}]")
+                if test["status"] != "skipped":
+                    yield f"{' › '.join([spec['file'], *titles, spec['title']])} [{test['projectName']}]", test
         for child in suite.get("suites", []):
-            walk(child, [*titles, child["title"]])
+            yield from walk(child, [*titles, child["title"]])
 
     # The outermost suites are the files, which `spec["file"]` names.
     for suite in report.get("suites", []):
-        walk(suite, [])
-    return ran, failed
+        yield from walk(suite, [])
+
+
+def playwright(path):
+    """(tests run, failed names) of a Playwright JSON report."""
+    with open(path, encoding="utf-8") as fh:
+        tests = list(tests_of(json.load(fh)))
+    return len(tests), {name for name, test in tests if test["status"] != "expected"}
 
 
 def read_run(directory):
@@ -94,8 +93,7 @@ def read_run(directory):
         if name.endswith(".xml"):
             part = junit(path)
         elif name.startswith("pw-") and name.endswith(".json"):
-            with open(path, encoding="utf-8") as fh:
-                part = playwright(json.load(fh))
+            part = playwright(path)
         else:
             continue
         ran += part[0]
@@ -145,15 +143,17 @@ def run(lane, copy, loops, out, fixed, command):
 # --- report ---------------------------------------------------------------------
 
 def second_tries(directory):
-    """(CI runs, how often each test needed a second try) of the zipped reports."""
-    runs, count = 0, collections.Counter()
+    """(CI runs, {test: when it failed before a second try passed}) of the zipped reports."""
+    runs, seen = 0, collections.defaultdict(list)
     for path in sorted(glob.glob(os.path.join(directory, "*.zip"))):
         with zipfile.ZipFile(path) as archive:
             reports = [n for n in archive.namelist() if os.path.basename(n).startswith("pw-") and n.endswith(".json")]
             for name in reports:
-                count.update(playwright(json.loads(archive.read(name)), ("flaky",))[1])
+                for test, result in tests_of(json.loads(archive.read(name))):
+                    if result["status"] == "flaky":
+                        seen[test].append(result["results"][0]["startTime"][:16].replace("T", " "))
         runs += bool(reports)
-    return runs, count
+    return runs, seen
 
 
 def report(directory, title, ci=None):
@@ -191,12 +191,13 @@ def report(directory, title, ci=None):
     for lane, runs in sorted(lanes.items()):
         lines.append(f"| {lane} | {len(runs)} | {max(ran for ran, _ in runs)} | {sum(1 for _, failed in runs if failed)} |")
     if ci:
-        runs, count = second_tries(ci)
-        bad += sum(1 for times in count.values() if times >= OFTEN)
-        lines += ["", f"In the last {runs} CI runs of the browser suite {len(count) or 'no'} tests failed once and passed on the second try."]
-        if count:
-            lines += ["", "| Runs | Test |", "|---|---|"]
-            lines += [f"| {times} | {cell(test)} |" for test, times in sorted(count.items(), key=lambda c: (-c[1], c[0]))[:MAX_ROWS]]
+        runs, seen = second_tries(ci)
+        bad += sum(1 for when in seen.values() if len(when) >= OFTEN)
+        lines += ["", f"In the last {runs} CI runs of the browser suite {len(seen) or 'no'} tests failed once and passed on the second try."]
+        if seen:
+            lines += ["", "| Runs | Last time (UTC) | Test |", "|---|---|---|"]
+            rows = sorted(seen.items(), key=lambda s: (-len(s[1]), s[0]))[:MAX_ROWS]
+            lines += [f"| {len(when)} | {max(when)} | {cell(test)} |" for test, when in rows]
     return "\n".join(lines) + "\n", bad
 
 
@@ -225,7 +226,8 @@ def self_test():
             problems.append(f"{label}: no error")
 
     def spec(title, status, file="a.spec.ts", project="chromium"):
-        return {"title": title, "file": file, "tests": [{"status": status, "projectName": project}]}
+        return {"title": title, "file": file, "tests": [
+            {"status": status, "projectName": project, "results": [{"startTime": "2026-12-24T01:23:45.678Z"}]}]}
 
     good = '<testsuites><testsuite><testcase classname="kb" name="ok"/><testcase classname="kb" name="off"><skipped/></testcase></testsuite></testsuites>'
     red = good.replace("</testsuite>", '<testcase classname="kb" name="a|b"><failure>x</failure></testcase></testsuite>')
@@ -240,7 +242,7 @@ def self_test():
             return path
 
         same("junit", junit(write("j.xml", red)), (2, {"kb a|b"}))
-        same("playwright", playwright(pw),
+        same("playwright", playwright(write("pw-e2e.json", json.dumps(pw))),
              (3, {"a.spec.ts › group › two [chromium]", "a.spec.ts › group › three [chromium]"}))
 
         # Fails in the second run only; the fourth crashes and writes nothing.
@@ -271,7 +273,7 @@ def self_test():
                 archive.writestr("pw-e2e.json", json.dumps(pw))
             text, more = report(out, "T", ci)
             same(f"second tries, {number} runs", (text.splitlines()[-1], more - bad),
-                 (f"| {number} | `a.spec.ts › group › three [chromium]` |", int(number == OFTEN)))
+                 (f"| {number} | 2026-12-24 01:23 | `a.spec.ts › group › three [chromium]` |", int(number == OFTEN)))
         fails("no test ran", lambda: run("empty", "a", 1, os.path.join(tmp, "e"), None, ["true"]), "reported no test")
         fails("no reports", lambda: report(os.path.join(tmp, "nowhere"), "T"), "no run under")
 
