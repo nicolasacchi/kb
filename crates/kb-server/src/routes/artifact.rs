@@ -1025,16 +1025,6 @@ pub async fn serve(
         }
     }
 
-    let bytes = match then_text {
-        Some(t) => t.into_bytes(),
-        None => match std::fs::read(&resolved) {
-            Ok(b) => b,
-            Err(e) => {
-                return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
-            }
-        },
-    };
-
     let content_type = super::guess_content_type(&resolved);
     // Markdown artifacts render to a full HTML page HERE — BEFORE the scrub —
     // so the inline `<template id="kb-prompt">` strip and the probe/runtime/
@@ -1048,105 +1038,36 @@ pub async fn serve(
     // now renders here instead of falling through to raw bytes.
     let is_md = ctx.ext_map.is_markdown(&resolved);
     if is_md || content_type == "text/html; charset=utf-8" {
-        let src = match std::str::from_utf8(&bytes) {
-            Ok(s) => s,
-            Err(_) => {
+        let input = RenderInput {
+            source: match then_text {
+                Some(text) => RenderSource::Text(text),
+                None => RenderSource::File(resolved.clone()),
+            },
+            is_md,
+            raw: wants_raw(&uri),
+            // Decided here, not in the blocking task: it needs the request's
+            // headers.
+            non_loopback: crate::scrub::looks_non_loopback(
+                Some(peer.ip()),
+                &headers,
+                &state.origin.trusted_proxies.load(),
+            ),
+            outbound: ctx.outbound.clone(),
+            kb_name: ctx.kb_name.clone(),
+        };
+        let injected = match render_off_worker(input).await {
+            Ok(html) => html,
+            Err(RenderError::Read(e)) => {
+                return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
+            }
+            Err(RenderError::NotUtf8) => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "non-utf8 artifact").into_response();
             }
+            Err(RenderError::Failed(e)) => return error_to_problem_json(&e),
         };
-        let rendered_md: String;
-        let html: &str = if is_md {
-            // The page's own sheet, plus the house @font-face set - added HERE
-            // (not in render_page) because its /_kb/fonts/ URLs only resolve on
-            // an artifact host; shares and exports keep the plain page.
-            rendered_md = kb_core::markdown::render_page(src).replacen(
-                "</style>",
-                &format!("{}</style>", kb_core::markdown::HOUSE_FONT_FACES),
-                1,
-            );
-            &rendered_md
-        } else {
-            src
-        };
-
-        // v0.3 G3 — outbound scrubbing. Runs FIRST so probe/annotator
-        // injection doesn't accidentally leak through to the scrubbed
-        // bytes (the probe is dev infrastructure; we don't want it
-        // stripped, but we DO want kb-prompt + PII gone before any
-        // post-processing). Triggered only on non-loopback origins; what
-        // runs is `outbound_html`'s decision (the per-kb outbound config,
-        // plus the transcript floor for a session capture).
-        let scrubbed: Cow<'_, str> = if crate::scrub::looks_non_loopback(
-            Some(peer.ip()),
-            &headers,
-            &state.origin.trusted_proxies.load(),
-        ) {
-            outbound_html(html, ctx.outbound.as_deref())
-        } else {
-            Cow::Borrowed(html)
-        };
-        let scrubbed_html: &str = &scrubbed;
-
-        // v0.14+ — captured Stop-hook transcripts (kb-category=memory-session)
-        // are stored as raw JSONL wrapped in <pre> for losslessness. Apply
-        // the session_render transform here so the reader gets structured
-        // HTML (user/assistant cards, collapsible tool cards) instead of a
-        // wall of JSON. Pure HTML→HTML; downstream probe/runtime/annotator
-        // injections still apply.
-        // A5 — `?raw=1` skips ONLY the session_render transform, serving the
-        // (still-scrubbed) raw <pre> JSONL transcript. The scrub above already
-        // ran, so raw NEVER bypasses the outbound kb-prompt strip (#5/#9).
-        let rendered_owned: String;
-        let working_html: &str = if wants_raw(&uri) {
-            scrubbed_html
-        } else {
-            match kb_core::session_render::render_if_session(scrubbed_html, ctx.kb_name.as_str()) {
-                Some(rendered) => {
-                    rendered_owned = rendered;
-                    &rendered_owned
-                }
-                None => scrubbed_html,
-            }
-        };
-
-        // READ1b - a page with no voice of its own (every memory artifact)
-        // gets kb's house reading sheet at serve time: head-only, source bytes
-        // never rewritten, deterministic. Markdown and session renders carry
-        // their own `<style>` and are skipped by construction, as is `?raw=1`.
-        let house_owned: String;
-        let working_html: &str = if is_md || wants_raw(&uri) {
-            working_html
-        } else {
-            match kb_core::iframe::inject_house_voice(working_html, house_inline_css(), HOUSE_AUTO)
-            {
-                Ok(Some(styled)) => {
-                    house_owned = styled;
-                    &house_owned
-                }
-                Ok(None) => working_html,
-                // Styling is decoration: a page the scanner cannot parse is
-                // served as it is rather than refused.
-                Err(e) => {
-                    tracing::warn!(error = %e, "house voice skipped: rewriter error");
-                    working_html
-                }
-            }
-        };
-
-        // First inject the probe (preserves v0.0.1 behaviour). Then
-        // the v0.6+ H3 runtime (scroll capture + resume — unconditional,
-        // same shape as the probe). Then, when the SPA toggled annotate
-        // mode, inject the v0.2 annotator (data block + deferred script).
-        // Three passes keeps each helper single-purpose; defer ordering
-        // preserves run order (probe → runtime → annotator).
-        let probed = match inject_script(working_html, PROBE_PATH) {
-            Ok(s) => s,
-            Err(e) => return error_to_problem_json(&e),
-        };
-        let injected = match inject_script(&probed, RUNTIME_PATH) {
-            Ok(s) => s,
-            Err(e) => return error_to_problem_json(&e),
-        };
+        // Then, when the SPA toggled annotate mode, inject the v0.2 annotator
+        // (data block + deferred script), after the probe and the runtime:
+        // defer ordering preserves run order (probe → runtime → annotator).
         // A historical render never carries the annotator: anchors are
         // cssPath/snippet on the ORIGINAL DOM (#6), so a comment authored
         // against an old body would anchor to a DOM the file no longer has.
@@ -1248,6 +1169,15 @@ pub async fn serve(
         }
         with_artifact_csp(resp, &state.origin)
     } else {
+        let bytes = match then_text {
+            Some(t) => t.into_bytes(),
+            None => match tokio::fs::read(&resolved).await {
+                Ok(b) => b,
+                Err(e) => {
+                    return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
+                }
+            },
+        };
         let mut resp = (StatusCode::OK, bytes).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -1256,6 +1186,143 @@ pub async fn serve(
         );
         with_artifact_csp(resp, &state.origin)
     }
+}
+
+/// Where the source of a render comes from.
+enum RenderSource {
+    File(PathBuf),
+    /// An older version's text, already read (`?at=`).
+    Text(String),
+}
+
+/// Everything [`render_entry`] needs, owned, so it can run on another thread.
+/// Whatever depends on the request is decided before.
+struct RenderInput {
+    source: RenderSource,
+    is_md: bool,
+    /// `?raw=1`.
+    raw: bool,
+    /// The caller is not on loopback, so the page is scrubbed.
+    non_loopback: bool,
+    outbound: Option<Arc<OutboundCache>>,
+    kb_name: KbName,
+}
+
+enum RenderError {
+    Read(std::io::Error),
+    NotUtf8,
+    Failed(kb_core::Error),
+}
+
+/// [`render_entry`] off the async worker: a session capture is megabytes of
+/// transcript to read, scrub and render, and the worker has other requests.
+async fn render_off_worker(input: RenderInput) -> Result<String, RenderError> {
+    match tokio::task::spawn_blocking(move || render_entry(input)).await {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            let e = anyhow::anyhow!("artifact render join failed: {e}");
+            Err(RenderError::Failed(kb_core::Error::Internal(e)))
+        }
+    }
+}
+
+/// An HTML or Markdown page as the artifact host serves it, up to the probe
+/// and the runtime. The order of the steps is load-bearing: the scrub runs
+/// before anything is rendered from the page or added to it. Blocking.
+fn render_entry(input: RenderInput) -> Result<String, RenderError> {
+    let RenderInput {
+        source,
+        is_md,
+        raw,
+        non_loopback,
+        outbound,
+        kb_name,
+    } = input;
+    let bytes = match source {
+        RenderSource::Text(text) => text.into_bytes(),
+        RenderSource::File(path) => std::fs::read(path).map_err(RenderError::Read)?,
+    };
+    let src = std::str::from_utf8(&bytes).map_err(|_| RenderError::NotUtf8)?;
+    let rendered_md: String;
+    let html: &str = if is_md {
+        // The page's own sheet, plus the house @font-face set - added HERE
+        // (not in render_page) because its /_kb/fonts/ URLs only resolve on
+        // an artifact host; shares and exports keep the plain page.
+        rendered_md = kb_core::markdown::render_page(src).replacen(
+            "</style>",
+            &format!("{}</style>", kb_core::markdown::HOUSE_FONT_FACES),
+            1,
+        );
+        &rendered_md
+    } else {
+        src
+    };
+
+    // v0.3 G3 — outbound scrubbing. Runs FIRST so probe/annotator
+    // injection doesn't accidentally leak through to the scrubbed
+    // bytes (the probe is dev infrastructure; we don't want it
+    // stripped, but we DO want kb-prompt + PII gone before any
+    // post-processing). Triggered only on non-loopback origins; what
+    // runs is `outbound_html`'s decision (the per-kb outbound config,
+    // plus the transcript floor for a session capture).
+    let scrubbed: Cow<'_, str> = if non_loopback {
+        outbound_html(html, outbound.as_deref())
+    } else {
+        Cow::Borrowed(html)
+    };
+    let scrubbed_html: &str = &scrubbed;
+
+    // v0.14+ — captured Stop-hook transcripts (kb-category=memory-session)
+    // are stored as raw JSONL wrapped in <pre> for losslessness. Apply
+    // the session_render transform here so the reader gets structured
+    // HTML (user/assistant cards, collapsible tool cards) instead of a
+    // wall of JSON. Pure HTML→HTML; downstream probe/runtime/annotator
+    // injections still apply.
+    // A5 — `?raw=1` skips ONLY the session_render transform, serving the
+    // (still-scrubbed) raw <pre> JSONL transcript. The scrub above already
+    // ran, so raw NEVER bypasses the outbound kb-prompt strip (#5/#9).
+    let rendered_owned: String;
+    let working_html: &str = if raw {
+        scrubbed_html
+    } else {
+        match kb_core::session_render::render_if_session(scrubbed_html, kb_name.as_str()) {
+            Some(rendered) => {
+                rendered_owned = rendered;
+                &rendered_owned
+            }
+            None => scrubbed_html,
+        }
+    };
+
+    // READ1b - a page with no voice of its own (every memory artifact)
+    // gets kb's house reading sheet at serve time: head-only, source bytes
+    // never rewritten, deterministic. Markdown and session renders carry
+    // their own `<style>` and are skipped by construction, as is `?raw=1`.
+    let house_owned: String;
+    let working_html: &str = if is_md || raw {
+        working_html
+    } else {
+        match kb_core::iframe::inject_house_voice(working_html, house_inline_css(), HOUSE_AUTO) {
+            Ok(Some(styled)) => {
+                house_owned = styled;
+                &house_owned
+            }
+            Ok(None) => working_html,
+            // Styling is decoration: a page the scanner cannot parse is
+            // served as it is rather than refused.
+            Err(e) => {
+                tracing::warn!(error = %e, "house voice skipped: rewriter error");
+                working_html
+            }
+        }
+    };
+
+    // First inject the probe (preserves v0.0.1 behaviour). Then
+    // the v0.6+ H3 runtime (scroll capture + resume — unconditional,
+    // same shape as the probe). One pass each keeps the helper
+    // single-purpose.
+    let probed = inject_script(working_html, PROBE_PATH).map_err(RenderError::Failed)?;
+    inject_script(&probed, RUNTIME_PATH).map_err(RenderError::Failed)
 }
 
 /// A JS string literal for an inline `<script>` ([`inline_script_json`]).
@@ -1927,6 +1994,43 @@ async fn resolve_artifact_kb<'a>(
 mod tests {
     use super::*;
     use crate::state::OriginConfig;
+
+    /// The page is read and rendered on a blocking thread. The source is a
+    /// named pipe, which blocks its reader until something writes to it, and
+    /// the writer waits for this (single) worker to do other work first. A
+    /// render on the worker leaves the writer waiting until it gives up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_source_does_not_hold_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("page.html");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+
+        let (worker_ran, wait) = std::sync::mpsc::channel::<()>();
+        let to = pipe.clone();
+        let writer = std::thread::spawn(move || {
+            let ran = wait.recv_timeout(std::time::Duration::from_secs(10));
+            std::fs::write(to, "<html><body><p>slow page</p></body></html>").unwrap();
+            ran.is_ok()
+        });
+        let render = tokio::spawn(render_off_worker(RenderInput {
+            source: RenderSource::File(pipe),
+            is_md: false,
+            raw: false,
+            non_loopback: false,
+            outbound: None,
+            kb_name: KbName::new("smoke").unwrap(),
+        }));
+        tokio::task::yield_now().await;
+        let _ = worker_ran.send(());
+
+        let Ok(html) = render.await.unwrap() else {
+            panic!("the page is readable");
+        };
+        assert!(html.contains("slow page") && html.contains(RUNTIME_PATH));
+        assert!(writer.join().unwrap(), "the render held the only worker");
+    }
 
     #[test]
     fn is_kbblob_matches_only_the_final_extension() {

@@ -597,8 +597,18 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             embedder_respawn_count, v0.24 T1,
                                             1 Hz-ticker-refreshed); the detailed
                                             block (per-search-stage, per-kb,
-                                            ingest pipeline) is non-null only
-                                            when [server] metrics = true.
+                                            ingest pipeline, `slowest_routes`)
+                                            is non-null only when [server]
+                                            metrics = true. `slowest_routes`:
+                                            the 40 routes with the most total
+                                            time since boot, each named by
+                                            method and registered route
+                                            (`GET /api/kb/{kb}/docs`, never a
+                                            real path) with count, total_ms,
+                                            max_ms, p50/p95/p99 and buckets.
+                                            Storage kind `maintenance` = index
+                                            updates and compaction, which run
+                                            beside the queue.
                                             curl-able companion to the
                                             metrics.tick SSE.
 GET  /api/settings                          ui prefs (theme/accent/density/
@@ -1568,8 +1578,9 @@ GET  /api/sessions/{session_id}/replay      W3.R-b — the `session-replay/1`
                                             the timeline is built (#4), with
                                             `x-kb-session-scrubbed` /
                                             `x-kb-redactions` on the response.
-                                            LRU-cached on (kb, artifact_id,
-                                            mtime_unix, scrub-posture).
+                                            LRU-cached, one entry per session
+                                            and scrub posture, replaced by a
+                                            newer capture.
                                             CLI: `kb sessions replay <id>`
                                             (`--json` = this wire verbatim).
                                             R7/S6: `?from_seq=&limit=` is a
@@ -1626,9 +1637,10 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             capture-scoped (#11), scrub-first
                                             then interpret, same fail-closed
                                             non-loopback floor as `/replay`
-                                            (#4). LRU-cached on (kb,
-                                            artifact_id, mtime_unix,
-                                            scrub-posture) — the FULL view is
+                                            (#4). LRU-cached, one entry per
+                                            session (a segmented one as a
+                                            whole) and scrub posture, replaced
+                                            by a newer capture — the FULL view is
                                             what's cached; `?fields=`/`?turns=`
                                             are response-time projections.
                                             `?fields=conversation` (opt-in,
@@ -4519,8 +4531,8 @@ GET    /api/memory/triage[?kb=NAME&limit=N] MI-W4.4 — the bounded, DERIVED
                                             triage`'s data source). Gathers
                                             candidates from the SAME reads
                                             census/dupes/lineage already use
-                                            (list_docs + pinned set per
-                                            corpus, the corpus-local reverse
+                                            (the shared document rows + pinned
+                                            set per corpus, the corpus-local reverse
                                             kb-supersedes map, the MI-W3.1
                                             duplicate scan at its own 0.90
                                             default threshold, and the
@@ -5468,7 +5480,9 @@ corpus state. The reader's Settings → Traffic page, its degraded chip, and
   `embedder_respawn_count` (cumulative subprocess respawns; a climbing value
   flags a crash-looping embedder). The last two come from a proactive 1 Hz
   liveness probe that `try_wait`s each embedder and respawns an idle-dead one
-  *before* the next search rather than on the user's request.
+  *before* the next search rather than on the user's request. A model that
+  cannot start is tried less and less often by the probe (1 s, doubling to
+  5 min); a search or an index pass still tries at once.
 - **`index.embedding`** — carries an `index.embedding.bytes` field with the
   body byte count about to be embedded; consumers sum it per daemon.
 

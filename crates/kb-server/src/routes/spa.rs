@@ -129,8 +129,8 @@ pub async fn serve(
 }
 
 /// Deadline for the permalink shell's storage lookups (the live-hit probe and,
-/// on a miss, the moves chain). The storage actor is serial, so a busy kb
-/// (bulk reindex, ingest, index build) queues these reads behind its writes;
+/// on a miss, the moves chain). The storage actor handles a lookup only between
+/// two writes, so a busy kb (bulk reindex, ingest) queues these behind them;
 /// without a deadline the navigation gets no response at all for as long as
 /// that lasts. The lookups are an enhancement (OG meta, moved-path 301), so a
 /// slow one degrades to the plain shell instead of stalling the page.

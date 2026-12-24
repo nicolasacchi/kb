@@ -1317,7 +1317,7 @@ pub(crate) fn meta_project_slug(html: &str) -> Option<String> {
 ///
 /// The surfaces.md ladder also names "no memories" as a `routine` condition;
 /// that signal (`memory_count`) is a CROSS-KB count computed at HTTP-request
-/// time (`count_docs_with_kb_session` scans every corpus for docs whose
+/// time (`memory_counts_by_session` counts, in every corpus, the docs whose
 /// `kb_session` matches), not a pure function of this capture's bytes — an
 /// unrelated later `kb remember` elsewhere in the corpus would silently flip
 /// a session's substance on reindex despite the capture itself being

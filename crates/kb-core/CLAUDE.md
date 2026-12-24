@@ -26,7 +26,7 @@ subtly at runtime.
    **SC4 read-priority lanes**: inbound messages split into TWO
    `CHANNEL_CAPACITY` mpsc lanes — a **read lane** (searches/gets/lists/
    counts + the search-support `Ensure*Index` trio) and a **write lane**
-   (everything else). The actor loop still processes exactly ONE message
+   (everything else). The actor loop still takes exactly ONE message
    at a time (single-writer holds), but `next_from_lanes` drains the read
    lane with priority so a foreground search never head-of-line-blocks
    behind a bulk-ingest backlog on the same actor. Fairness is bounded:
@@ -47,6 +47,24 @@ subtly at runtime.
    issuer. Shutdown + `CompactAll*` ride the
    write lane to keep FIFO ordering with the writes they follow.
 
+   **Lance reads run beside each other, never beside a lance write.** A
+   message that only reads lance (`is_lance_read`) is handed to a task of its
+   own (`start_read`, `READ_PERMITS` = 2 at a time), so a slow scan holds up
+   neither a sqlite lookup nor another scan. Before the loop handles a message
+   in `defers_during_maintenance`, it waits for every read already started
+   (`drain_reads`); that one list is the definition of "mutates lance". At most
+   `READ_STARVATION_BOUND` reads are open at once, so the bound above still
+   holds for a waiting write. What stays on the loop: everything on sqlite, every
+   message that mixes the two, and `RowKinds` / `MemoryCounts`, which pair rows
+   with the index generation and are only right while nothing can write between
+   the two. Documents are stored on a task as well (`store_docs`), and until
+   the write is done the loop answers only reads that need sqlite alone
+   (`is_sqlite_read`); a read-lane message whose arm in `handle` looks at lance
+   rows must be excluded there. Nothing else runs beside the write.
+   Superseded index directories are deleted after a maintenance pass,
+   once the reads that were running when it ended are done
+   (`clean_index_dirs`); do not move that back into the pass.
+
    **No request builds a search index.** A write marks the indexes behind;
    once writes settle the actor updates them on a spawned task, the way
    compaction runs, parking lance mutations and serving reads meanwhile
@@ -57,7 +75,26 @@ subtly at runtime.
    tokenizer the scan uses. Whether an index is current is read from its
    manifest entry, never assumed (`Storage::index_coverages`), so a write
    that moves rows without calling `mark_search_indexes_dirty` is a bug;
-   `patch_rows_by_id` is the way to change a few columns without moving any.
+   `patch_rows_by_id` is the way to change a few columns without moving any
+   (it marks the indexes behind too: lance takes the patched fragments out of
+   the `id` index).
+
+   **An update never trains a full-text index again because a row changed.**
+   `refresh_fts_index` drops the entries of rows that are gone and tokenizes
+   the new fragments only, which leaves exactly what training over the whole
+   table would give, scores included. Only an index that cannot be read, that
+   covers nothing the table still has, or that was built with other analyzer
+   settings is trained whole. Do not swap the
+   refresh for lance's `optimize`: that keeps counting a row deleted inside a
+   surviving fragment, so BM25 scores would drift with every edit.
+   `tests/fts_upkeep.rs` (ignored; the `perf-fts` workflow) measures the ways
+   side by side.
+
+   **Every merge on `id` says `use_index(false)`.** `id` has a BTree index for
+   lookups. If a merge joins through it, lance switches from writing the changed
+   rows to rewriting the touched columns of whole fragments, so one edited
+   document would cost up to 2048 rows of text and vectors. Pinned by
+   `a_one_row_upsert_does_not_rewrite_its_fragment`.
 
 3. **Atlas determinism**: `compute_layout(embeddings, k, seed)` must
    return bit-identical output across machines for the same inputs.
@@ -80,12 +117,13 @@ subtly at runtime.
 
 5. **Post-upsert enrichment is an ordered `EnrichmentHook` registry**
    (`crate::enrich`, RFC phase X2): after the batched `upsert_docs` commit
-   (GC-B7: `flush_prepared_batch`), `indexer::finish_indexed_doc` runs the
+   (GC-B7: `commit_prepared_batch`), `indexer::finish_indexed_doc` runs the
     hooks from `enrich::default_hooks()` in registration
     order — `session-capture` → `memory-recall-ledger` (MI-W1.1, the V0035
     `memory_recalls` ledger — a sibling of `session-capture`, same
-    `interested` gate, running right after it because it needs its own
-    Turn/Item IR parse) → `memory-commit-ledger` (CT-F1, the V0038
+    `interested` gate, running right after it because it needs the
+    Turn/Item IR, which the indexer builds once per capture and lends on
+    `EnrichCtx::session_view`) → `memory-commit-ledger` (CT-F1, the V0038
     `memory_commits` exact-id join — same gate again, parsing the
     `Kb-Memory:` trailers back out of the envelope's already-resolved
     commits block; no transcript IR, no git call) →
@@ -95,10 +133,11 @@ subtly at runtime.
     `snapshot-capture` (the V-track index-snapshot writer, gated on
     `versions_mode.uses_index()` + non-`memory-session`) → `list-anchor`
     (kb-list/1 anchor materialization). Each is
-    **best-effort** (an `Err` is logged + skipped by the registry loop,
-   never failing the index) and **self-handles its own errors** (tracing /
-   `record_failure`) returning `Ok(())`, so behaviour + emitted SSE events
-   stay byte-identical to the pre-X2 inline blocks. **Order IS the run
+    **best-effort** (an `Err` never fails the index and never stops the hooks
+   after it) and logs its own errors. `Err` means a storage read or write
+   failed and another try may do it; content a hook cannot use is `Ok`. **A hook
+   must be safe to run twice on the same bytes**, because an `Err`, a stop or a
+   crash makes the indexer run all of them again (next entry). **Order IS the run
    order** — reordering changes the order events fire; the
    `default_hooks_registration_order` test pins it. Hooks write THROUGH the
    `StorageHandle` (never lance/sqlite directly — invariant #2) and are
@@ -110,6 +149,38 @@ subtly at runtime.
    `finish_indexed_doc` pipeline. The trait method is a
    boxed future (`BoxFuture`), dodging async-fn-in-trait the same way the
    share host's enum does (see root invariant on `ShareBackend`).
+
+6. **Storing a document and finishing it are two steps, and
+   `index_follow_ups` (V0051) ties them together.** The lance row carries the
+   content hash that makes the next pass skip the file, while links, code
+   refs, session rows, recall rows, snapshots and anchors are written after it,
+   in another store. So `commit_prepared_batch` keeps this order:
+   the note that follow-up work is owed (one sqlite write per batch) → passage
+   chunks → the lance commit, which also records the embedding models (one
+   message). The note goes in the transaction that closes the document's run
+   (`finish_indexed_run`), and only when every step worked. Do not store a
+   document through the indexer without the note, and do not move a vector
+   write behind the commit: nobody would embed it again after a stop.
+   - *Start:* `resume_follow_ups` asks for owed work once (one read of an
+     empty table) and runs exactly those documents first, as a forced reindex
+     that copies the stored vectors.
+   - *A failed step* leaves the row `waiting`; the reconcile pass queues it
+     again (`resend_follow_ups`), also for a source that was paused at start.
+   - *No loop:* a retry is counted before it runs, so a hook that kills the
+     process counts too. After `QUARANTINE_THRESHOLD` failures on the same
+     bytes `give_up_follow_up` leaves a counted error row and a quarantine copy
+     and drops the note. New bytes, a reindex or a quarantine restore start
+     over.
+   - *Lifecycle:* registered in all three artifact-id registries. The sweep
+     takes `waiting = 1` rows only: between the note and the commit a document
+     has no lance row yet.
+   - *Older damage:* the first start on V0051 looks once for documents an
+     older binary left half done (`follow_ups_add_unfinished`) and leaves them
+     to the reconcile pass.
+   - *Two limits:* a review file that cannot be read, or a stale-anchor sidecar
+     that cannot be written, is logged and does not keep the note. And
+     `synchronous=NORMAL` lets a power cut (not a crash of the process) drop the
+     newest notes while the lance rows survive.
 
 ## v0.44 notes (docs-facing)
 

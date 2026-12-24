@@ -1300,11 +1300,16 @@ mod tests {
     /// writes) against each other, so they never run their merge_inserts
     /// concurrently within this test binary.
     ///
+    /// The analysis below is of lance 4.0.0. On lance 11 an upsert no longer
+    /// goes through `update_fragments` (it writes the changed rows to a new
+    /// fragment) and the shared pool is 150 MiB per partition, so the race is
+    /// far less likely; the lock costs little and stays.
+    ///
     /// Root cause (static analysis of the installed lance-4.0.0/
     /// lance-datafusion-4.0.0 sources, cross-checked against kb-cli's own
     /// `main()` doc comment below, which independently names this exact
     /// panic text as a previously-encountered production issue): `upsert_
-    /// doc`'s `merge_insert` routes through lance's `update_fragments`,
+    /// doc`'s `merge_insert` routed through lance's `update_fragments`,
     /// which calls
     /// `lance_datafusion::exec::get_session_context(&LanceExecutionOptions
     /// { use_spilling: true, target_partition: Some(cpus.min(8)), .. })`.

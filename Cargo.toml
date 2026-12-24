@@ -67,6 +67,8 @@ lance = { version = "=11.0.0", default-features = false }
 arrow = "=58.4.0"
 arrow-array = "=58.4.0"
 arrow-schema = "=58.4.0"
+# Lance names every index by a `Uuid`; already in the graph through it.
+uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 # refinery 0.10: refinery-core 0.10 accepts rusqlite <=0.40, so 0.40 is the
 # ceiling. rusqlite 0.41 needs a refinery release that raises that bound

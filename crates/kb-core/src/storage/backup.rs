@@ -21,6 +21,7 @@ use rusqlite::Connection;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Write a transactionally-consistent copy of the sqlite database at
@@ -455,9 +456,11 @@ pub async fn write_kb_export_with(
         .exports
         .join(format!(".staging-{kb}-{}-{stamp}", std::process::id()));
     // Fallback for a cancelled future. The normal path removes the
-    // staging tree explicitly, on the blocking pool, below.
-    let _cleanup = RemoveOnDrop(staging.clone());
-    let result = export_inner(paths, kb, opts, &staging, &out, snapshot_started).await;
+    // staging tree explicitly, on the blocking pool, below. The blocking
+    // steps hold the guard too: they outlive a cancelled future, and the copy
+    // would write the tree again after it was removed.
+    let guard = Arc::new(RemoveOnDrop(staging.clone()));
+    let result = export_inner(paths, kb, opts, &guard, &out, snapshot_started).await;
     let cleanup = staging.clone();
     // Deleting a multi-GB staged lance copy must not run on a runtime worker.
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&cleanup)).await;
@@ -469,23 +472,25 @@ async fn export_inner(
     paths: &KbPaths,
     kb: &KbName,
     opts: &ExportOptions,
-    staging: &Path,
+    guard: &Arc<RemoveOnDrop>,
     out: &Path,
     snapshot_started: SystemTime,
 ) -> Result<()> {
     let members = packed_members(paths, kb, opts.include_daemon);
-    let staging_owned = staging.to_path_buf();
+    let staging = guard.0.as_path();
+    let staging_guard = Arc::clone(guard);
     let kb_owned = kb.clone();
     let stage_members = members.clone();
     // Names relative to `staging`, in tar argument order.
     let top_level: Vec<String> = tokio::task::spawn_blocking(move || {
-        let staged_kb = staging_owned.join(kb_owned.as_str());
+        let staging = staging_guard.0.as_path();
+        let staged_kb = staging.join(kb_owned.as_str());
         crate::fsx::create_private_dir_all(&staged_kb)?;
         let mut top = vec![kb_owned.as_str().to_string()];
         for m in &stage_members {
             let dest = match m.scope {
                 StateScope::PerKb => staged_kb.join(m.name),
-                StateScope::Daemon => staging_owned.join(m.name),
+                StateScope::Daemon => staging.join(m.name),
             };
             if m.scope == StateScope::Daemon && m.path.exists() {
                 top.push(m.name.to_string());
@@ -525,10 +530,10 @@ async fn export_inner(
         verify_staged_lance_data_files(&staged_lance).await?;
     }
 
-    let tar_staging = staging.to_path_buf();
+    let tar_guard = Arc::clone(guard);
     let tar_out = out.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        tar_tree(&tar_staging, &tar_out, &top_level, snapshot_started)
+        tar_tree(&tar_guard.0, &tar_out, &top_level, snapshot_started)
     })
     .await
     .map_err(|e| crate::Error::Storage(format!("backup tar task failed: {e}")))??;
@@ -1803,6 +1808,43 @@ mod tests {
                 .filter(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
                 .collect();
             assert!(leftovers.is_empty(), "staging left behind");
+        });
+    }
+
+    /// A restart drops an export that is still copying. The copy runs on to its
+    /// end on the blocking pool, and must not leave its tree behind. The pool's
+    /// one thread is held until the export is gone, so the copy always comes
+    /// after it.
+    #[test]
+    fn a_dropped_export_leaves_no_staging_tree() {
+        use futures::FutureExt as _;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let (paths, kb) = kb_with_every_member(tmp.path());
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let hold = tokio::task::spawn_blocking(move || {
+                let _ = release_rx.recv();
+            });
+            let opts = ExportOptions {
+                include_daemon: false,
+                out: None,
+            };
+            let dropped = write_kb_export_with(&paths, &kb, &opts).now_or_never();
+            assert!(dropped.is_none(), "the export waits for the held thread");
+            release_tx.send(()).unwrap();
+            hold.await.unwrap();
+            // Queued behind the copy.
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            let left: Vec<_> = std::fs::read_dir(&paths.exports)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
         });
     }
 

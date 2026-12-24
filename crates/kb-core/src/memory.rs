@@ -1286,11 +1286,9 @@ pub fn set_salience(src: &str, is_md: bool, salience: f32) -> String {
 }
 
 /// MI-W3.1 — one memory's facts as fed into [`find_duplicate_pairs`]. The
-/// caller (the `/api/memory/dupes` route) assembles this from a per-corpus
-/// `list_docs` scan (title/forgotten/supersedes) joined against
-/// `list_embeddings` (the vector) — see that route's doc comment for why
-/// those two existing read-lane calls are the cheapest correct source and
-/// no new storage message was warranted.
+/// caller (the `/api/memory/dupes` route) assembles this from the corpus's
+/// shared document rows (title/forgotten/supersedes) joined against one
+/// `embeddings_by_ids` read over the memories (the vector).
 #[derive(Debug, Clone)]
 pub struct DupeCandidate {
     pub kb: String,

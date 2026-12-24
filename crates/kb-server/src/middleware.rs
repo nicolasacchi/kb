@@ -1424,6 +1424,7 @@ fn rate_limited(retry_after_seconds: u64) -> Response<Body> {
 /// elapsed time + per-route counter against the matching `RouteKind`
 /// slot. Lock-free: one path classification + 3 atomic adds per
 /// request (1 for total, 1 for route count, 1 for the latency bucket).
+/// Detailed metrics add one short read lock, to find the route's timing.
 pub async fn count_requests(
     State(metrics): State<std::sync::Arc<crate::state::RequestMetrics>>,
     req: Request<Body>,
@@ -1441,12 +1442,24 @@ pub async fn count_requests(
     } else {
         None
     };
+    // The route as it was registered, never the path that was asked for: names
+    // and ids stay out of the metrics. A request no route matched has none.
+    let template = if metrics.detailed_enabled() {
+        req.extensions()
+            .get::<axum::extract::MatchedPath>()
+            .and_then(|t| crate::state::template_key(req.method().as_str(), t.as_str()))
+    } else {
+        None
+    };
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
     let ms = started.elapsed().as_millis() as u64;
     metrics.by_route[kind as usize].observe(ms);
     if let Some(kb) = kb {
         metrics.observe_kb(&kb, ms);
+    }
+    if let Some(template) = template {
+        metrics.observe_template(template, ms);
     }
     resp
 }
@@ -2028,6 +2041,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(metrics.total.load(Ordering::Relaxed), 3);
+    }
+
+    /// A request is timed under the route as registered. No name or id from the
+    /// path, no unmatched path and no made-up method becomes a key, and nothing
+    /// is kept while detailed metrics are off.
+    #[tokio::test]
+    async fn requests_are_timed_by_route_template_only() {
+        use crate::state::RequestMetrics;
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+        for detailed in [true, false] {
+            let metrics = Arc::new(RequestMetrics::with_detail(detailed, []));
+            let api: Router = Router::new()
+                .route("/kb/{kb}/docs/{id}", get(|| async { "doc" }))
+                .fallback(|| async { StatusCode::NOT_FOUND })
+                .layer(axum::middleware::from_fn_with_state(
+                    metrics.clone(),
+                    count_requests,
+                ));
+            let app = Router::new().nest("/api", api);
+            for (method, uri) in [
+                ("GET", "/api/kb/private/docs/one"),
+                ("GET", "/api/kb/other/docs/two"),
+                ("BREW", "/api/kb/private/docs/one"),
+                ("GET", "/api/private/nowhere"),
+            ] {
+                let req = Request::builder().method(method).uri(uri);
+                let req = req.body(Body::empty()).unwrap();
+                app.clone().oneshot(req).await.unwrap();
+            }
+            assert_eq!(metrics.total.load(Ordering::Relaxed), 4);
+            let timed: Vec<(String, u64)> = metrics
+                .by_template
+                .read()
+                .unwrap()
+                .iter()
+                .map(|(key, timing)| (key.clone(), timing.hist.count()))
+                .collect();
+            let want = match detailed {
+                true => vec![("GET /api/kb/{kb}/docs/{id}".to_string(), 2)],
+                false => vec![],
+            };
+            assert_eq!(timed, want);
+        }
     }
 
     // --- v0.7.1 H6 — rate-limiter eviction -----------------------------

@@ -114,7 +114,9 @@ async fn boot(corpora: Vec<Corpus>) -> Daemon {
         let dir = tmp.path().join(c.name);
         std::fs::create_dir_all(&dir).unwrap();
         for (name, html) in &c.files {
-            std::fs::write(dir.join(name), html).unwrap();
+            let file = dir.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, html).unwrap();
         }
         let kb = KbName::new(c.name).unwrap();
         taps.insert(c.name, MessageTap::attach(&paths.kb_sqlite(&kb)));
@@ -232,6 +234,31 @@ impl Daemon {
                 .then_some(())
         })
         .await;
+    }
+
+    /// Ask for `path` and read the whole answer, whatever it is made of.
+    async fn fetch(&self, path: &str) {
+        let resp = reqwest::get(format!("http://{}{path}", self.addr))
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "GET {path}: {}", resp.status());
+        resp.bytes().await.unwrap();
+    }
+
+    /// Write a page about `word` into `kb`, wait until search finds it and
+    /// until indexing is quiet. A docs listing would do for the waiting too,
+    /// but it fills the gallery memo, and this leaves it out of date.
+    async fn add_page(&self, kb: &str, file: &str, word: &str) {
+        let (name, html) = page(file, word, &format!("a page about the {word}"));
+        std::fs::write(self.tmp.path().join(kb).join(name), html).unwrap();
+        let query = format!("/api/search?q={word}&kb={kb}&mode=keyword");
+        common::poll_until(&format!("{file} to be found"), || async {
+            let got = self.get(&query).await;
+            let hits = got["hits"].as_array().unwrap();
+            (!hits.is_empty()).then_some(())
+        })
+        .await;
+        self.settle().await;
     }
 
     fn drain(&self) {
@@ -479,9 +506,9 @@ async fn recollect_asks_only_corpora_with_transcripts() {
     assert_eq!(sids, ["s-quokka-1", "s-quokka-2"], "{got}");
     assert!(got.get("degraded").is_none(), "{got}");
     for kb in ["docs", "mem"] {
-        // `Other` may be the daemon's own housekeeping.
+        // Both may be the daemon's own housekeeping.
         let mut seen = d.taps[kb].take();
-        seen.retain(|c| *c != MessageClass::Other);
+        seen.retain(|c| !matches!(c, MessageClass::Other | MessageClass::Upkeep));
         assert!(seen.is_empty(), "{kb} cannot answer: {seen:?}");
     }
     assert_eq!(d.count("sessions", MessageClass::Ranked), 1);
@@ -653,6 +680,185 @@ async fn the_context_pack_embeds_once_per_model_and_matches_its_lanes() {
     );
     assert_eq!(pack["artifacts_matched"], 2, "{pack}");
     assert!(pack.get("degraded").is_none(), "{pack}");
+}
+
+/// Requests that find the gallery memo out of date together share one scan,
+/// and a write between two requests is seen by the second.
+#[tokio::test]
+async fn concurrent_gallery_misses_share_one_listing() {
+    let d = boot(vec![docs_corpus()]).await;
+    d.add_page("docs", "numbat.html", "numbat").await;
+    let url = "/api/kb/docs/docs?limit=10";
+    d.drain();
+    let answers = futures::future::join_all((0..5).map(|_| d.get(url))).await;
+    assert_eq!(d.count("docs", MessageClass::Listing), 1);
+    for answer in &answers {
+        assert_eq!(answer, &answers[0]);
+    }
+    assert_eq!(ids(&answers[0], "title").len(), 3, "{}", answers[0]);
+
+    d.add_page("docs", "wombat.html", "wombat").await;
+    let titles = ids(&d.get(url).await, "title");
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    assert!(titles.contains(&"wombat".to_string()), "{titles:?}");
+}
+
+/// Every route that reads all rows of a corpus reads the shared ones. The
+/// sessions corpus holds nothing for any of them, so its rows are never
+/// loaded at all.
+#[tokio::test]
+async fn whole_corpus_reads_use_the_shared_rows() {
+    let d = boot(vec![docs_corpus(), memory_corpus(), sessions_corpus()]).await;
+    d.settle().await;
+    d.fetch("/api/kb/docs/docs?limit=10").await;
+    d.fetch("/api/kb/mem/docs?limit=10").await;
+    for path in [
+        "/api/search?q=&scope=all",
+        "/api/search?q=&kb=docs",
+        "/api/memory/census?kb=mem",
+        "/api/memory/dupes",
+        "/api/memory/triage",
+        "/api/kb/mem/echoes",
+        "/api/kb/docs/download",
+        "/api/desk",
+    ] {
+        d.drain();
+        d.fetch(path).await;
+        for kb in ["docs", "mem", "sessions"] {
+            let listings = d.count(kb, MessageClass::Listing);
+            assert_eq!(listings, 0, "{path} listed {kb}");
+        }
+    }
+}
+
+/// The hygiene reports compare memories. A corpus of transcripts has none, so
+/// it is not asked, and the reports do not change; nor do they when a
+/// transcript lands in the memory corpus itself.
+#[tokio::test]
+async fn dupes_and_triage_leave_transcripts_alone() {
+    let with = boot(vec![docs_corpus(), memory_corpus(), sessions_corpus()]).await;
+    let without = boot(vec![docs_corpus(), memory_corpus()]).await;
+    with.settle().await;
+    without.settle().await;
+
+    let paths = [
+        "/api/memory/dupes",
+        "/api/memory/dupes?threshold=0.5&limit=2",
+        "/api/memory/dupes?kb=mem",
+        "/api/memory/triage",
+    ];
+    let mut before = Vec::new();
+    for path in paths {
+        with.drain();
+        let got = with.get(path).await;
+        let seen = with.taps["sessions"].take();
+        for class in [
+            MessageClass::Listing,
+            MessageClass::RankedSupport,
+            MessageClass::RowKinds,
+        ] {
+            assert!(!seen.contains(&class), "{path}: sessions got {seen:?}");
+        }
+        assert_eq!(got["scanned"], 3, "{path}: {got}");
+        assert_eq!(got, without.get(path).await, "{path}");
+        before.push(got);
+    }
+    // The fixture has something to report: the bodies are of similar length,
+    // so their vectors are close.
+    assert_eq!(before[0]["pairs"].as_array().unwrap().len(), 3);
+    assert_eq!(before[1]["pairs"].as_array().unwrap().len(), 2);
+    assert!(!before[3]["items"].as_array().unwrap().is_empty());
+
+    let none = with.get("/api/memory/dupes?kb=sessions").await;
+    assert_eq!(none["pairs"], serde_json::json!([]));
+    assert_eq!(none["scanned"], 0);
+
+    let (name, html) = transcript("s-late", &["a capture in the memory corpus"]);
+    std::fs::write(with.tmp.path().join("mem").join(name), html).unwrap();
+    with.wait_session("s-late").await;
+    for (path, before) in paths.into_iter().zip(before) {
+        assert_eq!(with.get(path).await, before, "{path}");
+    }
+}
+
+/// The Desk reads the rows of its own folder, not the corpus.
+#[tokio::test]
+async fn the_desk_reads_only_its_folder() {
+    let (plan, html) = page("handoff/plan.html", "The plan", "what to do next");
+    let head = r#"<meta name="kb-session" content="s-desk"></head>"#;
+    let d = boot(vec![Corpus {
+        name: "docs",
+        memory: false,
+        model: None,
+        files: vec![
+            (plan, html.replace("</head>", head)),
+            page("handoff_x/other.html", "A sibling", "same first letters"),
+            page("notes/handoff/deep.html", "A deeper one", "same name"),
+        ],
+    }])
+    .await;
+    d.add_page("docs", "late.html", "numbat").await;
+    d.drain();
+    let desk = d.get("/api/desk").await;
+    assert_eq!(d.count("docs", MessageClass::Listing), 0);
+    assert_eq!(
+        ids(&desk["items"], "source_relative"),
+        ["handoff/plan.html"],
+        "{desk}"
+    );
+    let item = &desk["items"][0];
+    assert_eq!(item["title"], "The plan");
+    assert_eq!(item["session_id"], "s-desk");
+    assert_eq!(item["read_state"], "never-opened");
+    assert!(item["updated_unix"].as_i64().unwrap() > 0, "{item}");
+    assert_eq!(desk["attention"], 1);
+}
+
+/// `session_residue` counts the memories kept from a document's birth session:
+/// each one, once, in every memory corpus, and never the transcript itself.
+#[tokio::test]
+async fn residue_counts_memories_and_not_the_transcript() {
+    let born = |(file, html): (String, String), sid: &str| {
+        let head = format!(r#"<meta name="kb-session" content="{sid}"></head>"#);
+        (file, html.replace("</head>", &head))
+    };
+    let mut docs = docs_corpus();
+    docs.files = vec![
+        born(page("two.html", "Two kept", "a page"), "s-quokka-1"),
+        born(page("none.html", "None kept", "a page"), "s-quokka-2"),
+        page("unborn.html", "No session", "a page"),
+    ];
+    let mut mem = memory_corpus();
+    mem.files = vec![
+        born(memory("a.html", "One", "0.9", "a fact"), "s-quokka-1"),
+        born(memory("b.html", "Two", "0.9", "a fact"), "s-quokka-1"),
+    ];
+    let d = boot(vec![docs, mem, sessions_corpus()]).await;
+    d.settle().await;
+    let residue = |rows: &Value| -> Vec<(String, Option<u64>)> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|r| {
+            let title = r["title"].as_str().unwrap().to_string();
+            (title, r["session_residue"].as_u64())
+        })
+        .collect()
+    };
+    let sorted = residue(&d.get("/api/kb/docs/docs?limit=10&sort=residue").await);
+    let want: [(&str, Option<u64>); 3] = [
+        ("Two kept", Some(2)),
+        ("None kept", None),
+        ("No session", None),
+    ];
+    assert_eq!(sorted, want.map(|(t, n)| (t.to_string(), n)));
+    // Any other order shows the same numbers.
+    let by_title = residue(&d.get("/api/kb/docs/docs?limit=10&sort=title").await);
+    assert_eq!(by_title.len(), 3);
+    for row in &sorted {
+        assert!(by_title.contains(row), "{row:?} in {by_title:?}");
+    }
+    // A memory does not count itself.
+    let mem = residue(&d.get("/api/kb/mem/docs?limit=10&sort=title").await);
+    assert!(mem.iter().all(|(_, n)| *n == Some(1)), "{mem:?}");
 }
 
 /// 40 memories that match worse and worse. The one at place 21 is by far the

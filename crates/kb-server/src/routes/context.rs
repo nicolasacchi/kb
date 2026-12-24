@@ -14,7 +14,7 @@
 //! |------|--------|----------------------------|
 //! | `memories` | [`crate::routes::memory::recall_compose`] | #10 — surfaced, never scored |
 //! | `sessions` | [`crate::routes::sessions::recollect_compose`] | #11 R0/R1/R3 — POINTERS only |
-//! | `comments` | [`crate::routes::inbox::collect_open`] | #6 — `review::load`, never hand-parsed |
+//! | `comments` | [`crate::routes::inbox::collect_open_for`] | #6 — `review::load`, never hand-parsed |
 //! | `code_hints` | [`crate::routes::memory::fetch_code_refs`] (kb-LOCAL `code_refs`) | #2 — HINTS, never a trust class |
 //!
 //! Nothing here is persisted, nothing here calls an LLM (the no-in-daemon-LLM
@@ -1198,9 +1198,9 @@ async fn matching_artifacts(
 }
 
 /// OPEN comments, scoped to `scope_ids`, through the ONE canonical collector
-/// (`routes::inbox::collect_open` — `review::load`, never a hand-rolled JSON
-/// parse, invariant #6). Only corpora that actually hold a scoped id are
-/// walked.
+/// (`routes::inbox::collect_open_for` — `review::load`, never a hand-rolled
+/// JSON parse, invariant #6). Only the review files of the scoped ids are
+/// opened: the pack is asked for on every turn, and a corpus can hold hundreds.
 ///
 /// `[kb-flag]` / `[kb-drift]` comments are EXCLUDED: they are already
 /// surfaced, per memory, as `flagged` / `drift_open` on the memories lane
@@ -1209,21 +1209,25 @@ async fn matching_artifacts(
 ///
 /// LEAK GUARD — private notes never enter here: this lane has no visibility
 /// parameter of its own and inherits the public-only projection from
-/// `inbox::collect_open` (the ONE canonical collector). A filter added here
-/// would be a second, driftable copy of the same rule.
+/// `inbox::collect_open_for` (the ONE canonical collector). A filter added
+/// here would be a second, driftable copy of the same rule.
 async fn collect_scoped_comments(
     state: &Arc<KbHandles>,
     scope_ids: &HashSet<(String, String)>,
 ) -> Vec<ContextComment> {
-    let kbs_in_scope: BTreeSet<&str> = scope_ids.iter().map(|(kb, _)| kb.as_str()).collect();
+    let mut ids_by_kb: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (kb, id) in scope_ids {
+        ids_by_kb.entry(kb).or_default().insert(id.clone());
+    }
     let mut futs: Vec<super::CorpusFut<'_, Vec<crate::routes::inbox::InboxItem>>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
-        if !kbs_in_scope.contains(kb_name.as_str()) {
+        let Some(ids) = ids_by_kb.remove(kb_name.as_str()) else {
             continue;
-        }
+        };
         let review_dir = state.paths.kb_review_dir(kb_name);
         futs.push(Box::pin(async move {
-            crate::routes::inbox::collect_open(kb_name.as_str(), ctx, &review_dir).await
+            crate::routes::inbox::collect_open_for(kb_name.as_str(), ctx, &review_dir, Some(ids))
+                .await
         }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,

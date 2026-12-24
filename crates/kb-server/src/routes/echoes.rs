@@ -161,19 +161,19 @@ pub async fn list(
     let today = chrono::Utc::now().date_naive();
     let buckets = anniversary_buckets(today);
 
-    // Doc metadata in ONE scan (the facets/resurface pattern — list_docs
-    // always projects `created_unix`, so no per-item round-trip). Memory /
-    // session-transcript docs are excluded from `docs_meta` (the
-    // created/read lanes), matching resurface: they have their own
-    // attention economies (recall / the sessions worklog). The SAME scan
-    // feeds the CT-E6 beliefs lane below (`docs` stays alive; no second
-    // storage round-trip, no fan-out — see that section's doc comment).
-    let docs = match ctx.storage.list_docs(u32::MAX).await {
+    // Doc metadata from the shared gallery memo (the facets/resurface
+    // pattern — its rows always carry `created_unix`, so no per-item
+    // round-trip). Memory / session-transcript docs are excluded from
+    // `docs_meta` (the created/read lanes), matching resurface: they have
+    // their own attention economies (recall / the sessions worklog). The
+    // SAME rows feed the CT-E6 beliefs lane below (no second storage
+    // round-trip, no fan-out — see that section's doc comment).
+    let (rows, _edge_counts) = match crate::routes::docs::gallery_snapshot(ctx).await {
         Ok(r) => r,
         Err(e) => return error_to_problem_json(&e),
     };
     let mut docs_meta: HashMap<String, DocMeta> = HashMap::new();
-    for doc in &docs {
+    for doc in rows.iter().map(|r| &r.doc) {
         if doc
             .kb_category
             .as_deref()
@@ -210,10 +210,10 @@ pub async fn list(
         items.extend(read_echoes_for_bucket(bucket, &counts, &docs_meta));
     }
 
-    // Sessions — one full-table scan (mirrors `list_docs(u32::MAX)` above;
-    // `sessions_list` already collapses multi-capture in SQL, #11, but
-    // `collapse_newest_capture` below re-applies it defensively/purely so
-    // the policy is unit-testable without a DB).
+    // Sessions — one full-table scan (`sessions_list` already collapses
+    // multi-capture in SQL, #11, but `collapse_newest_capture` below
+    // re-applies it defensively/purely so the policy is unit-testable
+    // without a DB).
     let sessions = match ctx
         .storage
         .sessions_list(
@@ -235,16 +235,17 @@ pub async fn list(
 
     // CT-E6 — the beliefs lane. `echoes` is per-kb only (no `scope=all` —
     // see the module doc comment), so this stays per-kb too: no invariant
-    // #28 fan-out to add, no new storage round-trip either (reuses `docs`
+    // #28 fan-out to add, no new storage round-trip either (reuses `rows`
     // above). "Memory-scoped" has no first-class flag in `KbConfig` to
     // check, so this infers it the same way the `docs_meta` loop above
     // does and `lib::backfill_memory_links_seed`: a kb with at least one
     // `"memory-*"`-except-`memory-session` doc IS memory-scoped for this
     // lane's purposes; a kb with none gets an empty lane and no caveat.
+    let docs = rows.iter().map(|r| &r.doc);
     let has_memory_docs = docs
-        .iter()
+        .clone()
         .any(|d| is_memory_category(d.kb_category.as_deref()));
-    let mut beliefs = belief_echoes(&buckets, kb_name.as_str(), &docs);
+    let mut beliefs = belief_echoes(&buckets, kb_name.as_str(), docs);
     beliefs.sort_by(|a, b| {
         a.months_ago
             .cmp(&b.months_ago)
@@ -511,15 +512,15 @@ fn is_memory_category(category: Option<&str>) -> bool {
 }
 
 /// Reverse `kb_supersedes` pointer, keyed by the SUPERSEDED (target) id —
-/// built from the SAME full-kb `list_docs` scan already in hand, unlike
-/// the on-demand `find_superseded_by` the lineage route calls per hop.
+/// built from the SAME full-kb rows already in hand, unlike the on-demand
+/// `find_superseded_by` the lineage route calls per hop.
 /// Ties (more than one doc claiming to supersede the same predecessor —
 /// nothing at write time prevents that) resolve to the same deterministic
 /// winner `Storage::find_superseded_by` sorts to: `created_unix`
 /// ascending (`None` first), then `id` ascending.
-fn superseded_by_map(
-    docs: &[kb_core::storage::lance::DocSummary],
-) -> HashMap<&str, &kb_core::storage::lance::DocSummary> {
+fn superseded_by_map<'a>(
+    docs: impl IntoIterator<Item = &'a kb_core::storage::lance::DocSummary>,
+) -> HashMap<&'a str, &'a kb_core::storage::lance::DocSummary> {
     let mut map: HashMap<&str, &kb_core::storage::lance::DocSummary> = HashMap::new();
     for d in docs {
         let Some(target) = d.kb_supersedes.as_deref() else {
@@ -547,14 +548,14 @@ fn superseded_by_map(
 /// (MI-W2.3's soft-forget tombstone) takes priority over `superseded`
 /// (a forgotten memory that also has a successor is still shown as
 /// forgotten — that's its current, terminal state).
-fn belief_echoes(
+fn belief_echoes<'a>(
     buckets: &[DayBucket],
     kb_name: &str,
-    docs: &[kb_core::storage::lance::DocSummary],
+    docs: impl IntoIterator<Item = &'a kb_core::storage::lance::DocSummary> + Clone,
 ) -> Vec<BeliefOut> {
     let target: HashMap<NaiveDate, u8> = buckets.iter().map(|b| (b.date, b.months_ago)).collect();
-    let superseded_by = superseded_by_map(docs);
-    docs.iter()
+    let superseded_by = superseded_by_map(docs.clone());
+    docs.into_iter()
         .filter(|d| is_memory_category(d.kb_category.as_deref()))
         .filter_map(|d| {
             let created = d.created_unix?;

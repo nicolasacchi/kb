@@ -429,9 +429,21 @@ async fn metrics_endpoint_detailed_when_enabled() {
         "per-kb recorded the docs read"
     );
 
-    // Pipeline snapshot present + enabled, stable 8-variant storage shape.
+    // The route list names the route as registered, not the kb asked for.
+    let slowest = detailed["slowest_routes"]
+        .as_array()
+        .expect("slowest_routes");
+    assert!(
+        slowest
+            .iter()
+            .any(|r| r["route"] == "GET /api/kb/{kb}/docs"),
+        "{slowest:?}"
+    );
+    assert!(!detailed["slowest_routes"].to_string().contains("smoke"));
+
+    // Pipeline snapshot present + enabled, stable 9-variant storage shape.
     assert_eq!(detailed["pipeline"]["enabled"], serde_json::json!(true));
-    assert_eq!(detailed["pipeline"]["storage"].as_array().unwrap().len(), 8);
+    assert_eq!(detailed["pipeline"]["storage"].as_array().unwrap().len(), 9);
 }
 
 #[tokio::test]

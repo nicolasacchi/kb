@@ -61,8 +61,10 @@ pub const EMBED_INPUT_CAP_BYTES: usize = 32 * 1024;
 /// Returns `text` unchanged when it fits within [`EMBED_INPUT_CAP_BYTES`];
 /// otherwise the longest prefix at or under the cap that ends on a UTF-8
 /// char boundary. Walks back from the cap index rather than slicing
-/// blindly, so a multi-byte char straddling the cut never panics.
-fn cap_embed_input(text: &str) -> &str {
+/// blindly, so a multi-byte char straddling the cut never panics. Two texts
+/// with an equal result get the same vector, which is how the indexer decides
+/// whether an edit needs a new one.
+pub(crate) fn cap_embed_input(text: &str) -> &str {
     if text.len() <= EMBED_INPUT_CAP_BYTES {
         return text;
     }

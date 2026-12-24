@@ -1252,6 +1252,39 @@ binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
 
+## Rolling back across V0051 (unfinished index work)
+
+V0051 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
+changes no existing row. The first table names the files the daemon has stored
+but not finished: their links, code references, session data or snapshots are
+still to be written. It is empty when nothing is being indexed. If the daemon
+stops in the middle of its work, the next start finishes those files and does
+not embed them again.
+
+The first start after the upgrade also looks once for files that an older version
+left half finished. The next reconcile pass finishes the ones it finds. It cannot
+recognise every case: a file whose work was cut off in the middle, and a session
+capture that was indexed before and then changed, can look complete. If links or
+session data are missing for such a file, run `kb reindex <kb>`. It writes all of
+it again and embeds nothing that did not change. The same command helps after a
+power cut, which can lose the newest entries of the table.
+
+A file that fails three times in a row is no longer tried. It shows up as an open
+error that starts with `follow-up:` and in the quarantine list. Fix the cause,
+then restore the file from quarantine or run `kb reindex <kb>`.
+
+Like every schema migration, V0051 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0051 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V51 on disk at <path> is NEWER than this
+binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent

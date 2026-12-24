@@ -30,9 +30,7 @@ use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::card::CAPTURE_PENDING_REASON;
 use kb_core::sessions::checks::Outcome;
 use kb_core::sessions::session_brief::*;
-use kb_core::sessions::view::{
-    conversation, session_view, ConvOpts, SessionView, TailBlocks, ViewOptions,
-};
+use kb_core::sessions::view::{conversation, ConvOpts, SessionView};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -188,7 +186,7 @@ async fn load_view(
     parts: &[kb_core::storage::sqlite::SegmentPart],
     secrets: bool,
 ) -> Result<Arc<SessionView>, &'static str> {
-    let Some((kb, artifact_id, abs, mtime_unix)) = locate_capture(state, session_id).await else {
+    let Some(capture) = locate_capture(state, session_id).await else {
         return Err(REASON_TRANSCRIPT_UNREADABLE);
     };
     let scrub = ScrubOptions {
@@ -201,34 +199,10 @@ async fn load_view(
             return Ok(c.view);
         }
     }
-    if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, tag) {
-        return Ok(hit);
-    }
-    let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&abs)).await;
-    let Ok(Ok(html)) = read else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let Some(jsonl) = kb_core::sessions::recover_jsonl_from_capture(&html) else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let built = tokio::task::spawn_blocking(move || {
-        let text = if scrub.any() {
-            scrub_transcript(&jsonl, &scrub).0
-        } else {
-            jsonl
-        };
-        let tail = TailBlocks::from_html(&html);
-        session_view(&text, &tail, &ViewOptions::default())
-    })
-    .await;
-    let Ok(view) = built else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let view = Arc::new(view);
-    state
-        .view_cache
-        .put(&kb, &artifact_id, mtime_unix, tag, view.clone());
-    Ok(view)
+    super::sessions_chain_view::single_view(state, &capture, scrub, tag)
+        .await
+        .map(|served| served.view)
+        .map_err(|_| REASON_TRANSCRIPT_UNREADABLE)
 }
 
 /// Pending asks of the conversation projection. `conversation()` marks an ask
