@@ -11,7 +11,7 @@
 //! viewers because the anchor closed (spec 5) leaves the option
 //! untouched, and a runner shutdown leaves it intact, so a restart
 //! re-opens the viewers a user opened. Only an explicit `viewer_close`
-//! deregisters (rewrites the option).
+//! and the idle close of a REST viewer deregister (rewrite the option).
 
 use std::path::Path;
 

@@ -756,11 +756,24 @@ impl<S: Supervisor> Runner<S> {
         }
         let _lock = self.id_lock(id).await;
         let lock = _lock.lock().await;
+        // A pause or a kill may have held the lock and ended the terminal
+        // meanwhile. A key that waited for it must not attach a client to a
+        // holder that is gone.
+        if !self.holder_socket(id).exists() {
+            return Err(RunnerError::NoSession(format!("no session {id}")));
+        }
         {
-            let viewers = self.viewers.lock().await;
-            if viewers.contains_key(&(id.to_string(), viewer.to_string())) {
-                drop(lock);
-                return Ok(());
+            let mut viewers = self.viewers.lock().await;
+            let key = (id.to_string(), viewer.to_string());
+            if let Some(open) = viewers.get_mut(&key) {
+                if !open.client.pump().is_closed() {
+                    open.last_input = tokio::time::Instant::now();
+                    drop(lock);
+                    return Ok(());
+                }
+                // Its client ended while the terminal lives on, and a closed
+                // pty never takes a key again: open a new one in its place.
+                viewers.remove(&key);
             }
             drop(viewers);
             // A stream's own hidden client rides the slot it reserved at
@@ -793,11 +806,19 @@ impl<S: Supervisor> Runner<S> {
         // entry API still discards a same-key race as defence in depth.
         viewers
             .entry((id.to_string(), viewer.to_string()))
-            .or_insert(Viewer { client, stream });
+            .or_insert(Viewer {
+                client,
+                stream,
+                last_input: tokio::time::Instant::now(),
+            });
         drop(viewers);
-        // The per-id lock is still held here on purpose: the durable
-        // write is serialized with other opens/closes for this session.
-        self.persist_viewers(id).await;
+        // The durable set never names a stream viewer, so opening one leaves
+        // it as it is and the first key saves a tmux process.
+        if !stream {
+            // The per-id lock is still held here on purpose: the durable
+            // write is serialized with other opens/closes for this session.
+            self.persist_viewers(id).await;
+        }
         drop(lock);
         Ok(())
     }
@@ -820,21 +841,67 @@ impl<S: Supervisor> Runner<S> {
     }
 
     /// Close one viewer's hidden client (SIGHUP + reap, drop the pump).
-    /// Deregisters: the durable `@kb_viewers` is rewritten.
+    /// Deregisters: the durable `@kb_viewers` is rewritten, unless the viewer
+    /// was a stream's own and so was never in it.
     pub async fn viewer_close(&self, id: &str, viewer: &str) -> Result<(), RunnerError> {
-        {
+        let stream = {
             let mut viewers = self.viewers.lock().await;
             match viewers.remove(&(id.to_string(), viewer.to_string())) {
-                Some(_) => {}
+                Some(closed) => closed.stream,
                 None => {
                     return Err(RunnerError::NoViewer(format!(
                         "no viewer `{viewer}` for {id}"
                     )));
                 }
             }
+        };
+        if !stream {
+            self.persist_viewers(id).await;
         }
-        self.persist_viewers(id).await;
         Ok(())
+    }
+
+    /// Close every REST and stream hidden client that has had no input for
+    /// [`IDLE_CLOSE_AFTER`](crate::viewer::IDLE_CLOSE_AFTER); never a local
+    /// attach. A REST viewer is deregistered, which frees its viewer slot. A
+    /// stream keeps its slot and its socket. The next key opens either again.
+    ///
+    /// The candidates are found without the per-id lock and checked again
+    /// under it. The last word is the time read under the viewers lock, where
+    /// [`Runner::viewer_pump_for_input`] also writes it: a key either comes
+    /// first and keeps the client, or finds no client and opens a new one. A
+    /// terminal whose lock is taken (launch, kill, pause, an open) waits for
+    /// the next pass instead of holding up the others.
+    pub async fn close_idle_viewers(&self) {
+        let due: std::collections::BTreeSet<String> = {
+            let viewers = self.viewers.lock().await;
+            viewers
+                .iter()
+                .filter(|((_, name), v)| v.idle_close_due(name))
+                .map(|((sid, _), _)| sid.clone())
+                .collect()
+        };
+        for id in due {
+            let lock = self.id_lock(&id).await;
+            let Some(_held) = lock.try_lock() else {
+                continue;
+            };
+            let mut deregistered = false;
+            {
+                let mut viewers = self.viewers.lock().await;
+                viewers.retain(|(sid, name), v| {
+                    if *sid != id || !v.idle_close_due(name) {
+                        return true;
+                    }
+                    tracing::info!(%id, viewer = %name, "idle hidden client closed");
+                    deregistered |= !v.stream;
+                    false
+                });
+            }
+            if deregistered {
+                self.persist_viewers(&id).await;
+            }
+        }
     }
 
     /// Close every viewer of a session (kill; anchor-closed cleanup).
@@ -843,8 +910,8 @@ impl<S: Supervisor> Runner<S> {
     /// is a registration of opened viewers, and anchor-close/shutdown
     /// teardown must not deregister it (the anchor-closed watcher fires
     /// at shutdown, before a restart re-opens the registered set). Only
-    /// `viewer_close` deregisters. A killed session's holder is
-    /// destroyed with it, so its option dies too.
+    /// `viewer_close` and the idle close deregister. A killed session's
+    /// holder is destroyed with it, so its option dies too.
     pub async fn close_viewers_for(&self, id: &str) {
         let mut viewers = self.viewers.lock().await;
         viewers.retain(|(sid, _), _| sid != id);
@@ -866,6 +933,23 @@ impl<S: Supervisor> Runner<S> {
         viewers
             .get(&(id.to_string(), viewer.to_string()))
             .map(|v| v.client.pump_handle())
+    }
+
+    /// [`Runner::viewer_pump`] for a caller that is about to type. It records
+    /// the time in the same step, so the idle close cannot take the client
+    /// before the bytes are written.
+    pub async fn viewer_pump_for_input(
+        &self,
+        id: &str,
+        viewer: &str,
+    ) -> Option<crate::responder::PumpHandle> {
+        let mut viewers = self.viewers.lock().await;
+        viewers
+            .get_mut(&(id.to_string(), viewer.to_string()))
+            .map(|v| {
+                v.last_input = tokio::time::Instant::now();
+                v.client.pump_handle()
+            })
     }
 
     /// Pump stats for a viewer: `(bytes_drained, queries_answered)`.
@@ -1206,6 +1290,53 @@ mod tests {
             !host.runner.paste_only(IDS[0]).await,
             "the newer value in memory stays"
         );
+    }
+
+    /// The idle close takes REST and stream clients and never a local attach,
+    /// whose registration stays in the durable set.
+    #[tokio::test]
+    async fn the_idle_close_never_takes_a_local_attach() {
+        let host = FakeHost::new(&[]);
+        let runner = &host.runner;
+        let id = IDS[0];
+        for viewer in ["local:4242", "spa"] {
+            runner.viewer_open(id, viewer, 80, 24).await.unwrap();
+        }
+        runner
+            .stream_viewer_open(id, "ws-aaaa1111bb", 80, 24)
+            .await
+            .unwrap();
+        crate::viewer::pass_time(crate::viewer::IDLE_CLOSE_AFTER * 6).await;
+        runner.close_idle_viewers().await;
+        assert!(runner.has_viewer(id, "local:4242").await);
+        assert!(!runner.has_viewer(id, "spa").await);
+        assert!(!runner.has_viewer(id, "ws-aaaa1111bb").await);
+        let calls = host.calls();
+        let durable = calls.iter().rfind(|c| c.contains("@kb_viewers"));
+        assert!(
+            durable.is_some_and(|c| c.ends_with("@kb_viewers local:4242")),
+            "{calls:?}"
+        );
+    }
+
+    /// A terminal that a launch, a kill or a pause holds is left alone and
+    /// does not hold up the pass; the next pass closes its idle client.
+    #[tokio::test]
+    async fn the_idle_close_skips_a_terminal_whose_lock_is_taken() {
+        let host = FakeHost::new(&[]);
+        let runner = &host.runner;
+        for id in [IDS[0], IDS[1]] {
+            runner.viewer_open(id, "spa", 80, 24).await.unwrap();
+        }
+        crate::viewer::pass_time(crate::viewer::IDLE_CLOSE_AFTER).await;
+        let lock = runner.id_lock(IDS[0]).await;
+        let held = lock.lock().await;
+        runner.close_idle_viewers().await;
+        assert!(runner.has_viewer(IDS[0], "spa").await, "left alone");
+        assert!(!runner.has_viewer(IDS[1], "spa").await);
+        drop(held);
+        runner.close_idle_viewers().await;
+        assert!(!runner.has_viewer(IDS[0], "spa").await);
     }
 
     #[tokio::test]

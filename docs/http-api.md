@@ -3318,7 +3318,8 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             stream upgrade (T12).
                                             `?ticket=<t>&from=<offset>
                                             &epoch=<e>&mseq=<n>
-                                            &history=<lines>` (all
+                                            &history=<lines>
+                                            &profile=<p>` (all
                                             optional except ticket). A
                                             resume carries the tap
                                             epoch the client's last
@@ -3336,12 +3337,13 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `partial: true`. The relay
                                             forwards them to the runner's
                                             `stream` request (`{id, from,
-                                            epoch?, mseq?, history?}`,
-                                            the last three omitted when
-                                            absent; a runner that does
-                                            not know `history` is asked
-                                            again without it) and the
-                                            runner
+                                            epoch?, mseq?, history?,
+                                            profile?}`, the last four
+                                            omitted when absent; a
+                                            runner that does not know
+                                            `history` or `profile` is
+                                            asked again without it) and
+                                            the runner
                                             puts them into the tap's
                                             `ResumeFrom`: the tap
                                             resumes from its ring only
@@ -3351,7 +3353,13 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             (seed). `epoch`/`mseq`
                                             without `from` are
                                             validated but dropped (a
-                                            full join). Handler-side
+                                            full join). `profile` is
+                                            `phone` (a full join sends
+                                            at most 20,000 history
+                                            lines) or `desktop` (50,000,
+                                            the default, not forwarded),
+                                            and any other value is a
+                                            400. Handler-side
                                             gate
                                             order: enabled (bodiless
                                             404 for ANY request) -> id
@@ -3365,7 +3373,8 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             (403) -> missing ticket /
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
-                                            `epoch`/`mseq`/`history`
+                                            `epoch`/`mseq`/`history`/
+                                            `profile`
                                             parse (400)
                                             -> socket cap 48 (503) ->
                                             single-use ticket (bound

@@ -108,6 +108,18 @@ keystroke. A stream reserves its slot when it opens, whether or not it ever
 types, and holds it until the stream ends, so two simultaneous opens cannot
 both take the last slot.
 
+**Idle hidden clients close.** tmux draws all output for every attached client, also
+for a hidden one whose output is thrown away. So the runner looks once a minute and
+closes the hidden client of a viewer that has had no input for 10 minutes:
+
+- The **REST** viewer (the phone's keys, the composer and dispatch share one, named
+  `spa`) leaves the durable viewer set and frees its slot. The next key opens it again.
+  If other viewers took all the slots in the meantime, that key is refused with
+  `too-many-viewers`.
+- A browser **stream** loses only the hidden client. Its socket, its output and its slot
+  stay, and its next key opens the client again.
+- A local `kb-term attach` (viewer id `local:<pid>`) is never closed this way.
+
 `kb-termd` (Rust) is the runner: it fronts launch, kill, paste, keys, read and
 history over `runner.sock` (mode 0600, connections from another uid are
 rejected) and relays the tap stream for kb-server. `runner.sock` lives in its own
@@ -123,8 +135,12 @@ asks that terminal only. These counts do not grow with the number of terminals:
 | action | tmux processes |
 |---|---|
 | describe one terminal (all its options and pane facts in one chained call) | 1 |
-| first key, paste or Enter through a viewer (describe, attach, record the viewer) | 3, plus the paste itself |
+| first key, paste or Enter through a REST or `kb-term attach` viewer (describe, attach, record the viewer) | 3, plus the paste itself |
+| first key of a browser stream (describe, attach) | 2 |
 | later key or Enter | 0 |
+| first key after the idle close | the same as the first key |
+| idle close of a REST viewer (record the viewer set) | 1 |
+| idle close of a stream's hidden client, or the end of a stream | 0 |
 | paste through an open viewer | 1 |
 | take the grid | 5 |
 | write a label, a pin or both | 1 |
@@ -395,6 +411,15 @@ seed was taken at.
   tap lets it fall up to 24 MiB behind the head instead of the usual 8 MiB. A viewer
   that falls further behind gets `error{too-far-behind}` and the tap closes its
   socket, so the client reconnects.
+- **A phone keeps less history:** its terminal holds 20,000 lines and drops the rest.
+  `?profile=phone` on the WebSocket tells the tap, so a join for all the history sends
+  at most 20,000 lines and not 50,000: when the reader asks for the older lines, when a
+  later resume ends in a full join, and with a tap that does not know `history`. The
+  relay passes it on as the optional `profile` of the runner's `stream` request, and the
+  runner as the profile of the tap's `viewer-open`. Without it, or with `desktop`, the
+  relay leaves the field out. Any other value is a 400 that keeps the ticket. An older
+  runner refuses the field; the relay then asks again without it, and the phone gets the
+  long history. Every tap already knows the profile.
 - **The seed says which markers it covers:** `seed.mseq` is the newest marker
   sequence whose effect is already in it. A client stores it as its own `mseq`, or
   its first resume would replay every old grid change. It is absent from older taps.
@@ -3749,6 +3774,13 @@ record (no socket) is listed as a stale row that carries its `ended` block.
 
 The runner enforces viewer presence only. How long a viewer must have been
 away is the daemon's job, since the runner has no memory of a detach.
+The web's REST viewer (`spa`) counts as present only until the idle close takes it, 10
+to 11 minutes after its last input. Until then an automatic pause answers
+`aborted:viewer`; after that a key or a Send of long ago no longer blocks one. An
+open browser stream or a local attach blocks it for as long as it is connected,
+also when its hidden client was closed. The two never collide: both work under the
+terminal's lock, and the idle close skips a terminal that a pause holds. A key that
+waited for that lock finds the terminal gone and opens no client.
 `session_activity` is tmux's best measure of "last client input" and is
 unverified for pasted input until the host drill.
 

@@ -33,7 +33,9 @@
 //! does for the CLI. Every other client frame is re-encoded
 //! byte-identically and forwarded to the tap. The hidden client is
 //! opened lazily on the first input byte (a watch-only stream never
-//! spawns one) and closed when the splice ends. It is registered as a
+//! spawns one) and closed when the splice ends, or earlier when nobody
+//! has typed for a while; the next input byte then opens it again on the
+//! same stream. It is registered as a
 //! STREAM viewer on its viewer record (never recognised by its name), so
 //! it stays out of the durable viewer set.
 //!
@@ -69,13 +71,14 @@ pub fn tap_socket_path<S: crate::runner::supervisor::Supervisor>(
 /// stream epoch the client echoes (absent = the empty epoch, which the
 /// tap never matches) and `mseq` the newest marker sequence it applied
 /// (absent = 0). Both are ignored without `from`. `history` is the most
-/// history lines a full join sends (absent = all).
+/// history lines a full join sends (absent = all that `profile` holds).
 pub fn join_envelope(
     viewer: &str,
     from: Option<u64>,
     epoch: Option<&str>,
     mseq: Option<u64>,
     history: Option<u32>,
+    profile: Profile,
 ) -> Result<Vec<u8>, wire::WireError> {
     let resume = from.map(|offset| ResumeInfo {
         offset,
@@ -84,7 +87,7 @@ pub fn join_envelope(
     });
     let msg = ControlMessage::ViewerOpen {
         viewer: viewer.to_string(),
-        profile: Profile::Desktop,
+        profile,
         resume,
         history,
     };
@@ -106,6 +109,7 @@ pub async fn connect_tap<S: crate::runner::supervisor::Supervisor>(
     epoch: Option<&str>,
     mseq: Option<u64>,
     history: Option<u32>,
+    profile: Profile,
 ) -> Result<(tokio::net::UnixStream, String, crate::runner::StreamSlot), RunnerError> {
     if let Some(e) = epoch {
         if !wire::is_valid_epoch(e) {
@@ -132,7 +136,7 @@ pub async fn connect_tap<S: crate::runner::supervisor::Supervisor>(
     let mut tap = tokio::net::UnixStream::connect(&path)
         .await
         .map_err(|e| RunnerError::TapTimeout(format!("tap unavailable for {id}: {e}")))?;
-    let join = join_envelope(&viewer, from, epoch, mseq, history)
+    let join = join_envelope(&viewer, from, epoch, mseq, history, profile)
         .map_err(|e| RunnerError::Internal(format!("encode join envelope: {e}")))?;
     tap.write_all(&join)
         .await
@@ -237,11 +241,11 @@ impl<'a, S: crate::runner::supervisor::Supervisor> HiddenInput<'a, S> {
     }
 
     /// Close this stream's hidden client. Unconditional and idempotent:
-    /// a `deliver` future cancelled mid-`viewer_open` (the splice's
+    /// a `deliver` future cancelled while it opens the client (the splice's
     /// `select!` drops it) may have registered the viewer without ever
-    /// returning, so no local "opened" flag can be trusted. Closing a
-    /// viewer that was never opened is a cheap no-op (no spawn, no
-    /// durable write); a session already gone is fine too.
+    /// returning, so no local "opened" flag can be trusted. Closing never
+    /// starts a process; a viewer that was never opened, was closed as idle,
+    /// or whose session is already gone is fine too.
     pub async fn close(&mut self) {
         let _ = self.runner.viewer_close(self.id, self.viewer).await;
     }
@@ -249,21 +253,35 @@ impl<'a, S: crate::runner::supervisor::Supervisor> HiddenInput<'a, S> {
 
 impl<S: crate::runner::supervisor::Supervisor> InputSink for HiddenInput<'_, S> {
     async fn deliver(&mut self, bytes: Vec<u8>) -> Result<(), RunnerError> {
-        if !self.runner.has_viewer(self.id, self.viewer).await {
-            let Some((cols, rows)) = self.runner.current_grid(self.id).await else {
-                return Err(RunnerError::NoSession(format!("no session {}", self.id)));
-            };
-            self.runner
-                .stream_viewer_open(self.id, self.viewer, cols, rows)
-                .await?;
-        }
-        let pump = self
+        let open = self
             .runner
-            .viewer_pump(self.id, self.viewer)
-            .await
-            .ok_or_else(|| {
-                RunnerError::NoViewer(format!("no viewer `{}` for {}", self.viewer, self.id))
-            })?;
+            .viewer_pump_for_input(self.id, self.viewer)
+            .await;
+        let pump = match open {
+            Some(pump) if !pump.is_closed() => pump,
+            // The first key, the first one after the idle close, or one that
+            // finds its client ended while the terminal lives on.
+            _ => {
+                let Some((cols, rows)) = self.runner.current_grid(self.id).await else {
+                    return Err(RunnerError::NoSession(format!("no session {}", self.id)));
+                };
+                self.runner
+                    .stream_viewer_open(self.id, self.viewer, cols, rows)
+                    .await?;
+                let pump = self
+                    .runner
+                    .viewer_pump_for_input(self.id, self.viewer)
+                    .await
+                    .ok_or_else(|| {
+                        RunnerError::NoViewer(format!(
+                            "no viewer `{}` for {}",
+                            self.viewer, self.id
+                        ))
+                    })?;
+                crate::viewer::client_started(&pump).await;
+                pump
+            }
+        };
         pump.write(bytes).await?;
         // Typing clears a `paste_only` latch, like the `keys` RPC; the
         // durable write only happens when the latch is actually set.
@@ -462,9 +480,22 @@ mod tests {
         }
     }
 
+    /// The join of a desktop that wants all the history.
+    fn desktop_join(from: Option<u64>, epoch: Option<&str>, mseq: Option<u64>) -> Vec<u8> {
+        join_envelope("abcd1234", from, epoch, mseq, None, Profile::Desktop).expect("encode")
+    }
+
+    /// [`connect_tap`] for a desktop that wants a full join.
+    async fn full_join<S: crate::runner::supervisor::Supervisor>(
+        runner: &Runner<S>,
+        id: &str,
+    ) -> Result<(tokio::net::UnixStream, String, crate::runner::StreamSlot), RunnerError> {
+        connect_tap(runner, id, None, None, None, None, Profile::Desktop).await
+    }
+
     #[test]
     fn join_envelope_full_join_carries_no_resume() {
-        let bytes = join_envelope("abcd1234", None, None, None, None).expect("encode");
+        let bytes = desktop_join(None, None, None);
         let (viewer, profile) = viewer_open(&bytes);
         assert_eq!(viewer, "abcd1234");
         assert_eq!(profile, Profile::Desktop);
@@ -487,11 +518,18 @@ mod tests {
 
     #[test]
     fn join_envelope_with_from_carries_the_clients_epoch_and_mseq() {
-        let bytes =
-            join_envelope("abcd1234", Some(1234), Some("0123abcd"), Some(7), None).expect("encode");
+        let bytes = join_envelope(
+            "abcd1234",
+            Some(1234),
+            Some("0123abcd"),
+            Some(7),
+            None,
+            Profile::Phone,
+        )
+        .expect("encode");
         let (viewer, profile) = viewer_open(&bytes);
         assert_eq!(viewer, "abcd1234");
-        assert_eq!(profile, Profile::Desktop);
+        assert_eq!(profile, Profile::Phone, "a resume names the profile too");
         let r = resume_of(&bytes);
         assert_eq!(r.offset, 1234);
         assert_eq!(
@@ -503,8 +541,7 @@ mod tests {
 
     #[test]
     fn join_envelope_without_an_epoch_keeps_the_empty_epoch_full_join_fallback() {
-        let bytes = join_envelope("abcd1234", Some(1234), None, None, None).expect("encode");
-        let r = resume_of(&bytes);
+        let r = resume_of(&desktop_join(Some(1234), None, None));
         assert_eq!(r.offset, 1234);
         assert_eq!(r.mseq, 0);
         assert!(
@@ -515,8 +552,7 @@ mod tests {
 
     #[test]
     fn join_envelope_ignores_epoch_and_mseq_without_from() {
-        let bytes =
-            join_envelope("abcd1234", None, Some("0123abcd"), Some(7), None).expect("encode");
+        let bytes = desktop_join(None, Some("0123abcd"), Some(7));
         let text = String::from_utf8(bytes[5..].to_vec()).unwrap();
         assert!(text.contains("\"resume\":null"), "full join body: {text}");
     }
@@ -533,11 +569,11 @@ mod tests {
     #[test]
     fn join_envelope_names_a_history_only_when_one_was_asked_for() {
         for from in [None, Some(5)] {
-            let short =
-                join_envelope("abcd1234", from, Some("e"), Some(1), Some(2000)).expect("encode");
+            let short = join_envelope("abcd1234", from, None, None, Some(2000), Profile::Desktop)
+                .expect("encode");
             assert_eq!(history_of(&short), Some(2000), "from {from:?}");
             // An older tap must be able to read a join that asks for nothing.
-            let plain = join_envelope("abcd1234", from, Some("e"), Some(1), None).expect("encode");
+            let plain = desktop_join(from, None, None);
             let text = String::from_utf8(plain[5..].to_vec()).unwrap();
             assert!(!text.contains("history"), "{text}");
         }
@@ -552,9 +588,17 @@ mod tests {
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
         for bad in ["", "a b", "x\n", &"a".repeat(65)] {
-            let err = connect_tap(&runner, "abcd1234", Some(5), Some(bad), None, None)
-                .await
-                .unwrap_err();
+            let err = connect_tap(
+                &runner,
+                "abcd1234",
+                Some(5),
+                Some(bad),
+                None,
+                None,
+                Profile::Desktop,
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.code(), "bad-request", "epoch {bad:?}");
         }
     }
@@ -597,11 +641,10 @@ mod tests {
         let cfg =
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
-        let (tap, minted, _slot) =
-            tokio::time::timeout(DEADLINE, connect_tap(&runner, id, None, None, None, None))
-                .await
-                .expect("connect deadline")
-                .expect("connect to fake tap");
+        let (tap, minted, _slot) = tokio::time::timeout(DEADLINE, full_join(&runner, id))
+            .await
+            .expect("connect deadline")
+            .expect("connect to fake tap");
         let (client_end, mut test_end) = tokio::net::UnixStream::pair().unwrap();
         let (tap_read, tap_write) = tap.into_split();
         let (client_read, client_write) = client_end.into_split();
@@ -671,12 +714,8 @@ mod tests {
         let cfg =
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
-        let (_t1, v1, _s1) = connect_tap(&runner, id, None, None, None, None)
-            .await
-            .expect("first");
-        let (_t2, v2, _s2) = connect_tap(&runner, id, None, None, None, None)
-            .await
-            .expect("second");
+        let (_t1, v1, _s1) = full_join(&runner, id).await.expect("first");
+        let (_t2, v2, _s2) = full_join(&runner, id).await.expect("second");
         assert_ne!(v1, v2, "each stream open mints its own viewer id");
         let seen = tokio::time::timeout(DEADLINE, tap_task)
             .await
@@ -766,17 +805,13 @@ mod tests {
         let runner = Runner::direct(cfg);
         // No session directory at all: "no such session" (code
         // `not-found`, a 404 at kb-server).
-        let err = connect_tap(&runner, "abcd1234", None, None, None, None)
-            .await
-            .unwrap_err();
+        let err = full_join(&runner, "abcd1234").await.unwrap_err();
         assert!(matches!(err, RunnerError::NotFound(_)), "got {err:?}");
         // The session directory exists but nothing listens on its
         // tap.sock: an upstream failure (`tap-timeout`, a 502), never
         // the same 404.
         std::fs::create_dir_all(run_dir.join("s").join("abcd1234")).unwrap();
-        let err = connect_tap(&runner, "abcd1234", None, None, None, None)
-            .await
-            .unwrap_err();
+        let err = full_join(&runner, "abcd1234").await.unwrap_err();
         assert!(matches!(err, RunnerError::TapTimeout(_)), "got {err:?}");
     }
 
@@ -993,9 +1028,10 @@ mod tests {
 
     /// A fake tmux whose `attach-session` is a raw-mode byte recorder:
     /// the hidden client's pty slave is `cat >> OUT` after `stty raw
-    /// -echo` (READY is touched once raw), every other tmux call
-    /// succeeds, and `display-message` reports a live 80x24 pane. Every
-    /// `set-option` is appended to `<dir>/set.log` (the durable writes).
+    /// -echo` and one drawn byte (READY is touched after both), every
+    /// other tmux call succeeds, and `display-message` reports a live
+    /// 80x24 pane. Every `set-option` is appended to `<dir>/set.log` (the
+    /// durable writes).
     fn fake_tmux_runner() -> (
         Runner<crate::runner::supervisor::DirectSupervisor>,
         std::path::PathBuf,
@@ -1027,7 +1063,7 @@ mod tests {
             format!(
                 "#!/bin/sh\n\
                  case \"$*\" in\n\
-                 *attach-session*) stty raw -echo; : > {ready}; exec {tail} ;;\n\
+                 *attach-session*) stty raw -echo; printf .; : > {ready}; exec {tail} ;;\n\
                  *display-message*) printf '1234 0 0 80 24 0\\n'; exit 0 ;;\n\
                  *set-option*) echo \"$*\" >> {setlog}; exit 0 ;;\n\
                  esac\n\
@@ -1206,8 +1242,8 @@ mod tests {
         let mut sink = HiddenInput::new(&runner, id, viewer);
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(400),
-            // The future `HiddenInput::deliver` awaits for a first input;
-            // dropped mid-await exactly as the splice's `select!` does.
+            // An open dropped mid-await, as the splice's `select!` drops
+            // the one a first input awaits.
             runner.viewer_open(id, viewer, 80, 24),
         )
         .await;
@@ -1243,31 +1279,23 @@ mod tests {
             .unwrap();
         assert!(runner.has_viewer(id, "ws-x").await);
         assert!(runner.has_viewer(id, "ws-aaaa1111bb").await);
-        let sets = persisted_viewer_sets(&dir);
         assert_eq!(
-            sets.last().map(String::as_str),
-            Some("ws-x"),
-            "the REST viewer is in the durable set: {sets:?}"
+            persisted_viewer_sets(&dir),
+            ["ws-x"],
+            "the REST viewer is in the durable set, the stream viewer wrote nothing"
         );
-        assert!(
-            sets.iter().all(|set| !set.contains("ws-aaaa1111bb")),
-            "the stream viewer never is: {sets:?}"
+        runner.viewer_close(id, "ws-aaaa1111bb").await.unwrap();
+        assert_eq!(
+            persisted_viewer_sets(&dir),
+            ["ws-x"],
+            "closing the stream viewer writes nothing either"
         );
-    }
-
-    async fn wait_for_suffix(path: &std::path::Path, suffix: &[u8]) {
-        let start = std::time::Instant::now();
-        loop {
-            if std::fs::read(path).is_ok_and(|b| b.ends_with(suffix)) {
-                return;
-            }
-            assert!(
-                start.elapsed() < DEADLINE,
-                "timed out waiting for {suffix:?} at {}",
-                path.display()
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        runner.viewer_close(id, "ws-x").await.unwrap();
+        assert_eq!(
+            persisted_viewer_sets(&dir),
+            ["ws-x", ""],
+            "closing the REST viewer takes it out"
+        );
     }
 
     /// The lazy cold-open branch of `HiddenInput`: nothing pre-opened the
@@ -1298,14 +1326,14 @@ mod tests {
                 .write_all(&c2s_text(viewer, &input_json("xyz")))
                 .await
                 .unwrap();
-            // The first frame spawned the client; once its pty is raw the
-            // second frame is delivered exactly.
+            // The first frame spawned the client and waited for its pty to
+            // be raw, so both frames arrive exactly.
             wait_for(&ready, 0).await;
             client_peer
                 .write_all(&c2s_text(viewer, &input_json("123")))
                 .await
                 .unwrap();
-            wait_for_suffix(&out, b"123").await;
+            assert_eq!(wait_for(&out, 6).await, b"xyz123");
             drop(client_peer);
         };
         let (res, ()) = tokio::time::timeout(DEADLINE, async { tokio::join!(task, feed) })
@@ -1363,10 +1391,10 @@ mod tests {
         sink.close().await;
     }
 
-    /// The first keystroke of a stream starts three processes (describe its
-    /// own terminal, attach the hidden client, record the viewer set) however
-    /// many terminals the host has; a later one starts none, and a terminal
-    /// that does not answer is still `no-session`.
+    /// The first keystroke of a stream starts two processes (describe its
+    /// own terminal, attach the hidden client) however many terminals the
+    /// host has; a later one and the close start none, and a terminal that
+    /// does not answer is still `no-session`.
     #[tokio::test]
     async fn a_first_stream_keystroke_asks_only_its_own_terminal() {
         use crate::runner::discovery::fake_host::{FakeHost, IDS};
@@ -1376,7 +1404,7 @@ mod tests {
         sink.deliver(b"a".to_vec()).await.unwrap();
         host.client_attached().await;
         let first = host.calls();
-        assert_eq!(first.len(), 3, "{first:?}");
+        assert_eq!(first.len(), 2, "{first:?}");
         assert!(
             first
                 .iter()
@@ -1385,11 +1413,30 @@ mod tests {
         );
         sink.deliver(b"b".to_vec()).await.unwrap();
         assert_eq!(host.calls(), first, "a later keystroke starts nothing");
+        sink.close().await;
+        assert!(!host.runner.has_viewer(IDS[1], viewer).await);
+        assert_eq!(host.calls(), first, "the close starts nothing");
 
         host.stop_answering();
         let mut dead = HiddenInput::new(&host.runner, IDS[2], viewer);
         let err = dead.deliver(b"a".to_vec()).await.unwrap_err();
         assert_eq!(err.code(), "no-session", "{err}");
+    }
+
+    /// A stream whose hidden client ended while the terminal lives on opens a
+    /// new one for the next key, instead of ending on the closed pty.
+    #[tokio::test]
+    async fn a_stream_replaces_a_hidden_client_that_ended() {
+        use crate::runner::discovery::fake_host::{FakeHost, IDS};
+        let host = FakeHost::new(&[]);
+        let viewer = "ws-aaaa1111bb";
+        let mut sink = HiddenInput::new(&host.runner, IDS[0], viewer);
+        sink.deliver(b"a".to_vec()).await.unwrap();
+        host.typed(b"a").await;
+        let pump = host.runner.viewer_pump(IDS[0], viewer).await.unwrap();
+        pump.close();
+        sink.deliver(b"b".to_vec()).await.unwrap();
+        host.typed(b"ab").await;
         sink.close().await;
     }
 
@@ -1460,8 +1507,9 @@ mod tests {
     }
 
     /// A tap from before `history` closes on it: the runner joins once more
-    /// without it, under the same viewer, and does not ask that tap again. A
-    /// tap that takes its place is asked, and its answer arrives whole.
+    /// without it, under the same viewer and profile, and does not ask that
+    /// tap again. A tap that takes its place is asked, and its answer arrives
+    /// whole.
     #[tokio::test]
     async fn an_old_tap_is_joined_again_without_the_history_and_is_remembered() {
         let (runner, _out, _ready, _dir) = fake_tmux_runner();
@@ -1481,7 +1529,9 @@ mod tests {
                 let (mut conn, _) = old.accept().await.unwrap();
                 let join = read_chunk(&mut conn).await;
                 let history = history_of(&join);
-                asked.push((viewer_open(&join).0, history));
+                let (viewer, profile) = viewer_open(&join);
+                assert_eq!(profile, Profile::Phone, "history {history:?}");
+                asked.push((viewer, history));
                 if history.is_some() {
                     continue; // closed without a byte
                 }
@@ -1491,8 +1541,9 @@ mod tests {
             asked
         });
         let (_runner, sock, tx, server) = serve_runner(runner);
-        let request =
-            serde_json::json!({"v": 1, "op": "stream", "id": id, "from": null, "history": 2000});
+        let request = serde_json::json!({
+            "v": 1, "op": "stream", "id": id, "from": null, "history": 2000, "profile": "phone",
+        });
         let mut viewers = Vec::new();
         for _ in 0..2 {
             let (reply, mut reader) = open_stream_with(&sock, request.clone()).await;
@@ -1581,6 +1632,97 @@ mod tests {
         let _ = tokio::time::timeout(DEADLINE, server).await;
     }
 
+    /// A stream whose user stopped typing loses only its hidden client: its
+    /// connection and its viewer slot stay, and the next key opens the client
+    /// again and arrives as typed (an Enter sent before the pty is raw would
+    /// arrive as a newline). The close comes from the server's own task.
+    #[tokio::test]
+    async fn an_idle_stream_loses_its_hidden_client_and_the_next_key_opens_it_again() {
+        let (runner, out, _ready, dir) = fake_tmux_runner();
+        let id = "abcd1234";
+        let tap_dir = runner.sessions_dir().join(id);
+        std::fs::create_dir_all(&tap_dir).unwrap();
+        let tap_listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
+        // A tap that accepts and then just holds the connection open.
+        let tap = tokio::spawn(async move {
+            let (mut conn, _) = tap_listener.accept().await.unwrap();
+            let mut sink = Vec::new();
+            let _ = conn.read_to_end(&mut sink).await;
+        });
+        let (runner, sock, tx, server) = serve_runner(runner);
+        let (reply, mut reader) = open_stream(&sock, id).await;
+        assert_eq!(reply["status"], "ok", "{reply}");
+        let viewer = reply["data"]["viewer"].as_str().unwrap().to_string();
+        reader
+            .get_mut()
+            .write_all(&c2s_text(&viewer, &input_json("a")))
+            .await
+            .unwrap();
+        assert_eq!(wait_for(&out, 1).await, b"a");
+        assert!(runner.has_viewer(id, &viewer).await);
+
+        crate::viewer::pass_time(crate::viewer::IDLE_CLOSE_AFTER + crate::viewer::IDLE_CHECK_EVERY)
+            .await;
+        let start = std::time::Instant::now();
+        while runner.has_viewer(id, &viewer).await {
+            assert!(start.elapsed() < DEADLINE, "the idle client stayed open");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            runner.viewer_slots(id).await,
+            1,
+            "the stream keeps its slot"
+        );
+
+        reader
+            .get_mut()
+            .write_all(&c2s_text(&viewer, &input_json("\r")))
+            .await
+            .unwrap();
+        assert_eq!(wait_for(&out, 2).await, b"a\r", "the same stream types on");
+        assert!(runner.has_viewer(id, &viewer).await);
+        assert!(
+            persisted_viewer_sets(&dir).is_empty(),
+            "none of it touched the durable set"
+        );
+        drop(reader);
+        tap.abort();
+        let _ = tx.send(());
+        let _ = tokio::time::timeout(DEADLINE, server).await;
+    }
+
+    /// The `stream` op's profile reaches the tap's `viewer-open`; a request
+    /// without one (an older daemon, every desktop) is a desktop join.
+    #[tokio::test]
+    async fn the_stream_ops_profile_reaches_the_tap() {
+        let (runner, _out, _ready, _dir) = fake_tmux_runner();
+        let id = "abcd1234";
+        let tap_dir = runner.sessions_dir().join(id);
+        std::fs::create_dir_all(&tap_dir).unwrap();
+        let listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
+        let (_runner, sock, tx, server) = serve_runner(runner);
+        for (line, want) in [
+            (r#"{"op":"stream","id":"abcd1234"}"#, Profile::Desktop),
+            (
+                r#"{"op":"stream","id":"abcd1234","profile":"phone"}"#,
+                Profile::Phone,
+            ),
+        ] {
+            let mut conn = tokio::net::UnixStream::connect(&sock).await.unwrap();
+            conn.write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+            let (mut tap, _) = tokio::time::timeout(DEADLINE, listener.accept())
+                .await
+                .expect("accept deadline")
+                .expect("accept");
+            let join = read_chunk(&mut tap).await;
+            assert_eq!(viewer_open(&join).1, want, "{line}");
+        }
+        let _ = tx.send(());
+        let _ = tokio::time::timeout(DEADLINE, server).await;
+    }
+
     /// A hidden client that never reads its pty (a stuck harness) makes the
     /// 2 s write bound fire: the delivery fails `busy-pty`, and that error
     /// ENDS the splice. The runner connection closing is what the browser
@@ -1665,9 +1807,7 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
         runner.viewer_open(id, "cli-a", 80, 24).await.unwrap();
         runner.viewer_open(id, "cli-b", 80, 24).await.unwrap();
-        let err = connect_tap(&runner, id, None, None, None, None)
-            .await
-            .unwrap_err();
+        let err = full_join(&runner, id).await.unwrap_err();
         assert_eq!(err.code(), "too-many-viewers", "{err}");
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
@@ -1677,7 +1817,7 @@ mod tests {
         );
         // One slot frees up: the same stream now opens.
         runner.viewer_close(id, "cli-b").await.unwrap();
-        connect_tap(&runner, id, None, None, None, None)
+        full_join(&runner, id)
             .await
             .expect("under the cap the stream opens");
     }
@@ -1766,10 +1906,7 @@ mod tests {
         std::fs::create_dir_all(&tap_dir).unwrap();
         let _listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
         runner.viewer_open(id, "cli-a", 80, 24).await.unwrap();
-        let (a, b) = tokio::join!(
-            connect_tap(&runner, id, None, None, None, None),
-            connect_tap(&runner, id, None, None, None, None)
-        );
+        let (a, b) = tokio::join!(full_join(&runner, id), full_join(&runner, id));
         let (admitted, refused) = match (a, b) {
             (Ok(ok), Err(e)) | (Err(e), Ok(ok)) => (ok, e),
             (Ok(_), Ok(_)) => panic!("both opens were admitted past the cap"),
@@ -1796,9 +1933,7 @@ mod tests {
         let tap_dir = runner.sessions_dir().join(id);
         std::fs::create_dir_all(&tap_dir).unwrap();
         let _listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
-        let (tap, _viewer, slot) = connect_tap(&runner, id, None, None, None, None)
-            .await
-            .unwrap();
+        let (tap, _viewer, slot) = full_join(&runner, id).await.unwrap();
         let err = runner.viewer_open(id, "cli-a", 80, 24).await.unwrap_err();
         assert_eq!(err.code(), "too-many-viewers", "{err}");
         drop(tap);
@@ -1816,9 +1951,7 @@ mod tests {
         runner.cfg.max_viewers_per_session = 1;
         let id = "abcd1234";
         std::fs::create_dir_all(runner.sessions_dir().join(id)).unwrap();
-        let err = connect_tap(&runner, id, None, None, None, None)
-            .await
-            .unwrap_err();
+        let err = full_join(&runner, id).await.unwrap_err();
         assert!(matches!(err, RunnerError::TapTimeout(_)), "{err:?}");
         assert!(
             !runner.viewers_full(id).await,
