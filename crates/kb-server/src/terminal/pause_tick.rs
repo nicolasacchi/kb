@@ -31,8 +31,8 @@ use serde::Deserialize;
 use crate::state::KbHandles;
 use crate::terminal::events;
 use crate::terminal::pause::{
-    self, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause, RunnerEnded,
-    RunnerFail, Trigger,
+    self, knows_a_terminal, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause,
+    RunnerEnded, RunnerFail, Trigger,
 };
 use crate::terminal::wire::RunnerRequest;
 
@@ -114,16 +114,6 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
     }
     ended_tick(state, now, &p).await;
     policy_tick(state, now, &p).await;
-}
-
-/// Whether the pause ledger holds a record of any terminal.
-fn knows_a_terminal(state: &KbHandles) -> bool {
-    state
-        .terminals
-        .pause
-        .ledger
-        .get()
-        .is_some_and(|l| l.with_view(|f| f.records().next().is_some()))
 }
 
 // ---------------------------------------------------------------------------
