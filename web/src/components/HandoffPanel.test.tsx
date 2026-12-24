@@ -5,8 +5,9 @@
 // command + brief render, failures show the server's reason, and a harness
 // outside the omp ⇄ Claude pair renders nothing.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HandoffPanel, handoffTargets } from "./HandoffPanel";
+import { setFullscreenHarnesses } from "../api/terms";
 import type { HandoffOut } from "../api/generated/HandoffOut";
 
 let mockPanelEvals = 0;
@@ -26,6 +27,7 @@ vi.mock("../terminal/TerminalPanel.lazy", () => {
 
 afterEach(() => {
   cleanup();
+  setFullscreenHarnesses([]);
   vi.unstubAllGlobals();
 });
 
@@ -202,6 +204,26 @@ describe("HandoffPanel — Open in terminal", () => {
     fireEvent.click(screen.getByTestId("mock-panel-close"));
     expect(screen.queryByTestId("mock-panel")).toBeNull();
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("a handoff into omp can be full screen where the runner takes it; one into Claude has no such choice", async () => {
+    const fetchFn = stubFetch(201, { id: "t8", cols: 120, rows: 40 });
+    setFullscreenHarnesses(["claude"]);
+    const { rerender } = render(<HandoffPanel sessionId={sid} harness="claude" terminalAdmitted cwd={cwd} />);
+    expect(screen.queryByTestId("session-handoff-fullscreen")).toBeNull();
+    act(() => setFullscreenHarnesses(["claude", "omp"]));
+    rerender(<HandoffPanel sessionId={sid} harness="omp" terminalAdmitted cwd={cwd} />);
+    expect(screen.queryByTestId("session-handoff-fullscreen")).toBeNull();
+    rerender(<HandoffPanel sessionId={sid} harness="claude" terminalAdmitted cwd={cwd} />);
+    fireEvent.click(screen.getByTestId("session-handoff-fullscreen"));
+    fireEvent.click(screen.getByTestId("session-handoff-term-omp"));
+    await screen.findByTestId("mock-panel");
+    expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toEqual({
+      harness: "omp",
+      cwd,
+      handoff_from: sid,
+      renderer: "fullscreen",
+    });
   });
 
   it("renders the launch error reason and mounts no panel", async () => {

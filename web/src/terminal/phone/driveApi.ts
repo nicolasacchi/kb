@@ -17,6 +17,7 @@
 import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
+import { composerOf } from "../composeHere";
 import { inLine, keysInLine, type Overtakes } from "../inputLine";
 import { DriveError } from "./driveError";
 import { needsConfirm } from "./guards";
@@ -74,8 +75,10 @@ export interface Drive {
   confirm: ConfirmFn;
 }
 
-/** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). */
+/** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). Without the terminal on show: see `sendText`. */
 export async function paste(d: Drive, text: string): Promise<void> {
+  const composer = composerOf(d.termId);
+  if (composer !== null) return composer.insert(text);
   await inLine(d.termId, { send: (signal) => postJson(d.termId, "paste", withViewer({ text }, d.viewer), signal) });
   lineFact.feed(d.termId, { kind: "paste" });
 }
@@ -216,12 +219,20 @@ interface PasteReply {
  * asks BEFORE any request. A paste failure throws (nothing was written); an
  * Enter refusal after a successful paste is a result, not a throw, because the
  * text already is in the pane and the caller must not offer a resend.
+ *
+ * While the terminal is not on show (`composeHere.ts`) text without Enter is not left in a prompt nobody sees:
+ * it goes into the message being written. `toPrompt`: the caller knows, and means the prompt.
  */
 export async function sendText(
   d: Drive,
   text: string,
-  opts: { enter: boolean },
+  opts: { enter: boolean; toPrompt?: boolean },
 ): Promise<SendTextResult> {
+  const composer = opts.enter || opts.toPrompt === true ? null : composerOf(d.termId);
+  if (composer !== null) {
+    composer.insert(text);
+    return { kind: "sent" };
+  }
   const copy = needsConfirm(d.harness, { kind: "text", text });
   if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
   const reply = await inLine<PasteReply>(d.termId, {

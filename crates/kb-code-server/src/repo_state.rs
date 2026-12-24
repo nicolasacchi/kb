@@ -19,7 +19,7 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoStateError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git failed (exit {status}): {stderr}")]
     GitFailed { status: i32, stderr: String },

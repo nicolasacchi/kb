@@ -10141,6 +10141,15 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         }
     }
 
+    // LIVEWORDS: a turn that is over writes nothing. The extension says so
+    // itself; this covers one that could not.
+    if matches!(body.event.as_str(), "turn_end" | "end") {
+        state
+            .terminals
+            .words
+            .forget_until(&outcome.row.session_id, at_unix);
+    }
+
     Json(serde_json::json!({
         "ok": true,
         "session_id": outcome.row.session_id,
@@ -11422,6 +11431,7 @@ mod lsc2_tests {
             permission_mode: Some(kb_core::sessions::live::PermissionMode::Accept),
             branch: None,
             capture: None,
+            save: None,
         });
         let v = serde_json::to_value(r).unwrap();
         assert_eq!(v["model"], "top");
@@ -14480,6 +14490,8 @@ mod evidence_wire_tests {
                 "evidence_json",
                 "EvidenceSummary",
                 "SessionEvidenceOut",
+                "LiveStatusInfo",
+                "SaveNote",
             ] {
                 assert!(
                     !src.contains(needle),

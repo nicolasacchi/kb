@@ -456,7 +456,7 @@ pub async fn session_diff(
     let resolved: Vec<(usize, Option<DiffedCommit>)> = if to_resolve.is_empty() {
         Vec::new()
     } else {
-        tokio::task::spawn_blocking(move || {
+        crate::exec::spawn_blocking(move || {
             to_resolve
                 .into_iter()
                 .map(|(idx, sha, repo)| (idx, resolve_one_commit(idx, &sha, &repo)))

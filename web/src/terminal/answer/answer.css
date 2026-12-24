@@ -20,7 +20,8 @@
   font-size: var(--fs-sm);
   cursor: default;
 }
-.kb-answer--row {
+.kb-answer--row,
+.kb-answer--panel {
   padding: var(--pad-2) var(--pad-3);
   border: 1px solid var(--rule);
   border-left: 3px solid var(--warn);
