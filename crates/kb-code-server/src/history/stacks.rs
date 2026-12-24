@@ -580,11 +580,9 @@ impl gix::objs::Find for Strict<'_> {
         &self,
         id: &gix::oid,
         buffer: &'b mut Vec<u8>,
-    ) -> std::result::Result<Option<gix::objs::Data<'b>>, gix::objs::find::Error> {
-        match gix::objs::Find::try_find(self.0, id, buffer)? {
-            None => Err(format!("object {id} is missing").into()),
-            found => Ok(found),
-        }
+    ) -> gix::Result<Option<gix::objs::Data<'b>>> {
+        // `find` fails on a missing object, `try_find` answers `None`.
+        gix::objs::FindExt::find(self.0, id, buffer).map(Some)
     }
 }
 
