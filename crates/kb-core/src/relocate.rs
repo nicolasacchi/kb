@@ -18,19 +18,25 @@
 //! stop-on-first-error, best-effort empty-dir prune.
 //!
 //! Startup replay ([`replay_incomplete_moves`]) **converges**: the lance step
-//! is already idempotent (`get_by_id(new_id)` + matching `content_hash`
+//! is already idempotent (stored `new_id` + matching `content_hash`
 //! skips the copy; UPDATEs are idempotent), transient sqlite errors retry
 //! on the next boot, and the list-entry tombstone collision (F3c T1) was
 //! the only known deterministic abort — removed via `UPDATE OR REPLACE`.
+//!
+//! A file renamed outside the daemon goes through the same steps without the
+//! file rename: see `crate::follow`.
 
+use crate::events::EventBus;
 use crate::extmap::ExtensionMap;
 use crate::ids::ArtifactId;
 use crate::indexer::DedupCache;
 use crate::paths::{canonical_abs, doc_rel_path, doc_rel_path_from_canonical, resolve_in_root};
 use crate::review::{self, ReviewFile};
+use crate::storage::actor::DocMove;
 use crate::storage::StorageHandle;
 use crate::types::KbName;
 use crate::{Error, Result};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -44,6 +50,12 @@ pub const PENDING_MOVES_TTL: Duration = Duration::from_secs(10);
 
 /// Same window expressed in whole seconds for the sqlite grace check.
 pub const MOVES_DELETE_GRACE_SECS: i64 = 10;
+
+/// `completed_at` of a move that never took place. It lies outside the delete
+/// grace, or a real delete of the old path would be ignored, and
+/// [`moves_lookup`] skips it, or the old path would lead to a document that has
+/// nothing to do with it.
+pub(crate) const MOVE_ABANDONED_AT: i64 = 0;
 
 /// Outcome of a successful single-file relocate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +169,7 @@ fn path_key(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -234,7 +246,7 @@ fn resolve_target(
 /// outlives its document when the document is excluded, and comment routes
 /// accept an id no document has. A review file that cannot be read counts:
 /// nothing here may assume it is empty.
-fn review_state_exists(review_dir: &Path, id: &str) -> bool {
+pub(crate) fn review_state_exists(review_dir: &Path, id: &str) -> bool {
     review_file_in_use(&review_dir.join(format!("{id}.json")))
         || attachments_dir(review_dir, id).is_some_and(|d| attachments_in_use(&d))
 }
@@ -427,11 +439,6 @@ pub async fn relocate_doc(
         return Err(Error::Io(e));
     }
 
-    // FS rename already landed — on sidecar failure leave incomplete for
-    // startup replay (new path exists → actor rekey). Surface the error.
-    rekey_review_sidecar(&ctx.review_dir, &old_id, &new_id, &ctx.kb)?;
-    rekey_attachments_dir(&ctx.review_dir, &old_id, &new_id)?;
-
     let new_canon = canonical_abs(&new_abs);
     // If the target parent was just created, canonicalize may still work.
     let new_stored = if new_canon.exists() {
@@ -441,53 +448,146 @@ pub async fn relocate_doc(
         root_canon.join(&new_rel).to_string_lossy().to_string()
     };
 
-    let completed_at = unix_now();
-    let affected_list_ids = ctx
-        .storage
-        .relocate_doc_storage(
-            old_id.clone(),
-            new_id.clone(),
-            new_stored,
-            old_rel.clone(),
-            new_rel.clone(),
-            moves_row_id,
-            completed_at,
-        )
-        .await?;
-
-    // Dedup re-key (same content hash under the new id).
-    if let Some(dedup) = &ctx.dedup {
-        let mut g = dedup.lock().unwrap_or_else(|e| e.into_inner());
-        rekey_id_map(&mut *g, &old_id, &new_id);
-    }
-
-    // Keep the pending entry for TTL so late Debounced deletes still skip.
-    // Spawn a best-effort unregister after the grace window (does not block).
-    let pending = ctx.pending.clone();
-    let old_for_unreg = old_abs.clone();
-    let new_for_unreg = new_abs.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(PENDING_MOVES_TTL).await;
-        pending.unregister(&old_for_unreg, &new_for_unreg);
-    });
-
-    Ok(RelocateOutcome {
+    let mv = DocMove {
+        moves_row_id,
         old_id,
         new_id,
         old_rel,
         new_rel,
-        affected_list_ids,
-    })
+        new_path: new_stored,
+    };
+    let Some((_, result)) = finish_moves(ctx, vec![mv]).await.pop() else {
+        return Err(Error::Storage("the move returned no result".into()));
+    };
+    if result.is_ok() {
+        // Keep the pending entries for TTL so late Debounced deletes still
+        // skip. Best-effort unregister after the grace window, not awaited.
+        let pending = ctx.pending.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(PENDING_MOVES_TTL).await;
+            pending.unregister(&old_abs, &new_abs);
+        });
+    }
+    result
 }
 
-/// Mark a post-intent pre-FS-success failure as abandoned so durable
-/// delete-suppression does not stick until the next boot.
+/// The part of a move that follows the file rename: sidecars, storage rekey,
+/// dedup cache. The caller holds the `review_lock` and has written the intent
+/// rows. No move's new id may be another one's old id. Returns one
+/// `(old_id, result)` per move, in no particular order.
 ///
-/// `completed_at` is stamped **outside** the delete-grace window
-/// (`now - MOVES_DELETE_GRACE_SECS - 1`): `moves_suppresses_delete` treats
-/// a *recent* completed_at like an incomplete row (covers successful
-/// relocates' Debounced Deleted). For an abandon the FS never changed, so
-/// a recent stamp would wrongly suppress real deletes of old_rel.
+/// A failed move leaves its intent row incomplete for the startup replay (new
+/// path exists → rekey), and until then no delete of the old path runs.
+pub(crate) async fn finish_moves(
+    ctx: &RelocateCtx,
+    moves: Vec<DocMove>,
+) -> Vec<(String, Result<RelocateOutcome>)> {
+    let mut done = Vec::with_capacity(moves.len());
+    let mut rekey = Vec::with_capacity(moves.len());
+    for m in moves {
+        let sidecars = rekey_review_sidecar(&ctx.review_dir, &m.old_id, &m.new_id, &ctx.kb)
+            .and_then(|()| rekey_attachments_dir(&ctx.review_dir, &m.old_id, &m.new_id));
+        match sidecars {
+            Ok(()) => rekey.push(m),
+            Err(e) => done.push((m.old_id, Err(e))),
+        }
+    }
+    if rekey.is_empty() {
+        return done;
+    }
+    let stored = match ctx
+        .storage
+        .relocate_docs_storage(rekey.clone(), unix_now())
+        .await
+    {
+        Ok(results) => results,
+        Err(e) => {
+            let message = e.to_string();
+            done.extend(
+                rekey
+                    .into_iter()
+                    .map(|m| (m.old_id, Err(Error::Storage(message.clone())))),
+            );
+            return done;
+        }
+    };
+    for (m, result) in rekey.into_iter().zip(stored) {
+        let affected_list_ids = match result {
+            Ok(ids) => ids,
+            Err(e) => {
+                done.push((m.old_id, Err(e)));
+                continue;
+            }
+        };
+        // Same content hash under the new id.
+        if let Some(dedup) = &ctx.dedup {
+            let mut g = dedup.lock().unwrap_or_else(|e| e.into_inner());
+            rekey_id_map(&mut *g, &m.old_id, &m.new_id);
+        }
+        done.push((
+            m.old_id.clone(),
+            Ok(RelocateOutcome {
+                old_id: m.old_id,
+                new_id: m.new_id,
+                old_rel: m.old_rel,
+                new_rel: m.new_rel,
+                affected_list_ids,
+            }),
+        ));
+    }
+    done
+}
+
+/// Emit what a client needs after one successful move: the
+/// `artifact.removed` + `artifact.indexed` pair, plus one `list.updated` per
+/// reading list whose entries were rekeyed (SPA lists cache keys on
+/// `list.updated {kb,id}`). `moved_to` (source-relative) tells a page that shows
+/// the old id where the document went.
+pub async fn emit_move_events(
+    bus: &EventBus,
+    storage: &StorageHandle,
+    kb: &KbName,
+    source_root: &Path,
+    out: &RelocateOutcome,
+) {
+    bus.emit(
+        "artifact.removed",
+        json!({
+            "artifact_id": out.old_id,
+            "kb": kb.as_str(),
+            "path": source_root.join(&out.old_rel).to_string_lossy(),
+            "moved_to": out.new_rel,
+        }),
+    );
+    bus.emit(
+        "artifact.indexed",
+        json!({
+            "artifact_id": out.new_id,
+            "kb": kb.as_str(),
+            "path": source_root.join(&out.new_rel).to_string_lossy(),
+            "change_kind": "moved",
+        }),
+    );
+    // Match lists.rs payload shape: {kb, id, title}.
+    for list_id in &out.affected_list_ids {
+        let title = match storage.list_get(list_id.clone()).await {
+            Ok(Some(row)) => row.title,
+            _ => String::new(),
+        };
+        bus.emit(
+            "list.updated",
+            json!({
+                "kb": kb.as_str(),
+                "id": list_id,
+                "title": title,
+            }),
+        );
+    }
+}
+
+/// Mark a post-intent pre-FS-success failure as abandoned
+/// ([`MOVE_ABANDONED_AT`]) so durable delete-suppression does not stick until
+/// the next boot.
 async fn abandon_intent(
     storage: &StorageHandle,
     pending: &PendingMoves,
@@ -495,8 +595,9 @@ async fn abandon_intent(
     old_abs: &Path,
     new_abs: &Path,
 ) {
-    let abandoned_at = unix_now().saturating_sub(MOVES_DELETE_GRACE_SECS + 1);
-    let _ = storage.moves_mark_completed(row_id, abandoned_at).await;
+    let _ = storage
+        .moves_mark_completed(row_id, MOVE_ABANDONED_AT)
+        .await;
     pending.unregister(old_abs, new_abs);
 }
 
@@ -636,33 +737,46 @@ fn prune_empty_dirs(dir: &Path) {
 /// Startup replay: for every incomplete moves row, if the new path exists
 /// re-run the actor migration (idempotent); if the rename never happened,
 /// mark the row completed (abandoned) so it never suppresses a real delete.
+/// Also abandoned: a move whose old id belongs to a new document by now, or
+/// that one's state would move instead.
 pub async fn replay_incomplete_moves(ctx: &RelocateCtx) -> Result<usize> {
     let rows = ctx.storage.moves_list_incomplete().await?;
     let root = match ctx.source_root.canonicalize() {
         Ok(r) => r,
         Err(_) => return Ok(0),
     };
+    let stored: HashMap<String, String> = if rows.iter().any(|r| root.join(&r.old_rel).exists()) {
+        let hashes = ctx.storage.list_content_hashes().await?;
+        hashes.into_iter().map(|(id, hash, _)| (id, hash)).collect()
+    } else {
+        HashMap::new()
+    };
     let mut fixed = 0usize;
     for row in rows {
         let new_abs = root.join(&row.new_rel);
         let now = unix_now();
-        if new_abs.is_file() {
+        // With a file at the old path, the row stored under the old id is the
+        // moved document's only if it has the moved file's content. Without a
+        // row nobody has taken the id.
+        let taken = root.join(&row.old_rel).exists()
+            && stored.get(&row.old_id).is_some_and(|hash| {
+                std::fs::read(&new_abs)
+                    .is_ok_and(|b| ArtifactId::from_html_bytes(&b).as_str() != hash.as_str())
+            });
+        if new_abs.is_file() && !taken {
             let new_stored = canonical_abs(&new_abs).to_string_lossy().to_string();
-            // Re-run actor steps; UPDATEs + get_by_id(new) guard make this
+            // Re-run actor steps; UPDATEs + the stored-new-id guard make this
             // idempotent.
-            if let Err(e) = ctx
-                .storage
-                .relocate_doc_storage(
-                    row.old_id.clone(),
-                    row.new_id.clone(),
-                    new_stored,
-                    row.old_rel.clone(),
-                    row.new_rel.clone(),
-                    row.id,
-                    now,
-                )
-                .await
-            {
+            let mv = DocMove {
+                moves_row_id: row.id,
+                old_id: row.old_id.clone(),
+                new_id: row.new_id.clone(),
+                old_rel: row.old_rel.clone(),
+                new_rel: row.new_rel.clone(),
+                new_path: new_stored,
+            };
+            let rekeyed = ctx.storage.relocate_docs_storage(vec![mv], now).await;
+            if let Err(e) = rekeyed.and_then(|r| r.into_iter().collect::<Result<Vec<_>>>()) {
                 tracing::warn!(
                     moves_id = row.id,
                     old_rel = %row.old_rel,
@@ -687,18 +801,18 @@ pub async fn replay_incomplete_moves(ctx: &RelocateCtx) -> Result<usize> {
                 "moves startup replay: completed incomplete relocate",
             );
         } else {
-            // Rename never happened (or both gone) — abandon the intent.
-            // Stamp outside the delete-grace window (same as abandon_intent)
-            // so boot does not briefly suppress real deletes of old_rel.
-            let abandoned_at = now.saturating_sub(MOVES_DELETE_GRACE_SECS + 1);
+            // Rename never happened (or both gone, or the old id is taken) —
+            // abandon the intent.
             ctx.storage
-                .moves_mark_completed(row.id, abandoned_at)
+                .moves_mark_completed(row.id, MOVE_ABANDONED_AT)
                 .await?;
             tracing::warn!(
                 moves_id = row.id,
                 old_rel = %row.old_rel,
                 new_rel = %row.new_rel,
-                "moves startup replay: abandoned incomplete intent (new path missing)",
+                old_id_taken = taken,
+                "moves startup replay: abandoned incomplete intent (new path missing, or a new \
+                 document under the old one)",
             );
             fixed += 1;
         }
@@ -1233,6 +1347,36 @@ mod tests {
         let _ = row_id;
     }
 
+    /// The move failed half way, and before the restart a new document took the
+    /// old name. The replay must not carry that one's state to the new path.
+    #[tokio::test]
+    async fn startup_replay_leaves_a_new_document_at_the_old_path_alone() {
+        let fx = setup().await;
+        let (old_id, old_abs) = index_file(&fx, "p.html", None).await;
+        let new_id = ArtifactId::from_path("p2.html").as_str().to_string();
+        fx.ctx
+            .storage
+            .moves_insert_intent(
+                old_id.clone(),
+                new_id.clone(),
+                "p.html".into(),
+                "p2.html".into(),
+                unix_now(),
+            )
+            .await
+            .unwrap();
+        std::fs::rename(&old_abs, fx.source_root.join("p2.html")).unwrap();
+        // `index_file` stores a hash that no file has, so the row stands for
+        // the new document.
+        write_html(&fx.source_root, "p.html", "another document");
+
+        assert_eq!(replay_incomplete_moves(&fx.ctx).await.unwrap(), 1);
+        let storage = &fx.ctx.storage;
+        assert!(storage.get_by_id(old_id).await.unwrap().is_some());
+        assert!(storage.get_by_id(new_id).await.unwrap().is_none());
+        assert!(storage.moves_list_incomplete().await.unwrap().is_empty());
+    }
+
     /// [`index_file`] with the tags the indexer would have stored: `declared`,
     /// or without any those of the folders.
     async fn index_tagged(fx: &Fixture, rel: &str, declared: &[String]) -> String {
@@ -1751,6 +1895,13 @@ mod tests {
             )
             .await,
             "abandoned intent must not suppress deletes"
+        );
+        assert!(
+            moves_lookup(&fx.ctx.storage, "ok.html")
+                .await
+                .unwrap()
+                .is_none(),
+            "nothing moved, so the old path leads nowhere else"
         );
     }
 

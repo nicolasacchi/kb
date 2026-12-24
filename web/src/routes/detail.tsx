@@ -54,7 +54,7 @@ import type { ReadingSummary } from "../api/reading";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { artifactOrigin } from "../lib/artifactHost";
 import { artifactHref } from "../lib/artifactHref";
-import { canonicalArtifactLocation } from "../lib/canonicalArtifactLocation";
+import { canonicalArtifactLocation, movedArtifactLocation } from "../lib/canonicalArtifactLocation";
 import { childFolders } from "../lib/folderTree";
 import { parseAtParam } from "../lib/memento";
 import {
@@ -1058,6 +1058,16 @@ export default function Detail() {
     const offRemoved = sse.subscribeEvent("artifact.removed", (p) => {
       if (p.kb !== kb || p.artifact_id !== id) return;
       if (removalTimer.current) clearTimeout(removalTimer.current);
+      // Renamed or moved, not deleted: follow it. Replace, so Back does not
+      // land on the old path. `window.location` is read at event time, so a
+      // query change does not re-subscribe and drop a pending removal.
+      const { search, hash } = window.location;
+      const moved = movedArtifactLocation(kb, relPath, p, search, hash);
+      if (moved) {
+        removalTimer.current = null;
+        navigate(moved, { replace: true });
+        return;
+      }
       removalTimer.current = setTimeout(() => {
         removalTimer.current = null;
         setRemoved(true);
@@ -1071,7 +1081,7 @@ export default function Detail() {
         removalTimer.current = null;
       }
     };
-  }, [kb, id, relPath]);
+  }, [kb, id, relPath, navigate]);
 
   // W3.P-b — the same live-reindex watch for the second pane, minus the
   // removal debounce (a compare pane whose file vanishes just stops

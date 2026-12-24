@@ -20,6 +20,7 @@
 //! (`send_new_dirs`): its watch starts after it appeared, so the files it
 //! already held have no event.
 
+use crate::follow::Rename;
 use crate::indexer::{fs_id, IngestSink, RootDevice, WatchKind};
 use crate::types::KbName;
 use crate::Result;
@@ -465,6 +466,9 @@ fn drain_loop(
 ) {
     let kb_name = sink.kb().clone();
     let mut roots: Vec<RootDevice> = sources.iter().map(|s| RootDevice::of(s)).collect();
+    if let [root] = &roots[..] {
+        sink = sink.seeing(root.clone());
+    }
 
     // Initial walk — synthetic watch.create per existing indexable file,
     // minus skip_patterns, minus already-indexed-and-unchanged files (the
@@ -493,6 +497,7 @@ fn drain_loop(
                     // No mtime map: a missed change must not be skipped, and
                     // the indexer's content-hash gate keeps unchanged files
                     // cheap.
+                    let sink = sink.clone().seeing(RootDevice::of(source));
                     crate::indexer::walk_send_work(&sink, source, &skip_patterns, false, None);
                 }
             });
@@ -621,18 +626,64 @@ fn report_overflow(sink: &IngestSink) {
     );
 }
 
-/// Dispatch one debounced flush: each event, then the directories that
-/// appeared in it.
+/// Dispatch one debounced flush: its renames, each event, then the directories
+/// that appeared in it.
 fn dispatch_flush(
     sink: &IngestSink,
     events: &[DebouncedEvent],
     sources: &[PathBuf],
     skip_patterns: &[String],
 ) {
+    send_renames(sink, events, sources, skip_patterns);
     for event in events {
         dispatch_event(sink, event, sources, skip_patterns);
     }
     send_new_dirs(sink, events, sources, skip_patterns);
+}
+
+/// Send every rename of which the backend saw both ends, so the indexer can
+/// carry the documents over before it sees their new paths.
+///
+/// They go out together, so that `mv b c; mv a b` is taken in the right order. A
+/// target that is not indexed is included, because the file is still there then.
+///
+/// The paths count in the order given. Comments follow this pair, so it is no
+/// place to guess the ends as [`rename_ends`] does. A target that is gone was
+/// renamed again or deleted. The event for that is still to come, and the
+/// indexer needs this pair to tell which document it is about. No event comes
+/// for a target that is not indexed, so there the old path is sent as a delete.
+fn send_renames(
+    sink: &IngestSink,
+    events: &[DebouncedEvent],
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) {
+    let mut renames = Vec::new();
+    let mut gone = Vec::new();
+    for event in events {
+        let (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) =
+            (&event.kind, event.paths.as_slice())
+        else {
+            continue;
+        };
+        let watched = if is_real_dir(to) {
+            !sink.gate().paused()
+        } else {
+            is_live_document(sink, from, sources, skip_patterns)
+        };
+        if from == to || !watched {
+            continue;
+        }
+        if to.exists() || sink.extensions().is_indexable(to) {
+            renames.push(Rename::seen(from.clone(), to.clone()));
+        } else {
+            gone.push(from);
+        }
+    }
+    sink.blocking_send_renames(renames);
+    for from in gone {
+        sink.blocking_send(WatchKind::Deleted, from.clone(), false);
+    }
 }
 
 /// Send the files of every directory that was created or renamed into place.
@@ -641,9 +692,8 @@ fn dispatch_flush(
 /// then has no event of its own. A write after that does have one, so a file
 /// caught half-written here is sent again.
 ///
-/// The old paths of a directory renamed inside the corpus are left to the next
-/// reconcile pass. Deleting a row takes its comments along, and until then
-/// renaming the directory back keeps them.
+/// The documents of a directory renamed inside the corpus have moved along by
+/// then ([`send_renames`]). What did not is left to the next reconcile pass.
 ///
 /// Runs on the drain thread and waits for the indexer, as the events of a
 /// copied tree do. One thread per flush would pile up while an archive is
@@ -785,7 +835,8 @@ fn dispatch_event(
             );
         }
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
-            let Some((from, to)) = rename_ends(&event.paths) else {
+            // `send_renames` has sent the old path.
+            let Some((_, to)) = rename_ends(&event.paths) else {
                 // LOW (deep-review): some `notify` backends deliver a Both
                 // rename with 1 path or 3+ paths (rare). On Linux/inotify
                 // it's always 2, but we don't want to silently swallow the
@@ -798,13 +849,6 @@ fn dispatch_event(
                 );
                 return;
             };
-            emit_for_paths(
-                sink,
-                WatchKind::Deleted,
-                std::slice::from_ref(from),
-                sources,
-                skip_patterns,
-            );
             emit_for_paths(
                 sink,
                 WatchKind::Created,
@@ -862,17 +906,7 @@ fn emit_for_paths(
         // they're not artifacts and the daemon needs to react to their
         // changes regardless of any path filter or pause.
         if indexable {
-            if path_skipped_under_any_source(path, sources, skip_patterns) {
-                continue;
-            }
-            // X2/D6 — a paused source's live events (deletes included) are
-            // dropped wholesale: paused freezes the kb's pipeline; resume +
-            // the next reconcile tick heal anything that changed meanwhile.
-            if sink.gate().paused() {
-                continue;
-            }
-            // X2 — events for operator-excluded files are ignored.
-            if sink.gate().is_excluded_under_any(path, sources) {
+            if !is_live_document(sink, path, sources, skip_patterns) {
                 continue;
             }
             // The walks take regular files only and never follow a link; a
@@ -885,6 +919,25 @@ fn emit_for_paths(
         }
         sink.blocking_send(kind, path.to_path_buf(), false);
     }
+}
+
+/// Do live events of `path` count? It has to be a name this kb indexes that no
+/// skip pattern covers.
+///
+/// X2/D6 — a paused source's live events (deletes included) are dropped
+/// wholesale: paused freezes the kb's pipeline; resume + the next reconcile tick
+/// heal anything that changed meanwhile. X2 — events for operator-excluded files
+/// are ignored.
+fn is_live_document(
+    sink: &IngestSink,
+    path: &Path,
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) -> bool {
+    sink.extensions().is_indexable(path)
+        && !path_skipped_under_any_source(path, sources, skip_patterns)
+        && !sink.gate().paused()
+        && !sink.gate().is_excluded_under_any(path, sources)
 }
 
 /// True if `path` matches `skip_patterns` relative to ANY source root.
@@ -1413,6 +1466,40 @@ mod tests {
                 "a/top.html"
             ]
         );
+    }
+
+    /// Comments follow a rename, so its ends are never guessed. A target that
+    /// is not there makes it a delete, which the indexer checks again. Only a
+    /// target whose own events are sent goes out as a rename, in the order
+    /// reported: they will tell where the file went.
+    #[test]
+    fn a_rename_without_its_target_is_not_guessed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        seed(&root, "a.html");
+        let a = root.join("a.html");
+        let sent = |target: &str| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let sink = IngestSink::new(tx, Arc::new(EventBus::default()), kb());
+            let events = [debounced(RENAMED, &[a.clone(), root.join(target)])];
+            dispatch_flush(&sink, &events, std::slice::from_ref(&root), &[]);
+            drop(sink);
+            std::iter::from_fn(|| rx.blocking_recv()).collect::<Vec<_>>()
+        };
+
+        let unindexed = sent("gone.tmp");
+        assert_eq!(unindexed[0].kind, WatchKind::Deleted);
+        assert_eq!(unindexed[0].path, a);
+        assert!(unindexed.iter().all(|w| w.kind != WatchKind::Moved));
+
+        let indexed = sent("gone.html");
+        assert_eq!(indexed[0].kind, WatchKind::Moved);
+        let [rename] = indexed[0].renames.as_slice() else {
+            panic!("one rename: {:?}", indexed[0].renames);
+        };
+        assert_eq!(rename.from, a);
+        assert_eq!(rename.to, root.join("gone.html"));
+        assert!(indexed.iter().all(|w| w.kind != WatchKind::Deleted));
     }
 
     /// Skip patterns and exclusions are relative to the source root, not to the

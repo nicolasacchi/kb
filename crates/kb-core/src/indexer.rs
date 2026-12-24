@@ -208,6 +208,7 @@ fn schedule_recent_recheck(
             _ = wait => {}
             _ = sink.tx.closed() => return 0,
         }
+        let sink = sink.seeing_again();
         let n = reverify_recent(&sink, &recent).await;
         if n > 0 {
             tracing::info!(
@@ -230,6 +231,8 @@ pub(crate) struct RootDevice {
     pub(crate) path: PathBuf,
     /// Device and inode, see [`fs_id`].
     pub(crate) id: Option<(u64, u64)>,
+    /// When a sink started to send what it saw there ([`IngestSink::seeing`]).
+    pub(crate) at: Instant,
 }
 
 impl RootDevice {
@@ -237,6 +240,7 @@ impl RootDevice {
         Self {
             path: path.to_path_buf(),
             id: fs_id(path),
+            at: Instant::now(),
         }
     }
 
@@ -322,7 +326,7 @@ const INGEST_BATCH_MAX_DOCS: usize = 32;
 /// could. 8 MB comfortably covers 32 average corpus artifacts (typically a
 /// few KB to a few hundred KB each per the research corpus) while still
 /// bounding the pathological case.
-const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Most mtime heals held back for one shared commit. A `git checkout` or a
 /// restore touches thousands of files at once and re-emits every one; they
@@ -370,6 +374,8 @@ pub struct WatchWork {
     /// The unit can wait long in the queue, and an unmount meanwhile makes a
     /// file that was only being replaced look deleted.
     pub(crate) seen_on: Option<Arc<RootDevice>>,
+    /// For a `Moved` unit: the renames, of files or whole folders.
+    pub(crate) renames: Vec<crate::follow::Rename>,
 }
 
 /// The filesystem change a [`WatchWork`] represents.
@@ -378,6 +384,9 @@ pub enum WatchKind {
     Created,
     Modified,
     Deleted,
+    /// The renames of one watcher flush, sent ahead of the new paths' own
+    /// `Created` units. See [`WatchWork::renames`]; `path` is the first target.
+    Moved,
 }
 
 impl WatchKind {
@@ -387,7 +396,8 @@ impl WatchKind {
         match self {
             WatchKind::Created => "watch.create",
             WatchKind::Modified => "watch.modify",
-            WatchKind::Deleted => "watch.delete",
+            // A rename has always shown as a delete and a create.
+            WatchKind::Deleted | WatchKind::Moved => "watch.delete",
         }
     }
 }
@@ -456,10 +466,22 @@ impl IngestSink {
         }
     }
 
-    /// Mark what this sink sends as seen while `root` was the source root.
-    pub(crate) fn seeing(mut self, root: RootDevice) -> Self {
+    /// Mark what this sink sends as seen from now on, while `root` was the
+    /// source root.
+    pub(crate) fn seeing(mut self, mut root: RootDevice) -> Self {
+        root.at = Instant::now();
         self.seen_on = Some(Arc::new(root));
         self
+    }
+
+    /// The same sink and root for what is seen missing only now. With the old
+    /// time stamp the indexer would trust a search for moved files that ran
+    /// before the file went.
+    fn seeing_again(&self) -> Self {
+        match self.seen_on.as_deref() {
+            Some(root) => self.clone().seeing(root.clone()),
+            None => self.clone(),
+        }
     }
 
     /// Keep the state of held deletes in `marker` across restarts. A marker
@@ -547,6 +569,7 @@ impl IngestSink {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: self.seen_on.clone(),
+                renames: Vec::new(),
             })
             .await;
     }
@@ -568,6 +591,7 @@ impl IngestSink {
                 re_embed: false,
                 keep_user_data: true,
                 seen_on: self.seen_on.clone(),
+                renames: Vec::new(),
             })
             .await;
     }
@@ -579,6 +603,29 @@ impl IngestSink {
     /// threads.
     pub fn blocking_send(&self, kind: WatchKind, path: PathBuf, force: bool) {
         self.blocking_send_with(kind, path, force, false);
+    }
+
+    /// Sync push of the renames of one watcher flush. The bus sees a
+    /// `watch.delete` for the old path of each file, as for any other rename.
+    pub(crate) fn blocking_send_renames(&self, renames: Vec<crate::follow::Rename>) {
+        let Some(first) = renames.first() else {
+            return;
+        };
+        let path = first.to.clone();
+        for rename in &renames {
+            if !rename.to.is_dir() {
+                self.mirror(WatchKind::Moved, &rename.from, false, false);
+            }
+        }
+        let _ = self.tx.blocking_send(WatchWork {
+            kind: WatchKind::Moved,
+            path,
+            force: false,
+            re_embed: false,
+            keep_user_data: false,
+            seen_on: self.seen_on.clone(),
+            renames,
+        });
     }
 
     /// `blocking_send` plus the perf-04 re-embed hatch. `re_embed` is only
@@ -593,6 +640,7 @@ impl IngestSink {
             re_embed,
             keep_user_data: false,
             seen_on: self.seen_on.clone(),
+            renames: Vec::new(),
         });
     }
 }
@@ -644,6 +692,7 @@ async fn bridge_watch_to_ingest(
                         // produces those, via the sink directly).
                         keep_user_data: false,
                         seen_on: None,
+                        renames: Vec::new(),
                     })
                     .await
                     .is_err()
@@ -828,6 +877,28 @@ pub fn walk_send_reindex(
             sink.blocking_send_with(WatchKind::Modified, p.to_path_buf(), true, re_embed);
         },
     )
+}
+
+/// Every file under `root` that belongs in the index, without sending any.
+pub(crate) fn walk_paths(
+    root: &Path,
+    extensions: &crate::extmap::ExtensionMap,
+    gate: &crate::exclusions::IngestGate,
+) -> HashSet<PathBuf> {
+    walk_core(
+        root,
+        &gate.skip_patterns(),
+        false,
+        None,
+        extensions,
+        gate,
+        RecentClock {
+            now: SystemTime::now(),
+            window: std::time::Duration::ZERO,
+        },
+        |_| {},
+    )
+    .seen_paths
 }
 
 /// Shared walk body for [`walk_emit_modify`] / [`walk_send_work`]. Walks
@@ -1308,7 +1379,8 @@ async fn reconcile_pass(
         seen_paths: HashSet::new(),
         recent_paths: Vec::new(),
     });
-    let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck);
+    let _ = schedule_recent_recheck(&sink, walk.recent_paths, recheck);
+    let seen_paths = Arc::new(walk.seen_paths);
 
     // Every row is stat'ed before the root is judged and before anything is
     // sent, so a root that goes away in the middle of the pass is noticed.
@@ -1327,7 +1399,7 @@ async fn reconcile_pass(
         if !path.starts_with(&canonical_root) {
             continue;
         }
-        if walk.seen_paths.contains(&path) {
+        if seen_paths.contains(&path) {
             any_document_left = true;
             continue;
         }
@@ -1379,7 +1451,18 @@ async fn reconcile_pass(
     // when the disk is back, while keeping the rows of files that were really
     // deleted only leaves stale search hits.
     let excluded = sink.gate().excluded_snapshot();
-    let lost = lost_root(&canonical_root, &walk.seen_paths, &unmapped, &excluded).await;
+    let lost = lost_root(&canonical_root, &seen_paths, &unmapped, &excluded).await;
+    // The walk above has sent the new path of a moved file, and the indexer
+    // carries the document over when it gets there.
+    if !vanished.is_empty() && lost.is_none() {
+        any_document_left |= crate::follow::drop_followed(
+            &storage,
+            &canonical_root,
+            &mut vanished,
+            Arc::clone(&seen_paths),
+        )
+        .await;
+    }
     // A row that could not be stat'ed may be missing too, so it does not end a
     // hold.
     let none_missing = vanished.is_empty() && !(hold.held && unknown > 0);
@@ -1391,9 +1474,7 @@ async fn reconcile_pass(
         None
     } else if lost.is_some() {
         lost
-    } else if hold.held
-        || needs_confirmation(vanished.len(), walk.seen_paths.len(), any_document_left)
-    {
+    } else if hold.held || needs_confirmation(vanished.len(), seen_paths.len(), any_document_left) {
         Some(LostRoot::Partial)
     } else {
         None
@@ -1412,12 +1493,25 @@ async fn reconcile_pass(
     for path in unmapped {
         sink.send_unmapped_delete(path).await;
     }
+    let sink = if vanished.is_empty() {
+        sink
+    } else {
+        // The watcher may hold the rename of one of these files for as long as
+        // its debounce. It knows where an edited file went; this pass does not,
+        // so its delete has to queue behind that. Not at shutdown: nobody takes
+        // the delete any more.
+        tokio::select! {
+            _ = tokio::time::sleep(sink.debounce().saturating_mul(2)) => {}
+            _ = sink.tx.closed() => {}
+        }
+        sink.seeing_again()
+    };
     for path in vanished {
         sink.send(WatchKind::Deleted, path, false).await;
     }
 
     // After the deletes. A lost root has no seen path, so nothing is sent then.
-    resend_follow_ups(&sink, &storage, &canonical_root, &walk.seen_paths).await;
+    resend_follow_ups(&sink, &storage, &canonical_root, &seen_paths).await;
 
     // R2 — orphan backstop. After the existing delete pass, prune sqlite
     // dependents (edges / corkboard / pinned_memories / history +
@@ -1465,7 +1559,7 @@ async fn reconcile_pass(
         held_by,
         rows_held: rows_held as u64,
         completed_at: now_unix(),
-        files_walked: walk.seen_paths.len() as u64,
+        files_walked: seen_paths.len() as u64,
         deletes_emitted: deletes as u64,
         duration_ms: started.elapsed().as_millis() as u64,
     }
@@ -1749,8 +1843,27 @@ pub async fn run_with_ingest(
     // kb-filter (the channel is per-kb), no Lagged→re-walk escalation (nothing
     // to recover — the bounded channel blocks producers instead of dropping).
     let mut mtime_heals: Vec<(String, i64)> = Vec::new();
+    // Without a review dir (test shims) nobody could say whether a new path
+    // has comments of its own. There the old row of a renamed file waits for
+    // reconcile.
+    let mut follower = review_dir.clone().map(|dir| {
+        crate::follow::MoveFollower::new(
+            crate::relocate::RelocateCtx {
+                storage: storage.clone(),
+                source_root: source_root.clone(),
+                review_dir: dir,
+                review_lock: review_lock.clone(),
+                pending: crate::relocate::shared_pending(),
+                dedup: Some(indexed_hashes.clone()),
+                extensions: extensions.clone(),
+                kb: kb_name.clone(),
+            },
+            gate.clone(),
+            bus.clone(),
+        )
+    });
     loop {
-        let (batch, trailing_delete) = if resumed.is_empty() {
+        let (batch, single) = if resumed.is_empty() {
             let Some(work) = rx.recv().await else {
                 break;
             };
@@ -1768,7 +1881,7 @@ pub async fn run_with_ingest(
                 // a time with no added latency; only a genuine backlog
                 // benefits.
                 WatchKind::Created | WatchKind::Modified => drain_ingest_batch(work, &mut rx),
-                WatchKind::Deleted => (Vec::new(), Some(work)),
+                WatchKind::Deleted | WatchKind::Moved => (Vec::new(), Some(work)),
             }
         } else {
             let rest = resumed.split_off(resumed.len().min(INGEST_BATCH_MAX_DOCS));
@@ -1780,6 +1893,24 @@ pub async fn run_with_ingest(
         // and dim match (`re_embed` is the hatch). Live watcher events +
         // reconciler walks omit force.
         if !batch.is_empty() {
+            if let Some(follower) = follower.as_mut() {
+                for left in follower.before_index(&batch).await {
+                    process_delete(
+                        &kb_name,
+                        &source_slug,
+                        &source_root,
+                        &storage,
+                        &bus,
+                        &left.path,
+                        indexed_hashes.clone(),
+                        review_dir.as_deref(),
+                        review_lock.as_deref(),
+                        left.keep_user_data,
+                        None,
+                    )
+                    .await;
+                }
+            }
             process_ingest_batch(
                 batch,
                 &kb_name,
@@ -1802,24 +1933,38 @@ pub async fn run_with_ingest(
             )
             .await;
         }
-        // A `Deleted` item that ended the drain runs AFTER the batch it was
-        // drained alongside, preserving the original recv FIFO order (a
+        // A `Deleted` or `Moved` item that ended the drain runs AFTER the batch
+        // it was drained alongside, preserving the original recv FIFO order (a
         // create-then-delete-same-path pair must still delete last).
-        if let Some(del) = trailing_delete {
-            process_delete(
-                &kb_name,
-                &source_slug,
-                &source_root,
-                &storage,
-                &bus,
-                &del.path,
-                indexed_hashes.clone(),
-                review_dir.as_deref(),
-                review_lock.as_deref(),
-                del.keep_user_data,
-                del.seen_on.as_deref(),
-            )
-            .await;
+        if let Some(work) = single {
+            let moved = work.kind == WatchKind::Moved;
+            let mut deletes = match follower.as_mut() {
+                Some(follower) if moved => follower.follow(&work.renames).await,
+                Some(follower) => follower.before_delete(&work).await,
+                None => Vec::new(),
+            };
+            if !moved {
+                deletes.push(crate::follow::Leftover {
+                    path: work.path,
+                    keep_user_data: work.keep_user_data,
+                });
+            }
+            for delete in deletes {
+                process_delete(
+                    &kb_name,
+                    &source_slug,
+                    &source_root,
+                    &storage,
+                    &bus,
+                    &delete.path,
+                    indexed_hashes.clone(),
+                    review_dir.as_deref(),
+                    review_lock.as_deref(),
+                    delete.keep_user_data,
+                    work.seen_on.as_deref(),
+                )
+                .await;
+            }
         }
         if rx.is_empty() || mtime_heals.len() >= MTIME_HEAL_BATCH_MAX {
             flush_mtime_heals(&mut mtime_heals, &kb_name, &storage, &indexed_hashes).await;
@@ -1919,6 +2064,7 @@ async fn resume_follow_ups(
             force: true,
             re_embed: false,
             keep_user_data: false,
+            renames: Vec::new(),
             seen_on: None,
         });
     }
@@ -2114,9 +2260,9 @@ fn identity_for(path: &Path, source_root: &Path, bytes: &[u8]) -> (ArtifactId, S
 /// commits. `try_recv` never blocks — an empty channel just ends the batch
 /// at whatever's already queued, so a slow live-watcher trickle (the common
 /// case) still indexes one file at a time with no added latency; only a
-/// genuine backlog (bulk cold-import, catch-up reconcile) benefits. Stops
-/// at a `Deleted` item WITHOUT reordering it ahead of the batch — FIFO recv
-/// order stays intact (a create-then-delete-same-path pair must still
+/// genuine backlog (bulk cold-import, catch-up reconcile) benefits. Stops at a
+/// `Deleted` or `Moved` item WITHOUT reordering it ahead of the batch — FIFO
+/// recv order stays intact (a create-then-delete-same-path pair must still
 /// delete last); the caller runs it right after the batch it's returned
 /// alongside.
 ///
@@ -4938,7 +5084,15 @@ async fn process_delete_inner(
     // A Debounced Deleted for the old path of a just-renamed artifact must
     // NOT cascade the migrated state. Checked before the try_exists recreate
     // gate so a completed rename (old path gone) is still suppressed.
-    if crate::relocate::should_suppress_delete(storage, pending_moves.as_deref(), path, source_root)
+    // A delete that keeps the comments cannot harm them, and suppressing it
+    // would leave a row that a later pass deletes with its comments.
+    if !keep_user_data
+        && crate::relocate::should_suppress_delete(
+            storage,
+            pending_moves.as_deref(),
+            path,
+            source_root,
+        )
         .await
     {
         tracing::info!(
@@ -5002,6 +5156,25 @@ async fn process_delete_inner(
             "delete event ignored: the source root is missing, replaced or cannot be read",
         );
         return;
+    }
+
+    // Comments without a document were kept on purpose: the file was renamed to
+    // a name that is not indexed, or over a document with comments of its own.
+    // A second delete for the same path, for example from a reconcile pass that
+    // ran meanwhile, must not take them.
+    if !keep_user_data {
+        let cached = indexed_hashes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(artifact_id.as_str());
+        if !cached
+            && matches!(
+                storage.get_by_id(artifact_id.as_str().to_string()).await,
+                Ok(None)
+            )
+        {
+            return;
+        }
     }
 
     // R2 — ONE systematic cascade replaces the pre-R2 ad-hoc sequence
@@ -5870,7 +6043,6 @@ mod tests {
         src: PathBuf,
         review_dir: PathBuf,
         sink: IngestSink,
-        id: String,
     }
 
     impl RootFixture {
@@ -5908,10 +6080,12 @@ mod tests {
                 empty_dedup_cache(),
             ));
             let sink = IngestSink::new(tx, bus.clone(), kb.clone())
+                .with_debounce(Duration::from_millis(80))
                 .with_delete_hold(state.join(".deletes-held"));
             let mut events = bus.subscribe();
             for name in std::iter::once(&"doc.html").chain(others) {
                 let path = src.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(
                     &path,
                     format!("<html><title>{name}</title><body>x</body></html>"),
@@ -5922,11 +6096,7 @@ mod tests {
             }
 
             let id = ArtifactId::from_path("doc.html").as_str().to_string();
-            std::fs::write(
-                review_dir.join(format!("{id}.json")),
-                "{\"schema\":\"kb-comments/1\"}",
-            )
-            .unwrap();
+            write_comment(&review_dir, &kb, "doc.html");
             let blobs = state.join(".attachments").join(&id);
             std::fs::create_dir_all(&blobs).unwrap();
             std::fs::write(blobs.join("a_1"), "blob").unwrap();
@@ -5934,10 +6104,7 @@ mod tests {
                 .history_record_open(id.clone(), unix_now(), None, "operator".into())
                 .await
                 .unwrap();
-            storage
-                .pinned_memory_add(id.clone(), unix_now())
-                .await
-                .unwrap();
+            storage.pinned_memory_add(id, unix_now()).await.unwrap();
             Self {
                 bus,
                 storage,
@@ -5947,7 +6114,6 @@ mod tests {
                 src,
                 review_dir,
                 sink,
-                id,
             }
         }
 
@@ -5987,7 +6153,10 @@ mod tests {
             let wait = Duration::from_secs(30);
             let mut events = self.bus.subscribe();
             let last = self.src.join("last.html");
-            std::fs::write(&last, "<html><title>Last</title><body>x</body></html>").unwrap();
+            // New content each time, or a second call would index nothing.
+            static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::fs::write(&last, format!("<html><title>Last {call}</title></html>")).unwrap();
             self.sink.send(WatchKind::Created, last, false).await;
             assert!(wait_event_for_path(&mut events, "artifact.indexed", "last.html", wait).await);
         }
@@ -6006,25 +6175,589 @@ mod tests {
                 .any(|h| h.artifact_id.as_deref() == Some(id))
         }
 
-        /// What is left of `doc.html`: row, comments, attachments, reading
-        /// history, pin.
+        /// What is left of `doc.html`.
         async fn left(&self) -> [bool; 5] {
-            let blobs = self
-                .review_dir
-                .with_file_name(".attachments")
-                .join(&self.id);
+            self.state_of("doc.html").await
+        }
+
+        /// What `name` has: row, comments, attachments, reading history, pin.
+        async fn state_of(&self, name: &str) -> [bool; 5] {
+            let id = ArtifactId::from_path(name).as_str().to_string();
+            let blobs = self.review_dir.with_file_name(".attachments").join(&id);
             [
-                self.has_row("doc.html").await,
-                self.review_dir.join(format!("{}.json", self.id)).exists(),
+                self.has_row(name).await,
+                self.review_dir.join(format!("{id}.json")).exists(),
                 blobs.join("a_1").exists(),
-                self.has_history(&self.id).await,
+                self.has_history(&id).await,
                 self.storage
                     .pinned_memories_set()
                     .await
                     .unwrap()
-                    .contains(&self.id),
+                    .contains(&id),
             ]
         }
+
+        /// The document whose comment `name` shows, see [`write_comment`].
+        fn comment_of(&self, name: &str) -> Option<String> {
+            let id = ArtifactId::from_path(name);
+            let file = self.review_dir.join(format!("{}.json", id.as_str()));
+            let review = crate::review::load(&file).unwrap()?;
+            Some(review.comments[0].body.clone())
+        }
+
+        fn watch(&self) -> crate::watcher::Watcher {
+            use crate::watcher::{Watcher, WatcherConfig};
+            Watcher::start(
+                WatcherConfig::new(self.kb.clone(), vec![self.src.clone()])
+                    .with_debounce(Duration::from_millis(80)),
+                self.sink.clone(),
+            )
+            .unwrap()
+        }
+
+        /// Rename files on disk, then report the renames as one watcher flush
+        /// does: the pairs first, then each new path.
+        async fn rename(&self, pairs: &[(&str, &str)]) {
+            let pairs: Vec<_> = pairs
+                .iter()
+                .map(|(from, to)| (self.src.join(from), self.src.join(to)))
+                .collect();
+            for (from, to) in &pairs {
+                std::fs::rename(from, to).unwrap();
+            }
+            self.report_renames(pairs).await;
+        }
+
+        async fn report_renames(&self, pairs: Vec<(PathBuf, PathBuf)>) {
+            let renames = pairs
+                .into_iter()
+                .map(|(from, to)| crate::follow::Rename::seen(from, to))
+                .collect();
+            self.send_renames(renames).await;
+        }
+
+        async fn send_renames(&self, renames: Vec<crate::follow::Rename>) {
+            let targets: Vec<_> = renames.iter().map(|r| r.to.clone()).collect();
+            let sink = self.sink.clone();
+            tokio::task::spawn_blocking(move || sink.blocking_send_renames(renames))
+                .await
+                .unwrap();
+            for to in targets {
+                if is_indexable(&to) {
+                    self.sink.send(WatchKind::Created, to, false).await;
+                }
+            }
+            self.settle().await;
+        }
+
+        /// How often the pipeline ran for `name`: a parse, and an embed where
+        /// a model is configured.
+        fn index_runs(&self, name: &str) -> usize {
+            self.bus
+                .snapshot_since(0)
+                .iter()
+                .filter(|e| {
+                    e.type_ == "index.file"
+                        && e.payload["path"].as_str().unwrap_or("").ends_with(name)
+                })
+                .count()
+        }
+    }
+
+    /// Store one comment for `name` whose text is `name`.
+    fn write_comment(review_dir: &Path, kb: &KbName, name: &str) {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        let id = ArtifactId::from_path(name).as_str().to_string();
+        let mut review = ReviewFile::empty_skeleton(kb, &id, name);
+        review.comments.push(Comment {
+            id: "c0".into(),
+            status: CommentStatus::Open,
+            file: id.clone(),
+            file_label: "main".into(),
+            anchor: Anchor::Section {
+                id: "s1".into(),
+                tag: Some("section".into()),
+                snippet: None,
+            },
+            author: Author::You,
+            body: name.into(),
+            created_at: chrono::Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: None,
+            tags: Vec::new(),
+            private: false,
+        });
+        let file = review_dir.join(format!("{id}.json"));
+        crate::review::save_atomic(&file, &review, None).unwrap();
+    }
+
+    /// `mv` in a running corpus: everything follows the file, old links lead to
+    /// it, and nothing is indexed again.
+    #[tokio::test]
+    async fn file_renamed_by_hand_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("doc.html"), fx.src.join("renamed.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "renamed.html", SEC5).await);
+        fx.settle().await;
+
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        let (_, rel) = crate::relocate::moves_lookup(&fx.storage, "doc.html")
+            .await
+            .unwrap()
+            .expect("the old path resolves");
+        assert_eq!(rel, "renamed.html");
+        assert_eq!(fx.index_runs("renamed.html"), 0, "the content is the same");
+    }
+
+    /// The same for a folder with everything below it.
+    #[tokio::test]
+    async fn folder_renamed_by_hand_takes_everything_along() {
+        let fx = RootFixture::new(&["old/a.html", "old/sub/b.html"]).await;
+        for name in ["old/a.html", "old/sub/b.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("old"), fx.src.join("new")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "b.html", SEC5).await);
+        fx.settle().await;
+
+        for (old, new) in [
+            ("old/a.html", "new/a.html"),
+            ("old/sub/b.html", "new/sub/b.html"),
+        ] {
+            assert!(fx.has_row(new).await && !fx.has_row(old).await, "{new}");
+            assert_eq!(fx.comment_of(new).as_deref(), Some(old));
+            assert_eq!(fx.comment_of(old), None);
+            assert_eq!(fx.index_runs(new), 0, "{new}");
+        }
+        assert_eq!(fx.left().await, [true; 5], "a file outside the folder");
+    }
+
+    /// Nobody saw the move. The walk at the next start finds the file by its
+    /// content.
+    #[tokio::test]
+    async fn file_moved_while_the_daemon_is_stopped_is_recognized() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        std::fs::create_dir(fx.src.join("sub")).unwrap();
+        std::fs::rename(fx.src.join("doc.html"), fx.src.join("sub/moved.html")).unwrap();
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "moved.html", SEC5).await);
+        fx.settle().await;
+        assert_eq!(fx.state_of("sub/moved.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Every file of a corpus moved unseen, for example by a checkout. None of
+    /// them is missing, so the pass neither deletes nor holds.
+    #[tokio::test]
+    async fn moved_corpus_is_followed_and_not_held() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::create_dir(fx.src.join("new")).unwrap();
+        for entry in std::fs::read_dir(&fx.src).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                let to = fx.src.join("new").join(entry.file_name());
+                std::fs::rename(entry.path(), to).unwrap();
+            }
+        }
+        let summary = fx.pass().await;
+        assert_eq!(summary.held_by, None);
+        assert_eq!(summary.deletes_emitted, 0);
+        fx.settle().await;
+        assert_eq!(fx.state_of("new/doc.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        assert!(fx.has_row("new/f19.html").await && !fx.has_row("f19.html").await);
+    }
+
+    /// The walk of a pass sends new files to the indexer, which may store one
+    /// before the pass judges what is missing. That one does not vouch for the
+    /// others. A document that was followed meanwhile does.
+    #[tokio::test]
+    async fn row_stored_during_a_pass_is_no_document_that_was_left() {
+        let fx = RootFixture::new(&["a.html", "b.html", "c.html"]).await;
+        let path = |name: &str| fx.src.join(name);
+        for name in ["doc.html", "a.html", "b.html"] {
+            std::fs::remove_file(path(name)).unwrap();
+        }
+        let mut events = fx.bus.subscribe();
+        let new = path("new.html");
+        std::fs::write(&new, "<html><title>New</title><body>x</body></html>").unwrap();
+        fx.sink.send(WatchKind::Created, new.clone(), false).await;
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "new.html", SEC5).await);
+
+        let gone = ["doc.html", "a.html", "b.html"].map(path).to_vec();
+        let mut vanished = gone.clone();
+        let seen = Arc::new(HashSet::from([new.clone()]));
+        let left = crate::follow::drop_followed(&fx.storage, &fx.src, &mut vanished, seen).await;
+        assert!(!left);
+        assert_eq!(vanished, gone);
+
+        fx.rename(&[("c.html", "moved.html")]).await;
+        vanished.push(path("c.html"));
+        let seen = Arc::new(HashSet::from([new, path("moved.html")]));
+        let left = crate::follow::drop_followed(&fx.storage, &fx.src, &mut vanished, seen).await;
+        assert!(left);
+        assert_eq!(vanished, gone);
+    }
+
+    /// Two new files with the content of the missing one: nobody can say which
+    /// it is, so it counts as deleted and neither gets its comments.
+    #[tokio::test]
+    async fn two_candidates_are_not_a_move() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        for copy in ["x.html", "y.html"] {
+            std::fs::copy(fx.src.join("doc.html"), fx.src.join(copy)).unwrap();
+        }
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.deletes_emitted, 1);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        for copy in ["x.html", "y.html"] {
+            let only_a_row = [true, false, false, false, false];
+            assert_eq!(fx.state_of(copy).await, only_a_row, "{copy}");
+        }
+    }
+
+    /// An editor saves by renaming a temporary file over the original.
+    #[tokio::test]
+    async fn save_through_a_temporary_file_keeps_everything() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        let staged = fx.src.join("doc.html.tmp");
+        std::fs::write(&staged, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        std::fs::rename(&staged, fx.src.join("doc.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "doc.html", SEC5).await);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [true; 5]);
+    }
+
+    /// An editor renames the original to a backup and writes a new file under
+    /// the old name. The document is the one that kept its name.
+    #[tokio::test]
+    async fn backup_rename_leaves_everything_with_the_name() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (doc, backup) = (fx.src.join("doc.html"), fx.src.join("backup.html"));
+        std::fs::rename(&doc, &backup).unwrap();
+        std::fs::write(&doc, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        fx.report_renames(vec![(doc, backup)]).await;
+        assert_eq!(fx.left().await, [true; 5]);
+        assert_eq!(fx.comment_of("backup.html"), None);
+    }
+
+    /// Renamed over a document with comments: that one keeps them, and the
+    /// others stay on disk under their old path.
+    #[tokio::test]
+    async fn rename_over_a_commented_document_mixes_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        fx.rename(&[("doc.html", "other.html")]).await;
+        assert_eq!(fx.comment_of("other.html").as_deref(), Some("other.html"));
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("doc.html"));
+        let row_and_pin_gone = [false, true, true, true, false];
+        assert_eq!(fx.left().await, row_and_pin_gone);
+        assert!(fx.has_row("other.html").await);
+    }
+
+    /// `mv doc old; mv other doc` in one flush. Both names exist afterwards or
+    /// did before, so only the content shows who went where.
+    #[tokio::test]
+    async fn rotated_names_keep_the_comments_with_their_content() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        fx.rename(&[("doc.html", "old.html"), ("other.html", "doc.html")])
+            .await;
+        assert_eq!(fx.comment_of("old.html").as_deref(), Some("doc.html"));
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("other.html"));
+        assert!(!fx.has_row("other.html").await);
+    }
+
+    /// `mv c3 c4; mv c2 c3; mv c1 c2` reported in two flushes. In the first one
+    /// `c2` is occupied and nothing in it says by whom.
+    #[tokio::test]
+    async fn renumbering_over_two_flushes_keeps_the_comments_with_their_content() {
+        let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+        for name in ["c1.html", "c2.html", "c3.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let pairs: Vec<_> = [(3, 4), (2, 3), (1, 2)]
+            .map(|(from, to)| {
+                let name = |n: i32| fx.src.join(format!("c{n}.html"));
+                (name(from), name(to))
+            })
+            .into();
+        for (from, to) in &pairs {
+            std::fs::rename(from, to).unwrap();
+        }
+        fx.report_renames(pairs[..2].to_vec()).await;
+        fx.report_renames(pairs[2..].to_vec()).await;
+
+        for (now, before) in [("c4", "c3"), ("c3", "c2"), ("c2", "c1")] {
+            let comment = fx.comment_of(&format!("{now}.html"));
+            assert_eq!(comment, Some(format!("{before}.html")), "{now}");
+        }
+        assert_eq!(fx.comment_of("c1.html"), None);
+        assert!(!fx.has_row("c1.html").await);
+    }
+
+    /// `rm c1; mv c2 c1; mv c3 c2`, all with comments. `c1` is really gone, so
+    /// its comments make room instead of holding up all the others.
+    #[tokio::test]
+    async fn renumbering_downwards_replaces_the_deleted_first_document() {
+        let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+        for name in ["c1.html", "c2.html", "c3.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        std::fs::remove_file(fx.src.join("c1.html")).unwrap();
+        fx.rename(&[("c2.html", "c1.html"), ("c3.html", "c2.html")])
+            .await;
+
+        assert_eq!(fx.comment_of("c1.html").as_deref(), Some("c2.html"));
+        assert_eq!(fx.comment_of("c2.html").as_deref(), Some("c3.html"));
+        assert_eq!(fx.comment_of("c3.html"), None);
+        assert!(!fx.has_row("c3.html").await);
+    }
+
+    /// A renumbering over a document whose file still exists under another name:
+    /// a backup copy, or a place no event has reported yet. Its comments stay.
+    #[tokio::test]
+    async fn renumbering_never_deletes_the_comments_of_a_file_that_exists() {
+        for one_flush in [true, false] {
+            let fx = RootFixture::new(&["c1.html", "c2.html", "c3.html"]).await;
+            for name in ["c1.html", "c2.html", "c3.html"] {
+                write_comment(&fx.review_dir, &fx.kb, name);
+            }
+            let backup = [("c1.html", "c1.html.bak")];
+            let rest = [("c2.html", "c1.html"), ("c3.html", "c2.html")];
+            if one_flush {
+                fx.rename(&[backup[0], rest[0], rest[1]]).await;
+            } else {
+                fx.rename(&backup).await;
+                fx.rename(&rest).await;
+            }
+            let mut left: Vec<String> = std::fs::read_dir(&fx.review_dir)
+                .unwrap()
+                .filter_map(|e| crate::review::load(&e.unwrap().path()).ok().flatten())
+                .flat_map(|r| r.comments.into_iter().map(|c| c.body))
+                .filter(|body| body != "doc.html")
+                .collect();
+            left.sort();
+            assert_eq!(
+                left,
+                ["c1.html", "c2.html", "c3.html"],
+                "one flush: {one_flush}"
+            );
+        }
+    }
+
+    /// The document at the new path was renamed as well, but its rename is
+    /// reported a flush later (the watcher merges `mv b tmp; mv tmp d`).
+    #[tokio::test]
+    async fn renumbering_waits_for_a_document_whose_rename_is_not_reported_yet() {
+        let fx = RootFixture::new(&["c2.html", "c3.html", "c4.html"]).await;
+        for name in ["c2.html", "c3.html", "c4.html"] {
+            write_comment(&fx.review_dir, &fx.kb, name);
+        }
+        let at = |name: &str| fx.src.join(name);
+        std::fs::rename(at("c2.html"), at("tmp.html")).unwrap();
+        std::fs::rename(at("c3.html"), at("c2.html")).unwrap();
+        std::fs::rename(at("c4.html"), at("c3.html")).unwrap();
+        std::fs::rename(at("tmp.html"), at("c4.html")).unwrap();
+        fx.report_renames(vec![(at("c2.html"), at("c4.html"))])
+            .await;
+        fx.report_renames(vec![
+            (at("c3.html"), at("c2.html")),
+            (at("c4.html"), at("c3.html")),
+        ])
+        .await;
+        let kept: Vec<_> = ["c2.html", "c3.html", "c4.html"]
+            .iter()
+            .filter_map(|name| fx.comment_of(name))
+            .collect();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+    }
+
+    /// A reconcile pass that ran during the rename has a delete of its own in
+    /// the queue. It finds no document any more and must leave the comments.
+    #[tokio::test]
+    async fn a_second_delete_leaves_comments_that_were_kept() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "doc.html.bak")]).await;
+        let kept = fx.left().await;
+        assert_eq!(kept, [false, true, true, true, false]);
+        fx.sink
+            .send(WatchKind::Deleted, fx.src.join("doc.html"), false)
+            .await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, kept);
+    }
+
+    /// `mv doc z; mv z doc; mv doc doc.bak`. The first move makes a delete of
+    /// `doc.html` suspicious for a while; the last one still has to take the row
+    /// out, or the next pass deletes it with its comments.
+    #[tokio::test]
+    async fn renamed_back_and_then_away_keeps_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "z.html")]).await;
+        fx.rename(&[("z.html", "doc.html")]).await;
+        fx.rename(&[("doc.html", "doc.html.bak")]).await;
+        assert!(!fx.has_row("doc.html").await);
+        fx.pass().await;
+        fx.settle().await;
+        assert_eq!(fx.comment_of("doc.html").as_deref(), Some("doc.html"));
+    }
+
+    /// `mv a b; mv b c` in two flushes, and an edit, all before the indexer gets
+    /// to the first. `b` is gone by then, and only the second rename shows that
+    /// the document still exists.
+    #[tokio::test]
+    async fn renamed_twice_under_a_backlog_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let [a, b, c] = ["doc.html", "b.html", "c.html"].map(|n| fx.src.join(n));
+        std::fs::rename(&a, &b).unwrap();
+        std::fs::rename(&b, &c).unwrap();
+        std::fs::write(&c, "<html><title>doc</title><body>v2</body></html>").unwrap();
+
+        fx.report_renames(vec![(a, b.clone())]).await;
+        assert_eq!(fx.left().await, [true; 5], "nothing says it was deleted");
+        fx.report_renames(vec![(b, c)]).await;
+        assert_eq!(fx.state_of("c.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// `mv a b; rm b` under the same backlog: the delete names `b`, the document
+    /// is still stored as `a`.
+    #[tokio::test]
+    async fn renamed_and_deleted_under_a_backlog_leaves_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (a, b) = (fx.src.join("doc.html"), fx.src.join("b.html"));
+        std::fs::remove_file(&a).unwrap();
+        fx.report_renames(vec![(a, b.clone())]).await;
+        fx.sink.send(WatchKind::Deleted, b, false).await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Two names swapped. The state cannot follow both, so none of it moves and
+    /// each name keeps what it had.
+    #[tokio::test]
+    async fn swapped_names_move_nothing_and_lose_nothing() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        write_comment(&fx.review_dir, &fx.kb, "other.html");
+        let (doc, other) = (fx.src.join("doc.html"), fx.src.join("other.html"));
+        let aside = fx.tmp.path().join("aside");
+        std::fs::rename(&doc, &aside).unwrap();
+        std::fs::rename(&other, &doc).unwrap();
+        std::fs::rename(&aside, &other).unwrap();
+        fx.report_renames(vec![(doc.clone(), other.clone()), (other, doc)])
+            .await;
+
+        assert_eq!(fx.left().await, [true; 5]);
+        assert!(fx.has_row("other.html").await);
+        for name in ["doc.html", "other.html"] {
+            assert_eq!(fx.comment_of(name).as_deref(), Some(name));
+            let moved = crate::relocate::moves_lookup(&fx.storage, name).await;
+            assert_eq!(moved.unwrap(), None);
+        }
+    }
+
+    /// Renamed, and a new file made under the old name while the indexer was
+    /// still busy with something else. The state belongs to the renamed file.
+    #[tokio::test]
+    async fn new_file_at_the_old_name_does_not_get_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (doc, old) = (fx.src.join("doc.html"), fx.src.join("old.html"));
+        std::fs::rename(&doc, &old).unwrap();
+        let reported = crate::follow::Rename::seen(doc.clone(), old);
+        std::fs::write(&doc, "<html><title>new</title><body>new</body></html>").unwrap();
+        fx.send_renames(vec![reported]).await;
+        fx.sink.send(WatchKind::Created, doc, false).await;
+        fx.settle().await;
+
+        assert_eq!(fx.state_of("old.html").await, [true; 5]);
+        let only_a_row = [true, false, false, false, false];
+        assert_eq!(fx.left().await, only_a_row);
+    }
+
+    /// `mv a b; rm b`: the delete right after the rename is a real one.
+    #[tokio::test]
+    async fn delete_right_after_a_rename_removes_everything() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "renamed.html")]).await;
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        let renamed = fx.src.join("renamed.html");
+        std::fs::remove_file(&renamed).unwrap();
+        fx.sink.send(WatchKind::Deleted, renamed, false).await;
+        fx.settle().await;
+        assert_eq!(fx.state_of("renamed.html").await, [false; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// A pass finds the old path of a renamed and edited file missing while the
+    /// watcher still holds the rename. Only the rename shows where it went.
+    #[tokio::test]
+    async fn pass_does_not_overtake_a_rename_the_watcher_still_holds() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (from, to) = (fx.src.join("doc.html"), fx.src.join("renamed.html"));
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&to, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        // The pass waits for twice the debounce, far longer than the report
+        // below takes.
+        let sink = fx.sink.clone().with_debounce(Duration::from_secs(1));
+        let never = RecheckTrigger::Notified(Arc::new(tokio::sync::Notify::new()));
+        let pass =
+            reconcile_with_recheck(sink, fx.storage.clone(), fx.src.clone(), Vec::new(), never);
+        let report = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fx.report_renames(vec![(from, to)]).await;
+        };
+        tokio::join!(pass, report);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        assert_eq!(fx.comment_of("renamed.html").as_deref(), Some("doc.html"));
+    }
+
+    /// Renamed and edited before the watcher reported either.
+    #[tokio::test]
+    async fn rename_with_an_edit_takes_everything_along() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let (from, to) = (fx.src.join("doc.html"), fx.src.join("renamed.html"));
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&to, "<html><title>doc</title><body>v2</body></html>").unwrap();
+        fx.report_renames(vec![(from, to)]).await;
+        assert_eq!(fx.state_of("renamed.html").await, [true; 5]);
+        assert_eq!(fx.left().await, [false; 5]);
+        assert_eq!(fx.index_runs("renamed.html"), 1, "the edit is indexed");
+    }
+
+    /// A name that is not indexed takes the document out of the index. The file
+    /// is still there, so its comments wait for the name to come back.
+    #[tokio::test]
+    async fn rename_to_an_unindexed_name_and_back_keeps_the_comments() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        fx.rename(&[("doc.html", "doc.html~")]).await;
+        assert_eq!(fx.left().await, [false, true, true, true, false]);
+        fx.rename(&[("doc.html~", "doc.html")]).await;
+        assert_eq!(fx.left().await, [true, true, true, true, false]);
+    }
+
+    /// Moved out of the corpus: gone, like any other delete.
+    #[tokio::test]
+    async fn file_moved_out_of_the_corpus_is_deleted() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut events = fx.bus.subscribe();
+        let _watcher = fx.watch();
+        std::fs::rename(fx.src.join("doc.html"), fx.tmp.path().join("doc.html")).unwrap();
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5]);
     }
 
     /// A renamed (or unmounted) source root makes every path under it missing.
@@ -7366,8 +8099,7 @@ mod tests {
         let _ = timeout(SEC5, indexer).await;
     }
 
-    /// Renaming a folder and renaming it back keeps the comments of its files.
-    /// The old rows wait for reconcile, so nothing may delete them before.
+    /// The comments of a folder's files follow it to its new name and back.
     #[tokio::test]
     async fn folder_rename_and_back_keeps_the_review_sidecar() {
         use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
@@ -7400,6 +8132,9 @@ mod tests {
 
         let old_dir = tmp.path().join("old");
         let new_dir = tmp.path().join("new");
+        let loaded = |id: &crate::ids::ArtifactId| {
+            crate::review::load(&review_dir.join(format!("{}.json", id.as_str()))).unwrap()
+        };
         std::fs::create_dir(&old_dir).unwrap();
         std::fs::write(old_dir.join("a.html"), "<html><body>a</body></html>").unwrap();
         let old_id = crate::ids::ArtifactId::from_path("old/a.html");
@@ -7441,21 +8176,14 @@ mod tests {
 
         std::fs::rename(&old_dir, &new_dir).unwrap();
         wait_for_indexed(&mut rx_bus, new_id.as_str()).await;
-        // The channel is first in, first out: once this file is indexed, so is
-        // everything the rename sent. That has to happen before the rename
-        // back, because a delete is dropped when its file exists again.
-        std::fs::write(
-            tmp.path().join("last.html"),
-            "<html><body>last</body></html>",
-        )
-        .unwrap();
-        let last_id = crate::ids::ArtifactId::from_path("last.html");
-        wait_for_indexed(&mut rx_bus, last_id.as_str()).await;
-        std::fs::rename(&new_dir, &old_dir).unwrap();
+        let there = loaded(&new_id).expect("the comments follow the folder");
+        assert_eq!(there.comments[0].body, "keep me");
+        assert_eq!(there.artifact.id, new_id.as_str());
+        assert!(loaded(&old_id).is_none(), "nothing stays under the old id");
 
-        let kept = crate::review::load(&review_path)
-            .unwrap()
-            .expect("the comments must survive the rename and back");
+        std::fs::rename(&new_dir, &old_dir).unwrap();
+        wait_for_indexed(&mut rx_bus, old_id.as_str()).await;
+        let kept = loaded(&old_id).expect("the comments must survive the rename and back");
         assert_eq!(kept.comments.len(), 1);
         assert_eq!(kept.comments[0].body, "keep me");
 
@@ -9220,6 +9948,7 @@ mod tests {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -9272,6 +10001,7 @@ mod tests {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -9407,6 +10137,7 @@ mod tests {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -9440,6 +10171,7 @@ mod tests {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -9502,6 +10234,7 @@ mod tests {
             re_embed: false,
             keep_user_data: false,
             seen_on: None,
+            renames: Vec::new(),
         })
         .await
         .unwrap();
@@ -9537,6 +10270,7 @@ mod tests {
                 re_embed: false,
                 keep_user_data: false,
                 seen_on: None,
+                renames: Vec::new(),
             })
             .await
             .unwrap();
@@ -9576,6 +10310,7 @@ mod tests {
             re_embed: false,
             keep_user_data: false,
             seen_on: None,
+            renames: Vec::new(),
         })
         .await
         .unwrap();
@@ -9635,6 +10370,7 @@ mod tests {
                         re_embed: false,
                         keep_user_data: false,
                         seen_on: None,
+                        renames: Vec::new(),
                     })
                     .await
                     .unwrap();
@@ -12515,6 +13251,7 @@ done
             force: false,
             re_embed: false,
             keep_user_data: false,
+            renames: Vec::new(),
             seen_on: None,
         }
     }

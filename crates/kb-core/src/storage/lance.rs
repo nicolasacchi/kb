@@ -263,6 +263,15 @@ fn filter_eq(col: &str, val: &str) -> String {
     format!("{col} = '{}'", escape_literal(val))
 }
 
+/// [`filter_eq`] for any of several values: `col IN ('<escaped>', …)`.
+fn filter_in(col: &str, vals: &[String]) -> String {
+    let list: Vec<String> = vals
+        .iter()
+        .map(|v| format!("'{}'", escape_literal(v)))
+        .collect();
+    format!("{col} IN ({})", list.join(","))
+}
+
 /// Which rows a corpus-wide read may return, by category. Applied as a lance
 /// prefilter, so a query's `limit` counts admitted rows only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1417,7 +1426,7 @@ impl Storage {
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 continue;
             }
-            let rows = self.get_full_docs_all(&id).await?;
+            let rows = self.get_full_docs(std::slice::from_ref(&id)).await?;
             if rows.len() < 2 {
                 continue;
             }
@@ -1490,6 +1499,21 @@ impl Storage {
         self.mark_search_indexes_dirty();
         // SQ5 — cascade the doc's chunks.
         self.delete_chunks_for_doc(id).await;
+        Ok(())
+    }
+
+    /// [`Self::delete_by_id`] for several artifacts, one commit per table.
+    pub async fn delete_by_ids(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.table
+            .delete(&filter_in("id", ids))
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance delete: {e}")))?;
+        self.mark_search_indexes_dirty();
+        let _ = self.chunk_table.delete(&filter_in("doc_id", ids)).await;
+        self.mark_chunk_index_dirty();
         Ok(())
     }
 
@@ -2326,8 +2350,22 @@ impl Storage {
     /// chunks are a search-only sidecar, invisible to the doc row-set
     /// (root invariant #15).
     pub async fn upsert_chunks(&self, doc_id: &str, chunks: &[ChunkDoc]) -> Result<()> {
+        self.upsert_chunks_for_docs(&[doc_id.to_string()], chunks)
+            .await
+    }
+
+    /// [`Self::upsert_chunks`] for several documents: `chunks` replaces every
+    /// chunk of `doc_ids`.
+    pub async fn upsert_chunks_for_docs(
+        &self,
+        doc_ids: &[String],
+        chunks: &[ChunkDoc],
+    ) -> Result<()> {
+        if doc_ids.is_empty() {
+            return Ok(());
+        }
         self.chunk_table
-            .delete(&filter_eq("doc_id", doc_id))
+            .delete(&filter_in("doc_id", doc_ids))
             .await
             .map_err(|e| crate::Error::Storage(format!("lance chunk delete: {e}")))?;
         if !chunks.is_empty() {
@@ -2693,23 +2731,26 @@ impl Storage {
         Ok(batch_to_full_docs(&batches).into_iter().next())
     }
 
-    /// Every physical row for `id` (no limit), same projection as
-    /// [`get_full_doc`](Self::get_full_doc). Only [`dedupe_docs`](Self::dedupe_docs)
-    /// needs more than one.
-    async fn get_full_docs_all(&self, id: &str) -> Result<Vec<Doc>> {
+    /// Every physical row for `ids` (no limit), same projection as
+    /// [`get_full_doc`](Self::get_full_doc). An id stored twice comes back
+    /// twice, which [`dedupe_docs`](Self::dedupe_docs) relies on.
+    pub async fn get_full_docs(&self, ids: &[String]) -> Result<Vec<Doc>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let cols = Self::FULL_DOC_COLUMNS;
         let stream = self
             .table
             .query()
-            .only_if(format!("id = '{id}'"))
+            .only_if(filter_in("id", ids))
             .select(Select::columns(cols))
             .execute()
             .await
-            .map_err(|e| crate::Error::Storage(format!("lance get_full_docs_all: {e}")))?;
+            .map_err(|e| crate::Error::Storage(format!("lance get_full_docs: {e}")))?;
         let batches: Vec<_> = stream
             .try_collect()
             .await
-            .map_err(|e| crate::Error::Storage(format!("lance get_full_docs_all stream: {e}")))?;
+            .map_err(|e| crate::Error::Storage(format!("lance get_full_docs stream: {e}")))?;
         Ok(batch_to_full_docs(&batches))
     }
 
@@ -2718,13 +2759,18 @@ impl Storage {
     /// re-keyed away). Used by relocate to re-derive `chunk_id =
     /// "{new_id}#{idx}"` without re-embedding.
     pub async fn list_chunks_for_doc(&self, doc_id: &str) -> Result<Vec<ChunkDoc>> {
-        if doc_id.is_empty() {
+        self.list_chunks_for_docs(&[doc_id.to_string()]).await
+    }
+
+    /// [`Self::list_chunks_for_doc`] for several documents, in one scan.
+    pub async fn list_chunks_for_docs(&self, doc_ids: &[String]) -> Result<Vec<ChunkDoc>> {
+        if doc_ids.is_empty() {
             return Ok(Vec::new());
         }
         let stream = self
             .chunk_table
             .query()
-            .only_if(filter_eq("doc_id", doc_id))
+            .only_if(filter_in("doc_id", doc_ids))
             .select(Select::columns(&[
                 "chunk_id",
                 "doc_id",

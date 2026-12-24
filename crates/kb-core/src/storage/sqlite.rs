@@ -7570,7 +7570,8 @@ impl Db {
     /// an old_rel as `key`.
     ///
     /// Callers consult `moves` only after a live miss — the seed is a stale
-    /// id/rel, and the walk aims for the live endpoint of the chain.
+    /// id/rel, and the walk aims for the live endpoint of the chain. Abandoned
+    /// moves never took place and are skipped.
     pub fn moves_lookup(&self, key: &str) -> Result<Option<(String, String)>> {
         // Walk the chain (bounded) so A→B→C resolves A to C.
         // Seed: match either old_id or old_rel on the newest row.
@@ -7580,9 +7581,9 @@ impl Db {
             .conn
             .query_row(
                 "SELECT old_id, new_id, new_rel FROM moves
-                 WHERE old_id = ?1 OR old_rel = ?1
+                 WHERE (old_id = ?1 OR old_rel = ?1) AND completed_at IS NOT ?2
                  ORDER BY id DESC LIMIT 1",
-                params![key],
+                params![key, crate::relocate::MOVE_ABANDONED_AT],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
@@ -7600,9 +7601,9 @@ impl Db {
                 .conn
                 .query_row(
                     "SELECT new_id, new_rel FROM moves
-                     WHERE old_id = ?1
+                     WHERE old_id = ?1 AND completed_at IS NOT ?2
                      ORDER BY id DESC LIMIT 1",
-                    params![cur_id],
+                    params![cur_id, crate::relocate::MOVE_ABANDONED_AT],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;

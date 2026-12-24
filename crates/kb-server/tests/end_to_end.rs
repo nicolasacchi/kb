@@ -23803,6 +23803,134 @@ async fn relocate_move_happy_path_preserves_comment_and_list() {
     );
 }
 
+/// A page or an agent that loaded the document before a rename still writes to
+/// the old id. The comment belongs to the renamed document.
+#[tokio::test]
+async fn comment_written_to_the_old_id_lands_on_the_renamed_document() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d["source_relative"].as_str() == Some("kitchen-sink.html")
+    })
+    .await;
+    let old_id = doc["id"].as_str().unwrap().to_string();
+    let r = client
+        .post(url(addr, &format!("/api/kb/smoke/docs/{old_id}/move")))
+        .json(&serde_json::json!({ "to": "renamed.html" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let new_id = body["new_id"].as_str().unwrap().to_string();
+
+    // Creates the review file: the document had no comments yet.
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/comments"),
+        ))
+        .json(&serde_json::json!({
+            "body": "sent to the old id",
+            "anchor": { "kind": "file" },
+            "author": "you",
+            "file": old_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    // A mutation of an existing review file.
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/resolve-all"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    let review: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/review/{new_id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let comments = review["comments"].as_array().expect("comments array");
+    assert_eq!(comments.len(), 1, "{review}");
+    assert_eq!(comments[0]["body"], "sent to the old id");
+    assert_eq!(comments[0]["file"], new_id.as_str());
+    assert_eq!(comments[0]["status"], "resolved");
+}
+
+/// A second document took the old name, got comments and was excluded. That
+/// leaves a comment file without a row, and the old id is its own: a write to it
+/// must not reach the first document.
+#[tokio::test]
+async fn excluded_document_at_an_old_name_keeps_its_own_comments() {
+    let (_tmp, addr, paths) = boot_with_paths().await;
+    let client = reqwest::Client::new();
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d["source_relative"].as_str() == Some("kitchen-sink.html")
+    })
+    .await;
+    let old_id = doc["id"].as_str().unwrap().to_string();
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/comments"),
+        ))
+        .json(&serde_json::json!({
+            "body": "still open",
+            "anchor": { "kind": "file" },
+            "author": "you",
+            "file": old_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let r = client
+        .post(url(addr, &format!("/api/kb/smoke/docs/{old_id}/move")))
+        .json(&serde_json::json!({ "to": "renamed.html" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let new_id = body["new_id"].as_str().unwrap().to_string();
+    let kb = KbName::new("smoke").unwrap();
+    let (first, second) = (
+        paths.kb_review_file(&kb, &new_id),
+        paths.kb_review_file(&kb, &old_id),
+    );
+    std::fs::copy(first, second).unwrap();
+
+    let r = client
+        .post(url(
+            addr,
+            &format!("/api/kb/smoke/review/{old_id}/resolve-all"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let review: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/review/{new_id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let comments = review["comments"].as_array().expect("comments array");
+    assert_eq!(comments.len(), 1, "{review}");
+    assert_eq!(comments[0]["status"], "open", "{review}");
+}
+
 /// F3b — folder rename remaps two docs including a nested one.
 #[tokio::test]
 async fn relocate_folder_rename_remaps_nested_docs() {

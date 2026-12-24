@@ -115,7 +115,7 @@ indexer →  storage  →  lance (vectors + body)  +  sqlite (metadata)
   <li><strong>Quarantine</strong> — unparseable files surface at the quarantine API rather than vanishing.</li>
   <li><strong>Force paths</strong> — <code>kb reindex</code> rewalks; <code>kb reset --kb NAME</code> wipes index state (comments in <code>.review/</code> kept unless <code>--all</code>).</li>
 </ul>
-<p>Artifact ids are a stable 12-hex digest of the source-relative path. Rename changes the id; content edits do not. Prefer the relocate engine (<code>kb mv</code> / move API) over raw filesystem moves when you care about comments and history.</p>
+<p>Artifact ids are a stable 12-hex digest of the source-relative path. Rename changes the id; content edits do not. Comments, history, pins and lists follow a renamed file, whether you use <code>kb mv</code>, the move API or a plain <code>mv</code>. A file that is moved and edited while the daemon is stopped cannot be recognized, so use <code>kb mv</code> when in doubt.</p>
 </section>
 
 <section id="interfaces">

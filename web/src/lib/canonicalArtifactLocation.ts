@@ -21,3 +21,17 @@ export function canonicalArtifactLocation(
   if (req === docRel) return null;
   return `${artifactHref(kb, docRel)}${search}${hash}`;
 }
+
+// Where the open document went, from the payload of its `artifact.removed`
+// event. Null when it was deleted: only a rename or move carries `moved_to`,
+// the new source-relative path.
+export function movedArtifactLocation(
+  kb: string,
+  rel: string,
+  event: Record<string, unknown>,
+  search: string,
+  hash: string,
+): string | null {
+  const to = event.moved_to;
+  return typeof to === "string" ? canonicalArtifactLocation(kb, rel, to, search, hash) : null;
+}
