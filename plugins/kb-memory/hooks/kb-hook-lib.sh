@@ -867,23 +867,36 @@ _hook_mtime() {
   printf '%s' "$m"
 }
 
+# _hook_create <file> <text> - rc 0 only for the one caller that made the file:
+# noclobber opens it with O_EXCL. `mkdir` cannot decide that everywhere: the one
+# of uutils (Ubuntu since 25.10) looks first, and of two at once both succeed.
+_hook_create() { (set -C && printf '%s' "$2" >"$1") 2>/dev/null; }
+
+# _hook_lock_drop <lockdir> <pid> - remove the mkdir lock this pid holds.
+_hook_lock_drop() {
+  [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] || return 0
+  rm -f "$1/pid"
+  rmdir "$1" 2>/dev/null
+}
+
 # _hook_lock_break <lockdir> <pid> <mtime> - remove a left-behind mkdir lock.
 # <pid> and <mtime> are what the caller read BEFORE it judged the lock dead: a
 # holder that finished in between has removed it, and the directory there now is
 # the next holder's. So one waiter at a time looks again and removes only what
 # was judged. rc 1 = nothing removed.
 _hook_lock_break() {
-  local brk="$1.break" rc=1
-  if ! mkdir "$brk" 2>/dev/null; then
-    # Its waiter was killed half way: this lasts milliseconds.
-    [ $(( $(date +%s) - $(_hook_mtime "$brk") )) -le 60 ] || rmdir "$brk" 2>/dev/null
+  local brk="$1.break" rc=1 mt
+  if ! _hook_create "$brk" "$$"; then
+    # A waiter killed half way leaves it behind; it lasts milliseconds.
+    mt="$(_hook_mtime "$brk")"
+    [ "$mt" = 0 ] || [ $(( $(date +%s) - mt )) -le 60 ] || rm -f "$brk"
     return 1
   fi
   if [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] && [ "$(_hook_mtime "$1")" = "$3" ]; then
-    rm -rf "$1"
-    rc=0
+    rm -f "$1/pid"
+    rmdir "$1" 2>/dev/null && rc=0
   fi
-  rmdir "$brk" 2>/dev/null
+  rm -f "$brk"
   return "$rc"
 }
 
@@ -892,9 +905,10 @@ _hook_lock_break() {
 # capture of one transcript serializes: the read AND the publish sit inside the
 # lock, so a slow capture can never publish older bytes after a newer one).
 # rc 126 = the lock stayed busy for <wait_ms> (0 = try once); otherwise cmd's
-# own rc. No lock dir / key = cmd runs unlocked. flock when present; else an
-# mkdir lock reclaimed when its owner is dead or it is older than 2x the
-# detached budget (KB_CAPTURE_NO_FLOCK=1 forces that path for tests).
+# own rc. No lock dir / key = cmd runs unlocked. flock when present; else a lock
+# directory, held by whoever creates its pid file and reclaimed when that owner
+# is dead or it is older than 2x the detached budget (KB_CAPTURE_NO_FLOCK=1
+# forces that path for tests).
 hook_capture_lock_run() {
   local tpath="$1" wait_ms="$2" ldir key base rc t0 stale lockd pid mt
   shift 2
@@ -924,11 +938,10 @@ hook_capture_lock_run() {
   lockd="$base.cap.lockd"
   t0="$(hook_now_ms)"
   while :; do
-    if mkdir "$lockd" 2>/dev/null; then
+    if mkdir "$lockd" 2>/dev/null && _hook_create "$lockd/pid" "$$"; then
       (
-        trap 'rm -rf "$lockd"' EXIT
+        trap '_hook_lock_drop "$lockd" "$$"' EXIT
         trap 'exit 143' TERM HUP INT
-        printf '%s' "$$" >"$lockd/pid" 2>/dev/null
         "$@"
       )
       return $?

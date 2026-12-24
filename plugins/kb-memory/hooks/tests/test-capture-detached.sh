@@ -294,11 +294,21 @@ echo "== waiters of one mkdir lock never run together, and each gets its turn ==
 setup_rig crowd
 export KB_CAPTURE_NO_FLOCK=1
 # Real processes: a waiter that has ended leaves a dead pid behind, and the one
-# that read it must not take the lock of the next holder for the old one.
+# that read it must not take the lock of the next holder for the old one. Their
+# `mkdir` looks first and creates later, like the one of uutils, so two at once
+# both succeed: the lock must not depend on it.
+cat >"$rig/bin/mkdir" <<'MKDIR'
+#!/usr/bin/env bash
+if [ "$#" != 1 ]; then exec "$REAL_MKDIR" "$@"; fi
+[ ! -e "$1" ] || exit 1
+sleep 0.01
+"$REAL_MKDIR" "$1" 2>/dev/null || [ -d "$1" ]
+MKDIR
+chmod +x "$rig/bin/mkdir"
 cat >"$rig/turn.sh" <<'TURN'
 . "$1/hooks/kb-hook-lib.sh"
 turn() {
-  if mkdir "$t.inside" 2>/dev/null; then sleep 0.02; rmdir "$t.inside"; else echo together; fi
+  if (set -C && : >"$t.inside") 2>/dev/null; then sleep 0.02; rm -f "$t.inside"; else echo together; fi
   echo ran
 }
 t="$2"
@@ -308,7 +318,7 @@ crowd_pids=()
 for t in 1 2 3 4; do
   printf 'x' >"$rig/t$t.jsonl"
   for i in $(seq 1 10); do
-    bash "$rig/turn.sh" "$rig" "$rig/t$t.jsonl" >"$rig/out.$t.$i" 2>&1 &
+    REAL_MKDIR="$(command -v mkdir)" PATH="$rig/bin:$PATH" bash "$rig/turn.sh" "$rig" "$rig/t$t.jsonl" >"$rig/out.$t.$i" 2>&1 &
     crowd_pids+=("$!")
   done
 done
