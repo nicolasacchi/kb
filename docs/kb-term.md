@@ -2531,6 +2531,14 @@ or switched off.
   blocked sessions plus terminals that finished a turn and were not opened since
   (`useDocumentTitle` owns the `(n) ` prefix; the finished count is added by the
   notify host and dropped when the app root unmounts).
+- **An almost full context.** When a session's context passes the limit set in
+  Settings > Terminal (from 70, 80 or 90%, or off; 80% unless changed, kept in
+  this browser as `kb-term-context-notice`), one toast says how full it is, also
+  for the terminal on screen, whose bar only changes colour. Once per session,
+  and again after its context fell ten points below the limit (a compaction, a
+  new conversation). What is over the limit when the page opens is not
+  announced. The number is the one the agent reports: one that reports none is
+  never named. More than three at once are one notice.
 - **Shortcuts actually bound.**
 
   | keys | where | action |
