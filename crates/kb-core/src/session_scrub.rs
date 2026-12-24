@@ -751,12 +751,14 @@ fn open_pem_at(w: &str) -> Option<usize> {
 /// in plain text: what is shown now is never less redacted than the finished
 /// message.
 pub fn scrub_growing(text: &str, ended: bool) -> String {
-    let text = &text[..open_pem_at(text).unwrap_or(text.len())];
     let text = if ended {
         text
     } else {
         &text[..settled_len(text)]
     };
+    // After the last word is gone: it may be the end of an END marker, and the
+    // key before it is then not redacted.
+    let text = &text[..open_pem_at(text).unwrap_or(text.len())];
     let opts = ScrubOptions::secrets_only();
     let (plain, _) = scrub_transcript(text, &opts);
     let Ok(json) = serde_json::to_string(&plain) else {
@@ -1893,14 +1895,17 @@ mod tests {
             } else {
                 secret.chars().take(6).collect::<String>()
             };
+            // The label put in its place may start like the secret itself.
+            let label = format!("[redacted:{rule}]");
+            let leaks = |shown: &str| shown.replace(&label, "").contains(&start);
             let full = format!("so I use {sample} and go on");
             let cuts = full.char_indices().map(|(i, _)| i).chain([full.len()]);
             for cut in cuts {
                 let shown = scrub_growing(&full[..cut], false);
-                assert!(!shown.contains(&start), "{rule} at {cut}: {shown}");
+                assert!(!leaks(&shown), "{rule} at {cut}: {shown}");
             }
             let shown = scrub_growing(&full, true);
-            assert!(!shown.contains(&start), "{rule}, finished: {shown}");
+            assert!(!leaks(&shown), "{rule}, finished: {shown}");
             assert!(shown.starts_with("so I use"), "{rule}: {shown}");
             assert!(shown.ends_with("go on"), "{rule}: {shown}");
         }
@@ -1930,6 +1935,10 @@ mod tests {
         let open = "key:\n-----BEGIN PRIVATE KEY-----\nMIIabc123 \nQUJD \n";
         assert_eq!(scrub_growing(open, false), "key:\n");
         assert_eq!(scrub_growing(open, true), "key:\n");
+        // Its END marker stands at the very end: it is the last word, which is
+        // held back, and the key with it.
+        let closing = format!("{open}-----END PRIVATE KEY-----");
+        assert_eq!(scrub_growing(&closing, false), "key:\n");
         let shut = format!("{open}-----END PRIVATE KEY-----\nthat was it");
         let shown = scrub_growing(&shut, true);
         assert_eq!(shown, "key:\n[redacted:private-key]\nthat was it");
