@@ -289,6 +289,34 @@ printf '%s' "$$" >"$rig/locks/$key.cap.lockd/pid"
 trigger
 settled "the worker has exited"
 check "a fresh lock held by a live pid is respected" "0" "$(calls)"
+
+echo "== waiters of one mkdir lock never run together, and each gets its turn =="
+setup_rig crowd
+export KB_CAPTURE_NO_FLOCK=1
+# Real processes: a waiter that has ended leaves a dead pid behind, and the one
+# that read it must not take the lock of the next holder for the old one.
+cat >"$rig/turn.sh" <<'TURN'
+. "$1/hooks/kb-hook-lib.sh"
+turn() {
+  if mkdir "$t.inside" 2>/dev/null; then sleep 0.02; rmdir "$t.inside"; else echo together; fi
+  echo ran
+}
+t="$2"
+hook_capture_lock_run "$t" 60000 turn
+TURN
+crowd_pids=()
+for t in 1 2 3 4; do
+  printf 'x' >"$rig/t$t.jsonl"
+  for i in $(seq 1 10); do
+    bash "$rig/turn.sh" "$rig" "$rig/t$t.jsonl" >"$rig/out.$t.$i" 2>&1 &
+    crowd_pids+=("$!")
+  done
+done
+wait "${crowd_pids[@]}"
+grep -vhx ran "$rig"/out.*
+check "40 waiters on 4 locks: every one ran" "40" "$(cat "$rig"/out.* | grep -cx ran)"
+check "40 waiters on 4 locks: no two at once" "0" "$(cat "$rig"/out.* | grep -cx together)"
+check "and no lock is left" "" "$(find "$rig/locks" -name '*.cap.lockd*')"
 unset KB_CAPTURE_NO_FLOCK
 
 echo "== flag off: nothing runs, nothing is spawned =="

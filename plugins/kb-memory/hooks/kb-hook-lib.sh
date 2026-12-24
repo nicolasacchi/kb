@@ -858,6 +858,35 @@ hook_detach_run() {
   return 0
 }
 
+# _hook_mtime <path> - epoch seconds, 0 when it is gone. GNU stat has an -f of
+# its own (the file system, as text): only a number counts.
+_hook_mtime() {
+  local m
+  m="$(stat -c %Y "$1" 2>/dev/null)" || m="$(stat -f %m "$1" 2>/dev/null)"
+  case "$m" in '' | *[!0-9]*) m=0 ;; esac
+  printf '%s' "$m"
+}
+
+# _hook_lock_break <lockdir> <pid> <mtime> - remove a left-behind mkdir lock.
+# <pid> and <mtime> are what the caller read BEFORE it judged the lock dead: a
+# holder that finished in between has removed it, and the directory there now is
+# the next holder's. So one waiter at a time looks again and removes only what
+# was judged. rc 1 = nothing removed.
+_hook_lock_break() {
+  local brk="$1.break" rc=1
+  if ! mkdir "$brk" 2>/dev/null; then
+    # Its waiter was killed half way: this lasts milliseconds.
+    [ $(( $(date +%s) - $(_hook_mtime "$brk") )) -le 60 ] || rmdir "$brk" 2>/dev/null
+    return 1
+  fi
+  if [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ] && [ "$(_hook_mtime "$1")" = "$3" ]; then
+    rm -rf "$1"
+    rc=0
+  fi
+  rmdir "$brk" 2>/dev/null
+  return "$rc"
+}
+
 # hook_capture_lock_run <transcript> <wait_ms> <cmd...> - run cmd while holding
 # the transcript's capture lock (the SAME key as hook_capture_key, so every
 # capture of one transcript serializes: the read AND the publish sit inside the
@@ -905,10 +934,10 @@ hook_capture_lock_run() {
       return $?
     fi
     pid="$(cat "$lockd/pid" 2>/dev/null)"
-    mt="$(stat -c %Y "$lockd" 2>/dev/null || stat -f %m "$lockd" 2>/dev/null || echo 0)"
-    if { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; then
-      rm -rf "$lockd"
-      continue
+    mt="$(_hook_mtime "$lockd")"
+    # mt 0: released a moment ago, so there is no lock to judge.
+    if [ "$mt" != 0 ] && { { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; }; then
+      _hook_lock_break "$lockd" "$pid" "$mt" && continue
     fi
     [ $(( $(hook_now_ms) - t0 )) -lt "$wait_ms" ] || return 126
     sleep 0.2 2>/dev/null || sleep 1
