@@ -3,7 +3,7 @@ import { spawn, ChildProcess } from "node:child_process";
 import { mkdtempSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { PORT } from "./helpers";
+import { PORT, e2ePort } from "./helpers";
 
 // Spawns 2 extra daemons (ports 4738 + 4739) alongside the global-setup
 // daemon at PORT (4737). The SPA's localStorage is pre-seeded with all
@@ -26,7 +26,7 @@ const CANON_FILES = [
   "cost-of-abstraction.html",
 ];
 
-const EXTRA_PORTS = [4738, 4739];
+const EXTRA_PORTS = [e2ePort(4738), e2ePort(4739)];
 
 type Daemon = { proc: ChildProcess; port: number; tmp: string };
 const spawned: Daemon[] = [];

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { PORT } from "./helpers";
+import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 // POLISH-WEB - the reader's Topics index (`.kb-toc-spy`) is absolutely positioned inside `.detail__main`; the
 // artifact frame used to fill that whole box, so the index painted over the artifact's right edge at every
@@ -15,17 +16,11 @@ const SIZES = [
   { width: 1440, height: 900 },
 ];
 
-type Box = { x: number; y: number; width: number; height: number };
 const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
-async function boxes(page: Page): Promise<{ toc: Box; frame: Box }> {
-  const toc = await page.locator(".kb-toc-spy").first().boundingBox();
-  const frame = await page.locator(".detail__frame").first().boundingBox();
-  expect(toc, "toc box").not.toBeNull();
-  expect(frame, "frame box").not.toBeNull();
-  return { toc: toc as Box, frame: frame as Box };
-}
+const boxes = (page: Page): Promise<{ toc: Box; frame: Box }> =>
+  boxesOf(page, { toc: ".kb-toc-spy", frame: ".detail__frame" }, { first: true });
 
 for (const size of SIZES) {
   for (const collapsed of [false, true]) {
@@ -45,15 +40,12 @@ for (const size of SIZES) {
         await expect(page.locator(".detail__frame")).toBeVisible();
         await expect(page.locator(".kb-toc-spy")).toBeVisible({ timeout: 15_000 });
         // Let the layout settle (the iframe and the dock resize on first paint).
-        await expect
-          .poll(async () => {
-            const { toc, frame } = await boxes(page);
-            return intersects(toc, frame);
-          })
-          .toBe(false);
-        const { toc, frame } = await boxes(page);
-        expect(frame.width).toBeGreaterThan(400);
-        expect(toc.x).toBeGreaterThanOrEqual(frame.x + frame.width);
+        await expect(async () => {
+          const { toc, frame } = await boxes(page);
+          expect(intersects(toc, frame)).toBe(false);
+          expect(frame.width).toBeGreaterThan(400);
+          expect(toc.x).toBeGreaterThanOrEqual(frame.x + frame.width);
+        }).toPass(SETTLE);
         // No horizontal overflow from the gutter.
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -72,10 +64,10 @@ test("the index still toggles with g t and its rows still jump, with the gutter 
   await page.keyboard.press("g");
   await page.keyboard.press("t");
   await expect(page.locator(".kb-toc-spy--shrunk")).toBeVisible();
-  {
+  await expect(async () => {
     const { toc, frame } = await boxes(page);
     expect(intersects(toc, frame)).toBe(false);
-  }
+  }).toPass(SETTLE);
   await page.keyboard.press("g");
   await page.keyboard.press("t");
   await expect(page.locator(".kb-toc-spy--shrunk")).toHaveCount(0);

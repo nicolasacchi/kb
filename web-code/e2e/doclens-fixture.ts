@@ -21,8 +21,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { join } from "node:path";
+import { e2ePort } from "./ports";
 
-export const DOCLENS_FIXTURE_PORT = 4758; // distinct from 4737/4747/4748/4757
+export const DOCLENS_FIXTURE_PORT = e2ePort(4758); // distinct from 4737/4747/4748/4757
 export const DOCLENS_KB = "fixture-kb";
 
 export const DOCLENS_DOC_ID = "doc1";

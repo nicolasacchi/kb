@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The no-Rust fast path behind the five UNFILTERED lanes of ci.yml that only
-# compile and test Rust (workspace-lint, workspace-test, drift, embedder-lint,
+# The no-Rust fast path behind the four UNFILTERED lanes of ci.yml that only
+# compile and test Rust (workspace-lint, workspace-test, embedder-lint,
 # embedder-test; ci-gate reads workspace-test's verdict for the witness). It is
-# scripts/ci/docs-only.sh's verdict widened by the SPA and Playwright sources:
+# scripts/ci/docs-only.sh's allowlist widened by the SPA and Playwright sources:
 # a PR that touches only web/, web-code/, ui/ or tests/e2e/ compiles no Rust
-# test, while build-fast (still on docs-only.sh) builds the binaries the e2e
-# lanes need and every node lane runs. Built like its two siblings
-# (docs-only.sh, code-changed.sh): no third-party paths-filter action, the name
+# test, while build-fast (on impact.py) builds the binaries the e2e
+# lanes need and every node lane runs. Built like its sibling
+# code-changed.sh: no third-party paths-filter action, the name
 # list is matched from a FILE (SIGPIPE-proof, see code-changed.sh's header),
 # and the jobs gate their STEPS on the verdict -- never the job -- so every job
 # still reports and `ci-gate` and the required checks keep working.
@@ -49,7 +49,7 @@
 # RESIDUAL RISK: a reader the literal scan cannot see (a test that walks the
 # whole repository, a path assembled segment by segment) skips these lanes on
 # the PR that changes its input. Push to main always runs everything, so such
-# a break surfaces on the merge commit -- the same residue docs-only.sh has.
+# a break surfaces on the merge commit.
 #
 # `git diff --no-renames`: with rename detection a file MOVED from a consumed
 # path into an allowlisted directory lists only its destination, and the lane
@@ -82,10 +82,10 @@ PREFIXES=(
 # The deny list: paths under PREFIXES a Rust lane reads. Any hit is run=true.
 # Each entry names its reader.
 RUST_READ_PREFIXES=(
-  # `just types-check` (job drift): deletes the directory, regenerates it from
+  # `just types-check` (job workspace-test): deletes the directory, regenerates it from
   # the Rust wire types (TS_RS_EXPORT_DIR) and fails on a `git status` diff
   "web/src/api/generated/"
-  # `just gen-ts-code-check` (job code-drift): the same, for kb-code-server
+  # `just gen-ts-code-check` (job code-test): the same, for kb-code-server
   "web-code/src/api/generated/"
 )
 RUST_READ_EXACT=(

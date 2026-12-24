@@ -1,7 +1,8 @@
-import { test, expect, devices, type Page, type Request } from "@playwright/test";
+import { test, expect, devices, type Page, type Request } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { tapMoreRow } from "./fixtures/phone-more";
+import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -211,8 +212,6 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   });
 }
 
-type Box = { x: number; y: number; width: number; height: number };
-
 async function box(page: Page, selector: string): Promise<Box> {
   const b = await page.locator(selector).first().boundingBox();
   expect(b, `${selector} has a box`).not.toBeNull();
@@ -364,18 +363,17 @@ for (const vp of [
       await expect(page.locator(id("needs-you-text"))).toHaveCount(0);
 
       // The strip and the header rows share no pixel, and the strip starts below them.
-      await expect.poll(async () => (await box(page, id("needs-you"))).y).toBeGreaterThan(40);
-      const b = await box(page, id("needs-you"));
-      const bar = await box(page, ".kb-term-phone__bar");
-      expect(overlap(b, bar), `strip ${JSON.stringify(b)} covers the header bar ${JSON.stringify(bar)}`).toBe(false);
-      const extraCount = await page.locator(".kb-term-phone__extra").count();
-      let lowest = bar.y + bar.height;
-      if (extraCount > 0) {
-        const extra = await box(page, ".kb-term-phone__extra");
-        expect(overlap(b, extra), `strip ${JSON.stringify(b)} covers the header extra row ${JSON.stringify(extra)}`).toBe(false);
-        lowest = Math.max(lowest, extra.y + extra.height);
-      }
-      expect(b.y, "strip starts at or below the header").toBeGreaterThanOrEqual(lowest - 0.5);
+      const parts = { strip: id("needs-you"), bar: ".kb-term-phone__bar", watch: ".kb-term-phone__watch" };
+      await expect(async () => {
+        const header: Record<string, string> = { bar: parts.bar };
+        if ((await page.locator(".kb-term-phone__extra").count()) > 0) header["extra row"] = ".kb-term-phone__extra";
+        const { strip: s, ...rows } = await boxesOf(page, { strip: parts.strip, ...header }, { first: true });
+        expect(s.y, "strip starts below a header that has its height").toBeGreaterThan(40);
+        for (const [what, row] of Object.entries(rows)) {
+          expect(overlap(s, row), `strip ${JSON.stringify(s)} covers the header ${what} ${JSON.stringify(row)}`).toBe(false);
+          expect(s.y, `strip starts at or below the header ${what}`).toBeGreaterThanOrEqual(row.y + row.height - 0.5);
+        }
+      }).toPass(SETTLE);
 
       // Close (Hide panel) and More are reachable (a trial click checks the hit target) while it is shown.
       // PHUI-TERM: End is a row of the More sheet now, not a title-bar button.
@@ -390,7 +388,7 @@ for (const vp of [
       }
 
       // The strip is an overlay: the Watch pane keeps its size, and the strip itself stays one slim row.
-      const watch = await box(page, ".kb-term-phone__watch");
+      const { strip: b, bar, watch } = await boxesOf(page, parts, { first: true });
       // (PHUI-TERM: the header is one 45 px bar, so the pane is far taller than the 142 px the old three rows left.)
       expect(watch.height, `watch ${JSON.stringify(watch)}`).toBeGreaterThanOrEqual(130);
       expect(b.height, "collapsed strip is one slim row").toBeLessThanOrEqual(64);
@@ -438,10 +436,11 @@ test.describe("PHONEMIN find on the phone", () => {
     await expect(bar).toBeVisible();
     await expect(page.locator(id("kb-drive-cmdsheet"))).toHaveCount(0);
     await expect(page.locator(id("kb-term-phone-find-input"))).toBeFocused();
-    const bb = await box(page, id("kb-term-phone-findbar"));
-    const dock = await box(page, id("kb-drive"));
-    expect(bb.y + bb.height, "bar is above the dock").toBeLessThanOrEqual(dock.y + 0.5);
-    expect(dock.height, "the dock is not resized by Find").toBeCloseTo(dockBefore.height, 0);
+    await expect(async () => {
+      const { find, dock } = await boxesOf(page, { find: id("kb-term-phone-findbar"), dock: id("kb-drive") }, { first: true });
+      expect(find.y + find.height, "bar is above the dock").toBeLessThanOrEqual(dock.y + 0.5);
+      expect(dock.height, "the dock is not resized by Find").toBeCloseTo(dockBefore.height, 0);
+    }).toPass(SETTLE);
     for (const t of ["kb-term-phone-find-prev", "kb-term-phone-find-next", "kb-term-phone-find-close"]) {
       const c = await box(page, id(t));
       expect(c.width, `${t} width`).toBeGreaterThanOrEqual(43.5);
@@ -597,11 +596,18 @@ for (const vp of [
       await expect(page.locator(id("term-sheet-handle"))).toHaveAttribute("aria-expanded", "false");
       await expect(page.locator(id("kb-drive-direct-toggle"))).toBeVisible();
       await expect(page.locator(id("kb-drive-key-Enter"))).toBeVisible();
-      const grip = await box(page, id("term-sheet-handle"));
-      for (const sel of [".kb-term-phone__bar", id("kb-drive-keybar"), id("kb-drive-key-Enter")]) {
-        const b = await box(page, sel);
-        expect(overlap(grip, b), `grip ${JSON.stringify(grip)} covers ${sel} ${JSON.stringify(b)}`).toBe(false);
-      }
+      await expect(async () => {
+        const parts = {
+          grip: id("term-sheet-handle"),
+          "title bar": ".kb-term-phone__bar",
+          "key bar": id("kb-drive-keybar"),
+          "Enter key": id("kb-drive-key-Enter"),
+        };
+        const { grip, ...others } = await boxesOf(page, parts, { first: true });
+        for (const [what, b] of Object.entries(others)) {
+          expect(overlap(grip, b), `grip ${JSON.stringify(grip)} covers the ${what} ${JSON.stringify(b)}`).toBe(false);
+        }
+      }).toPass(SETTLE);
     });
   });
 }

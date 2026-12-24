@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal } from "./fixtures/fake-tap.mjs";
 import { typedInto } from "./fixtures/reader";

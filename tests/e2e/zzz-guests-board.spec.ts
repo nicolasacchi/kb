@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { BASE as SHARED_BASE } from "./helpers";
+import { BASE as SHARED_BASE, e2ePort } from "./helpers";
 
 // GSPA1 - the Guests board end to end. A daemon of its own (port 4743) with `[guest]` enabled and one corpus in its
 // ceiling: the SPA, the identity and the first test's overview are REAL (no key exists, so the board says so with the
@@ -20,7 +20,7 @@ import { BASE as SHARED_BASE } from "./helpers";
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4743;
+const PORT = e2ePort(4743);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "guests-e2e";
 

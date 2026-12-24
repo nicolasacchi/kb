@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# DCO sign-off check over BASE_SHA..HEAD_SHA (env). Extracted from
-# .github/workflows/dco.yml so the workflow's self-test job can run the SAME
-# code against scratch repos (v044-C1, A12.f4). Exit 0 only when every commit in
+# DCO sign-off check over BASE_SHA..HEAD_SHA (env). A script and not an inline
+# step of .github/workflows/repo-hygiene.yml, so that scripts/ci/dco-selftest.sh
+# runs the SAME code against scratch repos. Exit 0 only when every commit in
 # the range carries a Signed-off-by equal to its author.
 set -euo pipefail
 

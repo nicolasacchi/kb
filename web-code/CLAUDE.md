@@ -2297,7 +2297,7 @@ standing guarantee, not per-feature detail.
 ## v0.44 notes
 
 The review-store wire types are generated (`web-code/src/api/generated`), and
-CI's `code-drift` job asserts them, including `ClaimOut`; when it fails, apply
+CI's `code-test` job asserts them, including `ClaimOut`; when it fails, apply
 the printed diff byte-for-byte rather than hand-editing a type. The
 reviewer-facing gate table lives in docs/kb-code.md, not here.
 
@@ -2305,7 +2305,7 @@ reviewer-facing gate table lives in docs/kb-code.md, not here.
 
 `web-code/src/api/generated/` is produced by `just gen-ts-code` from
 kb-code-server's `#[derive(TS)] #[ts(export)]` structs (ts-rs, feature
-`ts-export`). Those files are committed; the `code-drift` CI job
+`ts-export`). Those files are committed; the `code-test` CI job
 regenerates them and fails on diff. **Never hand-write a type the
 generator already emits** — delete the copy in `src/api/types.ts` and
 re-export the generated name from there so import paths do not churn.

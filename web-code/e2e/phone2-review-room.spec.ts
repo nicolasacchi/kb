@@ -245,10 +245,12 @@ for (const size of SIZES) {
     });
 
     test("the findings sheet has one Filter button with a count, and a finding's disposition is one button", async ({ page }) => {
+      // The sizes share one review: an "agree" left by the size before would be taken back by the click below.
+      await page.request.delete(`${BASE}/api/reviews/${reviewId}/findings/${BLOCKER}/disposition`);
       await openRoom(page, size);
       // Disposition: one button showing the current state, opening a small sheet.
       const trigger = page.locator(`[data-kbc-finding-disposition="${BLOCKER}"]`);
-      await expect(trigger).toBeVisible();
+      await expect(trigger).toHaveAttribute("aria-label", "disposition: none");
       expect((await trigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(43.5);
       await expect(page.locator(`[data-kbc-finding-disposition-btn]`)).toHaveCount(0);
       await trigger.click();

@@ -17,9 +17,11 @@
 # [shared]   names: basenames that run every lane at any depth.
 # [prose]    paths: documentation. Next to a change that does skip a lane, a
 #            path of this class does not keep the lane running unless the lane
-#            lists it in `reads`; a pull request made only of prose is
-#            docs-only.sh's to decide (impact.py's header). no-rust.sh takes
-#            the same class and holds its own list of what the Rust lanes read.
+#            lists it in `reads`. A pull request made only of prose runs the
+#            lane, unless every path is on docs-only.sh's narrower allowlist
+#            and the lane reads none of them (impact.py's header). no-rust.sh
+#            takes the same class and holds its own list of what the Rust
+#            lanes read.
 # [lane.<id>]
 #   unaffected_by  modules whose files cannot change what the lane does
 #   reads          the files of those modules, and the prose, the lane DOES open
@@ -148,7 +150,7 @@ roots = [
   # the bundle build's own scripts; web/src/ reaches the lane through the
   # bundle (the import graph above), not through file reads
   "web/vite.config.ts", "web/scripts/",
-  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-shards.py", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
+  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-shards.py", "scripts/ci/e2e-pair.py", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
 ]
 
 [[lane.e2e.ignore]]
@@ -566,6 +568,8 @@ unaffected_by = [
 prune = true
 
 # --- drift: `just types-check` (ts-rs bindings into web/src/api/generated) --------
+# Not a job: the last step of workspace-test leg `lib`, which runs it when this
+# verdict AND that job's no-rust.sh one say so.
 # cargo test --workspace --exclude kb-embedder --exclude kb-code-server
 # --exclude kb-code-cli --exclude kb-lip ... --lib -- export_bindings: compiles
 # the LIB test targets of kb-core, kb-server, kb-term and kb-buildstamp.

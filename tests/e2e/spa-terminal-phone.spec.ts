@@ -1,9 +1,10 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { MORE_ROW, closeMore, enterReadMode, openMore, tapMoreRow } from "./fixtures/phone-more";
 import { GfxFake, placeholderRows, quadPng } from "./spa-terminal-gfx-lib";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -1176,12 +1177,17 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
       expect(b.x + b.width, id).toBeLessThanOrEqual(vp.width + 1);
     }
     // A reply chip shares the key row; the textarea and Send share the composer row.
-    const key = await box(page, '[data-testid="kb-drive-key-Enter"]');
-    const reply = await box(page, '[data-testid="kb-drive-reply-0"]');
-    expect(Math.abs(centreY(key) - centreY(reply))).toBeLessThanOrEqual(3);
-    const input = await box(page, '[data-testid="kb-drive-input"]');
-    const send = await box(page, '[data-testid="kb-drive-send"]');
-    expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
+    await expect(async () => {
+      const parts = {
+        key: '[data-testid="kb-drive-key-Enter"]',
+        reply: '[data-testid="kb-drive-reply-0"]',
+        input: '[data-testid="kb-drive-input"]',
+        send: '[data-testid="kb-drive-send"]',
+      };
+      const { key, reply, input, send } = await boxesOf(page, parts, { first: true });
+      expect(Math.abs(centreY(key) - centreY(reply))).toBeLessThanOrEqual(3);
+      expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
+    }).toPass(SETTLE);
   });
 
   // BPHONE (c): the commands sheet is capped at half the viewport; in landscape its head folds to one

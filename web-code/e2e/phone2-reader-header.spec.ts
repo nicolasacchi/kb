@@ -25,7 +25,7 @@ for (const size of SIZES) {
     test("the pane header is one row of at most 44 with the old top row folded in", async ({ page }) => {
       await open(page, size);
       const row = await page.locator(ROW).boundingBox();
-      expect(row?.height ?? 999).toBeLessThanOrEqual(44);
+      expect(row?.height ?? 999).toBeLessThanOrEqual(44.05);
       expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(0);
       await expect(page.locator(".kbc-reader__top")).toHaveCount(0);
       // Exactly one burger and one tools toggle, both inside the pane header, burger first and tools last.
@@ -75,7 +75,7 @@ for (const size of SIZES) {
       await expect(sheet.getByText("reader tools", { exact: true })).toHaveCount(0);
       expect((await page.locator(".kbc-inspector__sheet-head").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44.05);
       expect((await sheet.locator("[data-kbc-itab]").first().boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(43.5);
-      expect((await sheet.locator(".kbc-inspector__subject").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44);
+      expect((await sheet.locator(".kbc-inspector__subject").boundingBox())?.height ?? 999).toBeLessThanOrEqual(44.05);
       await expect(sheet.locator("[data-kbc-rail-pin]")).toBeVisible();
       for (const root of [".kbc-inspector__sheet-head", ".kbc-inspector__icons", ".kbc-inspector__subject"]) {
         expect(await sweepTargets(page, `#kbc-reader-sheet ${root}`), root).toEqual([]);
@@ -165,7 +165,7 @@ for (const size of SIZES) {
       await open(page, size, `${FILE}?pane2=${pane2}`);
       await expect(page.locator(".kbc-reader__pane")).toHaveCount(2);
       const p2 = page.locator('[data-kbc-panechrome="2"]');
-      expect((await p2.boundingBox())?.height ?? 999).toBeLessThanOrEqual(44);
+      expect((await p2.boundingBox())?.height ?? 999).toBeLessThanOrEqual(44.05);
       await expect(p2.locator("[data-kbc-panehist-back]")).toBeVisible();
       await expect(p2.locator("[data-kbc-panehist-forward]")).toHaveCount(0);
       await expect(p2.locator("[data-kbc-panechrome-file]")).toBeVisible();

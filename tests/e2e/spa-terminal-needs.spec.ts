@@ -1,5 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // CONVNEED — the needs-you banner above the pane. The live-status and the
@@ -101,9 +102,6 @@ test.describe("CONVNEED needs-you banner", () => {
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     const pane = page.locator(".kb-termshell__pane");
     await expect(pane).toBeVisible({ timeout: 20_000 });
-    const body = page.locator(".kb-termshell__body");
-    const rail = page.locator(".kb-termshell__rail");
-    const w = async (l: typeof pane) => (await l.boundingBox())!.width;
     await expect(page.locator('[data-testid="needs-you"]')).toHaveCount(0);
 
     live.blocked = true;
@@ -123,18 +121,24 @@ test.describe("CONVNEED needs-you banner", () => {
     expect(Math.abs((await banner.boundingBox())!.height - closedH)).toBeLessThanOrEqual(1);
     await expect(page.locator('[data-testid="needs-you-tool"]')).toHaveText("Bash");
     await expect(banner).not.toContainText("Synthetic pending question?");
-    // The banner is its own row above the pane, never an overlay on it.
-    const bb = (await banner.boundingBox())!;
-    const pb = (await pane.boundingBox())!;
-    expect(bb.y + bb.height).toBeLessThanOrEqual(pb.y + 1);
-    // The banner is its own full-width row, not a column beside the pane: it spans the
-    // same width as the body, and the pane + rail still fill that body (no width is
-    // taken from the pane). The page itself may widen when blocked (the Spine status
-    // indicator), so absolute widths are not compared.
-    expect(Math.abs((await w(banner)) - (await w(body)))).toBeLessThanOrEqual(1);
-    const gap = (await w(body)) - (await w(pane)) - (await w(rail));
-    expect(gap).toBeGreaterThanOrEqual(-1);
-    expect(gap).toBeLessThanOrEqual(24);
+    await expect(async () => {
+      const box = await boxesOf(page, {
+        banner: '[data-testid="needs-you"]',
+        body: ".kb-termshell__body",
+        pane: ".kb-termshell__pane",
+        rail: ".kb-termshell__rail",
+      });
+      // The banner is its own row above the pane, never an overlay on it.
+      expect(box.banner.y + box.banner.height).toBeLessThanOrEqual(box.pane.y + 1);
+      // The banner is its own full-width row, not a column beside the pane: it spans the
+      // same width as the body, and the pane + rail still fill that body (no width is
+      // taken from the pane). The page itself may widen when blocked (the Spine status
+      // indicator), so absolute widths are not compared.
+      expect(Math.abs(box.banner.width - box.body.width)).toBeLessThanOrEqual(1);
+      const gap = box.body.width - box.pane.width - box.rail.width;
+      expect(gap).toBeGreaterThanOrEqual(-1);
+      expect(gap).toBeLessThanOrEqual(24);
+    }).toPass(SETTLE);
 
     live.blocked = false;
     await page.clock.fastForward(LIVE_POLL_MS);

@@ -25,8 +25,9 @@ ignored. Nothing has to be edited when a spec is added, renamed or deleted.
       disk, or from the suite's own list (see `cut`).
   cut SUITE --shard K --list FILE --units-out FILE
       (in a shard) FILE is `playwright test --list --reporter=json`, unsharded.
-      Prints two NAME=VALUE lines for $GITHUB_ENV: KB_E2E_SHARD (`K/N`) and
-      PWTEST_SHARD_WEIGHTS. --units-out records the whole list for `union`.
+      Prints two NAME=VALUE lines for the shard's environment (e2e-pair.py):
+      KB_E2E_SHARD (`K/N`) and PWTEST_SHARD_WEIGHTS. --units-out records the
+      whole list for `union`.
   union SUITE DIR
       (in ci-gate) DIR holds the shards' JSON reports and `units.txt` files.
       Fails unless all shards cut the same list, every listed test is in the
@@ -78,7 +79,7 @@ class Pin(NamedTuple):
 
 class Suite(NamedTuple):
     dir: str
-    # must equal the job's matrix (selfcheck.py holds the two together)
+    # the job's matrix must hold each of them once (selfcheck.py holds the two together)
     shards: int
     # the constant of playwright.config.ts that matches spec files only another lane runs
     elsewhere: str | None

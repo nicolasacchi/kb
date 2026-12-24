@@ -228,8 +228,13 @@ export async function cornerSamples(page: Page, sel: string, opts: { scrollIntoV
     });
     if (!el) return null;
     // GLANCE5: opt-in (sessions only): a page that grows (live rows above the list) can leave the control below the fold.
+    // The fold is the tab bar's top edge, and the Spine's bottom edge above: both bars are laid over the page.
     const r0 = el.getBoundingClientRect();
-    if (scrollIntoView && (r0.top < 0 || r0.bottom > window.innerHeight)) (el as HTMLElement).scrollIntoView({ block: "center" });
+    const spine = document.querySelector(".kb-head")?.getBoundingClientRect();
+    const bar = document.querySelector(".kb-tabbar")?.getBoundingClientRect();
+    const from = Math.max(0, spine?.bottom ?? 0);
+    const to = bar && bar.height > 0 ? bar.top : window.innerHeight;
+    if (scrollIntoView && (r0.top < from || r0.bottom > to)) (el as HTMLElement).scrollIntoView({ block: "center" });
     const r = el.getBoundingClientRect();
     const q = (n: number) => Math.round(n * 10) / 10;
     const pts: [string, number, number][] = [

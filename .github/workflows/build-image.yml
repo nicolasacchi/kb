@@ -137,7 +137,7 @@ jobs:
     #                         `hotfix/**` branch (tag `hotfix-<sha12>`).
     #   head_repository     — and it landed in this repo, not in a fork.
     #   conclusion          — the publishing gate proper. Every ci.yml job
-    #                         (the lint, test, drift, e2e, kb-code and
+    #                         (the lint, test, e2e, kb-code and
     #                         kb-term lanes, supply-chain and the ci-gate
     #                         that needs them all) feeds ci.yml's own
     #                         conclusion and none of them runs with

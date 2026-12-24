@@ -709,7 +709,7 @@ export function SearchInput({
   value: string;
   onChange: (next: string) => void;
   /** Phone only: no autofocus over an existing query (it would raise the keyboard on a results page), and the
-   *  keyboard's action key reads "search". Desktop keeps its unconditional focus and its exact markup. */
+   *  keyboard's action key reads "search". Desktop takes the focus over a query too and keeps its exact markup. */
   phone?: boolean;
 }) {
   const [draft, setDraft] = useState(value);
@@ -727,6 +727,8 @@ export function SearchInput({
 
   useEffect(() => {
     if (phone && value) return;
+    // A menu opened while this page was loading keeps the focus: without it, it would close.
+    if (document.activeElement?.matches("[data-kb-menu-item]")) return;
     inputRef.current?.focus();
     // Mount only: a later query change must never steal focus.
   }, []);
@@ -751,7 +753,6 @@ export function SearchInput({
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         aria-label="search query"
-        autoFocus={!phone || !value}
         {...(phone ? { enterKeyHint: "search" as const } : {})}
       />
       {!phone && draft !== "" && (

@@ -26,16 +26,20 @@ The verdict of a lane is `false` (skip) ONLY when ALL of these hold:
   * EVERY changed path is under a prefix of a module the lane lists in
     `unaffected_by`, or is prose (`[prose].paths`);
   * when a prose path outside those modules is among them, so is at least one
-    path inside them that is not documentation.
+    path inside them that is not documentation, or EVERY changed path is on
+    docs-only.sh's allowlist.
 Anything else -- an unknown path, an empty list, an unresolvable base -- is
 `true`.
 
 PROSE IS NEUTRAL, NOT EVIDENCE. Most pull requests touch docs/*.md, a README
 or CLAUDE.md next to their code; such a file does not keep a lane from being
-skipped unless the lane reads it. It never causes a skip either: a pull request
-made only of prose gets the verdict the module table alone gives it, and
-whether it runs anything is decided by docs-only.sh's own, narrower list. The existing filters (docs-only.sh, no-rust.sh, code-changed.sh) keep
-their own verdicts; a job's effective verdict is theirs AND this one.
+skipped unless the lane reads it. It never causes a skip either, with one
+exception: a pull request whose every path is on the allowlist of docs-only.sh
+(files no job reads) skips every lane but one that lists such a file in
+`reads`. That list exists once, in docs-only.sh, and `verdict` asks the script
+for it (`docs-only.sh --regex`). Any other change made only of prose runs. The
+other filters (no-rust.sh, code-changed.sh) keep their own verdicts; where a job
+has one of them too, its effective verdict is that AND this one.
 
 WHAT MAKES A SKIP SOUND is the evidence behind each `unaffected_by` entry (a
 comment in the toml), kept honest by `check`, which `just ci-selfcheck` runs:
@@ -92,8 +96,9 @@ Usage (stdout carries only the answer; the reason and problems go to stderr):
         evaluated instead of answering `true`, so the skip wiring can be
         exercised before merge; a pull_request or a push ignores it. A name
         with whitespace or a comma in it exits 1: it is a list on one line.
-        A verdict that cannot be computed (git error, bad toml) exits 1: an
-        empty verdict would read as "skip" in every `if:`.
+        A verdict that cannot be computed (git error, bad toml, no usable
+        docs-only allowlist) exits 1: an empty verdict would read as "skip" in
+        every `if: ... == 'true'`.
   impact.py skip-message <lane>   one sentence naming the modules the lane is unaffected by
   impact.py prune <lane>          what the lane claims not to read, one repo-relative path
                                   per line: every prefix of its `unaffected_by` modules and
@@ -110,7 +115,7 @@ Usage (stdout carries only the answer; the reason and problems go to stderr):
   --root DIR                      tree to read (default: the one holding this script)
 
 Only `check` needs cargo (`cargo metadata --locked --no-deps`, which builds
-nothing); `verdict` and --self-test need git and nothing else, no network.
+nothing); `verdict` and --self-test need git and bash, no network.
 Stdlib only (python >= 3.11 for tomllib).
 """
 import argparse
@@ -132,6 +137,7 @@ except ModuleNotFoundError:  # pragma: no cover
     sys.exit("impact.py needs python >= 3.11 (tomllib)")
 
 CONFIG = "ci/impact.toml"
+DOCS_ONLY = "scripts/ci/docs-only.sh"
 WORKFLOW = ".github/workflows/ci.yml"
 USAGE = ("usage: impact.py [--root DIR] (verdict <lane> [--output-key KEY] [--names-file FILE] | skip-message <lane> "
          "| prune <lane> | lanes | prose-regex | check [--skip-workflow] | --self-test)")
@@ -366,8 +372,32 @@ def report(problems):
 
 # --- verdict -----------------------------------------------------------------
 
-def lane_runs(table, lname, paths):
-    """(run, why) for a changed-path list. False only on the rules of the header."""
+def docs_only_re(root):
+    """docs-only.sh's allowlist, compiled, from the script itself.
+
+    Asked for on every verdict, not only for a change made of prose: a list
+    that broke must fail the pull request that broke it.
+    """
+    try:
+        res = subprocess.run(["bash", os.path.join(root, DOCS_ONLY), "--regex"], capture_output=True, text=True)
+    except FileNotFoundError:
+        die(f"bash not found: the verdict needs the allowlist of {DOCS_ONLY}")
+    if res.returncode != 0:
+        die(f"`{DOCS_ONLY} --regex` failed ({res.returncode}): {res.stderr.strip()[-500:]}")
+    ere = res.stdout.strip()
+    try:
+        allowed = re.compile(ere) if re.fullmatch(r"\^\(.+\)", ere) else None
+    except re.error:
+        allowed = None
+    # an empty alternative matches every path, so it also matches the empty one
+    if allowed is None or allowed.match(""):
+        die(f"unusable `{DOCS_ONLY} --regex`: {ere!r}")
+    return allowed
+
+
+def lane_runs(table, lname, paths, docs_only):
+    """(run, why) for a changed-path list. False only on the rules of the
+    header. `docs_only` is the compiled allowlist of docs-only.sh."""
     lane = table["lanes"][lname]
     if not paths:
         return True, "the change list is empty"
@@ -394,7 +424,10 @@ def lane_runs(table, lname, paths):
         # documentation inside a module is no reason to skip past prose outside it
         code = code or not (prose or path.endswith(".md"))
     if neutral and not code:
-        return True, "only documentation changed (docs-only.sh decides what such a change skips)"
+        # a lane without modules is one that always runs
+        if claimed and all(docs_only.match(path) for path in paths):
+            return False, f"every changed path is on the allowlist of {DOCS_ONLY}, and none is a file the lane reads"
+        return True, f"only documentation changed, and not all of it is on the allowlist of {DOCS_ONLY}"
     mods = sorted({m for p, m in claimed if any(path.startswith(p) for path in paths)})
     also = f", {neutral} are prose the lane does not read" if neutral else ""
     return False, f"{len(paths) - neutral} of {len(paths)} changed path(s) are in {', '.join(mods)}, which cannot reach the lane{also}"
@@ -416,20 +449,20 @@ def injected_names(text):
     return names
 
 
-def decide(table, lname, env, diff):
+def decide(table, lname, env, diff, docs_only):
     """(run, why) for an event. `diff(base, head)` returns the changed paths,
     or None when the base cannot be resolved."""
     event = env.get("EVENT_NAME", "")
     injected = env.get("IMPACT_NAMES", "")
     if event == "workflow_dispatch" and injected.strip():
-        run, why = lane_runs(table, lname, injected_names(injected))
+        run, why = lane_runs(table, lname, injected_names(injected), docs_only)
         return run, f"IMPACT_NAMES: {why}"
     if event != "pull_request":
         return True, f"event `{event or 'unset'}` runs every lane"
     paths = diff(env.get("BASE_SHA", ""), env.get("HEAD_SHA", "") or "HEAD")
     if paths is None:
         return True, "the base commit cannot be resolved"
-    return lane_runs(table, lname, paths)
+    return lane_runs(table, lname, paths, docs_only)
 
 
 def git_changed(root, base, head):
@@ -455,16 +488,17 @@ def cmd_verdict(root, lname, key, names_file):
     pick_lane(table, lname)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", key):
         die(f"--output-key {key!r} is not a step-output name")
+    docs_only = docs_only_re(root)
     if names_file is not None:
         try:
             with open(names_file, encoding="utf-8", errors="surrogateescape") as fh:
                 paths = name_lines(fh.read())
         except OSError as exc:
             die(f"--names-file: {exc}")
-        run, why = lane_runs(table, lname, paths)
+        run, why = lane_runs(table, lname, paths, docs_only)
     else:
         try:
-            run, why = decide(table, lname, os.environ, lambda base, head: git_changed(root, base, head))
+            run, why = decide(table, lname, os.environ, lambda base, head: git_changed(root, base, head), docs_only)
         except InputError as exc:
             die(str(exc))
     line = f"{key}={'true' if run else 'false'}"
@@ -481,9 +515,10 @@ def cmd_verdict(root, lname, key, names_file):
 def skip_message(table, lname):
     lane = table["lanes"][lname]
     mods = "; ".join(f"{m}: {' '.join(table['modules'][m])}" for m in lane["unaffected_by"])
-    reads = f" and none is a file it reads ({', '.join(lane['reads'])})" if lane["reads"] else ""
+    reads = f", and none is a file it reads ({', '.join(lane['reads'])})" if lane["reads"] else ""
     return (f"Skipped: no changed path can reach the `{lname}` lane -- every one is in a module {CONFIG} records it as "
-            f"unaffected by ({mods}), or documentation beside such a change ([prose] there){reads}.")
+            f"unaffected by ({mods}), or documentation beside such a change ([prose] there), or they all are on the "
+            f"documentation allowlist of {DOCS_ONLY}{reads}.")
 
 
 # --- prune -------------------------------------------------------------------
@@ -1201,6 +1236,9 @@ FAKE_WORKFLOW = """jobs:
       - run: scripts/ci/impact.py skip-message int
 """
 
+# what `docs-only.sh --regex` prints; docs/bench/ is in no [prose] pattern of FAKE_CONFIG
+FAKE_DOCS_ONLY = re.compile(r"^(docs/research/|docs/bench/|README\.md$)")
+
 # a checkout for prune: {directory: [(name, is_dir)]}
 FAKE_TREE = {
     "": [("README.md", False), ("crates", True), ("docs", True), ("plugins", True), ("web", True)],
@@ -1258,6 +1296,10 @@ def cli_cases(expect):
 
         put("ci/impact.toml", FAKE_CONFIG)
         put(WORKFLOW, FAKE_WORKFLOW)
+        # the real script: its `--regex` is an interface of `verdict`
+        with open(os.path.join(os.path.dirname(me), "docs-only.sh"), encoding="utf-8") as fh:
+            docs_only = fh.read()
+        put(DOCS_ONLY, docs_only)
         for rel in ("crates/code-server/themes/registry.json", "crates/code-server/src/lib.rs", "crates/code-cli/src/main.rs",
                     "crates/term/src/lib.rs", "crates/server/src/lib.rs", "crates/core/src/lib.rs", "crates/core/build.rs",
                     "web/src/app.tsx", "plugins/code/hooks/pre.ts", "plugins/code/README.md", "tests/e2e/a.spec.ts",
@@ -1297,6 +1339,22 @@ def cli_cases(expect):
         commit("a document beside it")
         verdict("cli: code and a document the lane does not read skip", "run=false", "e2e", **dict(pr, BASE_SHA=restored, HEAD_SHA="HEAD"))
         verdict("cli: the document alone runs", "run=true", "e2e", **dict(pr, BASE_SHA=beside, HEAD_SHA="HEAD"))
+        before = git("rev-parse", "HEAD")
+        put("docs/research/plan.html", "changed\n")
+        record = commit("a design record alone")
+        verdict("cli: a document on docs-only.sh's allowlist alone skips", "run=false", "e2e", **dict(pr, BASE_SHA=before, HEAD_SHA=record))
+        verdict("cli: the same change on a push runs", "run=true", "e2e", **dict(pr, EVENT_NAME="push", BASE_SHA=before, HEAD_SHA=record))
+        git("mv", "web/src/app.tsx", "docs/research/app.tsx")
+        hidden = commit("code moves into the allowlisted directory")
+        verdict("cli: a move from code into the allowlisted directory runs", "run=true", "e2e", **dict(pr, BASE_SHA=record, HEAD_SHA=hidden))
+        for label, script in (("fails", "exit 3\n"), ("prints nothing", "exit 0\n"), ("is empty", "echo '^()'\n"),
+                              ("has an empty alternative", "echo '^(docs/research/|)'\n"), ("is not anchored", "echo 'docs/research/'\n"),
+                              ("is no regex", "echo '^(docs/(research/)'\n")):
+            put(DOCS_ONLY, script)
+            refused(f"cli: an allowlist that {label}, whatever changed", "verdict", "e2e", **pr)
+        os.remove(os.path.join(root, DOCS_ONLY))
+        refused("cli: no docs-only.sh", "verdict", "e2e", **pr)
+        put(DOCS_ONLY, docs_only)
         verdict("cli: an unset HEAD_SHA diffs against HEAD", "run=true", "e2e", EVENT_NAME="pull_request", BASE_SHA=term)
         verdict("cli: an unresolvable base runs", "run=true", "e2e", **dict(pr, BASE_SHA="0" * 40))
         verdict("cli: an empty diff runs", "run=true", "e2e", **dict(pr, BASE_SHA=term))
@@ -1373,7 +1431,7 @@ def self_test():
             failures.append(f"{label}: want {want!r}, got {got!r}")
 
     def runs(label, lname, paths, want, table=None):
-        expect(label, lane_runs(table or table_with(), lname, paths)[0], want)
+        expect(label, lane_runs(table or table_with(), lname, paths, FAKE_DOCS_ONLY)[0], want)
 
     def problems(label, got, want):
         """`want`: one substring per expected problem, () for none."""
@@ -1440,6 +1498,23 @@ def self_test():
     runs("a near miss of an exact path", "e2e", [skips, "README.md.bak"], True)
     runs("a manifest still runs beside prose", "e2e", [skips, "docs/web.md", "Cargo.lock"], True)
 
+    # a change made only of docs-only.sh's allowlist skips every lane but a reader
+    record = "docs/research/plan.html"
+    for lname in ("e2e", "unit", "int"):
+        runs(f"{lname}: every path on the allowlist", lname, [record, "README.md"], False)
+        runs(f"{lname}: one other document among them", lname, [record, "docs/web.md"], True)
+        runs(f"{lname}: one unknown path among them", lname, [record, "scripts/ci/impact.py"], True)
+        runs(f"{lname}: a manifest in the allowlisted directory", lname, [record, "docs/research/package.json"], True)
+    reader = table_with(lambda raw: raw["lane"]["unit"]["reads"].append("docs/research/"))
+    runs("a lane that reads one of the documents", "unit", [record, "README.md"], True, reader)
+    runs("the same change, a lane that does not", "e2e", [record, "README.md"], False, reader)
+    runs("the documents it does not read", "unit", ["README.md"], False, reader)
+    runs("allowlisted, but not in the [prose] class", "e2e", ["docs/bench/run.html"], True)
+    runs("the allowlist and documentation of a listed module", "e2e", [record, "plugins/code/README.md"], True)
+    runs("the allowlist and a change that needs the lane", "e2e", [record, "web/src/app.tsx"], True)
+    runs("the allowlist does not skip a lane that lists no module", "e2e", [record], True,
+         table_with(lambda raw: raw["lane"]["e2e"].update(unaffected_by=[])))
+
     # events
     table = table_with()
     term = lambda base, head: ["crates/term/src/a.rs"]  # noqa: E731
@@ -1449,7 +1524,7 @@ def self_test():
         raise AssertionError("the diff must not be asked for")
 
     def event(label, env, diff, want):
-        expect(label, decide(table, "e2e", env, diff)[0], want)
+        expect(label, decide(table, "e2e", env, diff, FAKE_DOCS_ONLY)[0], want)
 
     pr = {"EVENT_NAME": "pull_request", "BASE_SHA": "b", "HEAD_SHA": "h"}
     event("pull_request inside a listed module", pr, term, False)
@@ -1461,6 +1536,8 @@ def self_test():
     event("merge_group runs", {"EVENT_NAME": "merge_group", "BASE_SHA": "b"}, never, True)
     event("no event runs", {}, never, True)
     event("dispatch with IMPACT_NAMES inside a listed module", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": "crates/term/a.rs\r\n\ncrates/code-cli/b.rs\n"}, never, False)
+    event("dispatch with IMPACT_NAMES on the allowlist", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": "docs/research/a.html"}, never, False)
+    event("push of an allowlisted document runs", {"EVENT_NAME": "push", "BASE_SHA": "b"}, never, True)
     event("dispatch with IMPACT_NAMES outside", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": "crates/term/a.rs\nweb/x.ts"}, never, True)
     event("dispatch with a blank IMPACT_NAMES runs", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": " \n"}, never, True)
     event("pull_request ignores IMPACT_NAMES", dict(pr, IMPACT_NAMES="crates/term/a.rs"), web, True)
@@ -1470,13 +1547,13 @@ def self_test():
     for bad in ("crates/term/a.rs web/x.ts", "crates/term/a.rs,crates/term/b.rs", "crates/term/a.rs\ncrates/term/b c.rs"):
         ran += 1
         try:
-            decide(table, "e2e", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": bad}, never)
+            decide(table, "e2e", {"EVENT_NAME": "workflow_dispatch", "IMPACT_NAMES": bad}, never, FAKE_DOCS_ONLY)
         except InputError:
             pass
         else:
             failures.append(f"IMPACT_NAMES {bad!r} was accepted")
     seen = []
-    decide(table, "e2e", {"EVENT_NAME": "pull_request", "BASE_SHA": "b"}, lambda base, head: seen.append((base, head)) or [])
+    decide(table, "e2e", {"EVENT_NAME": "pull_request", "BASE_SHA": "b"}, lambda base, head: seen.append((base, head)) or [], FAKE_DOCS_ONLY)
     expect("an unset HEAD_SHA diffs against HEAD", seen, [("b", "HEAD")])
     expect("the skip message names the modules and the reads", all(
         s in skip_message(table, "unit") for s in ("`unit`", "code: crates/code-server/ crates/code-cli/", "plugins/code/hooks/")), True)

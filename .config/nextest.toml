@@ -27,6 +27,8 @@
 [profile.ci]
 test-threads = 4
 retries = 0
+# A red leg reports every failure at once: the next try may wait hours for a runner.
+fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 3 }
 
 # v0.44 F1 -- machine-readable report for scripts/ci/witness.py: the lane is

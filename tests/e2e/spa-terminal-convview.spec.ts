@@ -1,7 +1,8 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Locator, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-more";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { BAR_CONVERSATION, MORE_CONVERSATION, PANEL, READER_CLOSE, openPhoneReader, openReader, seedReaderMode, type ReaderMode } from "./fixtures/reader";
 
 // CVVIEW - the Conversation view (the reader) over the terminal. The daemon's `/view` read is mocked
@@ -353,11 +354,12 @@ test.describe("CVVIEW desktop 1280x720", () => {
     expectScreenAtBottom(after, before);
 
     // The view's bottom edge is a row boundary of the xterm screen, and the strip holds the prompt box.
-    const v = (await page.locator(VIEW).boundingBox())!;
-    const cell = after.screen.h / after.rows;
-    const edgeRows = (v.y + v.height - after.screen.y) / cell;
-    expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
-    expect(after.rows - Math.round(edgeRows)).toBeGreaterThanOrEqual(5);
+    await expect(async () => {
+      const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" }, { first: true });
+      const edgeRows = (view.y + view.height - screen.y) / (screen.height / after.rows);
+      expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
+      expect(after.rows - Math.round(edgeRows)).toBeGreaterThanOrEqual(5);
+    }).toPass(SETTLE);
     info.annotations.push({ type: "turns40-response-bytes", description: String(st.turns40Bytes ?? "not read") });
   });
 
@@ -542,11 +544,8 @@ test.describe("CVVIEW desktop 1280x720", () => {
         return { block: null, top: 0 };
       });
     // The toggle's own place in the scroller: the browser's scroll anchoring must not fight the list's.
-    const toggleY = async (loc: ReturnType<typeof page.locator>): Promise<number> => {
-      const sc = await page.locator(SCROLL).boundingBox();
-      const b = await loc.boundingBox();
-      return (b?.y ?? Number.NaN) - (sc?.y ?? Number.NaN);
-    };
+    const toggleY = (loc: Locator): Promise<number> =>
+      loc.evaluate((el, scroll) => el.getBoundingClientRect().top - el.closest(scroll)!.getBoundingClientRect().top, SCROLL);
     expect(await page.locator(SCROLL).evaluate((sc) => getComputedStyle(sc).overflowAnchor)).toBe("none");
     const before = await firstBlock();
     const foldY = await toggleY(fold);
@@ -830,13 +829,14 @@ for (const vp of [
       expect(after.rows).toBe(before.rows);
       expect(after.host).toEqual(before.host);
       expectScreenAtBottom(after, before);
-      const v = (await page.locator(VIEW).boundingBox())!;
-      const cell = after.screen.h / after.rows;
-      const edgeRows = (v.y + v.height - after.screen.y) / cell;
-      expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
-      // The view starts at the pane top and never covers the whole screen.
-      expect(v.height).toBeGreaterThan(0);
-      expect(v.y + v.height).toBeLessThan(after.screen.y + after.screen.h);
+      await expect(async () => {
+        const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" }, { first: true });
+        const edgeRows = (view.y + view.height - screen.y) / (screen.height / after.rows);
+        expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
+        // The view starts at the pane top and never covers the whole screen.
+        expect(view.height).toBeGreaterThan(0);
+        expect(view.y + view.height).toBeLessThan(screen.y + screen.height);
+      }).toPass(SETTLE);
     });
   });
 }

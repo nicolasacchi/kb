@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 
 // DISP14 - the Dispatch board end to end: a daemon of its own (port 4740) with
 // `[dispatch]` and `[terminal]` both on, a hand-seeded SYNTHETIC ledger holding
@@ -21,7 +23,7 @@ import { join, resolve } from "node:path";
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4740;
+const PORT = e2ePort(4740);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "dispatch-e2e";
 const INTERRUPT_TEXT = "stop what you are doing and read the new brief first";
@@ -363,7 +365,10 @@ test.describe("DISPRULEUI: always allow on a phone", () => {
     // The reason sits right under the disabled button and is tied to it.
     const why = cut.getByTestId("dispatch-perm-always-why");
     await expect(cutBtn).toHaveAttribute("aria-describedby", (await why.getAttribute("id")) ?? "none");
-    expect((await why.boundingBox())!.y).toBeGreaterThanOrEqual((await cutBtn.boundingBox())!.y + (await cutBtn.boundingBox())!.height - 1);
+    await expect(async () => {
+      const box = await boxesOf(cut, { why: '[data-testid="dispatch-perm-always-why"]', button: '[data-testid="dispatch-perm-always"]' });
+      expect(box.why.y).toBeGreaterThanOrEqual(box.button.y + box.button.height - 1);
+    }).toPass(SETTLE);
 
     await always.tap();
     const form = page.getByTestId("dispatch-rule-form");

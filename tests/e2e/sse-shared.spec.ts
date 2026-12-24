@@ -3,6 +3,7 @@ import { spawn, ChildProcess } from "node:child_process";
 import { mkdtempSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./helpers";
 
 // SW2 — the SharedWorker SSE transport. Spawns a DEDICATED daemon (port
 // 4742) so the `sse_subscribers` gauge (SW1) is hermetic: nothing else in
@@ -18,7 +19,7 @@ import { join, resolve } from "node:path";
 //      the fallback is load-bearing (browsers without SharedWorker,
 //      Playwright request interception) and must not rot.
 
-const PORT = 4742;
+const PORT = e2ePort(4742);
 const BASE = `http://127.0.0.1:${PORT}`;
 
 const REPO_ROOT = resolve(__dirname, "..", "..");

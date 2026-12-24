@@ -1,4 +1,4 @@
-import { test, expect, type ElementHandle, type Locator, type Page } from "@playwright/test";
+import { test, expect, type ElementHandle, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { mockView } from "./fixtures/conv-view-mock";
