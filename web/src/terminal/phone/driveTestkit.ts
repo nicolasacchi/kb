@@ -65,6 +65,54 @@ export function rigFetch(): FetchRig {
   };
 }
 
+export interface AnswerRig {
+  calls: FetchCall[];
+  urls(): string[];
+  /** The prompt the next reads of the screen find; null for none. */
+  shows(prompt: string[] | null): void;
+  /** The token the daemon gives such a prompt. */
+  token(prompt: string[]): string;
+  /** Refuse the next key. */
+  refuse(status: number, body: unknown): void;
+  /** The bodies of the keys that were posted. */
+  sent(): Array<Record<string, unknown>>;
+}
+
+/** Stub `fetch` as a daemon whose terminal shows a prompt. */
+export function rigAnswers(): AnswerRig {
+  const calls: FetchCall[] = [];
+  const token = (lines: string[]): string => `token of ${lines.join("/")}`;
+  let shown: string[] | null = [" Proceed?", " \u276f 1. Yes", "   2. No"];
+  let refusal: { status: number; body: unknown } | null = null;
+  const reply = (status: number, body: unknown): Response =>
+    ({ ok: status < 400, status, statusText: "", json: async () => body }) as unknown as Response;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      const json = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+      calls.push({ url, init, json });
+      if (url.endsWith("/read")) {
+        return reply(200, { text: (shown ?? ["Running"]).join("\n"), prompt: shown === null ? null : { lines: shown, token: token(shown) } });
+      }
+      const refused = refusal;
+      refusal = null;
+      return refused === null ? reply(200, {}) : reply(refused.status, refused.body);
+    }),
+  );
+  return {
+    calls,
+    urls: () => calls.map((c) => c.url),
+    shows: (prompt) => {
+      shown = prompt;
+    },
+    token,
+    refuse: (status, body) => {
+      refusal = { status, body };
+    },
+    sent: () => calls.flatMap((c) => (c.url.endsWith("/keys") && c.json !== null ? [c.json] : [])),
+  };
+}
+
 export const mkDrive = (over: Partial<Drive> = {}): Drive => ({
   termId: "abcd1234",
   harness: "omp",

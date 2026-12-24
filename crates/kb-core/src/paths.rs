@@ -288,6 +288,13 @@ impl KbPaths {
         self.state.join("term-commands.json")
     }
 
+    /// `<state>/term-launches.json` — the operator's saved terminal launches
+    /// (`kb-term-launches/1`): ONE daemon-wide file beside the command overlay,
+    /// for the same reasons.
+    pub fn term_launches_file(&self) -> PathBuf {
+        self.state.join("term-launches.json")
+    }
+
     /// `<state>/dispatch/` — the `kb-dispatch/1` ledger directory (kbt2
     /// DISP11): one daemon-wide ledger plus its rotated archives, outside
     /// every kb's state dir and source root, so `kb reset` and the indexer
@@ -522,6 +529,12 @@ impl KbPaths {
             member(
                 "term-commands.json",
                 self.term_commands_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "term-launches.json",
+                self.term_launches_file(),
                 Daemon,
                 Persistent(Copy),
             ),
@@ -1083,6 +1096,28 @@ mod tests {
         assert!(!paths
             .term_commands_file()
             .starts_with(tmp.path().join("corpus")));
+    }
+
+    /// The saved launches are ONE daemon-wide file in the state dir,
+    /// registered like the command overlay, outside every kb dir.
+    #[test]
+    fn term_launches_member_is_daemon_persistent_and_outside_every_kb_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("canon").unwrap();
+        assert_eq!(
+            paths.term_launches_file(),
+            tmp.path().join("state/smoke/term-launches.json")
+        );
+        let members = paths.state_members(&kb);
+        let m = members
+            .iter()
+            .find(|m| m.name == "term-launches.json")
+            .expect("term-launches.json must be registered");
+        assert_eq!(m.scope, StateScope::Daemon);
+        assert!(m.is_persistent());
+        assert_eq!(m.path, paths.term_launches_file());
+        assert!(!paths.term_launches_file().starts_with(paths.kb_state(&kb)));
     }
 
     /// GCONF — `guest` is a persistent daemon member; `guest-access` is a

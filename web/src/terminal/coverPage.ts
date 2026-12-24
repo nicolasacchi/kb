@@ -34,6 +34,19 @@ const MODAL_INSIDE = '[role="dialog"][aria-modal="true"]';
 /** How many covers hold a node. */
 const holds = new WeakMap<Element, number>();
 
+const watchers = new Set<() => void>();
+const tell = (): void => {
+  for (const fn of [...watchers]) fn();
+};
+
+/** `fn` runs after every cover that begins or ends. Returns what ends that. */
+export function onCover(fn: () => void): () => void {
+  watchers.add(fn);
+  return () => {
+    watchers.delete(fn);
+  };
+}
+
 /** The part of the panel element that is read; optional, for the callers whose element is injected. */
 export interface CoveringPanel {
   readonly parentElement?: Element | null;
@@ -64,6 +77,7 @@ export function coverPage(panel: CoveringPanel): () => void {
     path.add(parent);
     added.observe(parent, { childList: true });
   }
+  tell();
   return () => {
     added.disconnect();
     for (const el of held) {
@@ -75,5 +89,6 @@ export function coverPage(panel: CoveringPanel): () => void {
       }
     }
     held.clear();
+    tell();
   };
 }

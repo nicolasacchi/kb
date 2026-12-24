@@ -26,6 +26,10 @@ export function isLaunchHarness(h: string | null | undefined): h is string {
   return !!h && LAUNCH_HARNESSES.some((x) => x.id === h);
 }
 
+export function launchHarnessLabel(id: string): string {
+  return LAUNCH_HARNESSES.find((h) => h.id === id)?.label ?? id;
+}
+
 /// Resolve the stored last choice to a launchable harness (default `claude`).
 export function pickLaunchHarness(stored: string | null | undefined): string {
   return isLaunchHarness(stored) ? stored : DEFAULT_LAUNCH_HARNESS;

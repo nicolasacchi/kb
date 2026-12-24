@@ -56,6 +56,7 @@ import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTi
 import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
 import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
+import { startTerminal } from "../terminal/launches/startTerminal";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
@@ -1059,6 +1060,25 @@ describe("New session (HUBHOST)", () => {
     expect(screen.getByTestId("launch-modal")).toBeTruthy();
   });
 
+  it("offers no other launch while one is under way, and keeps the focus", () => {
+    mount();
+    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+    const ctl = new AbortController();
+    const btn = screen.getByTestId("hub-new");
+    btn.focus();
+    act(() => {
+      void startTerminal({ harness: "claude", cwd: "/w" }, "", { from: null, touch: false }, ctl.signal);
+    });
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(btn);
+    fireEvent.click(btn);
+    expect(screen.queryByTestId("launch-modal")).toBeNull();
+    act(() => ctl.abort());
+    expect(btn.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.click(btn);
+    expect(screen.getByTestId("launch-modal")).toBeTruthy();
+  });
+
   it("a not-admitted caller has no button", () => {
     m.identity = { terminal_admitted: false };
     mount();
@@ -1564,7 +1584,7 @@ describe("prune effect keys on the id set (HUBFIX)", () => {
       release();
       await pending;
     });
-    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    await waitFor(() => expect(qc.isFetching({ queryKey: ["terms"] })).toBe(0));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
     });
@@ -1636,6 +1656,30 @@ describe("/terminals phone seams (HUBPHONE)", () => {
     m.terms = { terms: [term("a")], isLoading: false, isError: false };
     mount();
     expect(screen.getAllByTestId("hub-new")).toHaveLength(1);
+  });
+});
+
+describe("SEARCH: the field over the list", () => {
+  it("is on the page when there are terminals, and searches them whatever the filter hides", async () => {
+    mount();
+    expect(screen.queryByTestId("hub-search")).toBeNull();
+    cleanup();
+    m.terms = { terms: [term("a", { harness: "omp", label: "shown" }), term("b", { label: "hidden" })], isLoading: false, isError: false };
+    mount("/terminals?harness=omp");
+    expect(ids()).toEqual(["a"]);
+    // A field that is always there takes no focus, and needs no button to open it.
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
+    const found = { terms: [{ id: "b", hits: [{ text: "needle", from_end: 0 }], more: false }], searched: 2, skipped: 0 };
+    const other = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input) === "/api/terms/search" ? new Response(JSON.stringify(found)) : other(input, init),
+    );
+    fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "needle" } });
+    fireEvent.submit(screen.getByRole("search"));
+    const group = await screen.findByTestId("hub-search-term");
+    expect(within(group).getByRole("heading").textContent).toContain("hidden");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals?harness=omp");
   });
 });
 

@@ -279,12 +279,15 @@ pub(crate) fn validate_text(raw: &str) -> Result<String, StoreError> {
     Ok(t.to_string())
 }
 
-/// `q_` plus 12 lowercase hex (48 random bits).
-fn mint_id() -> Result<String, StoreError> {
+/// The prefix of a prompt's id.
+const ID_PREFIX: &str = "q_";
+
+/// `prefix` plus 12 lowercase hex (48 random bits).
+pub(super) fn mint_id(prefix: &str) -> Result<String, StoreError> {
     let mut b = [0u8; 6];
     getrandom::fill(&mut b).map_err(|_| StoreError::Io)?;
-    let mut s = String::with_capacity(14);
-    s.push_str("q_");
+    let mut s = String::with_capacity(prefix.len() + 12);
+    s.push_str(prefix);
     for byte in b {
         s.push_str(&format!("{byte:02x}"));
     }
@@ -293,11 +296,17 @@ fn mint_id() -> Result<String, StoreError> {
 
 /// True iff `s` has the minted id shape `q_<12 lowercase hex>`.
 pub(crate) fn is_valid_item_id(s: &str) -> bool {
-    s.len() == 14
-        && s.starts_with("q_")
-        && s[2..]
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    is_minted_id(ID_PREFIX, s)
+}
+
+/// True iff `s` has the shape [`mint_id`] gives for `prefix`.
+pub(super) fn is_minted_id(prefix: &str, s: &str) -> bool {
+    s.strip_prefix(prefix).is_some_and(|hex| {
+        hex.len() == 12
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 fn load_doc(paths: &KbPaths, slug: &SlateSlug) -> Result<Doc, StoreError> {
@@ -324,15 +333,16 @@ fn load_doc(paths: &KbPaths, slug: &SlateSlug) -> Result<Doc, StoreError> {
     }
 }
 
-/// tmp file -> fsync -> rename (-> best-effort directory fsync).
-fn save_doc(paths: &KbPaths, slug: &SlateSlug, doc: &Doc) -> Result<(), StoreError> {
-    let dir = paths.term_prompts_dir();
-    std::fs::create_dir_all(&dir).map_err(|_| StoreError::Io)?;
-    let final_path = paths.term_prompts_file(slug);
+/// Write a file only its owner can read: tmp file -> fsync -> rename (->
+/// best-effort directory fsync). Creates the directory.
+pub(super) fn write_private(final_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = final_path
+        .parent()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
     let mut tmp_name = final_path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp_path = std::path::PathBuf::from(tmp_name);
-    let bytes = serde_json::to_vec(doc).map_err(|_| StoreError::Io)?;
     let write = || -> std::io::Result<()> {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -342,21 +352,28 @@ fn save_doc(paths: &KbPaths, slug: &SlateSlug, doc: &Doc) -> Result<(), StoreErr
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp_path)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp_path, &final_path)?;
-        if let Ok(d) = std::fs::File::open(&dir) {
+        std::fs::rename(&tmp_path, final_path)?;
+        if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
         Ok(())
     };
-    if write().is_err() {
+    let out = write();
+    if out.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
-        tracing::warn!(project = %slug, "term-prompts: ledger write failed");
-        return Err(StoreError::Io);
     }
-    Ok(())
+    out
+}
+
+fn save_doc(paths: &KbPaths, slug: &SlateSlug, doc: &Doc) -> Result<(), StoreError> {
+    let bytes = serde_json::to_vec(doc).map_err(|_| StoreError::Io)?;
+    write_private(&paths.term_prompts_file(slug), &bytes).map_err(|_| {
+        tracing::warn!(project = %slug, "term-prompts: ledger write failed");
+        StoreError::Io
+    })
 }
 
 /// Remove a project's ledger file (absent is fine), then best-effort fsync
@@ -420,7 +437,7 @@ pub(crate) fn apply(
                 return Err(StoreError::TooManyProjects);
             }
             doc.items.push(StoredItem {
-                id: mint_id()?,
+                id: mint_id(ID_PREFIX)?,
                 text,
                 created_at: now,
                 done_at: None,
@@ -497,20 +514,20 @@ pub(crate) fn apply(
 // HTTP
 // ---------------------------------------------------------------------------
 
-fn no_store(mut resp: Response<Body>) -> Response<Body> {
+pub(super) fn no_store(mut resp: Response<Body>) -> Response<Body> {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
-fn with_etag(mut resp: Response<Body>, rev: u64) -> Response<Body> {
+pub(super) fn with_etag(mut resp: Response<Body>, rev: u64) -> Response<Body> {
     if let Ok(v) = HeaderValue::from_str(&format!("\"{rev}\"")) {
         resp.headers_mut().insert(header::ETAG, v);
     }
     resp
 }
 
-fn problem(
+pub(super) fn problem(
     urn: &'static str,
     status: StatusCode,
     title: &'static str,
@@ -530,10 +547,11 @@ struct StaleBody<'a> {
 
 /// The 412 problem body: the standard problem fields plus a typed numeric
 /// `rev` (the revision the server holds now), so a client never parses prose.
-fn stale_problem(current: u64) -> Response<Body> {
-    let detail = format!("the queue changed; the current revision is {current}");
+/// `what` names the changed thing.
+pub(super) fn stale_problem(urn: &'static str, what: &str, current: u64) -> Response<Body> {
+    let detail = format!("{what} changed; the current revision is {current}");
     let body = StaleBody {
-        r#type: ERR_PROMPTS_STALE,
+        r#type: urn,
         title: "Precondition Failed",
         status: StatusCode::PRECONDITION_FAILED.as_u16(),
         detail: &detail,
@@ -550,7 +568,7 @@ fn stale_problem(current: u64) -> Response<Body> {
     )
 }
 
-fn bad_request(detail: &str) -> Response<Body> {
+pub(super) fn bad_request(detail: &str) -> Response<Body> {
     problem(
         ERR_TERMINAL_BAD_REQUEST,
         StatusCode::BAD_REQUEST,
@@ -599,7 +617,10 @@ fn store_error_response(e: StoreError) -> Response<Body> {
             "Not Found",
             "no such prompt in this project's queue",
         ),
-        StoreError::Stale { current } => with_etag(stale_problem(current), current),
+        StoreError::Stale { current } => with_etag(
+            stale_problem(ERR_PROMPTS_STALE, "the queue", current),
+            current,
+        ),
         StoreError::Corrupt => problem(
             ERR_PROMPTS_CORRUPT,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -632,14 +653,14 @@ fn check_item_id(item: &str) -> Result<(), Response<Body>> {
     }
 }
 
-enum IfMatch {
+pub(super) enum IfMatch {
     Absent,
     Rev(u64),
     Malformed,
 }
 
 /// `If-Match: "<rev>"` (a bare number and a `W/` prefix are tolerated).
-fn parse_if_match(headers: &HeaderMap) -> IfMatch {
+pub(super) fn parse_if_match(headers: &HeaderMap) -> IfMatch {
     let Some(raw) = headers.get(header::IF_MATCH) else {
         return IfMatch::Absent;
     };
@@ -656,7 +677,9 @@ fn parse_if_match(headers: &HeaderMap) -> IfMatch {
 }
 
 #[allow(clippy::result_large_err)]
-fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response<Body>> {
+pub(super) fn parse_body<T: serde::de::DeserializeOwned>(
+    body: &Bytes,
+) -> Result<T, Response<Body>> {
     if body.len() > MAX_BODY_BYTES {
         return Err(problem(
             ERR_TERMINAL_PAYLOAD_TOO_LARGE,

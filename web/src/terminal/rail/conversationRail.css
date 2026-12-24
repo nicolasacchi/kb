@@ -74,6 +74,25 @@
 .kb-convrail__row {
   min-width: 0;
 }
+/* "New since you looked": a rule on both sides of the words. */
+.kb-convrail__since {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin: 0 0 var(--pad-2);
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-convrail__since::before,
+.kb-convrail__since::after {
+  content: "";
+  flex: 1 1 0;
+  border-top: 1px solid var(--accent);
+}
+/* The way to it: a row of its own in the header, as wide as its words. */
+.kb-convrail__sincego {
+  align-self: flex-start;
+}
 .kb-convrail__row--win {
   position: absolute;
   top: 0;

@@ -18,15 +18,8 @@ import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useTermRail } from "../rail/context";
-import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsSource, type NeedsYou } from "./needsYou";
+import { NEEDS_KIND_LABEL, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
-
-const KIND_LABEL: Record<NeedsKind, string> = {
-  question: "Question",
-  plan: "Plan approval",
-  permission: "Permission",
-  attention: "Needs you",
-};
 
 export const FRESH_CAPTURE = "From the last capture";
 export const FRESH_REQUEST = "Reported live by the session";
@@ -51,7 +44,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
   return (
     <div className="kb-needs__main">
       <p className="kb-needs__label">
-        <span>{KIND_LABEL[needs.kind]}</span>
+        <span>{NEEDS_KIND_LABEL[needs.kind]}</span>
         {needs.tool ? (
           <span className="kb-needs__tool" data-testid="needs-you-tool">
             {needs.tool}
@@ -132,7 +125,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
           }
         >
           <span data-testid="needs-you-line">
-            <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+            <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
             {deskLine ? <span className="kb-needs__line-text"> · {deskLine}</span> : null}
           </span>
         </Notice>
@@ -152,7 +145,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
     <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...common}>
       <div className="kb-needs__bar">
         <p className="kb-needs__line" data-testid="needs-you-line">
-          <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+          <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
           {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
         </p>
         <button

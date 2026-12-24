@@ -117,12 +117,12 @@ export function staysOpen(id: string): string | null {
   return page === null ? null : otherPane(page.ids, id);
 }
 
-/** A pane under another one's full screen is on the page but not in sight. */
+/** A pane under another one's full screen is on the page but not in sight. The phone's sheet stands outside every pane and covers none. */
 export function paneCovered(id: string): boolean {
   const pane = document.querySelector(`[data-kb-pane="${id}"]`);
   if (pane === null) return false;
-  const full = document.fullscreenElement;
-  return pane.closest("[inert]") !== null || (full !== null && full !== undefined && !pane.contains(full) && !full.contains(pane));
+  const full = document.fullscreenElement?.closest("[data-kb-pane]") ?? null;
+  return pane.closest("[inert]") !== null || (full !== null && full !== pane);
 }
 
 /** The terminals the reader sees now, on the page of terminal `pageId` (null: no terminal page). */

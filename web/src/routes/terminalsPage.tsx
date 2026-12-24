@@ -21,6 +21,8 @@
 // "Clear completed" for the whole view. A stale row is removed reap-only (BPH-A4):
 // a terminal that is merely not answering may be alive, and one that answers is
 // named and left running, never ended in bulk.
+// SEARCH: a field searches one text in all terminals (HubSearch); on a phone it
+// opens from an icon in the header, so the list keeps its place.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -39,6 +41,9 @@ import { isNotStale, killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
+import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
+import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
+import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
@@ -47,6 +52,7 @@ import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { clearCompletedPlan } from "../terminal/hub/hubActions";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
+import { HubSearch } from "../terminal/hub/HubSearch";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
@@ -73,6 +79,7 @@ function HubList(): ReactElement {
   // one the row actions use (and the CSS breakpoint), so row, header and styling agree.
   const phone = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   // Terminals whose rename input or row sheet is open: the New session button steps aside.
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const markBusy = useCallback((id: string, busy: boolean) => {
@@ -124,7 +131,11 @@ function HubList(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loc.key]);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
+  // Read with the page, so the launcher opens with its list and nothing moves down in it.
+  useTermLaunches();
+  const launching = useLaunchUnderWay();
   const openLaunch = useCallback(() => {
+    if (launchUnderWay()) return;
     setPrefill(undefined);
     setLaunchOpen(true);
   }, []);
@@ -316,6 +327,19 @@ function HubList(): ReactElement {
         <h1 className="kb-hub__title">Terminals</h1>
         {phone ? (
           <>
+            {state === null ? (
+              <button
+                type="button"
+                className="kb-hub__iconbtn"
+                data-testid="hub-search-toggle"
+                aria-label="Search in all terminals"
+                title="Search in all terminals"
+                aria-expanded={searchOpen}
+                onClick={() => setSearchOpen((o) => !o)}
+              >
+                <Icon.Search aria-hidden="true" />
+              </button>
+            ) : null}
             <UploadEntry variant="icon" />
             <button
               type="button"
@@ -339,16 +363,20 @@ function HubList(): ReactElement {
               type="button"
               className="kb-hub__new"
               data-testid="hub-new"
+              // Not `disabled`: it keeps the focus it may hold.
+              aria-disabled={launching || undefined}
               onClick={openLaunch}
             >
               New session
             </button>
+            <SavedLaunchMenu onLaunched={onLaunched} />
           </>
         )}
       </header>
       {state}
       {state === null && (
       <>
+      {phone && !searchOpen ? null : <HubSearch rows={all} autoFocus={phone} />}
       <div className="kb-hub__tally" data-testid="hub-tally">
         <RunTally counts={tally} label="Terminals by state" />
       </div>

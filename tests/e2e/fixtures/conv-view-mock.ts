@@ -17,13 +17,13 @@ export const BOX = [
   "\u001b[3A\u001b[3G",
 ].join("");
 
-function turn(ordinal: number): unknown {
+function turn(ordinal: number, ts: string | null = null): unknown {
   const human = ordinal % 2 === 0;
   return {
     id: `t-${String(ordinal).padStart(12, "0")}`,
     ordinal,
     role: human ? "human" : "assistant",
-    ts: null,
+    ts,
     sidechain: false,
     agent_id: null,
     items: [{ item: "Prose", text: human ? `synthetic operator prompt number ${ordinal}` : `synthetic answer ${ordinal}. ${"filler text for height ".repeat(14)}` }],
@@ -60,8 +60,8 @@ export async function announceCapture(request: APIRequestContext): Promise<void>
 }
 
 export interface LiveView {
-  /** Append `n` SYNTHETIC turns and move the capture generation on, as a new capture of the session would. */
-  grow(n: number): void;
+  /** Append `n` SYNTHETIC turns (of the time `ts`) and move the capture generation on, as a new capture of the session would. */
+  grow(n: number, ts?: string): void;
   /** The query string of every `/view` read answered so far, in order. */
   reads: string[];
 }
@@ -128,9 +128,9 @@ export async function mockLiveView(page: Page, total: number, delayFirstMs = 0, 
     }),
   );
   return {
-    grow(n) {
+    grow(n, ts) {
       const from = turns.length;
-      turns = turns.concat(Array.from({ length: n }, (_, i) => turn(from + i)));
+      turns = turns.concat(Array.from({ length: n }, (_, i) => turn(from + i, ts)));
       gen = genOf();
     },
     reads,

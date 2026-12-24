@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lineFact } from "./lineFact";
 import {
   DriveError,
+  PROMPT_CHANGED_TYPE,
   paste,
   pressEnter,
   releaseSize,
@@ -228,6 +229,11 @@ describe("sendKeys: several keys in one request", () => {
     expect(headers(calls[0])["X-Kb-Intent"]).toBe("terminal");
   });
 
+  it("an answer names its prompt in the same request", async () => {
+    await sendKeys(mkDrive({ viewer: null }), ["1"], "ab12");
+    expect(body(calls[0])).toEqual({ keys: ["1"], prompt: "ab12" });
+  });
+
   it("applies the claude guard to each key; declining sends nothing", async () => {
     const confirm = vi.fn(async () => false);
     const r = await sendKeys(mkDrive({ harness: "claude", confirm }), ["Enter", "Left"]);
@@ -252,19 +258,14 @@ describe("what leaves together arrives in order", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("an answer to a question is checked when its turn comes, after the input before it", async () => {
-    const seen: string[] = [];
+  it("an answer to a question goes behind the input before it; when it is refused, the key after it does not go", async () => {
+    replies.push(json(200, {}), json(409, { type: PROMPT_CHANGED_TYPE, detail: "changed" }));
     const d = mkDrive();
-    const still = async (): Promise<boolean> => {
-      seen.push(`check after ${calls.length}`);
-      return false;
-    };
-    const all = await Promise.allSettled([paste(d, "x"), sendKeys(d, ["Enter"], still), sendKey(d, "Down")]);
-    expect(seen).toEqual(["check after 1"]);
-    expect(all[1]).toEqual({ status: "fulfilled", value: { kind: "stale" } });
+    const all = await Promise.allSettled([paste(d, "x"), sendKeys(d, ["Enter"], "ab12"), sendKey(d, "Down")]);
     // The key behind it was meant for the same question.
-    expect(all[2].status).toBe("rejected");
-    expect(calls).toHaveLength(1);
+    expect(all.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["paste", "keys"]);
+    expect(body(calls[1]).prompt).toBe("ab12");
   });
 
   it("a chord sends its keys in order, with no key made later between them", async () => {
@@ -273,15 +274,15 @@ describe("what leaves together arrives in order", () => {
     expect(calls.map((c) => body(c).keys)).toEqual([["Esc"], ["Esc"], ["Up", "Tab"]]);
   });
 
-  it("a Ctrl-C while an answer is still being checked goes first, and the answer is not sent after it", async () => {
+  it("a Ctrl-C goes before an answer that still waits for its turn, and the answer is not sent after it", async () => {
     const d = mkDrive();
-    let say: (same: boolean) => void = () => {};
-    const answer = sendKeys(d, ["Enter"], () => new Promise<boolean>((resolve) => (say = resolve))).catch((e: unknown) => e);
+    const before = paste(d, "x");
+    const answer = sendKeys(d, ["Enter"], "ab12").catch((e: unknown) => e);
     await sendKey(d, "C-c");
     expect(await answer).toBeInstanceOf(DriveError);
-    say(true);
+    await before;
     await sendKey(d, "Tab");
-    expect(calls.map((c) => body(c).keys)).toEqual([["C-c"], ["Tab"]]);
+    expect(calls.slice(1).map((c) => body(c).keys)).toEqual([["C-c"], ["Tab"]]);
   });
 
   it("a chord that is a Ctrl-C does not wait for the request before it", async () => {

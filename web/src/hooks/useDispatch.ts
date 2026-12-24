@@ -14,7 +14,7 @@ import {
   type DispatchPolicy,
   type DispatchRule,
 } from "../api/dispatch";
-import { bannerActs, controlledSessions, mergeActs, pendingCount } from "../lib/dispatchBoard";
+import { bannerActs, boardHolds, controlledSessions, mergeActs, pendingCount } from "../lib/dispatchBoard";
 
 export const DISPATCH_KEY = ["dispatch"] as const;
 export const DISPATCH_LIST_KEY = ["dispatch", "list"] as const;
@@ -144,17 +144,31 @@ export function useSessionActs(sid: string | undefined, enabled: boolean): Dispa
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
+/** The acts that are open: ONE read, shared by every row that asks about its session. */
+const DISPATCH_OPEN_OPTIONS = {
+  queryKey: DISPATCH_OPEN_KEY,
+  queryFn: ({ signal }: { signal: AbortSignal }) => fetchDispatchList({ state: "pending-operator,queued" }, signal),
+  staleTime: Infinity,
+};
+
 /** The sessions with an open act addressed to them: ONE query shared by every Now-band row. */
 export function useControlledSessions(): ReadonlySet<string> {
   const enabled = useDispatchEnabled();
-  const q = useQuery({
-    queryKey: DISPATCH_OPEN_KEY,
-    queryFn: ({ signal }) => fetchDispatchList({ state: "pending-operator,queued" }, signal),
-    staleTime: Infinity,
-    enabled,
-  });
+  const q = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled });
   const data = q.data;
   return useMemo(() => (enabled && data?.kind === "ok" ? controlledSessions(data.data.items) : EMPTY_SET), [enabled, data]);
+}
+
+/**
+ * Whether the Dispatch board answers for session `sid` now (`boardHolds`), so nothing else may offer to. Null
+ * while that is not known (the reads are under way, or failed); false where dispatch is off or not readable.
+ */
+export function useDispatchHolds(sid: string): boolean | null {
+  const probe = useQuery(DISPATCH_PROBE_OPTIONS).data;
+  const open = useQuery({ ...DISPATCH_OPEN_OPTIONS, enabled: probe?.kind === "ok" }).data;
+  if (probe === undefined) return null;
+  if (probe.kind !== "ok") return false;
+  return open?.kind === "ok" ? boardHolds(open.data.items, sid) : null;
 }
 
 /**

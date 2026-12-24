@@ -42,7 +42,7 @@ const virtual: VirtualOverrides = {
   },
 };
 
-function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null) {
+function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null = null, line: { id: string; text: string } | null = null) {
   return (
     <ConversationList termId="t1"
       ref={ref}
@@ -52,6 +52,7 @@ function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null
       mine={false}
       matches={NONE}
       current={current}
+      line={line}
       virtualOptions={virtual}
     />
   );
@@ -161,7 +162,7 @@ describe("ConversationList windowing", () => {
 });
 
 describe("ConversationList stable scroll", () => {
-  /** Lays rows out 100 px tall; `scroller` counts the scroller's own box reads (one per anchor measurement). */
+  /** Lays rows out 100 px tall, 40 more for the one the line stands before; `scroller` counts the scroller's own box reads (one per anchor measurement). */
   function geometry() {
     const reads = { scroller: 0 };
     const rect = (top: number, h: number): DOMRect =>
@@ -174,8 +175,10 @@ describe("ConversationList stable scroll", () => {
       }
       const sc = this.closest<HTMLElement>('[data-testid="conv-scroll"]');
       if (tid === "conv-row" && sc) {
-        const idx = Array.from(sc.querySelectorAll('[data-testid="conv-row"]')).indexOf(this);
-        return rect(idx * 100 - sc.scrollTop, 100);
+        const all = Array.from(sc.querySelectorAll('[data-testid="conv-row"]'));
+        const idx = all.indexOf(this);
+        const withLine = all.findIndex((r) => r.querySelector('[data-testid="conv-since"]') !== null);
+        return rect(idx * 100 + (withLine >= 0 && idx > withLine ? 40 : 0) - sc.scrollTop, idx === withLine ? 140 : 100);
       }
       return rect(0, 0);
     });
@@ -193,6 +196,19 @@ describe("ConversationList stable scroll", () => {
     rerender(list(all));
     // That row is now index 55: its top must again be at the scroller top.
     expect(sc.scrollTop).toBe(5500);
+  });
+
+  it("a line that comes or goes above what is read keeps the first visible row where it was", () => {
+    geometry();
+    const rows = mkRows(60);
+    const { getByTestId, rerender } = render(list(rows));
+    const sc = getByTestId("conv-scroll");
+    sc.scrollTop = 2500;
+    fireEvent.scroll(sc);
+    rerender(list(rows, undefined, null, { id: rows[10].id, text: "New since you looked: 50 prompts" }));
+    expect(sc.scrollTop).toBe(2540);
+    rerender(list(rows));
+    expect(sc.scrollTop).toBe(2500);
   });
 
   it("rows appended at the end do not move the scroll position", () => {

@@ -40,8 +40,6 @@ const MAX_KEYS = 32;
 export type Overtakes = "all" | "enter";
 
 export interface Input<T> {
-  /** Asked when its turn comes, right before `send`. False: it is not sent. */
-  still?: () => Promise<boolean>;
   /** Send it. Called once, when its turn comes. */
   send(signal: AbortSignal): Promise<T>;
   /** Whether the terminal took it. Absent: every answer means yes. */
@@ -260,7 +258,6 @@ async function whenReady<T>(termId: string, input: Input<T>, signal: AbortSignal
   const typed = input.typed || input.overtakes === "all" ? [] : [...(sockets.get(termId) ?? [])];
   const open = typed.map((arrived) => arrived()).filter((p): p is Promise<boolean> => p !== null);
   if (open.length > 0 && (await Promise.all(open)).includes(false)) throw new DriveError(0, null, DROPPED_TEXT);
-  if (input.still && !(await input.still())) throw new DriveError(0, null, "Not sent.");
   // Given up while it waited: the caller knows already, and nothing may follow.
   if (signal.aborted) throw new DriveError(0, null, INTERRUPTED_TEXT);
   trip.sent = true;

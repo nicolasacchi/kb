@@ -128,8 +128,8 @@ any, pins its shape.
      daemon reads (or the reverse): `kb-reader-token/1` and
      `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes
      them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
-     `kb-term-commands/1`, `kb-term-commands/2` and `kb-term-prompts/1` (the
-     terminal command and prompt stores), `kb-term/1` (the `kb-term` wire,
+     `kb-term-commands/1`, `kb-term-commands/2`, `kb-term-prompts/1` and
+     `kb-term-launches/1` (the terminal command, prompt and saved-launch stores), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
      `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and

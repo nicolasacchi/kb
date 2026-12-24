@@ -40,7 +40,7 @@
     padding: var(--pad-1) 0 0;
   }
 
-  /* Header: a title and two 44 px icon buttons (Upload, More). */
+  /* Header: a title and three 44 px icon buttons (Upload, Search, More). */
   .kb-hub__head--phone {
     flex-wrap: nowrap;
     align-items: center;

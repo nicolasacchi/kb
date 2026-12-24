@@ -110,6 +110,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         | RunnerRequest::Read { .. }
         | RunnerRequest::History { .. } => Duration::from_secs(60),
         RunnerRequest::Enter { .. } => Duration::from_secs(15),
+        // SEARCH — the runner stops by itself after 2 s.
+        RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
         // relay's must not be the shorter of the two.
         RunnerRequest::Upload { .. } => Duration::from_secs(10),

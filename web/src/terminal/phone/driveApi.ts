@@ -90,9 +90,16 @@ export async function pressEnter(d: Drive): Promise<void> {
   lineFact.feed(d.termId, { kind: "submit" });
 }
 
-function postKeys(d: Drive, keys: readonly KeyName[], signal: AbortSignal): Promise<void> {
-  return postJson(d.termId, "keys", withViewer({ keys: [...keys] }, d.viewer), signal);
+function postKeys(d: Drive, keys: readonly KeyName[], signal: AbortSignal, prompt?: string): Promise<void> {
+  return postJson(d.termId, "keys", withViewer({ keys: [...keys], ...(prompt === undefined ? {} : { prompt }) }, d.viewer), signal);
 }
+
+/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it got its answer; only a part of what it asks about is shown; somebody types there; it cannot be read. */
+export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";
+export const PROMPT_ANSWERED_TYPE = "urn:kb:errors:term-prompt-answered";
+export const PROMPT_ABRIDGED_TYPE = "urn:kb:errors:term-prompt-abridged";
+export const JUST_TYPED_TYPE = "urn:kb:errors:term-just-typed";
+export const SCREEN_UNREAD_TYPE = "urn:kb:errors:term-screen-unread";
 
 function empties(key: KeyName): boolean {
   const ev = keyLineEvent(key);
@@ -165,30 +172,16 @@ function overtakes(key: KeyName): Overtakes | undefined {
 }
 
 /**
- * Send several keys in one request. The guard asks about each key first; declining sends nothing.
- * `still` is asked when their turn comes, right before they go: false sends nothing (`stale`).
+ * Send several keys in one request. The guard asks about each key first; declining sends nothing. With
+ * `prompt` (the token of `TermPrompt`) the keys go only while that prompt is on the screen.
  */
-export async function sendKeys(
-  d: Drive,
-  keys: readonly KeyName[],
-  still?: () => Promise<boolean>,
-): Promise<SendKeyResult | { kind: "stale" }> {
+export async function sendKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<SendKeyResult> {
   const asked = confirmKeys(d, keys);
   if (asked !== null && !(await asked)) return { kind: "declined" };
-  let stale = false;
-  try {
-    await inLine<void>(d.termId, {
-      empties: keys.some(empties),
-      still: still && (async () => {
-        stale = !(await still());
-        return !stale;
-      }),
-      send: (signal) => postKeys(d, keys, signal),
-    });
-  } catch (e) {
-    if (stale) return { kind: "stale" };
-    throw e;
-  }
+  await inLine<void>(d.termId, {
+    empties: keys.some(empties),
+    send: (signal) => postKeys(d, keys, signal, prompt),
+  });
   feedKeys(d.termId, keys);
   return { kind: "sent" };
 }

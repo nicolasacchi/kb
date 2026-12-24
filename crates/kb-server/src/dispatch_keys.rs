@@ -236,6 +236,8 @@ pub(crate) struct DialogFacts {
     pub kind: Option<RequestKind>,
     pub tool: Option<String>,
     pub args_sha: String,
+    /// The scrubbed one-line summary `args_sha` is of. Never on an audit line.
+    pub summary: Option<String>,
     pub blocked_since_unix: Option<i64>,
     /// The secrets scrub changed the summary the card shows: the allow key is
     /// refused then, because the operator does not see the whole request.
@@ -257,6 +259,7 @@ impl DialogFacts {
             kind: row.request.as_ref().map(|r| r.kind),
             tool: row.request.as_ref().and_then(|r| r.tool.clone()),
             args_sha: args_sha_of(row.request.as_ref().and_then(|r| r.summary.as_deref())),
+            summary: row.request.as_ref().and_then(|r| r.summary.clone()),
             blocked_since_unix: row.blocked_since_unix,
             redacted: row.request.as_ref().is_some_and(|r| r.summary_redacted),
         }
@@ -357,6 +360,7 @@ mod tests {
             kind: Some(RequestKind::Permission),
             tool: Some("Bash".into()),
             args_sha: args_sha_of(Some("touch /tmp/x")),
+            summary: Some("touch /tmp/x".into()),
             blocked_since_unix: Some(100),
             redacted: false,
         }

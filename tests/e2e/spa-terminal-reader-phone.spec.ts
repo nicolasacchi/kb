@@ -118,7 +118,8 @@ test.describe("READER phone 390x844", () => {
     const bar = page.locator(id("kb-drive-choicebar"));
     await expect(bar).toBeVisible({ timeout: 30_000 });
     await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
-    await page.waitForTimeout(400);
+    // Long enough for the answers to take a press, too: those that have just appeared take none.
+    await page.waitForTimeout(1_000);
     // Still the open view to its icon; whatever of it is drawn ends above the question.
     await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(READER)).toHaveCount(1);
@@ -130,6 +131,7 @@ test.describe("READER phone 390x844", () => {
     if (g.convBottom !== null) expect(g.convBottom, JSON.stringify(g)).toBeLessThanOrEqual(g.choiceTop + 1);
     expect(g.choiceBottom, JSON.stringify(g)).toBeLessThanOrEqual(g.inner + 1);
 
+    await expect(page.locator(id("kb-drive-choice-1"))).toHaveAttribute("aria-label", "1. Yes");
     await page.locator(id("kb-drive-choice-y")).click();
     await expect.poll(() => stats.drive.map((c) => c.op)).toContain("keys");
     await page.waitForTimeout(400);

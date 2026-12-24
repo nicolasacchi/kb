@@ -281,8 +281,9 @@ export function fakeTermMeta(opts = {}) {
  * socket gets a `resize`, a later socket's profile carries it; `release-size` frees the owner.
  * Without it the fake answers the take and keeps its 120x40 grid), `viewer` (the
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
- * answer for the next request of that op; `setBlocked(on, tool?)` flips the
- * live-status row's `blocked` (the SPA picks it up on its next poll).
+ * answer for the next request of that op; `setBlocked(on, tool?, request?)` flips the
+ * live-status row's `blocked` (the SPA picks it up on its next poll); `prompt` is what the
+ * daemon's read of the screen finds while it is (`{lines, token}`, or null for none).
  *
  * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
  * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
@@ -331,7 +332,7 @@ export async function installFakeTerminal(page, opts = {}) {
   const liveSockets = new Set();
   const harness = opts.harness ?? "omp";
   const driveReplies = {};
-  const live = { blocked: false, tool: null };
+  const live = { blocked: false, tool: null, request: null, since: 0 };
   // The grid as the runner would report it; it moves only with `followTakes`.
   const grid = { cols: 120, rows: 40, owner: opts.gridOwner === undefined ? "local:1" : opts.gridOwner };
   let resizeSeq = 1;
@@ -342,12 +343,15 @@ export async function installFakeTerminal(page, opts = {}) {
       listPatch = patch;
     },
     drive: [],
+    prompt: { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"], token: "e2e0000000000001" },
     replyDrive: (op, status, body) => {
       (driveReplies[op] ??= []).push({ status, body: body ?? {} });
     },
-    setBlocked: (on, tool) => {
+    setBlocked: (on, tool, request) => {
       live.blocked = on;
       live.tool = tool ?? null;
+      live.request = request ?? null;
+      live.since = Math.floor(Date.now() / 1000);
     },
     tickets: 0,
     ticketRequests: [],
@@ -490,6 +494,9 @@ export async function installFakeTerminal(page, opts = {}) {
       if (opts.followTakes && op === "release-size") grid.owner = null;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ok) });
     });
+    await page.route("**/api/terms/*/read", (route) =>
+      route.fulfill({ json: { text: stats.prompt?.lines.join("\n") ?? "", truncated: false, prompt: live.blocked ? stats.prompt : null } }),
+    );
     await page.route("**/api/sessions/live-status", (route) =>
       route.fulfill({
         status: 200,
@@ -507,7 +514,9 @@ export async function installFakeTerminal(page, opts = {}) {
               since_secs: 10,
               resume: "",
               blocked: live.blocked,
+              ...(live.blocked ? { blocked_since_unix: live.since } : {}),
               ...(live.blocked && live.tool ? { blocked_tool: live.tool } : {}),
+              ...(live.blocked && live.request ? { request: live.request } : {}),
               term: TERM_ID,
             },
           ],

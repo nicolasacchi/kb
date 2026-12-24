@@ -56,6 +56,21 @@ pub(crate) const ERR_TERMINAL_TICKET_UNAVAILABLE: &str =
     "urn:kb:errors:terminal-ticket-unavailable";
 /// `urn:kb:errors:term-blocked` — the bound session is blocked (409) (T13).
 pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
+/// `urn:kb:errors:term-prompt-changed` — the prompt an answer names is
+/// not the one on the screen now; nothing was sent (409).
+pub(crate) const ERR_TERM_PROMPT_CHANGED: &str = "urn:kb:errors:term-prompt-changed";
+/// `urn:kb:errors:term-prompt-answered` — that prompt just got its answer
+/// and is only still on the screen; nothing was sent (409).
+pub(crate) const ERR_TERM_PROMPT_ANSWERED: &str = "urn:kb:errors:term-prompt-answered";
+/// `urn:kb:errors:term-prompt-abridged` — the program shows only a part of
+/// what it asks about, and the key does not refuse it; nothing was sent (409).
+pub(crate) const ERR_TERM_PROMPT_ABRIDGED: &str = "urn:kb:errors:term-prompt-abridged";
+/// `urn:kb:errors:term-just-typed` — somebody typed in the terminal a moment
+/// ago, so its screen may be about to change; nothing was sent (409).
+pub(crate) const ERR_TERM_JUST_TYPED: &str = "urn:kb:errors:term-just-typed";
+/// `urn:kb:errors:term-screen-unread` — the screen could not be read to
+/// check that; nothing was sent (409).
+pub(crate) const ERR_TERM_SCREEN_UNREAD: &str = "urn:kb:errors:term-screen-unread";
 /// `urn:kb:errors:terminal-config-locked` — a config write that would
 /// change `[terminal]`, from a caller the terminal tier refuses (403).
 pub(crate) const ERR_TERMINAL_CONFIG_LOCKED: &str = "urn:kb:errors:terminal-config-locked";

@@ -97,6 +97,18 @@ function sinceOf(term: TermRow, live: LiveStatusRow | null, run: RunState, needs
 }
 
 /**
+ * Unix seconds of the turn that ended after `lookedAt` (epoch milliseconds), or null: the turn did not end, or it
+ * had when the operator last looked. The row knows no more of what came meanwhile: how many turns or files it was
+ * would take a read of the conversation.
+ */
+export function finishedSince(run: RunState, live: LiveStatusRow | null, lookedAt: number | null): number | null {
+  if (run !== "idle" || live === null || lookedAt === null) return null;
+  if (live.state !== "waiting" && live.state !== "cold") return null;
+  const ended = finite(live.since_unix);
+  return ended !== null && ended * 1000 > lookedAt ? ended : null;
+}
+
+/**
  * `run` and `needsSince` are the row's own (see `joinHub`): this never decides
  * a state, it only words the one it is given.
  */

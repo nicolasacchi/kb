@@ -40,8 +40,8 @@ describe("claude: today's bar, byte-identical", () => {
 });
 
 describe("omp: only observed keys", () => {
-  it("permission: approve Enter, session Down+Enter, deny Esc, plus movers", () => {
-    expect(flat(choiceKeysFor("omp", perm))).toEqual(["approve:Enter", "session:Down+Enter", "deny:Esc", "Up:Up", "Down:Down", "Enter:Enter"]);
+  it("permission: Esc denies, movers and Enter; no key that trusts the selection to be where the prompt put it", () => {
+    expect(flat(choiceKeysFor("omp", perm))).toEqual(["deny:Esc", "Up:Up", "Down:Down", "Enter:Enter"]);
   });
   it("question: Up, Down, Enter only, options as text", () => {
     const p = choiceKeysFor("omp", ask);

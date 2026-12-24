@@ -137,6 +137,17 @@ describe("the work runs of the blocks", () => {
     expect(hit[1].work).toBe(before[1].work);
   });
 
+  it("end before the turn a line stands before, in that block only", () => {
+    const { blocks } = groupTurns([mkTurn(0), asst(1, [tool("a"), tool("b")]), asst(2, [tool("c"), tool("d")]), mkTurn(3), asst(4, [tool("e"), tool("f")])]);
+    const before = layoutBlocks([], blocks, WORK);
+    expect(before[0].work.get(id(2))?.covered).toBe(true);
+    const parted = layoutBlocks(before, blocks, { ...WORK, breakAt: id(2) });
+    expect(parted[0].work.get(id(1))?.spans.map((s) => s.run?.tools)).toEqual([2]);
+    expect(parted[0].work.get(id(2))).toMatchObject({ covered: false, spans: [{ run: { tools: 2 } }] });
+    expect(parted[1].work).toBe(before[1].work);
+    expect(layoutBlocks(parted, blocks, WORK)[0].work.get(id(2))?.covered).toBe(true);
+  });
+
   it("follow a turn that changed, and are none with the work fold off", () => {
     const before = lay(ts);
     const grown = [...ts.slice(0, 3), asst(3, [tool("c"), tool("d"), tool("e")])];

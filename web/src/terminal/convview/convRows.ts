@@ -43,6 +43,8 @@ export interface WorkInputs {
   overrides: ReadonlyMap<string, FoldOverride>;
   openRuns: ReadonlySet<string>;
   activeKey: string | null;
+  /** The turn a line of the list stands before: no run crosses it. */
+  breakAt?: string | null;
 }
 
 /** A block with its work runs laid out. The runs cross turns, so they are laid out per block and never per row. */
@@ -96,9 +98,11 @@ function sameBlock(a: TurnBlock, b: TurnBlock): boolean {
 function sameLayout(was: BlockLayout, block: TurnBlock, now: WorkInputs): boolean {
   const old = was.inputs;
   if (!sameBlock(was.block, block) || old.on !== now.on || old.states !== now.states) return false;
-  if (old.overrides === now.overrides && old.openRuns === now.openRuns && old.activeKey === now.activeKey) return true;
+  const sameBreak = (old.breakAt ?? null) === (now.breakAt ?? null);
+  if (sameBreak && old.overrides === now.overrides && old.openRuns === now.openRuns && old.activeKey === now.activeKey) return true;
   const ids = blockTurns(block).map((t) => t.id);
   return (
+    (sameBreak || !ids.some((id) => id === old.breakAt || id === now.breakAt)) &&
     sameOverridesFor(ids, old.overrides, now.overrides) &&
     sameOpenRunsFor(ids, old.openRuns, now.openRuns) &&
     sameActiveFor(ids, old.activeKey, now.activeKey)
@@ -111,7 +115,7 @@ export function layoutBlocks(prev: readonly BlockLayout[], blocks: readonly Turn
   return blocks.map((block) => {
     const was = before.get(blockKey(block));
     if (was && sameLayout(was, block, inputs)) return { block, inputs, work: was.work };
-    const work = inputs.on ? workLayout(block.assistants, inputs.states, inputs.overrides, inputs.openRuns, inputs.activeKey) : NO_WORK;
+    const work = inputs.on ? workLayout(block.assistants, inputs.states, inputs.overrides, inputs.openRuns, inputs.activeKey, inputs.breakAt) : NO_WORK;
     return { block, inputs, work };
   });
 }

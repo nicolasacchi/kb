@@ -1,0 +1,146 @@
+/* SEARCH - the search over all terminals on the Terminals page. Tokens only. */
+.kb-hubfind {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-hubfind__form {
+  display: flex;
+  align-items: stretch;
+  gap: var(--pad-2);
+  min-width: 0;
+  max-width: 40rem;
+}
+.kb-hubfind__input {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+.kb-hubfind__input::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
+}
+.kb-hubfind__go {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-1);
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-hubfind__go:hover {
+  background: var(--bg-card-hi);
+}
+.kb-hubfind__input:focus-visible,
+.kb-hubfind__go:focus-visible,
+.kb-hubfind__hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* The note is always in the page, so that its first words are announced; empty, it takes no room. */
+.kb-hubfind__note {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-hubfind__note:empty {
+  margin-top: calc(var(--pad-2) * -1);
+}
+.kb-hubfind__term {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-hubfind__name {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.kb-hubfind__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-hubfind__hits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-hubfind__hit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--pad-3);
+  box-sizing: border-box;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  text-decoration: none;
+}
+.kb-hubfind__hit:hover {
+  background: var(--bg-card-hi);
+  text-decoration: none;
+}
+/* The whole line is shown, in as many rows as it takes: the match can stand anywhere in it. */
+.kb-hubfind__line {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* The mark of the conversation's find (`kb-convview__mark`), in the page's own accent pair. */
+.kb-hubfind__mark {
+  border-radius: var(--radius-sm);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-hubfind__at,
+.kb-hubfind__more {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-hubfind__more {
+  margin: 0;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-hubfind__input,
+  .kb-hubfind__go,
+  .kb-hubfind__hit {
+    min-height: var(--touch-min);
+  }
+  /* iOS zooms the page when a smaller field takes the focus. */
+  .kb-hubfind__input {
+    font-size: var(--fs-input);
+  }
+  .kb-hubfind__hit {
+    align-items: center;
+  }
+}

@@ -4,6 +4,7 @@ import {
   MAX_INDENT,
   bannerActs,
   boardHref,
+  boardHolds,
   buildBoardFilter,
   chainStoppable,
   chainSummaries,
@@ -244,6 +245,19 @@ describe("DISP24 controlled sessions and banner acts", () => {
     ];
     expect([...controlledSessions(acts)].sort()).toEqual(["s-a", "s-b"]);
     expect(controlledSessions([]).size).toBe(0);
+  });
+
+  it("holds a session an open act is addressed to, or whose own permission request waits there", () => {
+    const from = (id: string) => ({ label: "claimed" as const, kind: "session" as const, id, harness: "claude", strength: "claimed" });
+    const answers = { tool: "Bash", args_sha: "x", args_scrubbed: "cargo test" };
+    expect(boardHolds([act(1, { state: "queued" })], "s-target")).toBe(true);
+    expect(boardHolds([act(1, { state: "queued" })], "s-1")).toBe(false);
+    const request = act(2, { kind: "answer", state: "pending-operator", actor: from("s-a"), to: undefined, answers });
+    expect(boardHolds([request], "s-a")).toBe(true);
+    expect(boardHolds([request], "s-b")).toBe(false);
+    // Answered, or an agent's proposal about somebody else's request: not its own wait.
+    expect(boardHolds([{ ...request, state: "replied" }], "s-a")).toBe(false);
+    expect(boardHolds([{ ...request, parent: "d-9" }], "s-a")).toBe(false);
   });
 
   it("lists in-flight acts addressed to the session, newest first, never another session's", () => {
