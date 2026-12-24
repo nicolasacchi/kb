@@ -79,9 +79,11 @@ is not supported — use WSL2.
 - **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
   Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
   yours and holds a `kbg_` key: text views of an allowlist of corpora and, if the
-  key is granted it, a drop box whose content stays inert until you promote it.
-  It reaches nothing else: no `/api`, no memory, sessions, slate, dispatch or
-  terminal. What a guest reads has left the machine: pausing or revoking stops
+  key is granted it, a drop box whose content stays inert until you promote it,
+  and the conversation of your sessions in progress in the directories you list
+  (`session_roots`, empty by default). It reaches nothing else: no `/api`, no
+  memory, slate or dispatch, and it cannot write to a terminal. What a guest
+  reads has left the machine: pausing or revoking stops
   new calls and recalls nothing. The edge rules differ from the reader's in one
   way that matters: the guest sends its own `Authorization` header and the
   edge must pass it through. See [Publishing the guest Host](#publishing-the-guest-host)
@@ -888,6 +890,22 @@ chooses the image, nothing here deploys anything.
   this workflow: point releases are built by `release.yml` from the tag, and its
   `verify-ci` accepts a green push run for the exact sha on `main` or on a
   `release/*` branch (never a PR run or a feature branch).
+- **Tree-equivalence promotion (BPH-A5).** `promote-by-tree.yml` runs on every
+  push to `main`. When the squash commit's git tree equals the tree its pull
+  request's last successful `ci` run tested (`merge(base, head)` of that run,
+  recomputed with `git merge-tree`; the run must be for the PR's final head),
+  it calls `build-image.yml` at once, so `main-<sha12>` exists without waiting
+  for main's own full run. Any mismatch, missing or non-success run, or a run
+  older than the PR head means no promotion, and the normal green-push path
+  images the commit later (it then finds the tag present and skips the build).
+  A promoted image carries the label `io.kb.promoted-from` ("tree-equivalence
+  from PR #N run R"); read it with `docker buildx imagetools inspect --raw` or
+  `docker inspect`. It is for deploy speed only: main's own ci run still runs
+  to completion and stays the record, and `release.yml`'s `verify-ci` still
+  requires that green push run, so a promoted commit cannot be tagged on a PR
+  run. The workflow triggers on push only, holds no secrets, reads with a
+  read-only token, and only the build job has `packages: write`. Decision
+  logic and its self-test: `scripts/ci/tree-equiv.py`, `tree-equiv-selftest.sh`.
 - **Full hotfix.** Cut `hotfix/<slug>` from the deployed sha, cherry-pick the
   fix, push. Full ci runs on the branch, then `hotfix-<sha12>` is published
   (about ci plus one cold image build). Deploy that image pinned, then merge

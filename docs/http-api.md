@@ -399,7 +399,16 @@ GET    /api/kb/{kb}/shares                  list recorded shares (newest-first).
 DELETE /api/kb/{kb}/shares/{name}           revoke: tear down host objects + drop
                                             the registry row. 404 if unknown.
 POST /api/kb/{kb}/sources/{src}/reindex     trigger reindex
-POST /api/kb/{kb}/reindex                   reindex every source in the kb
+POST /api/kb/{kb}/reindex                   reindex every source in the kb.
+                                            Both take optional booleans, as
+                                            query params or JSON fields, off by
+                                            default: re_embed (embed again
+                                            instead of reusing vectors) and
+                                            accept_deletes (for this run, delete
+                                            the documents of missing files that
+                                            the daemon keeps; see
+                                            last_reconcile_held_by in the stats;
+                                            409 while the folder is missing)
 POST /api/kb/{kb}/sources/{src}/{pause,resume}
                                             v0.24 D6: paused is ENFORCED at the
                                             ingest gate (watcher + reconcile +
@@ -2912,7 +2921,24 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             answers with any other
                                             tmux error, or not at all
                                             in time, removes nothing
-                                            and fails.
+                                            and fails. `?only=stale`
+                                            (BPH-A4) makes it a
+                                            reap-only removal: the
+                                            runner `reap` op removes
+                                            the leftovers only when no
+                                            holder answers, and a
+                                            holder that answers is 409
+                                            `urn:kb:errors:terminal-not-stale`
+                                            with nothing removed (no
+                                            key sent, no unit
+                                            stopped). A runner that
+                                            predates the op is 409
+                                            `urn:kb:errors:terminal-reap-unsupported`;
+                                            the route never falls back
+                                            to a kill. Any other
+                                            `only` value is 400. The
+                                            SPA sends it for every
+                                            row listed `stale`.
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:
@@ -3773,7 +3799,11 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             daemon's own [kb.*] config (no
                                             storage): the first configured one
                                             wins, none fails OPEN to unscoped
-                                            recall.
+                                            recall. The confirmed pair scopes
+                                            the scent too, as memory_project /
+                                            memory_visible_to on /api/context:
+                                            it counts this project's memories
+                                            and names its slate items in play.
                                             lanes= is a csv of
                                             recall|context|slate (absent =
                                             recall + context, plus slate when
@@ -3787,7 +3817,9 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             other lanes with a blank line, and
                                             `head_seq` is what the CLIENT
                                             advances its own cursor to (this
-                                            route writes no cursor). slate=
+                                            route writes no cursor; `kb turn`
+                                            reports it through POST
+                                            /api/slates/{slug}/cursor). slate=
                                             is the slug (cwd -> slug lives in
                                             the CLI); an unknown slate is
                                             empty text, no head_seq; lanes=slate
@@ -4791,6 +4823,9 @@ GET    /api/guest                           the board's one read: `{state: "moun
                                             later of the 24 h aggregate and the persisted last-use time,
                                             so it survives a restart; `networks` is only the 24 h before
                                             the last start. Nothing says "online".
+                                            `sessions{enabled, projects[]}` says whether, and in which
+                                            projects, a key may follow sessions in progress; a grant's
+                                            `sessions` says whether this one may.
 GET    /api/guest/log[?kind=access|acts&grant=&verb=&kb=&doc=&status=&cursor=&limit=]
                                             newest first; `limit` 1..200 (default 50); `cursor` = a seq
                                             (exclusive), `next_cursor` is null at the end; `head_seq`
@@ -4989,8 +5024,9 @@ The Origin allowlist checks every POST, PUT, PATCH and DELETE that carries an `O
 ## Guest surface (`/g/v1`)
 
 The guest Host (`[guest] hostname`) is a third trust boundary beside the
-operator tier and `[reader]`. It answers four read calls, and three drop calls
-for a grant that may drop, for an agent holding a `kbg_` token and nothing else;
+operator tier and `[reader]`. It answers four read calls, three drop calls for
+a grant that may drop, and two session calls for a grant that may follow
+sessions, for an agent holding a `kbg_` token and nothing else;
 they are NOT `.route(`s: one outermost layer (`guest_boundary`) diverts the
 whole Host before routing, so no operator route can be reached on it. Every call
 carries `Authorization: Bearer kbg_...`.
@@ -5011,6 +5047,11 @@ GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
                                  had to leave headings out (absent otherwise)
       ?format=json               the same window as JSON
       ?rev=<X-Kb-Rev>            a stale rev is 409 doc-changed
+GET /g/v1/sessions               sessions in progress (only with the sessions grant)
+GET /g/v1/sessions/{id}          one session's conversation: text/plain, newest part
+      ?limit=                    bytes, 1024 to [guest] max_read_bytes, default 16384
+      ?before=<cursor>           the part just older than a cursor
+      ?after=<cursor>            what is newer than a cursor
 ```
 
 `kb` may be left out of search and list only when the grant holds exactly one
@@ -5059,6 +5100,48 @@ one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
+
+### Sessions in progress (`/g/v1/sessions`)
+
+Only for a key issued with `--sessions` while `[guest] session_roots` is not
+empty. Otherwise both calls are `unknown-verb` and the identity call says
+nothing of them.
+
+`GET /g/v1/sessions` answers `{as_of, sessions[], terminals[],
+terminals_known, note}`. A session: `id, project, harness, state` (`working`,
+`stalled`, `waiting`, `cold`), `since_secs, name, branch?, model?,
+in_terminal, last_line?, waiting_for? {kind, tool?, summary?, question?,
+options?}, background? {agent, shell, other}`. `waiting_for.kind` is
+`permission`, `question`, `plan`, or `unspecified` when the harness only said
+that it waits. Those waiting for the operator come first; at most 100.
+`project` is the last component of the configured directory, never a path.
+`terminals` are kb terminals under a listed directory that no live session
+holds (`project, harness, started, ended`), without their ids;
+`terminals_known: false` means terminals are off or the runner did not answer.
+
+`GET /g/v1/sessions/{id}` answers `text/plain`: a header (state, name, what it
+is waiting for, `source:` says what the text is made of, then `older:` and
+`newer:`), then one block per message, command or question, each headed by
+who, when (UTC) and its cursor (`t-` plus 12 hex characters, a dot, a number).
+Without a cursor it is the newest part that fits. A long message, input or
+output is cut and says by how much. A cursor that is gone answers the newest
+part and says so. The headers `X-Kb-First` and `X-Kb-Last` carry the two
+cursors: poll with `?after=` the last one. It stops before a call that has no
+result yet, so the next poll shows that call again with its result; with
+nothing new the answer says `nothing new` and gives the same cursor back.
+
+A session is readable only while the live registry holds it as in progress AND
+its working directory is one of `session_roots` or below it, AND so is the
+directory most of its captured transcript was written in; decided again on
+every call. A session that ended, one elsewhere, an unknown id and a malformed
+one are the same `not-found`. Every answer passes the secrets, home-path and
+entropy scrub. Private reasoning, memory notes given to the session, calls to
+kb's own tools, and the results of commands that asked kb or were too long to
+check are left out. The interpreter, the capture and the terminal tail
+are the ones the operator's own pages use (`/api/sessions/{id}/view`,
+`/api/terms/{id}/conversation/tail`); nothing is stored. A session read counts
+as a read of one document in the daily allowances; its access row holds the
+session id and the project name, never a word of the text.
 
 ### Drops (`/g/v1/drops`)
 

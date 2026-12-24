@@ -97,6 +97,24 @@ pub fn git_blob_hash(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// [`git_blob_hash`] of the first `len` bytes of the file at `path`, without
+/// holding them in memory.
+pub fn git_blob_hash_of_file(path: &std::path::Path, len: u64) -> std::io::Result<String> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?.take(len);
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {len}\0"));
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&chunk[..read]);
+    }
+}
+
 /// `meta`'s modification time as unix seconds, for `files.mtime`
 /// (V77-P1) — the fs-read sink paths' (`sink::handle_upsert`/
 /// `handle_full_reconcile`) fingerprint. `None` on a platform/filesystem
@@ -342,6 +360,9 @@ fn index_file_inner(
         });
     };
 
+    // Every pass below that parses this file gets the same tree.
+    let _shared_tree = lang::share_tree(lang_info.id, bytes);
+
     // The `files` pointer row is written unconditionally, even on a cache
     // hit: a DIFFERENT path sharing this blob_hash still needs its own
     // (repo_id, path) row pointing at the shared derived data.
@@ -395,11 +416,9 @@ fn index_file_inner(
     // V77-P4b — HAML is the ONE language whose outline and highlights each
     // run their own from-scratch parse (`haml::parser::parse_str`; HAML has
     // no tree-sitter grammar at all — this crate's CLAUDE.md invariant
-    // 18(d)). Every other language shares nothing here because there is
-    // nothing TO share: a symbols cache hit still calls
-    // `highlight::extract_highlights` on its own and vice versa, and
-    // `lang::parse`'s tree is never threaded between the two calls today —
-    // the `if let Some(..) = &haml_shared_doc { .. } else { <original call>
+    // 18(d)). Every other language shares its tree through
+    // `lang::share_tree` above and needs nothing here: the
+    // `if let Some(..) = &haml_shared_doc { .. } else { <original call>
     // }` arms below fall to the ORIGINAL, independent call for every
     // non-HAML language unconditionally, so that path stays byte-identical.
     // HAML differs only on the ONE shape where a from-scratch parse
@@ -702,11 +721,9 @@ fn index_file_inner(
 /// fans out across `[indexer] walk_workers` bounded blocking tasks (see
 /// that module's doc for the per-chunk claim/dedup scheme that guarantees
 /// no two concurrent callers this fn ever see the SAME blob_hash within one
-/// chunk), and what [`index_one_tree_file`] itself now calls too
-/// (immediately followed by [`apply_precomputed_file`], on the same
-/// thread) — ONE implementation of "how a blob becomes files/symbols/
-/// highlights rows" regardless of whether the caller is the sequential walk
-/// or the boot job's parallel fan-out.
+/// chunk). The rows are written by `index_file_inner` whether the caller is
+/// this fan-out or the sequential [`index_one_tree_file`], which has no
+/// second thread to hand work to and calls [`index_file`] directly.
 ///
 /// Store access here is READ-ONLY (`Store::is_derived`) — `Store`'s single
 /// connection mutex serializes concurrent readers safely; every WRITE for
@@ -782,6 +799,10 @@ pub(crate) fn extract_pure(
     let highlight_is_derived =
         store.is_derived(oid, lang::SaltFamily::Highlight, lang_info.highlight_salt)?;
 
+    // The tree is dropped here, not handed to `index_file_inner` with the
+    // results: a boot-walk chunk would then hold the trees of all its files.
+    let shared_tree = lang::share_tree(lang_info.id, &bytes);
+
     // HAML shared-parse (V77-P4b) — same gate `index_file_inner` uses, so a
     // HAML blob that needs BOTH families still pays exactly one parse here
     // rather than two.
@@ -820,6 +841,7 @@ pub(crate) fn extract_pure(
         None
     };
 
+    drop(shared_tree);
     Ok(PureExtraction::Read {
         bytes,
         precomputed: Precomputed {
@@ -1167,21 +1189,31 @@ pub(crate) fn index_one_tree_file(
             return Ok(false);
         }
     }
-    // V77-P3 — the same two-phase split the boot job's parallel fan-out
-    // uses (`extract_pure` then `apply_precomputed_file`), just run
-    // back-to-back on this one thread: ONE implementation of "how a blob
-    // becomes files/symbols/highlights rows" regardless of caller.
-    let extraction = extract_pure(store, repo, rev, path, oid)?;
-    let outcome = apply_precomputed_file(
-        store,
-        repo_id,
-        path,
-        oid,
-        extraction,
-        occurrences_enabled,
-        is_rails,
-        comment_keywords,
-    )?;
+    // Not `extract_pure`: it drops the tree before the rows are written, and
+    // the file would be parsed a second time on this same thread.
+    let outcome = match repo.read_blob(rev, path, MAX_PARSE_BYTES) {
+        Ok(bytes) => index_file(
+            store,
+            repo_id,
+            path,
+            &bytes,
+            oid,
+            occurrences_enabled,
+            is_rails,
+            comment_keywords,
+        )?,
+        Err(GitError::TooLarge { size, .. }) => apply_precomputed_file(
+            store,
+            repo_id,
+            path,
+            oid,
+            PureExtraction::TooLargeAtGit { size },
+            occurrences_enabled,
+            is_rails,
+            comment_keywords,
+        )?,
+        Err(e) => return Err(e.into()),
+    };
     stats.files += 1;
     stats.symbols += outcome.symbol_count;
     stats.record_highlight(outcome.highlight_cache);
@@ -1366,6 +1398,19 @@ mod tests {
     }
 
     #[test]
+    fn git_blob_hash_of_file_matches_the_hash_of_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big");
+        // More than one read, and not a multiple of its size.
+        let bytes: Vec<u8> = (0..200_001u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            git_blob_hash_of_file(&path, bytes.len() as u64).unwrap(),
+            git_blob_hash(&bytes)
+        );
+    }
+
+    #[test]
     fn git_blob_hash_matches_a_real_committed_blob_oid() {
         // Cross-check against a real repo's own TreeEntry::oid (the git
         // module's own source of truth for a COMMITTED blob) rather than
@@ -1470,6 +1515,27 @@ mod tests {
             "identical (blob_hash, salt) must be a cache hit"
         );
         assert_eq!(second.symbol_count, first.symbol_count);
+    }
+
+    /// An extractor that is handed a copy of the bytes still returns the
+    /// right rows, so only the count shows that the file is parsed again.
+    #[test]
+    fn index_file_parses_a_fresh_rust_blob_exactly_once() {
+        let (_tmp, store) = open_store();
+        let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
+        lang::test_reset_parse_count();
+        index_file(
+            &store,
+            repo_id,
+            "src/lib.rs",
+            RUST_SRC,
+            "hashA",
+            true,
+            false,
+            &kw(),
+        )
+        .unwrap();
+        assert_eq!(lang::test_parse_count(), 1);
     }
 
     // --- B2: occurrences wiring ---------------------------------------------
@@ -2380,8 +2446,11 @@ mod tests {
             .upsert_repo("fixture", tmp.path().to_str().unwrap())
             .unwrap();
 
+        lang::test_reset_parse_count();
         let stats =
             index_repo_working_tree(&store, &repo, repo_id, "HEAD", true, false, &kw()).unwrap();
+        // One tree each for lib.rs and app.py.
+        assert_eq!(lang::test_parse_count(), 2);
 
         // .gitignore excludes ignored.rs — `git ls-tree` never lists it, so
         // it must never reach the store.

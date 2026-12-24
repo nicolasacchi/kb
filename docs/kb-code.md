@@ -3831,7 +3831,7 @@ plain text.
 **Both `POST /api/highlight` handlers parse off the async worker (V80-H1).**
 `highlight_snippet` builds a fresh `tree_sitter::Parser` and runs a full
 parse per item — up to 64 per batch. Both handlers now run that inside
-`tokio::task::spawn_blocking` (`highlight.rs:798-835`), the same discipline
+`tokio::task::spawn_blocking` (`highlight.rs:753-790`), the same discipline
 `routes::diff_route` uses for its `git diff` subprocess
 (`crates/kb-code-server/src/routes.rs:2282-2298`).
 This is invisible in the contract: response bodies, status codes, the

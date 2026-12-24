@@ -235,7 +235,7 @@ file).
 | key | type | default | env override | meaning |
 |---|---|---|---|---|
 | `debounce_ms` | u64 | 400 | `KB_DEBOUNCE_MS` | notify debounce window — how long to coalesce a burst of filesystem events before reindexing. |
-| `reconcile_secs` | u64 | 60 | `KB_RECONCILE_SECS` | Periodic full re-walk interval. `0` disables it (the explicit `POST /api/kb/{kb}/reindex` and `kb reindex` still work). Its job is to catch what notify missed (inotify overflow, NFS/FUSE mounts, dropped events). The walk skips emitting `watch.modify` for files whose on-disk mtime matches the last index (producer-side dedup), and the indexer's content-hash pre-gate drops any that slip through, so a no-op pass is near-free and puts ~zero events on the bus. PF-I1: a per-kb `reconcile_secs` overrides this for one kb — see `[kb.<name>]` below. The periodic auto-compact ticker follows the same resolved value (per-kb when overridden). |
+| `reconcile_secs` | u64 | 60 | `KB_RECONCILE_SECS` | Periodic full re-walk interval. `0` disables it (the explicit `POST /api/kb/{kb}/reindex` and `kb reindex` still work). Its job is to catch what notify missed (inotify overflow, NFS/FUSE mounts, dropped events). The walk skips emitting `watch.modify` for files whose on-disk mtime matches the last index (producer-side dedup), and the indexer's content-hash pre-gate drops any that slip through, so a no-op pass is near-free and puts ~zero events on the bus. While the source folder is missing or holds no document, or more files are gone at once than are left (more than 10, or at least 3 if no indexed document has its file left), a pass deletes nothing: the documents stay in the index until every file is back or you run `kb reindex --kb NAME --accept-deletes` (`kb status` shows the state). A single file deleted while the daemon watches is not held. PF-I1: a per-kb `reconcile_secs` overrides this for one kb — see `[kb.<name>]` below. The periodic auto-compact ticker follows the same resolved value (per-kb when overridden). |
 | `indexer_nice` | i32 | 20 | `KB_INDEXER_NICE` | `nice` value for the `kb-embedder` subprocess (0–19; clamped). 20→lowest priority so embedding yields to interactive work; `0` disables de-prioritisation. Applied at fork so ONNX worker threads inherit it from birth. |
 | `watch_mode` | string | `auto` | `KB_WATCH_MODE` | Filesystem-watch backend: `auto` (native inotify, with a WSL `/mnt/*` heads-up logged at startup), `native`, or `poll`. Use `poll` for filesystems where native events don't fire — WSL2 `/mnt/*` (DrvFs/9p), SMB/NFS. An unrecognised value logs a warning and falls back to `auto`. The `reconcile_secs` pass is the correctness backstop regardless; lowering it is an alternative to `poll`. |
 | _(poll interval)_ | — | `2000` ms | `KB_POLL_INTERVAL_MS` | Re-stat interval for `watch_mode = "poll"` (env-only). Coarse by design — polling re-stats the whole tree; raise it on a large SMB/NFS mount. Ignored under native backends. |
@@ -525,7 +525,7 @@ matching key.
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
 | `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
 | `KB_CAPTURE_LOCK_WAIT_SECS` | `8` for Claude's Stop hook, `60` for the omp capture hook | CAPFIX: how long a Stop that captures synchronously waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
-| `KB_CAPTURE_STOP_DETACH` | unset | Whether Claude's Stop hook returns before its capture has landed. Unset: only when Claude Code reports a person at the session (`CLAUDE_CODE_SESSION_ATTENDED=1`); a headless run waits. `0` always waits, `1` always hands the capture to the detached worker. |
+| `KB_CAPTURE_STOP_DETACH` | unset | Whether the end of a turn returns before its capture has landed. Unset: only when a person is at the session (Claude Code sets `CLAUDE_CODE_SESSION_ATTENDED=1`; omp has a UI); a headless run waits. `0` always waits, `1` never does. omp waits 15 s at most. |
 | `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
 | `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
 | `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
@@ -908,7 +908,9 @@ the guest surface. One outermost layer diverts that Host before routing, so no
 operator route can be reached on it, and it serves only the `/g/v1` calls to
 an agent holding a `kbg_` token: identity (`GET /g/v1/`), `search`, `docs`
 (list) and `docs/{kb}/{id}` (read), plus, for a grant that may drop,
-`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`. The calls are in
+`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`, and, for a grant that
+may follow sessions, `GET /g/v1/sessions` and `GET /g/v1/sessions/{id}`. The
+calls are in
 [http-api.md → Guest surface](http-api.md#guest-surface-gv1). Before a token
 validates there are exactly two answers. Every path outside `/g/v1` (and every
 path at all while the surface is unmounted: section absent, off, or refused at
@@ -960,6 +962,7 @@ There is no `unsafe_allow_personal_corpora` for guests; writing that key under
 | `max_pending_drops` | int | `20` | Pending drops one grant may have at once (1..=200). |
 | `drops_per_day` | int | `50` | Drops one grant may submit per rolling day (1..=1000). |
 | `poll_min_seconds` | int | `300` | Shortest poll interval the self-description advises, in seconds (30..=86400). |
+| `session_roots` | list of absolute directories | `[]` | A key issued with `--sessions` may read the conversation of sessions IN PROGRESS whose working directory is one of these or below it. Empty = no key can, whatever it was issued with. Absolute paths, no `.` or `..`, not `/`; the last component is the project name the guest sees, so two entries may not share it. Read [Following your sessions](guest-agents.md#following-your-sessions) before you set it. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination AND that you knowingly expose to guests. Each must be a configured kb. |
 
 ```toml

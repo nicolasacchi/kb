@@ -9,5 +9,10 @@ Restart=no
 KillMode=control-group
 SendSIGKILL=yes
 TimeoutStopSec=10
+# A holder that dies on its own (an OOM kill, a crash) must not leave its tap
+# running: PartOf= only follows a stop the manager issues. The hook runs on
+# every exit; --no-block keeps it from waiting on a job queued behind this
+# unit's own stop, and the leading `-` ignores a failure.
+ExecStopPost=-/usr/bin/env systemctl --user stop --no-block kb-tap@%i.service
 
 Type=exec

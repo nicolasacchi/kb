@@ -27,6 +27,9 @@
     },
     {
       "$ref": "#/$defs/withdrawn"
+    },
+    {
+      "$ref": "#/$defs/sessions"
     }
   ],
   "$defs": {
@@ -77,6 +80,9 @@
               "type": "boolean"
             },
             "drop": {
+              "type": "boolean"
+            },
+            "sessions": {
               "type": "boolean"
             }
           },
@@ -251,6 +257,21 @@
           "items": {
             "type": "string"
           }
+        },
+        "sessions": {
+          "type": "object",
+          "required": [
+            "projects"
+          ],
+          "properties": {
+            "projects": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -636,6 +657,172 @@
         },
         "state": {
           "const": "withdrawn"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sessions": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "as_of",
+        "sessions",
+        "terminals",
+        "terminals_known",
+        "note"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "sessions"
+        },
+        "as_of": {
+          "type": "integer"
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "project",
+              "harness",
+              "state",
+              "since_secs",
+              "name",
+              "in_terminal"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "harness": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "working",
+                  "stalled",
+                  "waiting",
+                  "cold"
+                ]
+              },
+              "since_secs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "name": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "in_terminal": {
+                "type": "boolean"
+              },
+              "last_line": {
+                "type": "string"
+              },
+              "waiting_for": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "permission",
+                      "question",
+                      "plan",
+                      "unspecified"
+                    ]
+                  },
+                  "tool": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "background": {
+                "type": "object",
+                "required": [
+                  "agent",
+                  "shell",
+                  "other"
+                ],
+                "properties": {
+                  "agent": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "shell": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "other": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "project",
+              "harness",
+              "started",
+              "ended"
+            ],
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "harness": {
+                "type": "string"
+              },
+              "started": {
+                "type": "integer"
+              },
+              "ended": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "terminals_known": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
         }
       },
       "additionalProperties": false

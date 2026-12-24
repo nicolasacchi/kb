@@ -764,10 +764,10 @@ enum Cmd {
         json: bool,
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
-        /// `beat-heartbeat-*`, `beat-tool-*` and `waked-*`. Also remove the
-        /// temporary raw transcripts a killed capture left in the private
-        /// capture spool more than one hour ago. Every other `--hooks` check
-        /// stays read-only.
+        /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `distill-nudged-*`,
+        /// `distill-scan-*` and `waked-*`. Also remove the temporary raw
+        /// transcripts a killed capture left in the private capture spool more
+        /// than one hour ago. Every other `--hooks` check stays read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
@@ -1516,6 +1516,13 @@ enum Cmd {
         /// Sends `re_embed=true`. Omit to reuse stored vectors.
         #[arg(long)]
         re_embed: bool,
+        /// Confirm that missing files were deleted on purpose. The daemon
+        /// keeps documents when the source folder is empty or more files are
+        /// gone at once than are left (`kb status` says so). This run deletes
+        /// them with their comments, attachments and reading history. The
+        /// source folder itself must exist.
+        #[arg(long)]
+        accept_deletes: bool,
     },
     /// Per-file index exclusion. An excluded file is
     /// removed from the index via the keep-user-data cascade (comments +
@@ -1821,6 +1828,10 @@ enum GuestCmd {
         /// Let this key file drops (needs `[guest] drops = true`). Off by default.
         #[arg(long)]
         drop: bool,
+        /// Let this key follow the sessions in progress under the projects in
+        /// `[guest] session_roots` (needs at least one root). Off by default.
+        #[arg(long)]
+        sessions: bool,
         /// Lifetime: `30d`, `4w` or a bare number of days. Default
         /// `[guest] default_expiry_days`; never above `[guest] max_expiry_days`
         /// (hard limit 90).
@@ -2683,7 +2694,7 @@ enum NotesAction {
 enum SessionsAction {
     /// Build a session capture artifact from a transcript file — the Rust
     /// engine `kb-capture.sh` shells out to. Resolves each detected
-    /// git commit sha (one `git show -s` per sha) against the session's
+    /// git commit sha (one `git show -s` for all of them) against the session's
     /// recorded cwd before writing, something the bash heredoc fallback
     /// can't do. Filesystem-only: never talks to the daemon (the watcher
     /// indexes the written file like any other artifact). Distinct from the
@@ -8405,6 +8416,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label,
                 kbs,
                 drop,
+                sessions,
                 expires,
                 tokens_dir,
                 json,
@@ -8413,6 +8425,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label: &label,
                 kbs: &kbs,
                 drop,
+                sessions,
                 expires: expires.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
                 json,
@@ -8566,6 +8579,7 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
             re_embed,
+            accept_deletes,
         } => {
             let bearer = read_bearer();
             commands::reindex::run(
@@ -8574,6 +8588,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bearer.as_deref(),
                 json,
                 re_embed,
+                accept_deletes,
             )
             .await
         }
