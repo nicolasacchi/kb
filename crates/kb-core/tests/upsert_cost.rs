@@ -461,6 +461,43 @@ fn same_answers(want: &[Hits], got: &[Hits]) -> bool {
     })
 }
 
+/// How two sets of answers compare.
+struct Compared {
+    /// Queries with the same hits in the same order, scored the same.
+    same: usize,
+    /// Queries that differ only in the order of hits with equal scores, the
+    /// last places included: which of them made the cut is the order again.
+    ties: usize,
+    /// Largest change of a score, position by position.
+    moved: f32,
+}
+
+fn compare(want: &[Hits], got: &[Hits]) -> Compared {
+    let close = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs();
+    let mut out = Compared {
+        same: 0,
+        ties: 0,
+        moved: 0.0,
+    };
+    for (want, got) in want.iter().zip(got) {
+        for ((_, a), (_, b)) in want.iter().zip(got) {
+            out.moved = out.moved.max((a - b).abs() / a.abs().max(f32::MIN_POSITIVE));
+        }
+        let last = want.last().map_or(0.0, |hit| hit.1);
+        if same_answers(std::slice::from_ref(want), std::slice::from_ref(got)) {
+            out.same += 1;
+        } else if want.len() == got.len()
+            && want.iter().zip(got).all(|(a, b)| close(a.1, b.1))
+            && got.iter().all(|(id, score)| {
+                close(last, *score) || want.iter().any(|(w, s)| w == id && close(*s, *score))
+            })
+        {
+            out.ties += 1;
+        }
+    }
+    out
+}
+
 const VECTOR_INDEX: &str = "embedding_idx";
 /// Rows asked for per vector query.
 const NEAREST: u32 = 10;
@@ -660,6 +697,7 @@ async fn a_table_full_of_vector_segments() {
          | step | ms | read MiB | written MiB | vector index parts left | fragments left |\n\
          |---|---|---|---|---|---|\n",
     );
+    let control;
     {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(old.path(), dir.path());
@@ -677,6 +715,7 @@ async fn a_table_full_of_vector_segments() {
             table.optimize(compact).await.unwrap();
         })
         .await;
+        control = answers(&open(dir.path()).await, &queries).await;
     }
     let repaired = tempfile::tempdir().unwrap();
     copy_tree(old.path(), repaired.path());
@@ -748,10 +787,32 @@ async fn a_table_full_of_vector_segments() {
         text.push(used.text);
     }
     report.push_str(&repair);
+    report.push_str(
+        "\nFull-text answers against the ones before.\n\n\
+         | table | queries | the same | only the order of equal scores | largest score change |\n\
+         |---|---|---|---|---|\n",
+    );
+    for (name, got) in [
+        ("a compaction with the parts in place", &control),
+        ("repaired", &text[1]),
+    ] {
+        let c = compare(&text[0], got);
+        writeln!(
+            report,
+            "| {name} | {} | {} | {} | {:.3} % |",
+            got.len(),
+            c.same,
+            c.ties,
+            c.moved * 100.0
+        )
+        .unwrap();
+    }
     publish(&report);
-    assert!(
-        same_answers(&text[0], &text[1]),
-        "the repair moved a full-text answer"
+    let c = compare(&text[0], &text[1]);
+    assert_eq!(
+        c.same + c.ties,
+        text[0].len(),
+        "the repair moved a full-text score"
     );
 }
 
