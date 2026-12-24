@@ -963,8 +963,10 @@ fn render_section_lines(card: &SessionCard) -> Vec<(String, Vec<String>)> {
                 ""
             }
         ))];
+        // One line per half: a card line is cut at 80 characters, and whether
+        // a copy exists is what the reader needs most.
         if let Some(t) = l.save.as_ref().and_then(SaveNote::text) {
-            lines.push(sanitize_line(&format!("  {t}")));
+            lines.extend(t.split("; ").map(|p| sanitize_line(&format!("  {p}"))));
         }
         sections.push(("live".into(), lines));
     }
@@ -1534,7 +1536,7 @@ mod tests {
             copy: true,
         });
         let t = render_text(&card);
-        let line = "not saved: the agent no longer saves this session since 2027-01-15 08:00 UTC; kb keeps a copy";
+        let line = "  not saved: the agent no longer saves this session since 2027-01-15 08:00 UTC\n  kb keeps a copy";
         assert!(t.contains(line), "{t}");
         // the live-only card of a session without a capture prints it too
         let mut pending = pending_card();
