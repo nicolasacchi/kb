@@ -9687,10 +9687,12 @@ fn sanitize_background(event: &str, detail: Option<&BeatDetail>) -> Option<Backg
 }
 
 /// BPH — the `background_known` marker of a `turn_end` beat: a strict boolean
-/// `true`, nothing else.
+/// `true`, nothing else, read by the ONE kb-core parser (BPH-S4).
 fn sanitize_background_known(event: &str, detail: Option<&BeatDetail>) -> bool {
     event == "turn_end"
-        && detail.is_some_and(|d| d.background_known == Some(serde_json::Value::Bool(true)))
+        && kb_core::sessions::live::background_known_from_wire(
+            detail.and_then(|d| d.background_known.as_ref()),
+        )
 }
 
 /// GLANCE1 — the pending request a beat may carry: `blocked` only, parsed by
