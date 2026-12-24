@@ -31,6 +31,17 @@ describe("SearchInput on a desktop", () => {
     expect(screen.getByRole("button", { name: "clear search" })).toBeTruthy();
   });
 
+  it("takes the focus when it appears, but not from an open menu", () => {
+    const { unmount } = render(<SearchInput value="" onChange={() => {}} phone={false} />);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "search query" }));
+    unmount();
+    render(<button data-kb-menu-item="">canon</button>);
+    const item = screen.getByRole("button", { name: "canon" });
+    item.focus();
+    render(<SearchInput value="" onChange={() => {}} phone={false} />);
+    expect(document.activeElement).toBe(item);
+  });
+
   it("a phone renders neither the leading icon nor the clear X", () => {
     const { container } = render(<SearchInput value="canon" onChange={() => {}} phone />);
     expect(container.querySelector(".kb-search__box > svg")).toBeNull();
