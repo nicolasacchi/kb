@@ -15,6 +15,7 @@ import {
   type ThreadRow,
 } from "../../lib/dispatchBoard";
 import { SenderChip } from "./SenderChip";
+import { PausedTarget } from "./PausedTarget";
 
 export interface ActListProps {
   rows: ThreadRow[];
@@ -106,6 +107,7 @@ export function ActList({ rows, acts, canAct, actions, onStopChain, now }: ActLi
                 {act.hold_reason ? ` (${act.hold_reason})` : ""}
               </span>
             )}
+            <PausedTarget act={act} canAct={canAct} />
             {ruleDecisionText(act) && (
               <span className="kb-dispatch__rule-by" data-testid="dispatch-rule-by">
                 {ruleDecisionText(act)}

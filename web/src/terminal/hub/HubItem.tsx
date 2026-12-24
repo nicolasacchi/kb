@@ -20,6 +20,9 @@ import { focusOnOpen } from "../focusIntent";
 import { useLookedAt } from "../looked";
 import { ManyCheck, ManyNote } from "../many/ManyRow";
 import { usePeekTrigger } from "../peek";
+import { pauseCopy } from "../pause/pauseCopy";
+import { canResume, endedKind, endedLine } from "../pause/pauseModel";
+import { KeepMark, PausingNote, ResumeButton } from "../pause/RowPause";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
@@ -38,6 +41,8 @@ interface HubItemProps {
   phone: boolean;
   /** Phone: the row's rename input or sheet opened or closed. Must keep its identity between renders. */
   onBusy: (id: string, busy: boolean) => void;
+  /** BPH-S3: the daemon says automatic pausing is off, so a killed row says how to turn it on. */
+  offHint?: boolean;
 }
 
 /**
@@ -46,14 +51,17 @@ interface HubItemProps {
  * from those fields alone (describeActivity).
  */
 function sameProps(a: HubItemProps, b: HubItemProps): boolean {
-  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy) return false;
+  if (a.now !== b.now || a.phone !== b.phone || a.onBusy !== b.onBusy || a.offHint !== b.offHint) return false;
   let k: keyof HubRow;
   for (k in a.row) if (k !== "activity" && a.row[k] !== b.row[k]) return false;
   return true;
 }
 
-export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubItemProps): ReactElement {
+export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint = false }: HubItemProps): ReactElement {
   const { term, activity } = row;
+  // BPH-S3: a paused or killed row says what happened in words and offers Resume; any other row is unchanged.
+  const kind = endedKind(term);
+  const pauseLine = kind === "paused" || kind === "killed" ? endedLine(term) : null;
   const { run } = row;
   const { headline } = activity;
   // While the row shows its answers it says more than the preview, which would lie over them.
@@ -113,7 +121,20 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
           ) : null}
         </span>
         <span className="kb-hub__line2">
-          <RunBadge run={run} since={activity.since} now={now} />
+          {pauseLine !== null ? (
+            <span className="kb-hub__state kb-pause__state" data-tier={row.tier} data-kind={kind} data-testid="hub-pause-line">
+              {pauseLine}
+            </span>
+          ) : (
+            <RunBadge run={run} since={activity.since} now={now} />
+          )}
+          {term.unresponsive === true ? (
+            <span className="kb-hub__state" data-testid="hub-unresponsive">
+              {pauseCopy.notAnswering}
+            </span>
+          ) : null}
+          <PausingNote term={term} />
+          <KeepMark term={term} />
           <AttentionMarks termId={term.id} />
           <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
             {headline}
@@ -173,7 +194,13 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
             ) : null}
           </span>
         )}
+        {kind === "killed" && offHint ? (
+          <span className="kb-pause__hint" data-testid="hub-pause-hint">
+            {pauseCopy.turnOnHint}
+          </span>
+        ) : null}
       </Link>
+      {canResume(term) ? <ResumeButton term={term} /> : null}
       <HubRowActions
         className="kb-hub__actions"
         row={row}

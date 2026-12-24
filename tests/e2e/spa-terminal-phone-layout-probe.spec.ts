@@ -224,17 +224,24 @@ async function hubBudget(page: Page, size: { width: number; height: number }): P
     const tally = document.querySelector('[data-testid="hub-tally"]')!;
     const group = document.querySelector('[data-testid="hub-group"]')!;
     const head = group.querySelector(".kb-hub__group-head")!;
+    // BPH-S3: the memory strip, when the daemon gives a reading, is one more flex child of the page.
+    const strip = document.querySelector('[data-testid="pause-strip"]');
     return {
       // The tally is one more flex child of the page: its box plus one page gap.
       tally: tally.getBoundingClientRect().height + px(hub, "rowGap"),
+      strip: strip === null ? 0 : strip.getBoundingClientRect().height + px(hub, "rowGap"),
       // The header line is the first child of its group: the group's own top padding, its box, one group gap.
       head: px(group, "paddingTop") + head.getBoundingClientRect().height + px(group, "rowGap"),
     };
   });
-  console.log(`PHUIHUB-ABOVE hub ${sz} firstRowY=${first.y} tally+gap=${added.tally} groupHead+gap=${added.head}`);
+  console.log(`PHUIHUB-ABOVE hub ${sz} firstRowY=${first.y} tally+gap=${added.tally} strip+gap=${added.strip} groupHead+gap=${added.head}`);
   expect(added.tally, `hub ${sz}: the tally is drawn`).toBeGreaterThan(0);
   expect(added.head, `hub ${sz}: the project header is drawn`).toBeGreaterThan(0);
-  expect(first.y, `hub ${sz}: first row y (156 + tally ${added.tally} + project header ${added.head})`).toBeLessThanOrEqual(156 + added.tally + added.head + 0.5);
+  // The strip is one line on a phone (its queue opens in a sheet): it may not grow past that.
+  expect(added.strip, `hub ${sz}: the memory strip is one line`).toBeLessThanOrEqual(64);
+  expect(first.y, `hub ${sz}: first row y (156 + tally ${added.tally} + strip ${added.strip} + project header ${added.head})`).toBeLessThanOrEqual(
+    156 + added.tally + added.strip + added.head + 0.5,
+  );
   const pad = await page.locator(".kb-hub").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
   expect(pad, `hub ${sz}: bottom padding`).toBeGreaterThanOrEqual(88);
   await expect(page.locator('[data-testid="hub-new"]')).toHaveCount(1);

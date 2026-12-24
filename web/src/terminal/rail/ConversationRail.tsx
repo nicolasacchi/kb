@@ -20,6 +20,7 @@ import { LOAD_ALL_CAP } from "./convPages";
 import { useDraft } from "../drafts";
 import { goToNewText, newSince, sinceText, useVisit } from "../looked";
 import { useTermProject } from "../useTermProject";
+import { PausedBanner } from "../pause/PausedBanner";
 import { useTermRail } from "./context";
 import { useResend, type ResendApi } from "./resend/useResend";
 import { ConversationList, NOTE_CAP_MESSAGE, type ConvListHandle, type RowBookmarks, type RowNotes } from "./ConversationList";
@@ -327,6 +328,7 @@ export function ConversationRail(): ReactElement {
   return (
     <div className="kb-convrail" data-testid="conv-rail">
       {note}
+      <PausedBanner termId={termId} />
       <div className="kb-convrail__bar">
         <ConvFilterRow
           filters={CONV_FILTERS.filter((f) => f !== "bookmarks" || bmEnabled)}

@@ -245,6 +245,11 @@ export const approveAct = (id: string, text?: string) =>
   operatorPost(act(id, "approve"), text === undefined ? undefined : { text });
 export const denyAct = (id: string) => operatorPost(act(id, "deny"));
 /**
+ * BPH-S3: an operator `send` (`POST /api/dispatch {kind:"send", to, text}`), the same call `kb dispatch send` makes.
+ * "Resume and send" uses it once the paused target is live again; the operator is free for any session.
+ */
+export const sendAct = (to: string, text: string) => operatorPost("/api/dispatch", { kind: "send", to, text });
+/**
  * DISP42: decide a Claude permission request (or an agent's proposal on it). Compare-and-set on the tool and the
  * argument hash the card showed: a request that changed or was answered natively is 409 `stale-block`. `message` goes
  * with a deny only and reaches the model.

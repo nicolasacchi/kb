@@ -9,6 +9,8 @@ import { useDaemonStatus } from "../../hooks/useDaemonStatus";
 import { useInbox } from "../../hooks/useInbox";
 import { useNavItems, useNavState } from "../../hooks/useNavState";
 import { tabBarItems, underPath, withKb, type TabId } from "../../lib/navItems";
+import { useUnseenKilledCount } from "../../terminal/pause/killedSeen";
+import { pauseCopy } from "../../terminal/pause/pauseCopy";
 
 // PH2SHELLA - the phone tab bar: Library, Sessions, Terminals (Memory for a
 // caller who is not terminal-admitted, so there are always five), Inbox, More.
@@ -36,6 +38,9 @@ export default function BottomTabBar({
   const { totalOpen } = useInbox();
   const { phase } = useDaemonStatus();
   const blocked = navItems.find((i) => i.id === "terminals")?.badge ?? 0;
+  // BPH-S3: the ONLY attention mark of pause-to-free-memory is a terminal the out-of-memory killer stopped
+  // (a pause is calm and carries none). It clears once the hub has shown the row.
+  const killed = useUnseenKilledCount();
   const p = loc.pathname;
   const degraded = phase === "degraded";
   const moreMark = degraded || warnings.length > 0;
@@ -88,11 +93,20 @@ export default function BottomTabBar({
               label: "Terminals",
               Glyph: Icon.TerminalHub,
               active: underPath(p, "/terminals") || underPath(p, "/term"),
-              aria: blocked > 0 ? `Terminals, ${blocked} need attention` : "Terminals",
+              aria:
+                blocked > 0
+                  ? `Terminals, ${blocked} need attention`
+                  : killed > 0
+                    ? pauseCopy.tabBarKilled(killed)
+                    : "Terminals",
               badge:
                 blocked > 0 ? (
                   <span className="kb-tabbar__badge" data-testid="tabbar-badge-terminals" aria-hidden="true">
                     {blocked}
+                  </span>
+                ) : killed > 0 ? (
+                  <span className="kb-tabbar__badge kb-tabbar__badge--dot" data-testid="tabbar-mark-killed" aria-hidden="true">
+                    <StateMark state="needs" />
                   </span>
                 ) : null,
             });

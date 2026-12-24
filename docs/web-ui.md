@@ -664,6 +664,44 @@ the title bar and every fit plans at it. Where the browser has
 element fullscreen, the panel also goes full screen from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
 
+### Pause to free memory (terminal tier)
+
+The SPA half of the memory feature (the daemon half is in [kb-term.md](kb-term.md)). Every string lives
+in `web/src/terminal/pause/pauseCopy.ts`; the user-facing word is "Paused", and the host's own killer is
+named as what it is ("Stopped by the out-of-memory killer").
+
+- **Wire.** `GET /api/terms` rows may carry `ended` (reason, by, freed, idle, resume facts), `pausing`
+  (the warn window), `memory` and `keep_running`; `GET /api/terms/memory` feeds the strip. All of it is
+  decoded totally in `api/pauseDecode.ts` (an unknown enum reads as `unknown`, a fact the daemon could not read
+  stays `null`, never 0; the types are the daemon's generated `Term*` ones) and the UI
+  branches on `ended.reason` only, never on a missing process. A paused row keeps its reason and its Resume
+  across a page reload and a host reboot, because the daemon merges its own ledger into `GET /api/terms`. An older daemon sends none of it and the
+  hub looks as before. No new SSE connection: `term.pause` and `term.memory` are two more frames on the
+  shared stream, handled in the invalidation bridge (`["terms"]`, `["term","memory"]`).
+- **Words.** `paused_*` reads "Paused to free memory"; `oom_kill` is the only row that says "Stopped by the
+  out-of-memory killer" (and the only one that marks the tab bar); `signal`, `failed` and `unknown` read "Ended" and
+  still offer Resume when the daemon says it is available; only a plain `exited` never does. A row whose holder
+  is not answering (`unresponsive`) says "Not answering" and offers neither Resume nor Remove.
+- **Hub.** Groups: Paused to free memory (open while any row is under 24 h old, with Resume all only while
+  memory is calm), Stopped by the out-of-memory killer, Ended. A row in its warn window (`pausing.phase` `planned`) reads "Pausing in N s
+  to free memory" with Keep; once the stop is under way (`pausing`) it reads "Pausing to free memory"; Keep running is also in the row menu, next to Pause to free memory (asks first when the
+  session is working or blocked, and again when the daemon answers 409 `confirm-working`; a 409 `runner-too-old` says to
+  update the terminal runner). The pressure strip shows memory use and what would pause next; in Show
+  only mode it says nothing is paused.
+- **Ended card.** `/terminals/<id>` shows the card instead of a dead pane: what it was doing, why it stopped,
+  Resume (idempotent, same id and URL; "Resume anyway" while memory is tight), Remove, Read the conversation, and a
+  typed failure line when Resume is refused. The Conversation view stays readable.
+- **Alerts.** One toast per pause episode, batched; the out-of-memory killer is never folded and is the
+  only pause-family event that marks the Terminals tab (a dot, cleared when the hub shows it). No OS
+  notification for a pause.
+- **Settings.** `/settings#terminal-memory`: Off / Show only / On, idle threshold, three presets (Early, Balanced,
+  Late), notify toggle. Choosing On from Off first lands in Show only. It writes `terminal.pause.*` through
+  the whole-config save, so it restarts the daemon in process like any config edit.
+- **Dispatch.** A send refused because its target is paused shows a "Paused" chip and Resume and send, which resumes
+  the target, waits until it is live and bound, then sends the kept text; never automatic.
+- **Phone.** `styles/phone/pause.css` (`:root:root` rules, 44 px targets via `--touch-min`); the ended card's
+  Resume is sticky at the bottom; actions live in the row's sheet.
+
 ### Choice bar keys per harness
 
 The phone Drive dock shows a choice bar while the bound session is blocked.

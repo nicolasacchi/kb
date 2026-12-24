@@ -22,6 +22,7 @@ import { TermRestartContext, type TermRestartContextValue } from "../TermRestart
 import TermSwitcher from "../switcher/TermSwitcher";
 import type { TermBinding } from "../binding";
 import { useTermTitle } from "../useTermTitle";
+import { EndedCard } from "../pause/EndedCard";
 
 const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
 
@@ -94,9 +95,21 @@ export interface TermPaneProps {
   onEnded: () => void;
   /** Desktop, two terminals on the page: they trade places. */
   onSwapSides?: () => void;
+  /** BPH-S3: after the ended card's Remove (absent: the list is read again, as after an End). */
+  onRemoved?: () => void;
 }
 
-export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, onEnded, onSwapSides }: TermPaneProps): ReactElement {
+export function TermPane({
+  termId,
+  harness,
+  row,
+  binding,
+  fitOnOpen,
+  onClose,
+  onEnded,
+  onSwapSides,
+  onRemoved,
+}: TermPaneProps): ReactElement {
   const phonePanel = usePhonePanel();
   // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
   // dev double-render cannot eat it); a reload or a second visit gets none.
@@ -121,6 +134,18 @@ export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, on
   const ended = row?.pane_dead === true;
   const chip = binding.presumed ? <BindingChip /> : null;
   const openAs = useOpenAs();
+  if (row?.ended !== undefined) {
+    // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
+    // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
+    return (
+      <EndedCard
+        term={row}
+        name={named?.title ?? harness}
+        sessionId={binding.presumed ? null : (binding.sid ?? null)}
+        onRemoved={onRemoved ?? onEnded}
+      />
+    );
+  }
   const loading = <StateCard kind="loading" title="Loading terminal" reason={harness} />;
   /** What both views are given. */
   const shared = {
