@@ -74,6 +74,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
     let history_limiter = Arc::new(RateLimiter::new(
         rate_limits.history_per_min,
         std::time::Duration::from_secs(60),
+        trusted_proxies.clone(),
+    ));
+    // BPH-B2: the client-error beacon gets its own bucket (a crash loop must
+    // not starve the history beacons); fixed cap, no config key.
+    let client_errors_limiter = Arc::new(RateLimiter::new(
+        crate::client_errors::POSTS_PER_MIN,
+        std::time::Duration::from_secs(60),
         trusted_proxies,
     ));
     // Y-track — the attachment-upload body cap = the configured per-file
@@ -1275,6 +1282,14 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         )
         .layer(from_fn_with_state(history_limiter, rate_limit));
 
+    // BPH-B2: the SPA's error beacon. Ordinary auth_bearer /api route (the
+    // layer below), rate-limited in its own sub-router; the 4 KiB body cap
+    // is enforced in the handler. The GET sits in the same router (a read,
+    // but cheap and bounded).
+    let client_errors_routes = Router::new()
+        .route("/client-errors", post(routes::client_errors::post))
+        .layer(from_fn_with_state(client_errors_limiter, rate_limit));
+
     let api = api
         .merge(search_routes)
         .merge(atlas_routes)
@@ -1285,6 +1300,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .merge(terminal_files_routes)
         .merge(terminal_files_keep_routes)
         .merge(history_routes)
+        .merge(client_errors_routes)
+        .route("/client-errors", get(routes::client_errors::get))
         // v0.4 A2 — bearer-token auth on matched /api routes.
         // Loopback bypass keeps local CLI/TUI/SPA flows working without
         // a token; non-loopback requests need `Authorization: Bearer <t>`

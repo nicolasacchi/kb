@@ -20,6 +20,30 @@ Related: [CLI reference](cli.md) · [kb-code](kb-code.md) ·
 ```
 GET  /healthz                               unauthenticated liveness probe → {status,daemon,uptime_secs,kbs}
                                             (top-level route, NOT behind bearer-auth or rate-limiting)
+POST /api/client-errors                     BPH-B2: the SPA's error beacon. Body <= 4 KiB (413
+                                            problem+json past it) from a CLOSED field set
+                                            {kind: root|boundary|window|unhandledrejection|boot,
+                                            label, name, message, stack, component_stack,
+                                            build_sha, path, ua_family}; unknown fields are
+                                            ignored, a bad kind or a non-object body is 400.
+                                            `path` loses any `?`/`#`; `stack` and
+                                            `component_stack` keep their top 10 lines; text
+                                            fields go through the sessions secrets floor (a
+                                            surviving token pattern drops the whole field).
+                                            204. An ordinary `auth_bearer` /api route in its
+                                            own rate-limited sub-router (60/min/token,
+                                            loopback bypass like its neighbours). Memory-only:
+                                            nothing is indexed or written but one tracing line.
+GET  /api/client-errors                     the in-memory ring (newest 200 posts, empty after a
+                                            restart), newest first:
+                                            `{schema:"kb-client-errors/1", since_boot:{total,
+                                            distinct, by_kind}, errors:[{fingerprint, kind,
+                                            label, name, message, stack, component_stack,
+                                            build_sha, path, ua_family, at_unix, count}]}`.
+                                            `fingerprint` is a stable hash of kind + label +
+                                            name + first stack frame (the message when there
+                                            is no stack); `count` is its running count.
+                                            `kb daemon doctor` prints one `browser` line from it.
 GET  /api/identity                          daemon name + version + kbs, plus
                                             the caller's resolved `user`,
                                             `identity_source` (header|token|
@@ -723,6 +747,18 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             beside the queue.
                                             curl-able companion to the
                                             metrics.tick SSE.
+GET  /metrics                               the same snapshot as Prometheus text
+                                            0.0.4 (top-level, same auth). Also
+                                            carries BPH-B2's
+                                            `kb_client_errors_total{kind}`: a
+                                            counter of ACCEPTED browser error
+                                            reports since boot, one series per
+                                            kind in the closed set root|
+                                            boundary|window|unhandledrejection|
+                                            boot (zeros included; a refused
+                                            post never counts; memory-only, so
+                                            it resets on restart). Prometheus
+                                            only; the JSON snapshot is unchanged.
 GET  /api/settings                          ui prefs (theme/accent/density/
                                             theme_family)
 PATCH /api/settings                         update ui prefs. OL S1: body may
@@ -5694,6 +5730,11 @@ corpus state. The reader's Settings → Traffic page, its degraded chip, and
   *before* the next search rather than on the user's request. A model that
   cannot start is tried less and less often by the probe (1 s, doubling to
   5 min); a search or an index pass still tries at once.
+- **`spa.error`** — BPH-B2: a browser reported a failure to
+  `POST /api/client-errors`. Fires only on a NEW fingerprint or a count step
+  (1, 2, 5, 10, 25, 50, then every 100th), never per post. Payload
+  `{fingerprint, kind, label, build_sha, count}` only (token-grammar values);
+  the message and stack stay in the memory-only ring and never ride SSE.
 - **`index.embedding`** — carries an `index.embedding.bytes` field with the
   body byte count about to be embedded; consumers sum it per daemon.
 
