@@ -97,7 +97,7 @@ any, pins its shape.
 2. **SPA-consumed** (81). The reader is the web SPA (`web/` or
    `web-code/`). Where the Rust response type derives `ts_rs::TS` the
    wire-binding drift gate (kb's `types-check`, kb-code's `just gen-ts-code-check`;
-   CI `drift` and `code-drift`) pins its field set; where the daemon builds the body with
+   CI jobs `workspace-test` and `code-test`) pins its field set; where the daemon builds the body with
    `json!` the SPA's hand-written types are the only mirror. These are NOT
    schema-registered: `aug-lane/1`, `bookmarks/1`, `branch-conflicts/1`, `branch-facts/1`, `branches/1`, `canvas/1`, `code-actions/1`, `codelens-pin/1`, `codelens-scorecard/1`, `codelens/1`, `comments/1`, `commit/1`, `compare/1`, `defs/1`, `diagnostics/1`, `diff/1`, `doc-refs/1`, `entities/1`, `entity/1`, `file-history/1`, `framework-edges/1`, `hierarchy/1`, `highlight-batch/1`, `highlight/1`, `hover/1`, `impact/1`, `join/1`, `kbc-actions/1`, `kbc-agent-authors/1`, `kbc-canvas/1`, `kbc-credentials/1`, `kbc-frames/1`, `kbc-github-threads/1`, `kbc-hunk-turns/1`, `kbc-hunkid/1`, `kbc-pseudo/1`, `kbc-question-state/1`, `kbc-recipe-run/1`, `kbc-recipe/1`, `kbc-refs/1`, `kbc-review-report/1`, `kbc-review-retrack/1`, `kbc-review-since/1`, `kbc-scope/1`, `kbc-store/1`, `kbc-tour/1`, `kbc-trail/1`, `kbc-tree/1`, `kbcq/1`, `lenses/1`, `map/1`, `merge-check/1`, `pr-checks/1`, `pr-comments/1`, `pr-detail/1`, `pr-reviews/1`, `prs/1`, `rails-lens/1`, `rails/1`, `range-diff/1`, `recipes/1`, `refs/1`, `repo-state/1`, `resolve/1`, `review-comments/1`, `review-findings/1`, `review-impact-file/1`, `review-inbox/1`, `review-map/1`, `review-reading-order/1`, `review-timeline/2`, `reviews/1`, `scrub/1`, `session-diff/1`, `session-replay/1`, `session-view/1`, `sets/1`, `stacks-layer-diff/1`, `stacks/1`, `syntax/1`, `usages/2`.
 3. **Cross-boundary, not yet registered**. A different process or product reads
@@ -128,8 +128,8 @@ any, pins its shape.
      daemon reads (or the reverse): `kb-reader-token/1` and
      `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes
      them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
-     `kb-term-commands/1`, `kb-term-commands/2` and `kb-term-prompts/1` (the
-     terminal command and prompt stores), `kb-term/1` (the `kb-term` wire,
+     `kb-term-commands/1`, `kb-term-commands/2`, `kb-term-prompts/1` and
+     `kb-term-launches/1` (the terminal command, prompt and saved-launch stores), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
      `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and

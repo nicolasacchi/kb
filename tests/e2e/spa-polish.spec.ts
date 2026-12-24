@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // OL P3 — search bar fit, search focus ring, one desktop status home.

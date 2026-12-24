@@ -9,8 +9,14 @@
 //! A token reads. It may ALSO add comments only when its record carries the
 //! `comments` grant (absent = off), and then only in corpora the operator's
 //! `[reader] comment_corpora` allows; `kb reader issue --comments` and `kb
-//! reader set` write the flag. A comment written through a link is attributed
-//! to [`reader_user`] (`<label>@reader`) and tagged [`READER_COMMENT_TAG`].
+//! reader set` write the flag. The grant covers replies and closing one's own
+//! comments too. What is written through a link is attributed to
+//! [`reader_user`] (`<label>@reader`); a comment is tagged
+//! [`READER_COMMENT_TAG`].
+//!
+//! A token reads as nobody, unless its record names a user in `reads_as`.
+//! Then, where [`reading_granted`] agrees, its pages show and change that
+//! user's reading state.
 //!
 //! STORAGE. One small JSON file per token, `<id>.json`, inside the directory
 //! `[reader] tokens_dir` names. A directory rather than one file because the
@@ -21,7 +27,7 @@
 //! directory; the daemon never writes here. A tmp file is named
 //! `.<id>.<pid>.<n>.json.tmp` (opened `create_new`; a name left behind by a
 //! killed writer takes the next number), and a read-modify-write (`revoke`,
-//! `set_comments`) holds an advisory lock on `.lock` in the same directory.
+//! `set_grants`) holds an advisory lock on `.lock` in the same directory.
 //! Both dot-prefixed names are never records.
 //!
 //! RELOAD. [`TokenStore::snapshot`] re-lists the directory at most every
@@ -39,6 +45,7 @@
 //! different uid than the CLI must be able to read them, and an unreadable
 //! record would deny every token.
 
+use crate::config::ReaderSection;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -132,10 +139,20 @@ pub struct TokenRecord {
     /// key, which is the safe direction.
     #[serde(default, skip_serializing_if = "is_false")]
     pub comments: bool,
+    /// The user whose reading state this link shows and changes, where
+    /// [`reading_granted`] allows it. Absent = nobody's. Reader family only.
+    /// An older daemon ignores the key, which is the safe direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_as: Option<String>,
     /// May this (guest) token submit drops? Absent = false. Guest family only;
     /// a reader record carrying it is a parse error.
     #[serde(default, skip_serializing_if = "is_false")]
     pub drop: bool,
+    /// May this (guest) token follow the sessions in progress of the
+    /// projects `[guest] session_roots` lists (read only)? Absent = false.
+    /// Guest family only; a reader record carrying it is a parse error.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sessions: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -228,6 +245,25 @@ impl TokenRecord {
     }
 }
 
+/// The user as whom `rec` reads in a corpus, or `None`. THE predicate of the
+/// reading grant: everything the reader surface shows or stores about reading
+/// asks it. All three must agree:
+///
+/// - the operator listed the user in `[reader] reading_users`,
+/// - the token names that user (`reads_as`),
+/// - the corpus records reading at all (`[kb.*] reading_progress`).
+///
+/// Whether the token is live and names the corpus is decided before this.
+pub fn reading_granted<'a>(
+    cfg: &ReaderSection,
+    rec: &'a TokenRecord,
+    corpus_reading_progress: bool,
+) -> Option<&'a str> {
+    rec.reads_as
+        .as_deref()
+        .filter(|u| corpus_reading_progress && cfg.reading_users.iter().any(|r| r == u))
+}
+
 /// Lowercase hex SHA-256 of `token`.
 pub fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
@@ -254,10 +290,29 @@ pub fn issue(
     expires: i64,
     drop: bool,
 ) -> Result<(String, TokenRecord), TokenError> {
+    issue_with_sessions(family, label, kbs, now, expires, drop, false)
+}
+
+/// [`issue`] with the `sessions` grant too (guest family only).
+pub fn issue_with_sessions(
+    family: &Family,
+    label: &str,
+    kbs: Vec<String>,
+    now: i64,
+    expires: i64,
+    drop: bool,
+    sessions: bool,
+) -> Result<(String, TokenRecord), TokenError> {
     if drop && *family == READER {
         return Err(TokenError::Record {
             file: label.to_string(),
             why: "the drop grant is guest-only".into(),
+        });
+    }
+    if sessions && *family == READER {
+        return Err(TokenError::Record {
+            file: label.to_string(),
+            why: "the sessions grant is guest-only".into(),
         });
     }
     let mut raw = [0u8; 32];
@@ -280,7 +335,9 @@ pub fn issue(
         revoked: false,
         revoked_at: None,
         comments: false,
+        reads_as: None,
         drop,
+        sessions,
     };
     debug_assert!(token_shape_ok(family, &token));
     Ok((token, rec))
@@ -485,8 +542,14 @@ fn parse_record(family: &Family, file_name: &str, bytes: &[u8]) -> Result<TokenR
     if *family == READER && rec.drop {
         return Err(bad("a reader record cannot carry the drop grant"));
     }
+    if *family == READER && rec.sessions {
+        return Err(bad("a reader record cannot carry the sessions grant"));
+    }
     if *family == GUEST && rec.comments {
         return Err(bad("a guest record cannot carry the comments grant"));
+    }
+    if *family == GUEST && rec.reads_as.is_some() {
+        return Err(bad("a guest record cannot read as a user"));
     }
     if !id_ok(&rec.id) || format!("{}.json", rec.id) != file_name {
         return Err(bad("id does not match the file name"));
@@ -612,9 +675,15 @@ fn revoke_within(
     Ok(rec)
 }
 
-/// Switch the comments grant of one record (id or unique prefix; same lookup
-/// and errors as [`revoke`]). Refuses a revoked or expired record. Returns the
-/// record and whether anything changed; rewrites atomically only when it did.
+/// The grants to change on a reader record; `None` leaves one as it is.
+#[derive(Debug, Clone, Default)]
+pub struct GrantChange {
+    pub comments: Option<bool>,
+    /// `Some(None)` switches reading as a user off.
+    pub reads_as: Option<Option<String>>,
+}
+
+/// Switch the comments grant of one record: [`set_grants`] for that one grant.
 pub fn set_comments(
     family: &Family,
     dir: &Path,
@@ -622,21 +691,38 @@ pub fn set_comments(
     on: bool,
     now: i64,
 ) -> Result<(TokenRecord, bool), TokenError> {
-    set_comments_within(family, dir, id_or_prefix, on, now, LOCK_WAIT)
+    let change = GrantChange {
+        comments: Some(on),
+        ..Default::default()
+    };
+    set_grants(family, dir, id_or_prefix, &change, now)
 }
 
-fn set_comments_within(
+/// Change the grants of one record (id or unique prefix; same lookup and errors
+/// as [`revoke`]). Refuses a revoked or expired record. Returns the record and
+/// whether anything changed; rewrites atomically only when it did.
+pub fn set_grants(
     family: &Family,
     dir: &Path,
     id_or_prefix: &str,
-    on: bool,
+    change: &GrantChange,
+    now: i64,
+) -> Result<(TokenRecord, bool), TokenError> {
+    set_grants_within(family, dir, id_or_prefix, change, now, LOCK_WAIT)
+}
+
+fn set_grants_within(
+    family: &Family,
+    dir: &Path,
+    id_or_prefix: &str,
+    change: &GrantChange,
     now: i64,
     wait: Duration,
 ) -> Result<(TokenRecord, bool), TokenError> {
     if *family != READER {
         return Err(TokenError::Record {
             file: id_or_prefix.to_string(),
-            why: "the comments grant is reader-only".into(),
+            why: "the comments and reading grants are reader-only".into(),
         });
     }
     // Held across find, mutate and write: a revocation landing in between
@@ -654,12 +740,18 @@ fn set_comments_within(
             why: "token is revoked or expired".into(),
         });
     }
-    if rec.comments == on {
-        return Ok((rec, false));
+    let before = rec.clone();
+    if let Some(on) = change.comments {
+        rec.comments = on;
     }
-    rec.comments = on;
-    write_record(dir, &rec)?;
-    Ok((rec, true))
+    if let Some(user) = &change.reads_as {
+        rec.reads_as = user.clone();
+    }
+    let changed = rec != before;
+    if changed {
+        write_record(dir, &rec)?;
+    }
+    Ok((rec, changed))
 }
 
 type Signature = Vec<(String, u64, i64, i64, i64, u64)>;
@@ -804,6 +896,58 @@ mod tests {
     }
 
     #[test]
+    fn a_link_reads_as_a_user_only_when_all_three_halves_agree() {
+        let (_, mut rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        let cfg = |users: &[&str]| ReaderSection {
+            reading_users: users.iter().map(|u| u.to_string()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(reading_granted(&cfg(&["alice"]), &rec, true), None);
+        rec.reads_as = Some("alice".into());
+        assert_eq!(reading_granted(&cfg(&["alice"]), &rec, true), Some("alice"));
+        assert_eq!(reading_granted(&cfg(&["alice"]), &rec, false), None);
+        assert_eq!(reading_granted(&cfg(&["bob"]), &rec, true), None);
+        assert_eq!(reading_granted(&cfg(&[]), &rec, true), None);
+    }
+
+    #[test]
+    fn set_grants_changes_only_what_it_is_given() {
+        let d = tmp();
+        let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &rec).unwrap();
+        // Off is not written, so an older record stays byte for byte the same.
+        let stored = std::fs::read_to_string(file_for(d.path(), &rec.id)).unwrap();
+        assert!(!stored.contains("reads_as"), "{stored}");
+        let set = |change: GrantChange| set_grants(&READER, d.path(), &rec.id, &change, 5).unwrap();
+        let on = GrantChange {
+            reads_as: Some(Some("alice".into())),
+            ..Default::default()
+        };
+        assert!(set(on.clone()).1);
+        assert!(!set(on).1, "already so");
+        set_comments(&READER, d.path(), &rec.id, true, 5).unwrap();
+        let r = find_one(&READER, d.path(), &rec.id).unwrap();
+        assert!(
+            r.comments && r.reads_as.as_deref() == Some("alice"),
+            "{r:?}"
+        );
+        let (r, changed) = set(GrantChange {
+            reads_as: Some(None),
+            ..Default::default()
+        });
+        assert!(changed && r.comments && r.reads_as.is_none(), "{r:?}");
+    }
+
+    #[test]
+    fn a_guest_record_that_reads_as_a_user_is_refused() {
+        let d = tmp();
+        let (_, mut rec) = issue(&GUEST, "a", vec![], 0, 1000, false).unwrap();
+        rec.reads_as = Some("alice".into());
+        write_record(d.path(), &rec).unwrap();
+        assert!(read_all(&GUEST, d.path()).is_err());
+    }
+
+    #[test]
     fn set_comments_waits_for_the_directory_lock_and_then_sees_the_revocation() {
         let d = tmp();
         let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
@@ -905,11 +1049,14 @@ mod tests {
         let (_, rec) = issue(&READER, "a", vec![], 0, 1000, false).unwrap();
         write_record(d.path(), &rec).unwrap();
         let _held = lock_dir_within(d.path(), Duration::from_secs(1)).unwrap();
-        let err = set_comments_within(
+        let err = set_grants_within(
             &READER,
             d.path(),
             &rec.id,
-            true,
+            &GrantChange {
+                comments: Some(true),
+                ..Default::default()
+            },
             10,
             Duration::from_millis(200),
         )
@@ -1287,6 +1434,32 @@ mod tests {
         assert!(rec.drop);
         let (rtok, _) = issue(&READER, "x", vec![], 0, 1, false).unwrap();
         assert!(!token_shape_ok(&GUEST, &rtok));
+    }
+
+    #[test]
+    fn the_sessions_grant_is_guest_only_and_absent_means_false() {
+        assert!(issue_with_sessions(&READER, "x", vec![], 0, 10, false, true).is_err());
+        let (_, rec) = issue_with_sessions(&GUEST, "x", vec![], 0, 10, false, true).unwrap();
+        assert!(rec.sessions && !rec.drop);
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(json.contains("\"sessions\":true"), "{json}");
+        // A record written before the flag existed reads as false and
+        // serialises without the key.
+        let (_, old) = issue(&GUEST, "x", vec![], 0, 10, false).unwrap();
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("sessions"), "{json}");
+        let back: TokenRecord = serde_json::from_str(&json).unwrap();
+        assert!(!back.sessions);
+        // A reader record that carries the flag is a parse error.
+        let d = tmp();
+        let (_, mut r) = issue(&READER, "x", vec![], 0, 10, false).unwrap();
+        r.sessions = true;
+        write_record(d.path(), &r).unwrap();
+        assert!(read_all(&READER, d.path()).is_err(), "reader + sessions");
+        // The guest family carries it through the store.
+        let d2 = tmp();
+        write_record(d2.path(), &rec).unwrap();
+        assert!(read_all(&GUEST, d2.path()).unwrap()[0].sessions);
     }
 
     #[test]

@@ -1,11 +1,13 @@
 // HUBLAUNCH — the kb-term launcher: a modal on desktop, a Sheet on phone.
 //
-// Four parts: a cwd combobox fed only by data the SPA already holds, harness
-// chips, a Resume tab over the existing kb sessions list, and a MANDATORY
-// confirm view that shows the exact cwd + harness (+ the session being
-// resumed) before the single `POST /api/terms`. Nothing is sent before the
-// Launch click: not on open, not on a prefill load, not on a tab change, and
-// Enter in the cwd field only moves to the confirm view.
+// Its parts: the saved launches (terminal/launches/), a cwd combobox fed only
+// by data the SPA already holds, harness chips, a Resume tab over the existing
+// kb sessions list, and a MANDATORY confirm view that shows the exact cwd +
+// harness (+ the session being resumed) before the single `POST /api/terms`.
+// Nothing is launched before the Launch click: not on open, not on a prefill
+// load, not on a tab change, and Enter in the cwd field only moves to the
+// confirm view. A saved launch was confirmed when it was saved, and its row
+// shows what it starts: a click on it launches, through the same request.
 //
 // `prefill` is exactly `{ resumeSid }`. Harness and cwd are then derived from
 // the FETCHED session row, never from a caller-supplied string. The confirm is
@@ -13,32 +15,47 @@
 // ConfirmModal), so the single confirm host rule (#32) stays intact. Server
 // state is TanStack Query with finite staleTime and no bridge entry (#23).
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { fetchSessionStrict, fetchSessionsPage } from "../../api/sessions";
-import { launchTerm } from "../../api/terms";
-import {
-  loadLastTermHarness,
-  loadRecentTermCwds,
-  saveLastTermHarness,
-  saveRecentTermCwd,
-} from "../../api/prefs";
+import { loadLastTermHarness, loadRecentTermCwds } from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
-import { toast } from "../../lib/toast";
 import {
   LAUNCH_HARNESSES,
   cwdSuggestions,
-  launchBody,
+  launchHarnessLabel,
   pickLaunchHarness,
   validateCwd,
 } from "../../lib/termLaunch";
+import { pressOf, type Press } from "../focusIntent";
+import type { TermLaunch } from "../launches/launchesApi";
+import { SavedLaunchList } from "../launches/SavedLaunchList";
+import { SaveLaunch } from "../launches/SaveLaunch";
+import {
+  launchRefusal,
+  launchUnderWay,
+  savedIssue,
+  savedTarget,
+  startTerminal,
+  useLaunchUnderWay,
+  type LaunchTarget,
+} from "../launches/startTerminal";
+import { useTermLaunches } from "../launches/useLaunches";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { FULLSCREEN_GIVES_UP, useCanLaunchFullscreen } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
-import { stashFirstPrompt } from "./firstPromptStash";
 import {
   groupCwdsByProject,
   isPlainResumeToken,
@@ -56,10 +73,6 @@ export type LaunchDialogProps = {
   /// The ONLY prefill: a session id. Harness and cwd come from its row.
   prefill?: { resumeSid: string };
 };
-
-type Target = { harness: string; cwd: string; sid?: string; name?: string; renderer?: "fullscreen" };
-
-const harnessLabel = (id: string) => LAUNCH_HARNESSES.find((h) => h.id === id)?.label ?? id;
 
 function fmtDate(unix: number): string {
   if (!unix) return "";
@@ -82,20 +95,44 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [fullscreen, setFullscreen] = useState(false);
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
-  const [picked, setPicked] = useState<Target | null>(null);
-  const [launching, setLaunching] = useState(false);
+  const [picked, setPicked] = useState<LaunchTarget | null>(null);
+  const launching = useLaunchUnderWay();
   const [error, setError] = useState<string | null>(null);
   const [detent, setDetent] = useState<Detent>("full");
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   // HUBPROMPT: component state only. Pasted (never sent) once the terminal is live.
   const [prompt, setPrompt] = useState("");
+  const saved = useTermLaunches();
+  // The saved launch the form holds, as it was when it was loaded; null when the form is a new one.
+  const [editing, setEditing] = useState<TermLaunch | null>(null);
+  // 0: the name field of "Save this launch" is closed. Each press of the button starts it anew.
+  const [saving, setSaving] = useState(0);
   const listId = useId();
   const inflight = useRef<AbortController | null>(null);
-  const busy = useRef(false);
   const dlg = useRef<HTMLDialogElement | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const editingRef = useRef<HTMLParagraphElement | null>(null);
+  // Phone: the sheet ends where the visual viewport does while the keyboard is up (LaunchDialog.css). The
+  // sheet gets shorter then, so the field being typed in is brought back into view.
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useKeyboardInset(layerRef, phone);
+  const keyboard = useKeyboardOpen();
+  useEffect(() => {
+    const field = document.activeElement;
+    if (keyboard && layerRef.current?.contains(field)) field?.scrollIntoView?.({ block: "nearest" });
+  }, [keyboard]);
 
   useEffect(() => () => inflight.current?.abort(), []);
+  // Edit was pressed in the list above the form: the focus follows into the form.
+  const editingId = editing?.id;
+  useEffect(() => {
+    if (editingId !== undefined) editingRef.current?.focus();
+  }, [editingId]);
+  // The refusal is said once, in the dialog. In a short window it can lie below the fold: bring it into view.
+  useEffect(() => {
+    if (error !== null) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   useEffect(() => {
     const t = setTimeout(() => setQ(search.trim()), 300);
     return () => clearTimeout(t);
@@ -137,7 +174,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   });
 
   // The prefill outcome, derived from the fetched row only.
-  let prefillTarget: Target | null = null;
+  let prefillTarget: LaunchTarget | null = null;
   let prefillError: string | null = null;
   // A server/network failure is an ERROR with a Retry; only a 404 is "unknown".
   let prefillRetry = false;
@@ -166,7 +203,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
 
   const cwdTrim = cwd.trim();
   const newInvalid = validateCwd(cwdTrim);
-  let target: Target | null;
+  let target: LaunchTarget | null;
   if (prefillSid !== undefined) target = prefillTarget;
   else if (tab === "resume") target = picked;
   else {
@@ -177,8 +214,6 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const abort = () => {
     inflight.current?.abort();
     inflight.current = null;
-    busy.current = false;
-    setLaunching(false);
   };
   const close = () => {
     abort();
@@ -214,6 +249,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     setTouched(true);
     if (!target) return;
     setError(null);
+    setSaving(0);
     setView("confirm");
   };
 
@@ -226,41 +262,59 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const promptIssue = firstPromptIssue(prompt);
   const promptSet = firstPromptPresent(prompt);
 
-  const launch = () => {
-    if (busy.current) return;
+  const start = (t: LaunchTarget, text: string, press: Press) => {
+    setError(null);
+    const ctl = new AbortController();
+    inflight.current = ctl;
+    startTerminal(t, text, press, ctl.signal).then(
+      (id) => {
+        if (id === null || ctl.signal.aborted) return;
+        onLaunched(id, t.harness);
+        onClose();
+      },
+      (e: unknown) => {
+        if (ctl.signal.aborted) return;
+        setError(launchRefusal(e));
+      },
+    );
+  };
+
+  const launch = (e: ReactMouseEvent) => {
+    if (launchUnderWay()) return;
+    const press = pressOf(e);
     if (promptIssue !== null) return;
     const t = target;
     if (!t || validateCwd(t.cwd) !== null || (t.sid !== undefined && !isPlainResumeToken(t.sid))) {
       setView("form");
       return;
     }
-    busy.current = true;
+    start(t, prompt, press);
+  };
+
+  const launchSaved = (l: TermLaunch, press: Press) => {
+    if (launchUnderWay()) return;
+    const issue = savedIssue(l);
+    if (issue !== null) setError(issue);
+    else start(savedTarget(l), l.prompt ?? "", press);
+  };
+
+  const editSaved = (l: TermLaunch) => {
+    setEditing(l);
+    setTab("new");
+    setHarness(pickLaunchHarness(l.harness));
+    setCwd(l.cwd);
+    setFullscreen(l.renderer === "fullscreen");
+    setPrompt(l.prompt ?? "");
+    setTouched(false);
     setError(null);
-    setLaunching(true);
-    inflight.current?.abort();
-    const ctl = new AbortController();
-    inflight.current = ctl;
-    launchTerm(launchBody(t.harness, t.cwd, t.sid, t.renderer), ctl.signal).then(
-      (r) => {
-        if (ctl.signal.aborted) return;
-        busy.current = false;
-        saveLastTermHarness(t.harness);
-        saveRecentTermCwd(t.cwd);
-        if (promptSet) stashFirstPrompt(r.id, firstPromptText(prompt));
-        onLaunched(r.id, t.harness);
-        onClose();
-      },
-      (e: unknown) => {
-        if (ctl.signal.aborted) return;
-        busy.current = false;
-        // Any problem+json refusal reads "<title>: <detail>" (TermsApiError);
-        // shown verbatim, never keyed on its type or status.
-        const msg = (e instanceof Error ? e.message : String(e)).replace(/:\s*$/, "");
-        setError(msg);
-        toast.err(`terminal launch failed: ${msg}`);
-        setLaunching(false);
-      },
-    );
+  };
+
+  const stopEditing = () => {
+    setEditing(null);
+    setCwd("");
+    setFullscreen(false);
+    setPrompt("");
+    setTouched(false);
   };
 
   const onChipKey = (e: ReactKeyboardEvent<HTMLButtonElement>, id: string) => {
@@ -276,6 +330,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   };
 
   const switchTab = (next: "new" | "resume") => {
+    if (next === "resume" && editing !== null) stopEditing();
     setTab(next);
     setPicked(null);
     setError(null);
@@ -284,6 +339,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const pickRow = (r: (typeof resumeRows)[number]) => {
     setPicked({ harness: r.harness, cwd: r.cwd as string, sid: r.session_id, name: r.display_name });
     setError(null);
+    setSaving(0);
     setView("confirm");
   };
 
@@ -304,7 +360,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           <dt>Harness</dt>
           <dd data-testid="launch-confirm-harness">
             <span className="kb-launch__sr">Harness: </span>
-            <code>{harnessLabel(target.harness)}</code>
+            <code>{launchHarnessLabel(target.harness)}</code>
           </dd>
         </div>
         {target.renderer === "fullscreen" && (
@@ -330,20 +386,23 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
       </dl>
       <label className="kb-launch__field">
         <span>First prompt (optional)</span>
-        <textarea
-          rows={1}
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          data-testid="launch-first-prompt"
-          value={prompt}
-          aria-invalid={promptIssue !== null}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter must never read as "submit" or add a line: one line only.
-            if (e.key === "Enter") e.preventDefault();
-          }}
-        />
+        {/* The wrapper draws the same text unseen, and the field takes its height (LaunchDialog.css). */}
+        <span className="kb-launch__grow" data-text={prompt}>
+          <textarea
+            rows={1}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            data-testid="launch-first-prompt"
+            value={prompt}
+            aria-invalid={promptIssue !== null}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter must never read as "submit" or add a line: one line only.
+              if (e.key === "Enter") e.preventDefault();
+            }}
+          />
+        </span>
         <small>Pasted into the terminal when it opens. Not sent: you press Enter.</small>
       </label>
       {promptIssue && (
@@ -357,15 +416,37 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </p>
       )}
       {error && (
-        <p role="alert" className="kb-launch__err" data-testid="launch-error">
+        <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
           {error}
         </p>
       )}
       <TermLimitNote variant="launch" />
+      {saving > 0 && target.sid === undefined && promptIssue === null && (
+        <SaveLaunch
+          key={saving}
+          // The renderer as chosen, also while this runner cannot offer it.
+          target={target.harness === "claude" && fullscreen ? { ...target, renderer: "fullscreen" } : target}
+          prompt={prompt}
+          editing={editing}
+          onEditing={setEditing}
+        />
+      )}
       <div className="kb-launch__actions">
         <button type="button" className="kb-launch__btn" data-testid="launch-back" onClick={back}>
           Back
         </button>
+        {/* A resumed session is one conversation, not a launch to repeat. */}
+        {target.sid === undefined && (
+          <button
+            type="button"
+            className="kb-launch__btn"
+            data-testid="launch-save"
+            disabled={promptIssue !== null}
+            onClick={() => setSaving(saving + 1)}
+          >
+            {editing === null ? "Save this launch" : "Save changes"}
+          </button>
+        )}
         <button
           type="button"
           className="kb-launch__btn kb-launch__btn--go"
@@ -410,7 +491,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           </div>
           <div>
             <dt>Harness</dt>
-            <dd>{harnessLabel(prefillTarget.harness)}</dd>
+            <dd>{launchHarnessLabel(prefillTarget.harness)}</dd>
           </div>
           <div>
             <dt>Directory</dt>
@@ -455,18 +536,25 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     />
   );
 
-  const newTab = (
+  const newForm = (
     <form
       className="kb-launch__form"
       data-testid="launch-new-form"
-      role="tabpanel"
-      id={`${listId}-p-new`}
-      aria-labelledby={`${listId}-tab-new`}
       onSubmit={(e) => {
         e.preventDefault();
         review();
       }}
     >
+      {editing !== null && (
+        <p ref={editingRef} tabIndex={-1} className="kb-saved__editing" data-testid="launch-editing">
+          <span>
+            Editing the saved launch <bdi>{editing.name}</bdi>
+          </span>
+          <button type="button" className="kb-launch__btn" data-testid="launch-editing-stop" onClick={stopEditing}>
+            Stop editing
+          </button>
+        </p>
+      )}
       <label className="kb-launch__field">
         <span>Directory</span>
         {phone ? (
@@ -544,6 +632,13 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     </form>
   );
 
+  // The panel is its own element: a form may not carry the tabpanel role.
+  const newTab = (
+    <div role="tabpanel" id={`${listId}-p-new`} aria-labelledby={`${listId}-tab-new`}>
+      {newForm}
+    </div>
+  );
+
   const resumeTab = (
     <div className="kb-launch__resume" role="tabpanel" id={`${listId}-p-resume`} aria-labelledby={`${listId}-tab-resume`} data-testid="launch-resume-panel">
       <input
@@ -574,7 +669,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
             >
               <span className="kb-launch__row-title">{r.display_name}</span>
               <span className="kb-launch__row-meta">
-                {phone ? <Icon.Clock aria-hidden="true" /> : <Icon.Terminal />} {harnessLabel(r.harness)} · {fmtDate(r.started_at)}
+                {phone ? <Icon.Clock aria-hidden="true" /> : <Icon.Terminal />} {launchHarnessLabel(r.harness)} · {fmtDate(r.started_at)}
               </span>
               <code className="kb-launch__row-cwd">{r.cwd}</code>
             </button>
@@ -599,6 +694,21 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         prefillView
       ) : (
         <>
+          {saved.items.length > 0 && (
+            <SavedLaunchList
+              items={saved.items}
+              launching={launching}
+              error={error}
+              errorRef={errorRef}
+              onLaunch={launchSaved}
+              onEdit={editSaved}
+            />
+          )}
+          {saved.broken !== null && (
+            <p role="alert" className="kb-launch__err" data-testid="launch-saved-broken">
+              {saved.broken}
+            </p>
+          )}
           <div role="tablist" aria-label="Launch mode" className="kb-launch__tabs">
             {(["new", "resume"] as const).map((t) => (
               <button
@@ -633,25 +743,27 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
 
   if (phone) {
     return (
-      <Sheet
-        open
-        detent={detent}
-        // The form needs the full height: a peek request (drag or Arrow key)
-        // snaps back to full, only "closed" dismisses. Never a clipped peek.
-        onDetentChange={(d) => {
-          if (d === "closed") close();
-          else setDetent("full");
-        }}
-        onClose={close}
-        title={title}
-        id="kb-launch-sheet"
-      >
-        {/* PHUIHUB: the one close control (the footer Cancel is not rendered on a phone). */}
-        <button type="button" className="kb-launch__x" aria-label="Close" data-testid="launch-close" onClick={close}>
-          <Icon.X />
-        </button>
-        {body}
-      </Sheet>
+      <div ref={layerRef} className="kb-launch__layer">
+        <Sheet
+          open
+          detent={detent}
+          // The form needs the full height: a peek request (drag or Arrow key)
+          // snaps back to full, only "closed" dismisses. Never a clipped peek.
+          onDetentChange={(d) => {
+            if (d === "closed") close();
+            else setDetent("full");
+          }}
+          onClose={close}
+          title={title}
+          id="kb-launch-sheet"
+        >
+          {/* PHUIHUB: the one close control (the footer Cancel is not rendered on a phone). */}
+          <button type="button" className="kb-launch__x" aria-label="Close" data-testid="launch-close" onClick={close}>
+            <Icon.X />
+          </button>
+          {body}
+        </Sheet>
+      </div>
     );
   }
   return (

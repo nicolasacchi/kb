@@ -223,9 +223,18 @@ export const queryClient = new QueryClient({
 //                                   CHANGE (low rate, #24), one refetch when
 //                                   the tab is visible again
 //                                   (refetchOnWindowFocus, only if older
-//                                   than staleTime) and one debounced
+//                                   than staleTime), one debounced
 //                                   invalidation per grid-change frame an
-//                                   open panel sees. Terminal BYTES
+//                                   open panel sees, and ONE settling read
+//                                   3 s after a read that first reports a
+//                                   live terminal stale (a missed 2 s probe
+//                                   is held back for that one read, so it
+//                                   must be confirmed or cleared; never a
+//                                   poll: a held read schedules exactly
+//                                   one; that read may hold a DIFFERENT
+//                                   terminal and schedule one more, at most
+//                                   three held reads in a row; only a FAILED
+//                                   settling read is tried once more). Terminal BYTES
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).
@@ -285,7 +294,11 @@ export const queryClient = new QueryClient({
 //   ["session", sid, "head"]       the session's own row alone, one request
 //                                   (`hooks/useSessionHead.ts`); rides the
 //                                   key above.
-//   ["readingProgress", kb]        per-kb progress map
+//   ["readingProgress", kb]        per-kb progress map; ["…", kb, "doc", id] is
+//                                  the open document's read state and mark
+//                                  (`hooks/useReadMark.ts`)
+//   ["recordsReading", kb]         does the corpus record reading? No request:
+//                                  written from every visit's open response
 //   ["calendar", kb]               W2.10 — per-UTC-day event density for the
 //                                  gallery's activity calendar
 //                                  (`fetchCalendar`, `GET .../history/
@@ -295,9 +308,9 @@ export const queryClient = new QueryClient({
 //                                  readingProgress/resurface/lists
 //                                  invalidations it sits beside — a fresh
 //                                  visit/search/comment shifts today's
-//                                  bucket, and `history.recorded` itself
-//                                  only fires on an actual INSERT (#8), so
-//                                  it's already not a bursty event stream.
+//                                  bucket. `history.recorded` comes once per
+//                                  row, page turn or mark, never per scroll,
+//                                  so it's already not a bursty event stream.
 //   ["timeline", kb, from, to]     W3.C-b — the reflection canvas's four
 //                                  day-bucketed lanes (`GET /api/kb/{kb}/
 //                                  timeline?from=&to=`, `fetchTimeline`,
@@ -803,6 +816,8 @@ export function startSseInvalidationBridge(): () => void {
   on("term.memory", () => invalidate(["term", "memory"]));
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
+  // The operator's saved launches changed (payload is the rev only).
+  on("term.launches", () => invalidate(["term", "launches"]));
   // PQUI — a project's prompt queue changed (payload {project, rev}). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares
   // revisions. A payload without a string project invalidates every queue.
@@ -870,20 +885,27 @@ export function startSseInvalidationBridge(): () => void {
   on("session.memory_commits", () => invalidate(["memories", "committed-in"]));
   on("history.recorded", (p) => {
     const kb = kbOf(p);
-    // OL IDEA2 — a new OPEN moves read-faceted Library shelves (`?read=…`,
-    // incl. `changed`). Only those docs queries: an unfiltered docs query
-    // does not depend on visits, and ["sinceVisit", …] is an on-open answer
-    // that is deliberately not bridged.
-    if (p.kind === "open") {
+    // Two senders. With an `id` a history row was inserted (#8). An "open"
+    // without one inserted nothing: the person turned a page on the reader
+    // surface, or marked a document read or unread. The state and percentage
+    // of that document moved, and every Library row shows them, so all row
+    // sets refresh, behind the churn gate because page turns come in series.
+    if (p.kind === "open" && p.id === undefined) {
+      docsGate(kb ?? "");
+    } else if (p.kind === "open") {
+      // OL IDEA2 — a new visit moves read-faceted Library shelves (`?read=…`,
+      // incl. `changed`), and only those: refetching every open Library on
+      // each visit is not worth one row's state. ["sinceVisit", …] is an
+      // on-open answer that is deliberately not bridged.
       invalidate(kb ? ["docs", kb] : ["docs"], (q) => hasReadFacet(q.queryKey));
     }
     invalidate(kb ? ["readingProgress", kb] : ["readingProgress"]);
-    // Resurface strip — a new visit moves the unfinished-read term (visit
-    // grain only, like the lists below; scroll/dwell grain has no SSE, #19).
+    // Resurface strip — a visit, page turn or mark moves the unfinished-read
+    // term (the website's scroll/dwell grain has no SSE, #19).
     invalidate(kb ? ["resurface", kb] : ["resurface"]);
-    // RL-track — derived read-state moves at VISIT grain (this event is
-    // INSERT-only, invariant #8); scroll/dwell-grain changes surface on
-    // the next visit or list mutation by design. Invalidating a key
+    // RL-track — so does the derived read-state of list entries; the
+    // website's scroll/dwell-grain changes surface on the next such event or
+    // list mutation by design. Invalidating a key
     // nobody holds is a no-op, so this is cheap when no list view is up.
     invalidate(["lists"]);
     invalidate(kb ? ["list", kb] : ["list"]);
@@ -1159,8 +1181,11 @@ export function startSseInvalidationBridge(): () => void {
       }
       if (!sawDisconnect) return;
       sawDisconnect = false;
-      invalidate(["dispatch"]);
-      invalidate(["sessions", "card"]);
+      // The first connect after boot lands here too: what is still loading for
+      // the first time is fresh and needs no second read.
+      const settled = (q: Query) => q.state.data !== undefined || q.state.fetchStatus === "idle";
+      invalidate(["dispatch"], settled);
+      invalidate(["sessions", "card"], settled);
       checkIdentity(true);
     }),
   );

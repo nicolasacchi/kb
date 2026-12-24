@@ -14,7 +14,9 @@
   background: var(--bg-panel-2);
   border: 1px solid var(--rule);
   border-radius: var(--radius-md);
-  padding: var(--pad-2);
+  /* Nothing under the view but the panel's own border: a band of padding there
+   * is space the grid cannot use, on every terminal, always. */
+  padding: var(--pad-2) var(--pad-2) 0;
 }
 
 .kb-term__bar {
@@ -59,10 +61,13 @@
   white-space: nowrap;
 }
 
+/* The caption is the bar's spring as well: it is as wide as its text and takes what nothing else
+ * wants. Where its text is longer than the room it was given (barFold.ts) it is cut, and the name
+ * beside it is not: the factor is the chips row's (termState.css). */
 .kb-term__caption {
   color: var(--ink-mute);
-  flex: 1 1 0;
-  min-width: var(--pad-4);
+  flex: 1 1000000 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -82,20 +87,101 @@
   color: var(--warn);
 }
 
-/* In-panel status line (aria-live): the outcome of Fit / Release, inside the
- * panel so it survives full screen. Empty, it stays a live region but takes
- * no room. */
+/* In-panel status sentence (aria-live): the outcome of Fit / Release, inside
+ * the panel so it survives full screen. An OVERLAY, never a row: a chip over
+ * the top-right corner of whatever the pane shows (the bottom rows are the
+ * prompt's). The live region itself is a zero-height anchor where the pane
+ * begins, and its margin gives back the gap it would add, so it takes no layout
+ * room in any state: the view's box is the same with a sentence, without one
+ * and while one comes or goes (a row there shrank the view right after "Fit to
+ * window" had sized the grid for it). The sentence is its one child, out of
+ * flow: up to three lines inside the pane's width, then cut (the anchor's
+ * `title` has it whole). The panel clears the sentence by itself.
+ * Stacking: the pane is its own stacking context (below), so the chip is over
+ * everything the pane holds (the grid, the conversation view, the state
+ * overlay) and under the bar's menus, the Jump button and dialogs.
+ * It never covers a control of what is under it: with the conversation view
+ * open it starts below that view's own bar (its Close is at the right end);
+ * with the icon guide open it moves to the left corner, over the guide where
+ * the two meet, and stops short of the guide's close button. */
 .kb-term__status {
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-  overflow-wrap: anywhere;
+  /* The height of the conversation view's bar, at least: its tallest control
+   * (a bar control; a touch-sized pill under a coarse pointer) with the bar's
+   * padding and rule. */
+  --kb-term-conv-head: calc(var(--ctl-h) + var(--pad-2) + 1px);
+  position: relative;
+  z-index: var(--z-bar);
+  flex: none;
+  height: 0;
+  margin-bottom: calc(-1 * var(--pad-2));
+  pointer-events: none;
 }
 
-.kb-term__status:empty {
+@media (pointer: coarse) {
+  .kb-term__status {
+    --kb-term-conv-head: calc(var(--touch-min) + var(--pad-2) + 1px);
+  }
+}
+
+.kb-term__status:has(+ .kb-term__guide) {
+  z-index: var(--z-popover-hi);
+}
+
+.kb-term__status-text {
   position: absolute;
-  width: 1px;
-  height: 1px;
+  top: var(--pad-2);
+  right: var(--pad-2);
+  box-sizing: border-box;
+  max-width: calc(100% - var(--pad-2) * 2);
+  padding: var(--pad-1) var(--pad-2);
+  /* The stronger rule: the chip lies over the grid and the conversation view, whose own
+   * background can equal the quiet rule's colour (a chip without an edge reads as loose text). */
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
+}
+
+.kb-term:has(.kb-term__pane .kb-convview) .kb-term__status-text {
+  top: calc(var(--kb-term-conv-head) + var(--pad-1));
+}
+
+.kb-term__status:has(+ .kb-term__guide) .kb-term__status-text {
+  right: auto;
+  left: var(--pad-2);
+  /* The guide's close button is its last control on the right: one control and the guide's padding stay free. */
+  max-width: calc(100% - var(--pad-2) * 4 - var(--ctl-h));
+}
+
+/* The boxes the font fit and "Fit to window" measure take a new size in the
+ * frame that sets it. Under reduced motion the app gives every element a
+ * near-zero transition on every property, which holds a new border, padding or
+ * height back for a frame or two: a measurement in between reads a box that
+ * is about to move (entering and leaving full screen, the status sentence).
+ * The same holds for the element xterm's DOM renderer measures a glyph in: it
+ * sets the new font size and reads the width in one task, so with a transition
+ * it reads the PREVIOUS size's width and spaces every letter by the difference
+ * (text wider than its cells after any change of the font size). That one is
+ * xterm's own, on every panel that draws with the DOM renderer, the phone's too. */
+@media (prefers-reduced-motion: reduce) {
+  .kb-term,
+  .kb-term__status,
+  .kb-term__pane,
+  .kb-term__view,
+  .kb-term__view .xterm,
+  .kb-term__view .xterm-screen,
+  .xterm-width-cache-measure-container,
+  .xterm-char-measure-element {
+    transition: none !important;
+  }
 }
 
 .kb-term__btn {
@@ -134,8 +220,11 @@
 
 .kb-term__pane {
   /* BSTATE: the box the state overlay is positioned over. It adds no size of
-   * its own: the view keeps its height in every phase. */
+   * its own: the view keeps its height in every phase. Its own stacking
+   * context: what it holds stacks among itself and, as a whole, under the
+   * panel's own overlays (the status sentence, the bar's menus). */
   position: relative;
+  isolation: isolate;
   min-width: 0;
   max-width: 100%;
 }
@@ -147,11 +236,15 @@
    * (the panel also sets it inline from the active theme), so the two never
    * show different blacks. */
   min-height: var(--pad-4);
-  /* FUTERMPOLISH — bar + view fit the window below the app bar: the page's own
-   * padding, the panel's chrome (two bar rows, gaps, a status line) and the
-   * app bar are reserved, so a panel scrolled to the top of its scroller never
-   * runs below the fold and "Fit to window" fills only what can be seen. */
-  height: max(calc(var(--pad-4) * 10), min(60rem, calc(100dvh - var(--topbar-h, var(--spine-h)) - var(--pad-3) * 8)));
+  /* FUTERMPOLISH — bar + view fit the window below the app bar, so a panel
+   * scrolled to the top of its scroller never runs below the fold and "Fit to
+   * window" fills only what can be seen. This is the height of a panel that
+   * stands in a scrolling page (the terminal page pins its column instead and
+   * hands the view what is left: scrollpin.css). What is reserved under the app
+   * bar is the panel's real chrome, 62px: its scroll margin (8), border (1),
+   * padding (8), the one bar row (28), the gap (8), the bottom border (1) and
+   * 8px of air under it; 4 x --pad-3 is 64. */
+  height: max(calc(var(--pad-4) * 10), min(60rem, calc(100dvh - var(--topbar-h, var(--spine-h)) - var(--pad-3) * 4)));
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -173,12 +266,20 @@
   border-color: var(--accent);
 }
 
-/* FUTERMPOLISH — the ring and xterm's own scrollbar belong to the GRID, not to
- * the host: the xterm element shrink-wraps its screen, so its outline and the
- * scrollbar it positions at its right edge sit at the text, not at the far
- * edge of an empty band. */
+/* FUTERMPOLISH — xterm's own scrollbar belongs to the GRID, not to the host:
+ * the xterm element shrink-wraps its screen, so the scrollbar it positions at
+ * its right edge sits at the text, not at the far edge of an empty band. (The
+ * focus ring is the pane's: see `.kb-term--typing` below.) */
 .kb-term__view .xterm {
   width: max-content;
+}
+
+/* xterm's vertical scrollbar is an overlay at the right edge of this box. The
+ * box is the screen plus a gutter as wide as that scrollbar (the fit reads the
+ * width and reserves it when it plans the font and the columns: fitHost.ts), so
+ * the scrollbar stands beside the last column, never over it. */
+.kb-term__view .xterm-scrollable-element {
+  padding-right: var(--kb-term-gutter, 0px);
 }
 
 /* FUTERMFONT — xterm nests its helper textarea and composition view inside the
@@ -188,11 +289,31 @@
  * screen's box, never its scroll extent). */
 .kb-term__view .xterm-screen {
   overflow: hidden;
+  /* The reduced-motion floor gives every element a 0.01ms transition, which
+   * delays the screen's laid-out size by a frame after xterm resizes it; the
+   * fit and the picture layer read that box in the same task. */
+  transition: none !important;
 }
 
-.kb-term--typing .kb-term__view .xterm {
+/* The ring that says the terminal has the keyboard. It is drawn by a box of the
+ * pane's own, above everything xterm stacks inside the view (an outline on the
+ * view or on the xterm element is painted under xterm's layers and never
+ * shows), and around the pane, in the panel's padding: it covers no cell of the
+ * grid. It takes no pointer. */
+.kb-term--typing .kb-term__pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-popover);
   outline: var(--pad-1) solid var(--accent);
-  outline-offset: calc(-1 * var(--pad-1));
+  pointer-events: none;
+}
+
+/* In full screen the pane ends at the window's edge: the frame's bottom would be off the screen,
+ * and drawn inside it would cover the last row. No frame there: the cursor says it (solid with the
+ * keyboard, an outline without). */
+.kb-term:is(:fullscreen, .kb-term--max, [data-kb-reader="full"]) .kb-term__pane::after {
+  content: none;
 }
 
 .kb-term {
@@ -211,7 +332,9 @@
 
 /* FUTERMFULL — full screen: native fullscreen or the maximised overlay (one
  * rule set serves both). The bar stays as a slim header; the view takes the
- * rest and refits by font. The overlay binds no Escape. */
+ * rest and refits by font. The overlay binds no Escape. The Conversation view
+ * read full screen wears the same box (what else it changes: convview.css). */
+.kb-term[data-kb-reader="full"],
 .kb-term--max {
   position: fixed;
   inset: 0;
@@ -222,7 +345,8 @@
   border: 0;
   padding-top: calc(var(--pad-2) + env(safe-area-inset-top, 0));
   padding-right: calc(var(--pad-2) + env(safe-area-inset-right, 0));
-  padding-bottom: calc(var(--pad-2) + env(safe-area-inset-bottom, 0));
+  /* Under the view only the safe area, as in the panel's normal state. */
+  padding-bottom: env(safe-area-inset-bottom, 0);
   padding-left: calc(var(--pad-2) + env(safe-area-inset-left, 0));
 }
 
@@ -235,6 +359,7 @@
 }
 
 .kb-term:fullscreen .kb-term__pane,
+.kb-term[data-kb-reader="full"] .kb-term__pane,
 .kb-term--max .kb-term__pane {
   display: flex;
   flex-direction: column;
@@ -243,6 +368,7 @@
 }
 
 .kb-term:fullscreen .kb-term__view,
+.kb-term[data-kb-reader="full"] .kb-term__view,
 .kb-term--max .kb-term__view {
   height: auto;
   flex: 1 1 auto;

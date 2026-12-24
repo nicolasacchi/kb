@@ -67,6 +67,8 @@ lance = { version = "=11.0.0", default-features = false }
 arrow = "=58.4.0"
 arrow-array = "=58.4.0"
 arrow-schema = "=58.4.0"
+# Lance names every index by a `Uuid`; already in the graph through it.
+uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 # refinery 0.10: refinery-core 0.10 accepts rusqlite <=0.40, so 0.40 is the
 # ceiling. rusqlite 0.41 needs a refinery release that raises that bound
@@ -204,7 +206,9 @@ pretty_assertions = "1"
 # supply-chain gate and Cargo.lock reflect the real dependency graph now,
 # not just at W1.2 — no dead-dep drift.
 
-# gix (gitoxide) 0.85.x — object-DB reads, worktree discovery, blame.
+# gix (gitoxide) 0.90.x — object-DB reads, worktree discovery, blame.
+# 0.90 is the first release without GHSA-q54r-jf2p-rfr2; 0.91 needs Rust 1.95,
+# above this workspace's `rust-version`.
 # default-features = false; "blame" pulls in blob-diff/attributes/excludes/
 # index (the object-read surface) and "revision" adds rev_parse-style
 # resolution (describe/merge_base). "sha1" is NOT implied once
@@ -214,13 +218,10 @@ pretty_assertions = "1"
 # "worktree-mutation" — kb-code's only working-tree mutation is W4's
 # checkout, a later deliberate decision (CLAUDE.md non-goal: "no editor
 # ever"); this scaffold stays read-only by construction.
-gix = { version = "0.87", default-features = false, features = ["blame", "revision", "sha1"] }
+gix = { version = "0.90", default-features = false, features = ["blame", "revision", "sha1"] }
 
-# W1.6 — RustCrypto sha1, pinned at the exact version gix-hash's own
-# "sha1"-feature dependency (`sha1-checked` → `sha1` 0.10.6) already
-# resolves to, so promoting it to a direct dependency adds zero new
-# supply-chain surface (`cargo tree -i sha1` shows it's already in the
-# graph via gix). Used by `kb_code_server::ingest::git_blob_hash` to
+# W1.6 — RustCrypto sha1, a direct dependency: gix hashes with its own crate
+# (`sha1dc`). Used by `kb_code_server::ingest::git_blob_hash` to
 # compute a git-compatible blob content hash (`sha1("blob {len}\0" +
 # content)`) for bytes the live-mirror watcher observes that haven't been
 # committed yet — `gix`'s own sha1 feature only hashes objects it reads

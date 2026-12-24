@@ -80,7 +80,7 @@ describe("Card (OL L4)", () => {
     expect(cluster).toMatch(/kb-card__peek"[^>]*aria-label="Open Home in the reader"[^>]*title="open in the reader"/);
   });
   it("renders reading progress as a bottom bar, only when there is any", () => {
-    expect(html({}, { pct: 40, isDone: false })).toContain('aria-label="40% read"');
+    expect(html({}, { pct: 40, isDone: false })).toContain('aria-label="read up to 40%"');
     expect(html({}, { pct: 40, isDone: false })).toContain("width:40%");
     expect(html({}, { pct: 100, isDone: true })).toContain("kb-card__progress--done");
     expect(html({})).not.toContain("kb-card__progress");

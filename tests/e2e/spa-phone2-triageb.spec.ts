@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -181,12 +181,19 @@ test.describe("ambient (phone)", () => {
   test("no raw unix seconds, no nested scroll panes, no sideways scroll", async ({ page }) => {
     await page.goto(`${BASE}/ambient`);
     await expect(page.locator('[data-testid="ambient-view"]')).toBeVisible();
-    const fleet = page.locator('[data-testid="ambient-fleet"]');
-    await fleet.waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
-    if (await fleet.count()) expect(await fleet.innerText()).not.toMatch(/\d{10}/);
+    // The view shell renders before the day card's data; the panels the two checks below measure come with
+    // the data (after an identity wait of up to 2 s), so let them arrive first.
+    await page.locator('[data-testid="ambient-never"]').waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
     const overflowY = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".kb-ambient__panel")].map((p) => getComputedStyle(p).overflowY));
     for (const o of overflowY) expect(o).not.toBe("auto");
     expect(await noHorizontalOverflow(page)).toBeLessThanOrEqual(1);
+    // Second navigation: the "while you were away" line exists only in since mode. A bare /ambient in a fresh
+    // context has no watermark, stays the day card and never renders it, so the raw-seconds check needs a
+    // since permalink (unix seconds) to have anything to read.
+    await page.goto(`${BASE}/ambient?since=${Math.floor(Date.now() / 1000) - 3600}`);
+    const fleet = page.locator('[data-testid="ambient-fleet"]');
+    await expect(fleet).toBeVisible({ timeout: 20_000 });
+    expect(await fleet.innerText()).not.toMatch(/\d{10}/);
   });
 });
 

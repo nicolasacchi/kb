@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { BASE } from "./helpers";
 
 // GLANCE5 - on a phone the /sessions Now band is not a nested scroller: eight live sessions in four folders
@@ -88,7 +88,7 @@ test.describe("Now band on a phone", () => {
         expect(open, dir).toBe(dir === BLOCKED.dir ? "true" : "false");
       }
       const need = page.locator(`[data-testid="nowf-group"][data-folder="${BLOCKED.dir}"] [data-testid="nowf-group-needyou"]`);
-      await expect(need).toHaveText("1 need you");
+      await expect(need).toHaveText("1 needs you");
       await expect(page.locator(`[data-testid="nowf-group"][data-folder="${DIRS[1]}"] [data-testid="nowf-group-needyou"]`)).toHaveCount(0);
     } finally {
       await ctx.close();

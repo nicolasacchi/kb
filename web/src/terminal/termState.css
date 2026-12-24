@@ -1,0 +1,568 @@
+/* TERMUI: the desktop title bar's automatic name, its state pill and who
+ * gives up room first. Tokens only. The bar stays ONE nowrap row of control
+ * height (terminal.css). Every selector here carries one class more than
+ * terminal.css's own header rules, so it wins whichever sheet loads first.
+ *
+ * Room, from the last to give any up to the first:
+ *   More, Close and the state pill        never fold, never shrink
+ *   the automatic name, its last 10ch     ellipsis down to nothing ("free")
+ *   Panels, Full screen, the switcher,    fold into More, in that order last
+ *   Conversation                          (Conversation is the first of them to go)
+ *   an icon held for attention (Fit)      folds, and More wears its dot
+ *   the automatic name, 22ch to 10ch      shrinks to its floor ("name")
+ *   the harness word, the project         gone whole ("labels")
+ *   the host's label chip                 gone whole ("chip")
+ *   the toolbar's other icons             fold into More one by one (barFold.ts)
+ *   the automatic name, up to 22ch        icons fold before it goes below that
+ *   the state's caption                   whole before any chip shows; ellipsis;
+ *                                         gone below about 8em
+ *   the status chips                      whole up to each chip's own max-width;
+ *                                         one that does not fit drops out whole
+ *   the automatic name, above 22ch        ellipsis (never wider than 36ch)
+ *   the project                           ellipsis, may vanish
+ *   the program title                     first to go; gone below about 8ch
+ * Who gets the room that is LEFT is decided from the same measured widths
+ * (barFold.ts `layBar`), so nothing is ever a blank box: `data-chips` is how
+ * many chips show, `data-drop` names the caption, the project and the program
+ * title when they got none. The flex factors below then only share out what was granted,
+ * and remain the fallback where nothing was measured.
+ * The toolbar is never squeezed by CSS: an icon is shown or folded, and which
+ * is decided from measured widths in TermHeader (`data-fold`), as are the
+ * three steps the text takes once every ordinary icon has folded and the bar
+ * still does not fit (`data-squeeze`). Everything below is about the text
+ * beside the icons, which only ever gets the room the icons leave.
+ * The name says what the terminal is and the chips repeat what the rail
+ * shows, so the name keeps about 22ch while a chip is still on show.
+ *
+ * One flex item has one shrink factor, so the name's two stages are the two
+ * halves of flex. It, the project and the program title START small (the name
+ * at 22ch or its own width if shorter, the other two at nothing) and GROW
+ * into free room, each up to its own content: the name first, then the
+ * project, then the program title, and only then the caption's spring. When
+ * there is no free room left the bar SHRINKS: the chips row first (chips drop
+ * out one by one), the name from 22ch to 10ch last. Flex shares room by
+ * factor times width, so the tiers are six orders of magnitude apart: a tier
+ * gets or gives nothing at all (its share is far below one layout unit,
+ * 1/64 px) until the one before it has reached its limit. That exactness
+ * matters: the chips row wraps, and a row even one layout unit short would
+ * drop a chip while the name was still above its 22ch. Nothing overlaps:
+ * whatever shrinks clips its own text (`min-width` floor plus
+ * `overflow: hidden`), whatever does not is `flex: none`.
+ *
+ * An item that can shrink to nothing must not leave its flex gap behind (that
+ * is 8 px the chips need): it carries the gap INSIDE its clipped box and
+ * pulls itself back by one gap, so at zero width it takes no room at all. */
+
+/* The bar's box is the same in EVERY state: exactly one control high, never
+ * a minimum. Nothing inside it can make it taller (a match note that wrapped
+ * did, and the terminal below was refitted for it): every text in it is one
+ * line, and what does not fit gives way by the rules below. It is also the
+ * positioned box for the pieces that are taken out of its flow. */
+.kb-term .kb-term__bar {
+  position: relative;
+  height: var(--ctl-h);
+}
+
+/* A piece that is out of the bar but still measured (TermHeader reads its
+ * box to know what it would take): out of the flow and out of sight, parked
+ * at the bar's own corner and never wider than the bar, so an unseen box can
+ * neither be reached nor make the bar scroll. Which pieces, and when:
+ *   a status chip past the count that fits          data-chips
+ *   a caption's text, the project, the program
+ *   title with no room                              data-drop
+ *   the harness word, the project, the host's chip  data-squeeze (below)
+ *   everything but the Find box                     data-find="over" (below) */
+.kb-term__bar[data-drop~="caption"] .kb-term__caption-text,
+.kb-term__bar[data-drop~="project"] .kb-term__project,
+.kb-term__bar[data-drop~="title"] .kb-term__progtitle,
+.kb-term__bar[data-chips="0"] .kb-term__chips > *,
+.kb-term__bar[data-chips="1"] .kb-term__chips > :nth-child(n + 2),
+.kb-term__bar[data-chips="2"] .kb-term__chips > :nth-child(n + 3),
+.kb-term__bar[data-chips="3"] .kb-term__chips > :nth-child(n + 4),
+.kb-term__bar[data-chips="4"] .kb-term__chips > :nth-child(n + 5),
+.kb-term__bar[data-chips="5"] .kb-term__chips > :nth-child(n + 6),
+.kb-term__bar[data-chips="6"] .kb-term__chips > :nth-child(n + 7),
+.kb-term__bar[data-chips="7"] .kb-term__chips > :nth-child(n + 8) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-drop~="project"] .kb-term__project,
+.kb-term__bar[data-drop~="title"] .kb-term__progtitle {
+  max-width: 100%;
+}
+
+/* The state pill never shrinks and is never drawn over. */
+.kb-term__bar .kb-term__state {
+  flex: none;
+}
+
+/* The heading's two words are the bar's own items: the harness stays whole,
+ * the project is what gives way. (As one shrinking box the heading let the
+ * harness spill out under the pill.) */
+.kb-term__bar .kb-term__heading {
+  display: contents;
+}
+
+.kb-term__bar .kb-term__harness {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The project grows out of nothing into the room that is left, and it is there or not: its box is
+ * one line high and clipped, laid out as a WRAPPING row behind an empty strut (terminal.css's dot
+ * `::before`, turned into the strut), so with less than about 2ch for it the text, dot and all,
+ * wraps out of the clipped line instead of leaving a lone dot or a lone ellipsis. */
+.kb-term__bar .kb-term__project {
+  display: flex;
+  flex: 1000000000000 0 0px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: max-content;
+  height: calc(var(--lh-tight) * 1em);
+  margin-left: calc(-1 * var(--pad-2));
+  overflow: hidden;
+}
+
+.kb-term__bar .kb-term__project::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: calc(var(--lh-tight) * 1em);
+  margin: 0;
+}
+
+.kb-term__project-text {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: calc(2ch + 3 * var(--pad-2));
+  padding-left: var(--pad-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-term__project-text::before {
+  content: "\00b7";
+  margin-right: var(--pad-2);
+}
+
+/* The automatic name leads the bar; the harness/project heading follows,
+ * muted. The outer box is the bar's item: it starts at 22ch (or at its own
+ * width, when the name is shorter: `max-width` caps the start too), grows to
+ * the whole name before anything else gets free room, and is the last to
+ * shrink, down to 10ch. The text box inside ellipsizes and carries the 36ch
+ * cap, which is thereby the outer box's content width as well. */
+.kb-term__bar .kb-term__name {
+  flex: 1000000000000000000 1 22ch;
+  min-width: 10ch;
+  max-width: max-content;
+  overflow: hidden;
+  /* The face is set here, not on the text box: both boxes count in the same `ch`. */
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.kb-term__name-text {
+  display: block;
+  max-width: 36ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-term__heading--sub {
+  color: var(--ink-mute);
+}
+
+.kb-term__heading--sub .kb-term__harness {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+/* The status chips: they get the room the toolbar's icons and the name's 22ch
+ * leave (the right panel shows them too), and never as stubs. The row is one
+ * chip high and clipped, and it WRAPS behind an empty strut of the full chip
+ * height: a chip that does not fit beside the ones before it (the first one
+ * included) drops to a line nobody sees, so every chip on show is whole. The
+ * row's height is fixed, so the bar is as tall as ever; this overrides
+ * terminal.css's `flex-wrap: nowrap` on the track for the desktop bar only. A
+ * dropped chip folds nothing: no icon gives way to a chip. */
+.kb-term__bar .kb-term__chips {
+  /* One chip: its line box plus its two 1 px borders. */
+  --chip-h: calc(var(--lh-tight) * 1em + 2px);
+  flex: 0 1000000 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  min-width: 0;
+  height: var(--chip-h);
+  margin-left: calc(-1 * var(--pad-2));
+  padding-left: var(--pad-2);
+  overflow: hidden;
+}
+
+/* The strut holds the first line open; its negative margin takes back the row's own gap. */
+.kb-term__bar .kb-term__chips::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: var(--chip-h);
+  margin-right: calc(-1 * var(--pad-1));
+}
+
+/* The program title: the first to give up room, and gone once it has less
+ * than about 8ch. The outer box is what the bar squeezes: one line high and
+ * clipped, laid out as a WRAPPING row whose first item is an empty strut of
+ * the full line height. The text is the second item, 8ch at least: when the
+ * box is narrower than that it wraps under the strut, out of the clipped
+ * line; when it fits it fills the box and ellipsises. */
+.kb-term__bar .kb-term__progtitle {
+  display: flex;
+  flex: 1000000 0 0px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: max-content;
+  height: calc(var(--lh-tight) * 1em);
+  margin-left: calc(-1 * var(--pad-2));
+  overflow: hidden;
+}
+
+.kb-term__bar .kb-term__progtitle::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: calc(var(--lh-tight) * 1em);
+}
+
+.kb-term__progtitle-text {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: calc(8ch + var(--pad-2));
+  max-width: calc(24em + var(--pad-2));
+  padding-left: var(--pad-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The state pill: mark + word, the run badge's look exactly (hub/runBadge.css,
+ * whose percentages runBadge.contrast.test.ts measures): the quiet states
+ * (idle, ended, starting) are a plain card pill in --ink-mute; a toned state
+ * is a 6% tint with a 35% border, and its word is the tone mixed 25% into the
+ * ink, which stays at 4.5:1 or better in every theme on every surface. The
+ * mark keeps the pure tone (statemark.css colours it by state). The numbers
+ * hang off one private custom property per state, like the badge's. */
+.kb-term__state.kb-term__state--pill {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="working"] {
+  --kb-term-state-tone: var(--ok);
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="needs"],
+.kb-term__state.kb-term__state--pill[data-mark="stalled"] {
+  --kb-term-state-tone: var(--warn);
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="working"],
+.kb-term__state.kb-term__state--pill[data-mark="needs"],
+.kb-term__state.kb-term__state--pill[data-mark="stalled"] {
+  color: color-mix(in srgb, var(--kb-term-state-tone) 25%, var(--ink));
+  background: color-mix(in srgb, var(--kb-term-state-tone) 6%, transparent);
+  border-color: color-mix(in srgb, var(--kb-term-state-tone) 35%, transparent);
+}
+
+.kb-term__state-mark {
+  display: inline-flex;
+  flex: none;
+}
+
+/* The word takes the pill's colour in every state (terminal.css would paint it --ink). */
+.kb-term__state.kb-term__state--pill[data-mark] .kb-term__state-word {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* TERMUI: the icon toolbar. Every action of the More menu is an icon here,
+ * grouped (view, grid, tools, window, end, then More and Close) with a thin
+ * rule between two groups. It never shrinks: when the bar is too narrow the
+ * header folds whole icons into More, lowest priority first. The header reads
+ * a rule's width off the toolbar's `column-gap`, so keep it a length that
+ * resolves to px. */
+.kb-term__tools {
+  /* A rule between two groups: a hairline in the middle of this gap. The
+   * header reads the gap as the rule's width, whatever is folded. */
+  --kb-term-rule: calc(2 * var(--pad-1) + 1px);
+  display: flex;
+  flex: none;
+  align-items: center;
+  column-gap: var(--kb-term-rule);
+}
+
+.kb-term__tgroup {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.kb-term__tgroup + .kb-term__tgroup::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--pad-1) - 1px);
+  /* The stronger rule token: the plain one cannot be told from the bar in the light themes. */
+  border-left: 1px solid var(--rule-hi);
+}
+
+/* The host's slot (the Commands button, the switcher, a binding chip) is part
+ * of the Tools group: its icons sit as close as the header's own. */
+.kb-term__tools .kb-term__actions {
+  gap: 0;
+}
+
+.kb-term__tools .kb-term__actions > .kb-term-binding {
+  margin-right: var(--pad-1);
+}
+
+/* A folded Commands button stays mounted (it owns the palette and its
+ * shortcut; the menu's Commands row clicks it): it is only not drawn. A Tools
+ * group left with nothing to draw goes with it, rule and all. */
+.kb-term__bar[data-fold~="commands"] .kb-term__actions [data-bar-verb="commands"] {
+  display: none;
+}
+
+.kb-term__bar[data-fold~="commands"]
+  .kb-term__tgroup[data-group="tools"]:not(:has(> :not(.kb-term__actions))):not(
+    :has(.kb-term__actions > :not([data-bar-verb="commands"]))
+  ) {
+  display: none;
+}
+
+/* The switcher folds last but one (after it only Full screen and Panels). Its
+ * trigger stays mounted, out of the flow and out of sight but with its box
+ * (the header still reads its width; the menu's Terminals row presses it, and
+ * its shortcuts keep working). Every other icon of the Tools group has folded
+ * by then, so the group is empty: it takes no room and no rule, but it is not
+ * `display: none`, because the switcher's list opens inside it. The list then
+ * hangs from the toolbar's right end, under More. */
+.kb-term__bar[data-fold~="terminals"] .kb-term__actions [data-bar-verb="terminals"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tools {
+  position: relative;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"] {
+  position: static;
+  margin-right: calc(-1 * var(--kb-term-rule));
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"]::before,
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"] + .kb-term__tgroup::before {
+  content: none;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__actions .kb-term-switcher {
+  position: static;
+}
+
+/* The second tier's text steps. "chip": the host's label chip is gone;
+ * "labels": so are the harness word and the project. They are taken out of the flow, not out of
+ * the tree: their boxes still measure what they would take, so the header's
+ * answer does not depend on whether they show. Each is parked where an unseen
+ * box cannot make the bar scroll: the two words at the bar's own left corner,
+ * the chip against the right edge of its group, reaching left. */
+.kb-term__bar[data-squeeze~="labels"] .kb-term__harness,
+.kb-term__bar[data-squeeze~="labels"] .kb-term__project,
+.kb-term__bar[data-squeeze~="chip"] .kb-term__actions > .kb-term-binding {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-squeeze~="chip"] .kb-term__actions > .kb-term-binding {
+  right: 0;
+  left: auto;
+}
+
+/* "name" needs no rule: the name shrinks from 22ch to its 10ch floor by flex.
+ * "free": the floor goes too, and the name ellipsizes down to nothing (its
+ * whole text stays in its tooltip). The state pill keeps its place. */
+.kb-term__bar[data-squeeze~="free"] .kb-term__name {
+  min-width: 0;
+}
+
+/* End is the one destructive icon: the danger colour, and under the pointer a
+ * tint of that colour (the kit's hover fill is the panel's own colour in some
+ * themes, and the glyph's colour does not change: the hover must still show). */
+.kb-term__bar .kb-term__vbtn--danger,
+.kb-term__bar .kb-term__vbtn--danger:hover:not(:disabled) {
+  color: var(--err);
+}
+
+.kb-term__bar .kb-term__vbtn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 20%, transparent);
+}
+
+/* An icon whose action is wanted now (Fit, while the grid does not match the
+ * window): a dot in the warn tone at its corner. It is drawn over the button
+ * (which is already the positioned box), so nothing moves and the bar is as
+ * tall as ever; the ring in the panel's own colour keeps it apart from the
+ * glyph. The tooltip and the accessible description say why, never the dot
+ * alone. */
+.kb-term__bar .kb-term__vbtn[data-attn]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--warn);
+  box-shadow: 0 0 0 1.5px var(--bg-panel-2);
+  pointer-events: none;
+}
+
+/* An open Find, inline: it sits beside the bar's content and gives its spare
+ * room first of all (its input's field from the input's own width down to
+ * 8em), before a chip drops and before the name goes below 22ch. It never
+ * goes below that floor: the field keeps room to type in, the buttons stay
+ * whole, and the match note is one line. The field is a box around the input
+ * because an input alone cannot be told to shrink below its built-in width.
+ * The header counts the box at exactly this floor, with the note as its number
+ * alone (data-note="short": the words are clipped to a dot, not removed, so
+ * the tooltip and assistive tech keep them), and gives the words their room
+ * only while nothing else had to give. */
+.kb-term__bar .kb-term__find {
+  /* Six orders above the chips row's factor: while the box still has spare room the row gives nothing at all. */
+  flex: 0 1000000000000 auto;
+  min-width: auto;
+}
+
+.kb-term__bar .kb-term__find > * {
+  flex: none;
+}
+
+.kb-term__bar .kb-term__find > .kb-term__findfield {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 8em;
+}
+
+.kb-term__bar .kb-term__findfield > .kb-term__findinput {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+.kb-term__bar .kb-term__findnote {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-term__bar .kb-term__findnote:has(> .kb-term__findnote-lead:empty) {
+  display: none;
+}
+
+.kb-term__findnote-rest {
+  display: inline-block;
+  white-space: pre;
+}
+
+.kb-term__bar[data-note="short"] .kb-term__findnote-rest {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* An open Find that the bar cannot hold beside its content takes the WHOLE
+ * bar while it is open (data-find="over"): the name, the labels, the state
+ * pill, the chips and the toolbar are out of the flow and out of sight (see
+ * the parked pieces above; hidden, so none of them can take the focus), and
+ * the bar is the input, the match note, Previous, Next and Close find, in
+ * that order on screen and in the tree. The input takes all the room the
+ * others leave. Closing Find gives the bar back as it was. */
+.kb-term__bar[data-find="over"] > :not(.kb-term__find),
+.kb-term__bar[data-find="over"] > .kb-term__heading > *,
+.kb-term__bar[data-find="over"] .kb-term__find > svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The toolbar is wider than a narrow bar: parked against the right edge it
+ * reaches left, where a box does not make its parent scroll. */
+.kb-term__bar[data-find="over"] > .kb-term__tools {
+  right: 0;
+  left: auto;
+  max-width: none;
+}
+
+.kb-term__bar[data-find="over"] .kb-term__find {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-term__bar[data-find="over"] .kb-term__find > .kb-term__findfield {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Three buttons side by side need no gap between them: in the narrowest bar
+ * that is 8 px more for the input. */
+.kb-term__bar[data-find="over"] .kb-term__find > .kb-ibtn + .kb-ibtn {
+  margin-left: calc(-1 * var(--pad-1));
+}
+
+/* The Icon guide lists every icon the bar can show (fourteen rows): in a short
+ * pane it scrolls inside the pane instead of running off its bottom. */
+.kb-term .kb-term__guide {
+  max-height: calc(100% - var(--ctl-h) - 2 * var(--pad-3));
+  overflow-y: auto;
+}
+
+/* Its heading and its close button stay in view while the rows scroll under
+ * them: the head sticks to the top of the card and covers the card's own
+ * padding around it. */
+.kb-term .kb-term__guide-head {
+  position: sticky;
+  top: calc(-1 * var(--pad-2));
+  margin: calc(-1 * var(--pad-2)) calc(-1 * var(--pad-2)) 0;
+  padding: var(--pad-2) var(--pad-2) var(--pad-1);
+  background: var(--bg-card);
+}
+
+/* Under the icons, the one key the guide has to teach: the way out of the
+ * terminal by keyboard. */
+.kb-term .kb-term__guide-keys {
+  margin: 0;
+  padding-top: var(--pad-1);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-mute);
+}

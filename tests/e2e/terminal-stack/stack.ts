@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 
 export const PORT_MAIN = 4737;
 export const PORT_TTL = 4738;
@@ -85,6 +86,8 @@ export interface TermRow {
   blocked?: boolean | null;
   cols?: number;
   rows?: number;
+  label?: string | null;
+  pinned?: boolean;
 }
 
 export async function listTerms(api: Api): Promise<TermRow[]> {
@@ -104,6 +107,8 @@ export interface NumberedOpts {
   gate?: string;
   leadMs?: number;
   slowRebuildMs?: number;
+  /** After rebuild `after`, print live lines at `rate` until the file `until` exists, then at the normal rate again. */
+  slow?: { after: number; rate: number; until: string };
   floodGate?: string;
   floodBytes?: number;
   floodTail?: number;
@@ -141,6 +146,7 @@ export function numberedHarness(
   ];
   if (o.queries) args.push("--queries");
   if (o.gate) args.push("--gate", o.gate);
+  if (o.slow) args.push("--slow-after", String(o.slow.after), "--slow-rate", String(o.slow.rate), "--slow-until", o.slow.until);
   if (o.floodGate) args.push("--flood-gate", o.floodGate);
   if (o.floodBytes) args.push("--flood-bytes", String(o.floodBytes));
   if (o.floodTail) args.push("--flood-tail", String(o.floodTail));
@@ -482,6 +488,25 @@ export async function waitDone(page: Page, marker = "DONE", timeout = 120_000): 
   return last;
 }
 
+/**
+ * waitDone, after the reader scrolled to the top: a panel opens with the last 2,000 lines and
+ * fetches the older ones there.
+ */
+export async function waitDoneWithOlder(page: Page): Promise<string> {
+  await waitDone(page);
+  await page.evaluate(() => {
+    const host = document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { scrollToTop(): void } };
+    host.__kbTerm.scrollToTop();
+  });
+  await expect
+    .poll(async () => ((await readNormalBuffer(page)) ?? "").split("\n").some((l) => l.startsWith("L000001")), {
+      timeout: 60_000,
+      intervals: [500, 1000],
+    })
+    .toBe(true);
+  return waitDone(page);
+}
+
 export interface Expected {
   total: number;
   seed: number;
@@ -539,6 +564,8 @@ export interface DecodedStream {
   all: Buffer;
   /** data payloads only. */
   live: Buffer;
+  /** How many frames came compressed (they are expanded in all of the above). */
+  deflated: number;
 }
 
 /** Split one socket's received frames into texts, the seed payload and data frames. */
@@ -547,7 +574,8 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
   const seed: Buffer[] = [];
   const data: Array<{ offset: number; payload: Buffer }> = [];
   let seedLeft = 0;
-  for (const f of frames) {
+  let deflated = 0;
+  for (let f of frames) {
     if (typeof f === "string") {
       let o: Record<string, unknown>;
       try {
@@ -558,6 +586,13 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
       texts.push(o);
       if (o.t === "seed") seedLeft = Number(o.len ?? 0);
       continue;
+    }
+    if (f.length >= 12 && (f[0] & 0x80) !== 0) {
+      // A large frame the daemon compressed: marked offset, payload length, raw deflate.
+      const offset = Buffer.from(f.subarray(0, 8));
+      offset[0] &= 0x7f;
+      f = Buffer.concat([offset, inflateRawSync(f.subarray(12))]);
+      deflated += 1;
     }
     if (f.length < 8) continue;
     const offset = Number(f.readBigUInt64BE(0));
@@ -573,7 +608,7 @@ export function decodeStream(frames: Array<string | Buffer>): DecodedStream {
   }
   const seedBuf = Buffer.concat(seed);
   const live = Buffer.concat(data.map((d) => d.payload));
-  return { texts, seed: seedBuf, data, all: Buffer.concat([seedBuf, live]), live };
+  return { texts, seed: seedBuf, data, all: Buffer.concat([seedBuf, live]), live, deflated };
 }
 
 export const sha256 = (b: Buffer | Uint8Array): string => createHash("sha256").update(b).digest("hex");
@@ -633,6 +668,28 @@ export interface RunnerReply {
   code?: string;
   message?: string;
   data?: { cols?: number; rows?: number; owner?: string | null };
+}
+
+/**
+ * Hold the grid where it is, the way a local `kb-term attach` does (`local:9`; nobody is behind it).
+ * The desktop panel fits a grid the web owns, or nobody does, to its window ONCE when a terminal is
+ * opened or switched to, and again when its window changes; it never takes a grid a local attach
+ * holds. A test that needs the grid to stay where it launched it, or where another client put it,
+ * holds it. A local take never beats the web, so a web owner is released first (the size stays).
+ */
+export async function holdGrid(api: Api, id: string): Promise<{ cols: number; rows: number }> {
+  const read = () => api.json<{ cols: number; rows: number; owner: string | null }>("GET", `/api/terms/${id}/grid`);
+  let g = await read();
+  expect(g.status, `grid: ${JSON.stringify(g.body)}`).toBe(200);
+  if (g.body.owner !== null && !g.body.owner.startsWith("local:")) {
+    const rel = await api.json("POST", `/api/terms/${id}/release-size`, { data: {} });
+    expect(rel.status, `release-size: ${JSON.stringify(rel.body)}`).toBe(200);
+    g = await read();
+  }
+  const { cols, rows } = g.body;
+  const held = await runnerRpc("take_size", { id, cols, rows, owner: "local:9", force: false });
+  expect(held.status, `hold ${cols}x${rows}: ${JSON.stringify(held)}`).toBe("ok");
+  return { cols, rows };
 }
 
 /**

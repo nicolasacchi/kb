@@ -7,12 +7,12 @@ import { test, expect } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { PINS_JSON, SESSION_RE, TAP_VERSION, UNSTAMPED_TAP_VERSION, createTapStack, parseArgs, stampedTapVersion } from '../src/main.ts';
+import { PINS_JSON, SESSION_RE, TAP_VERSION, UNSTAMPED_TAP_VERSION, createTapStack, parseArgs, stampedTapVersion, type TapStack } from '../src/main.ts';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makePng } from './helpers-graphics.ts';
-import type { SpawnedProcess } from '../src/control.ts';
+import { CLIENT_GONE, type SpawnedProcess } from '../src/control.ts';
 import { makeTwin, type Twin } from '../src/twin.ts';
 import { SYNC_STALL_MS } from '../src/viewers.ts';
 import { EnvelopeDecoder, decodeTextFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, ENV_BINARY, parseS2C } from '../src/wire.ts';
@@ -24,17 +24,26 @@ const sha = (buf: Uint8Array) => createHash('sha256').update(Buffer.from(buf)).d
 class FakeStdout implements AsyncIterable<Uint8Array> {
   private queue: Uint8Array[] = [];
   private waiter: ((v: IteratorResult<Uint8Array>) => void) | null = null;
+  private ended = false;
 
   [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
     const self = this;
     return {
       next(): Promise<IteratorResult<Uint8Array>> {
         if (self.queue.length > 0) return Promise.resolve({ value: self.queue.shift()!, done: false });
+        if (self.ended) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => {
           self.waiter = resolve;
         });
       },
     };
+  }
+
+  /** The process died: its pipe closes. */
+  end(): void {
+    this.ended = true;
+    this.waiter?.({ value: undefined, done: true });
+    this.waiter = null;
   }
 
   push(s: string): void {
@@ -68,6 +77,10 @@ class FakeSpawn {
 }
 
 // ----------------------------------------------------------------- helpers
+/** The reply block to the pane-state subscription, the last line the tap
+ * writes at attach (after the pause-after line, block 1). */
+const SUBSCRIBED = '%begin 1001 1 1\n%end 1001 1 1\n';
+
 async function waitUntil(cond: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!cond()) {
@@ -148,6 +161,7 @@ test('default_attach_target_is_the_runner_tmux_session_kb', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const t = fake.argv.indexOf('-t');
@@ -177,6 +191,7 @@ test('seam_control_to_viewer_end_to_end', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -257,6 +272,7 @@ test('seam_sync_stuck_yields_busy_and_close', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -307,6 +323,7 @@ test('seam_image_chunks_inside_a_sync_frame_keep_it_open_until_the_producer_goes
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -353,6 +370,7 @@ test('seam_mid_sequence_waits_for_strip_pending_to_clear', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -391,6 +409,7 @@ test('seam_media_stub_advances_offsets_and_counts', async () => {
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -493,6 +512,7 @@ test('seam_reseed_handover_feeds_post_B_bytes_exactly_once_post_withhold', async
   const starting = stack.start();
   fake.stdout.push(block(0, []));
   fake.stdout.push(block(1, []));
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const cap = capture();
@@ -589,6 +609,7 @@ test('seam_overlapping_pause_serializes_reseeds', async () => {
   const starting = stack.start();
   fake.stdout.push(block(0, []));
   fake.stdout.push(block(1, []));
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     fake.stdout.push(octal('%0', 'PRE'));
@@ -818,6 +839,7 @@ test('seam_take_size_resizes_the_twin_marks_live_viewers_and_seeds_late_joiners_
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -893,6 +915,7 @@ test('seam_sync_grid_adopts_the_size_tmux_reports_after_a_restart', async () => 
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -917,9 +940,9 @@ test('seam_sync_grid_adopts_the_size_tmux_reports_after_a_restart', async () => 
 
 // FSR2: a tap (re)started while the pane is already on the alternate screen
 // never sees the ?1049h; the stream-derived flag starts false and would strip
-// the app's next mouse re-enable. syncAlt asks tmux and seeds the flag (and
+// the app's next mouse re-enable. syncPane asks tmux and seeds the flag (and
 // reseeds the twin so a joiner gets the alt content + the pane's modes).
-test('seam_sync_alt_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', async () => {
+test('seam_sync_pane_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', async () => {
   const runDir = mkdtempSync(join(tmpdir(), 'kbt-alt-'));
   const fake = new FakeSpawn();
   const stack = createTapStack({
@@ -936,16 +959,19 @@ test('seam_sync_alt_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', as
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     expect(stack.server.withholder.alt).toBe(false);
-    const sync = stack.syncAlt();
-    expect(fake.writes[fake.writes.length - 1]).toBe("display-message -p '#{pane_id} #{alternate_on}'\n");
-    fake.stdout.push('%begin 1000 2 1\n%4 1\n%end 1000 2 1\n');
-    await sync;
-    expect(stack.server.withholder.alt).toBe(true);
+    const sync = stack.syncPane();
+    expect(fake.writes[fake.writes.length - 1]).toBe("display-message -p '#{pane_id} #{alternate_on} #{history_size}'\ncapture-pane -p\n");
+    fake.stdout.push(block(2, ['%4 1 0']) + block(3, ['ui']));
     // The twin is rebuilt from tmux: the reseed batch (capture-pane) goes out.
     await waitUntil(() => fake.writes.some((w) => w.includes('capture-pane') && w.includes('-t %4')), 'reseed batch written for the alt pane');
+    expect(stack.server.withholder.alt).toBe(true);
+    const at = 'ui'.length;
+    fake.stdout.push([[`A 0 ${at} 0`], ['ui'], ['main'], [`B 0 ${at} 0`], ['M 1 0 23 1 1 0 0 0 0']].map((lines, i) => block(4 + i, lines)).join(''));
+    await sync;
     // The app's mouse re-enable now passes the withholder into the ring.
     const before = stack.server.head;
     fake.stdout.push(octal('%4', '\x1b[?1000h\x1b[?1006h'));
@@ -958,8 +984,8 @@ test('seam_sync_alt_seeds_the_withholder_from_tmux_alternate_on_and_reseeds', as
   }
 });
 
-test('seam_sync_alt_leaves_a_main_screen_pane_and_a_bad_reply_alone', async () => {
-  for (const reply of ['%4 0', 'garbage']) {
+test('seam_sync_pane_leaves_a_blank_pane_and_a_bad_reply_alone', async () => {
+  for (const reply of ['%4 0 0', 'garbage']) {
     const runDir = mkdtempSync(join(tmpdir(), 'kbt-alt-'));
     const fake = new FakeSpawn();
     const stack = createTapStack({
@@ -976,13 +1002,14 @@ test('seam_sync_alt_leaves_a_main_screen_pane_and_a_bad_reply_alone', async () =
     const starting = stack.start();
     fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
     fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+    fake.stdout.push(SUBSCRIBED);
     await starting;
     try {
-      const sync = stack.syncAlt();
-      fake.stdout.push(`%begin 1000 2 1\n${reply}\n%end 1000 2 1\n`);
+      const sync = stack.syncPane();
+      fake.stdout.push(block(2, [reply]) + block(3, ['', '']));
       await sync;
       expect(stack.server.withholder.alt).toBe(false);
-      expect(fake.writes.some((w) => w.includes('capture-pane'))).toBe(false);
+      expect(fake.writes.some((w) => w.includes('capture-pane -p -e'))).toBe(false);
     } finally {
       stack.stop();
       rmSync(runDir, { recursive: true, force: true });
@@ -1008,6 +1035,7 @@ test('seam_sync_grid_retries_a_null_reply_and_adopts_the_next_real_size', async 
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const sync = stack.syncGrid();
@@ -1041,6 +1069,7 @@ test('seam_sync_grid_gives_up_after_bounded_attempts_with_one_stderr_line_and_ne
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   const logged: string[] = [];
   const realError = console.error;
@@ -1082,6 +1111,7 @@ test('seam_a_grid_change_on_an_idle_pane_reaches_a_caught_up_live_viewer_without
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
 
   try {
@@ -1119,6 +1149,7 @@ test('seam_sync_grid_drops_a_reply_older_than_a_layout_change_that_landed_while_
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
   fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
   await starting;
   try {
     const sync = stack.syncGrid();
@@ -1136,4 +1167,532 @@ test('seam_sync_grid_drops_a_reply_older_than_a_layout_change_that_landed_while_
     stack.stop();
     rmSync(runDir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// The program's end: one exit frame, and what a lost control client is not
+// ---------------------------------------------------------------------------
+
+const report = (value: string): string => `%subscription-changed kb-panes $0 - - - : ${value}\n`;
+
+interface ExitText {
+  t: 'exit';
+  seq: number;
+  code: number | null;
+  offset: number;
+}
+const exitsOf = (cap: Captured): ExitText[] => cap.texts.filter((t) => t.includes('"t":"exit"')).map((t) => JSON.parse(t) as ExitText);
+
+/** The dead pane as tmux keeps it (main screen, history included), and how
+ * often the tap captured it. */
+interface FakePane {
+  lines: string[];
+  rows: number;
+  looks: number;
+  /** Runs before the answer to a capture; false: no answer at all. */
+  onLook(): boolean;
+  /** Control lines that reach the tap in one read with that answer. */
+  tail?: string;
+}
+
+/** Answer the tap's capture batch (five commands) the way tmux does. */
+function answerCapture(fake: FakeSpawn, pane: FakePane, written: string): void {
+  const from = /^capture-pane -p -e -J -S -(\d*) -t/m.exec(written);
+  if (from === null) return;
+  pane.looks++;
+  if (!pane.onLook()) return;
+  const history = Math.max(0, pane.lines.length - pane.rows);
+  const shown = pane.lines.slice(from[1] === '' ? 0 : Math.max(0, history - Number(from[1])));
+  const at = `${history} ${shown[shown.length - 1].length} ${pane.lines.length - history - 1}`;
+  const replies = [[`A ${at}`], shown, [], [`B ${at}`], [`M 0 0 ${pane.rows - 1} 1 1 0 0 0 0`]];
+  fake.stdout.push(replies.map((lines, i) => block(100 * pane.looks + i, lines)).join('') + (pane.tail ?? ''));
+}
+
+/** A started stack with one live viewer, the pane tmux would show (empty
+ * until the test fills it), and `settle`: resolves once every line pushed
+ * before it was handled. */
+async function endStack(
+  session: string,
+  run: (h: { fake: FakeSpawn; pane: FakePane; stack: TapStack; cap: Captured; lost: string[]; settle(): Promise<void> }) => Promise<void>,
+  opts: { exitCheckMs?: number; now?: () => number } = {},
+): Promise<void> {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt-end-'));
+  const fake = new FakeSpawn();
+  const pane: FakePane = { lines: [''], rows: 24, looks: 0, onLook: () => true };
+  const lost: string[] = [];
+  const stack = createTapStack({
+    session,
+    runDir,
+    harness: 'claude',
+    cols: 80,
+    rows: 24,
+    epoch: 'a'.repeat(32),
+    spawn: (argv) => {
+      const proc = fake.fn(argv);
+      return {
+        ...proc,
+        stdin: {
+          write: (d: string) => {
+            proc.stdin.write(d);
+            answerCapture(fake, pane, d);
+          },
+        },
+      };
+    },
+    quiesceMs: 0,
+    joinWaitMs: 2000,
+    onClientLost: (reason) => lost.push(reason),
+    ...opts,
+  });
+  const starting = stack.start();
+  fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+  fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  fake.stdout.push(SUBSCRIBED);
+  await starting;
+  const cap = capture();
+  const socket = await openViewer(stack.server.sockPath, cap);
+  await waitUntil(() => cap.texts.some((t) => t.includes('"t":"seed"')), 'seed');
+  let n = 0;
+  const settle = async (): Promise<void> => {
+    // A resize marker is delivered in order behind anything already queued.
+    const cols = 100 + n++;
+    pane.rows = 30;
+    fake.stdout.push(`%layout-change @0 a9fd,${cols}x30,0,0,0 a9fd,${cols}x30,0,0,0 *\n`);
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"resize"') && t.includes(`"cols":${cols},`)), 'settled');
+  };
+  try {
+    await run({ fake, pane, stack, cap, lost, settle });
+  } finally {
+    socket.destroy();
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+}
+
+/** The screen a viewer shows: everything it received, in a real xterm. */
+async function shown(parts: Uint8Array[]): Promise<Twin> {
+  const twin = makeTwin(80, 24);
+  await twin.feed(concat(parts));
+  return twin;
+}
+/** All text rows of a twin's active buffer, history included. */
+function textRows(twin: Twin): string[] {
+  const rows: string[] = [];
+  for (let i = 0; ; i++) {
+    const text = row(twin, i);
+    if (text === undefined) return rows.join('\n').trimEnd().split('\n');
+    rows.push(text);
+  }
+}
+
+test('seam_a_dead_program_sends_one_exit_frame_with_its_code_after_its_last_bytes', async () => {
+  await endStack('progend01', async ({ fake, pane, stack, cap, settle }) => {
+    pane.lines = ['bye'];
+    fake.stdout.push(report('%0 0 ;') + octal('%0', 'bye') + report('%0 1 3;'));
+    // Nothing follows on a dead pane: the frame must not wait for a byte.
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame with no further output');
+    expect(Buffer.from(concat(cap.binaries)).toString('utf-8')).toContain('bye');
+    expect(exitsOf(cap)).toEqual([{ t: 'exit', seq: 1, code: 3, offset: 3 }]);
+    // The marker takes no room in the byte stream, and nothing was lost, so
+    // nothing else was sent.
+    expect(stack.server.head).toBe(3);
+    // The report again, then the session removed: the end was already told.
+    fake.stdout.push(report('%0 1 3;'));
+    fake.stdout.push('%exit\n');
+    await settle();
+    expect(exitsOf(cap).length).toBe(1);
+    expect(pane.looks).toBe(1);
+    // The screen stays readable for a viewer that joins later.
+    const late = capture();
+    const socket = await openViewer(stack.server.sockPath, late);
+    await waitUntil(() => late.binaries.length > 0, 'late seed');
+    expect(Buffer.from(concat(late.binaries)).toString('utf-8')).toContain('bye');
+    socket.destroy();
+  });
+});
+
+test('seam_a_program_ended_by_a_signal_sends_an_exit_frame_with_no_code', async () => {
+  await endStack('progend02', async ({ fake, cap }) => {
+    fake.stdout.push(report('%0 1 ;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(exitsOf(cap)[0]?.code).toBeNull();
+  });
+});
+
+test('seam_a_respawned_program_arms_the_exit_frame_again', async () => {
+  await endStack('progend03', async ({ fake, cap, settle }) => {
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    fake.stdout.push(report('%0 0 ;'));
+    await settle();
+    fake.stdout.push(report('%0 1 4;'));
+    await waitUntil(() => exitsOf(cap).length > 1, 'second exit frame');
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([3, 4]);
+  });
+});
+
+// The exit frame waits for the look at the dead pane. A program that runs
+// again by then must not be closed by the old end, nor have the old screen
+// written over its own.
+test('seam_an_end_not_yet_told_when_the_program_runs_again_is_never_told', async () => {
+  await endStack('progend15', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['old words'];
+    pane.onLook = () => {
+      if (pane.looks === 1) fake.stdout.push(report('%0 0 ;'));
+      else pane.lines = [''];
+      return true;
+    };
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => pane.looks === 1, 'look at the dead pane');
+    // The next end is told behind everything the first one still does.
+    fake.stdout.push(report('%0 1 4;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([4]);
+    expect(pane.looks).toBe(2);
+    expect(stack.server.head).toBe(0);
+  });
+});
+
+test('seam_the_time_limit_of_an_old_end_does_not_tell_it_after_a_respawn', async () => {
+  await endStack('progend16', async ({ fake, pane, cap }) => {
+    pane.onLook = () => false;
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => pane.looks === 1, 'look at the dead pane');
+    // Both limits run out, the old one first.
+    fake.stdout.push(report('%0 0 ;') + report('%0 1 4;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame', 2000);
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([4]);
+  }, { exitCheckMs: 200 });
+});
+
+test('seam_a_viewer_still_waiting_when_the_program_runs_again_gets_the_live_screen_and_no_exit_frame', async () => {
+  await endStack('progend17', async ({ fake, pane, stack }) => {
+    pane.lines = ['hi'];
+    fake.stdout.push(octal('%0', 'hi'));
+    await waitUntil(() => stack.server.head === 2, 'first bytes');
+    stack.server.holdJoins(true);
+    const waiting = capture();
+    const socket = await openViewer(stack.server.sockPath, waiting);
+    await waitUntil(() => stack.server.pendingJoinCount === 1, 'the join waits');
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => stack.server.ring.lastMarkerSeq === 1, 'the end is recorded');
+    expect(waiting.texts).toEqual([]);
+    fake.stdout.push(report('%0 0 ;') + octal('%0', 'X'));
+    await waitUntil(() => stack.server.head === 3, 'output of the new program');
+    stack.server.holdJoins(false);
+    await waitUntil(() => waiting.texts.some((t) => t.includes('"t":"seed"')), 'seed');
+    // A later marker shows that no exit is on its way.
+    stack.setGrid(90, 25);
+    await waitUntil(() => waiting.texts.some((t) => t.includes('"t":"resize"')), 'resize');
+    expect(exitsOf(waiting)).toEqual([]);
+    socket.destroy();
+  });
+});
+
+test('seam_a_pane_that_dies_beside_a_live_one_sends_no_exit_frame', async () => {
+  await endStack('progend04', async ({ fake, cap, settle }) => {
+    fake.stdout.push(report('%0 0 ;%1 0 ;') + report('%0 0 ;%1 1 6;'));
+    await settle();
+    expect(exitsOf(cap)).toEqual([]);
+    fake.stdout.push(report('%0 1 5;%1 1 6;'));
+    await settle();
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([5]);
+  });
+});
+
+test('seam_a_killed_session_sends_an_exit_frame_on_an_idle_pane', async () => {
+  await endStack('progend05', async ({ fake, cap, lost }) => {
+    fake.stdout.push('%exit\n');
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(exitsOf(cap)[0]?.code).toBeNull();
+    expect(lost).toEqual([]);
+  });
+});
+
+test('seam_a_control_client_tmux_dropped_is_no_end_of_the_program', async () => {
+  await endStack('progend06', async ({ fake, cap, lost, settle }) => {
+    fake.stdout.push(octal('%0', 'still running') + '%exit too far behind\n');
+    await waitUntil(() => lost.length > 0, 'client reported lost');
+    expect(lost).toEqual(['too far behind']);
+    await settle();
+    expect(exitsOf(cap)).toEqual([]);
+  });
+});
+
+test('seam_a_control_client_that_dies_without_an_exit_line_is_lost_not_ended', async () => {
+  await endStack('progend07', async ({ fake, stack, cap, lost }) => {
+    fake.stdout.end();
+    await waitUntil(() => lost.length > 0, 'client reported lost');
+    expect(lost).toEqual([CLIENT_GONE]);
+    // A marker sent behind anything the loss may have sent.
+    stack.server.setGrid(90, 30);
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"resize"')), 'resize');
+    expect(exitsOf(cap)).toEqual([]);
+  });
+});
+
+test('seam_output_tmux_dropped_at_the_end_reaches_open_viewers_resumes_and_later_joins_before_the_exit', async () => {
+  await endStack('progend08', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['start', 'last words'];
+    fake.stdout.push(octalCtl('%0', 'start\r\n') + report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(textRows(await shown(cap.binaries))).toEqual(['start', 'last words']);
+    // The frame closes the stream: it counts the added bytes.
+    expect(stack.server.head).toBeGreaterThan(7);
+    expect(exitsOf(cap)).toEqual([{ t: 'exit', seq: 1, code: 3, offset: stack.server.head }]);
+    // A viewer that resumes replays the same bytes from the ring.
+    expect(textRows(await shown([stack.server.ring.read(0, stack.server.head)!]))).toEqual(['start', 'last words']);
+    const late = capture();
+    const socket = await openViewer(stack.server.sockPath, late);
+    await waitUntil(() => late.binaries.length > 0, 'late seed');
+    expect(textRows(await shown(late.binaries))).toEqual(['start', 'last words']);
+    socket.destroy();
+  });
+});
+
+test('seam_a_dropped_leave_of_the_alternate_screen_brings_the_main_screen_back', async () => {
+  await endStack('progend09', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['shell', 'bye'];
+    fake.stdout.push(octalCtl('%0', 'shell\r\n\x1b[?1049h\x1b[?1000hfull screen') + report('%0 1 0;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    const viewer = await shown(cap.binaries);
+    expect(textRows(viewer)).toEqual(['shell', 'bye']);
+    const term = viewer.term as unknown as { buffer: { active: { type: string } }; modes: { mouseTrackingMode: string } };
+    expect(term.buffer.active.type).toBe('normal');
+    expect(term.modes.mouseTrackingMode).toBe('none');
+    // A respawned program starts on the main screen: its mouse enable is
+    // withheld there.
+    expect(stack.server.withholder.alt).toBe(false);
+  });
+});
+
+test('seam_a_clean_leave_of_the_alternate_screen_sends_nothing_more', async () => {
+  await endStack('progend10', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['shell', 'bye'];
+    fake.stdout.push(octalCtl('%0', 'shell\r\n\x1b[?1049hfull screen\x1b[?1049lbye'));
+    await waitUntil(() => stack.server.head > 0, 'output');
+    const head = stack.server.head;
+    fake.stdout.push(report('%0 1 0;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(pane.looks).toBe(1);
+    expect(stack.server.head).toBe(head);
+  });
+});
+
+test('seam_a_long_dropped_output_fills_the_history_with_each_line_once', async () => {
+  await endStack('progend11', async ({ fake, pane, cap }) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`);
+    pane.lines = lines;
+    fake.stdout.push(octalCtl('%0', lines.slice(0, 40).join('\r\n')) + report('%0 1 0;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(textRows(await shown(cap.binaries))).toEqual(lines);
+    // The first look is short; the loss scrolled further than it reads.
+    expect(pane.looks).toBe(2);
+  });
+});
+
+test('seam_output_cut_inside_a_sequence_and_a_frame_leaves_joins_open', async () => {
+  await endStack('progend12', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['whole'];
+    fake.stdout.push(octalCtl('%0', '\x1b[?2026hwh\x1b]2;half a tit') + report('%0 1 0;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    const viewer = await shown(cap.binaries);
+    expect(textRows(viewer)).toEqual(['whole']);
+    expect((viewer.term as unknown as { modes: { synchronizedOutputMode: boolean } }).modes.synchronizedOutputMode).toBe(false);
+    const late = capture();
+    const socket = await openViewer(stack.server.sockPath, late);
+    await waitUntil(() => late.binaries.length > 0, 'late seed');
+    expect(stack.server.stats.degradedJoins).toBe(0);
+    socket.destroy();
+  });
+});
+
+test('seam_a_program_that_ends_inside_a_character_a_sequence_or_a_frame_leaves_a_clean_stream', async () => {
+  // `\\342\\224` are two of the three bytes of a line character. The pane shows
+  // the same text as the viewers, so the comparison alone finds nothing.
+  for (const [i, cut] of ['\\342\\224', '\\033[3', '\\033]2;tit', '\\033[?2026h'].entries()) {
+    await endStack(`cutend00${i}`, async ({ fake, pane, stack, cap }) => {
+      pane.lines = ['words'];
+      fake.stdout.push(`%output %0 words${cut}\n` + report('%0 1 0;'));
+      await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+      const late = capture();
+      const socket = await openViewer(stack.server.sockPath, late);
+      await waitUntil(() => late.binaries.length > 0, 'late seed', 900);
+      expect({ cut, rows: textRows(await shown(late.binaries)) }).toEqual({ cut, rows: ['words'] });
+      expect(stack.server.stats.degradedJoins).toBe(0);
+      // A program that runs in the pane next starts on a clean parser.
+      fake.stdout.push(report('%0 0 ;') + octalCtl('%0', 'next\x07'));
+      await waitUntil(() => Buffer.from(concat(late.binaries)).includes('next'), 'next program');
+      for (const bytes of [concat(late.binaries), stack.server.ring.read(0, stack.server.head)!]) {
+        expect({ cut, rows: textRows(await shown([bytes])) }).toEqual({ cut, rows: ['wordsnext'] });
+      }
+      socket.destroy();
+    });
+  }
+});
+
+test('seam_dropped_output_is_fetched_although_the_stall_bound_ends_a_frame_meanwhile', async () => {
+  let now = 1_000_000;
+  await endStack('progend15', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['start', 'last words'];
+    pane.onLook = () => {
+      // The tap's own frame end, while tmux reads the pane: no new output.
+      now += SYNC_STALL_MS;
+      if (pane.looks === 1) expect(stack.server.endStalledSyncFrame()).toBe(true);
+      return true;
+    };
+    fake.stdout.push(octalCtl('%0', '\x1b[?2026hstart\r\n') + report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(textRows(await shown(cap.binaries))).toEqual(['start', 'last words']);
+  }, { now: () => now });
+});
+
+test('seam_a_new_programs_output_is_never_overwritten_by_the_old_screen', async () => {
+  await endStack('progend13', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['old words'];
+    pane.onLook = () => {
+      if (pane.looks === 1) fake.stdout.push(octal('%0', 'new'));
+      return true;
+    };
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(Buffer.from(stack.server.ring.read(0, stack.server.head)!).toString('utf-8')).toBe('new');
+  });
+});
+
+test('seam_a_tmux_that_does_not_answer_delays_the_exit_frame_only_so_long', async () => {
+  await endStack('progend14', async ({ fake, pane, cap }) => {
+    pane.onLook = () => false;
+    fake.stdout.push(report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame', 2000);
+    expect(exitsOf(cap).map((e) => e.code)).toEqual([3]);
+    expect(pane.looks).toBe(1);
+  }, { exitCheckMs: 200 });
+});
+
+// ---------------------------------------------------------------------------
+// A tap process that starts beside a pane already in use (a restart)
+// ---------------------------------------------------------------------------
+
+/** Run a tap's whole start against a fake tmux that answers every command from
+ * `pane` (80x24). The answer about the pane's state waits for `release`, so a
+ * test can have a viewer join first. */
+async function bootStack(session: string, pane: FakePane, run: (h: { fake: FakeSpawn; stack: TapStack; release(): void; booted: Promise<void> }) => Promise<void>): Promise<void> {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt-boot-'));
+  const fake = new FakeSpawn();
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  let num = 1000;
+  const answer = (written: string): void => {
+    const history = Math.max(0, pane.lines.length - pane.rows);
+    if (written.includes('-J -S')) {
+      answerCapture(fake, pane, written);
+    } else if (written.includes('#{alternate_on}')) {
+      void released.then(() => fake.stdout.push(block(num++, [`%0 0 ${history}`]) + block(num++, pane.lines.slice(-pane.rows))));
+    } else {
+      for (const line of written.trimEnd().split('\n')) fake.stdout.push(block(num++, line.includes('window_width') ? [`80 ${pane.rows}`] : []));
+    }
+  };
+  const stack = createTapStack({
+    session,
+    runDir,
+    harness: 'claude',
+    // The unit passes no grid: the pane's own is only known from tmux.
+    cols: 120,
+    rows: 40,
+    epoch: 'b'.repeat(32),
+    spawn: (argv) => {
+      const proc = fake.fn(argv);
+      return {
+        ...proc,
+        stdin: {
+          write: (d: string) => {
+            proc.stdin.write(d);
+            answer(d);
+          },
+        },
+      };
+    },
+    quiesceMs: 0,
+    joinWaitMs: 5000,
+  });
+  const booted = stack.boot();
+  try {
+    await waitUntil(() => existsSync(stack.server.sockPath), 'tap socket');
+    await run({ fake, stack, release, booted });
+  } finally {
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+}
+
+test('seam_a_restarted_tap_shows_the_pane_and_its_history_to_the_first_viewer', async () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+  await bootStack('restart01', { lines, rows: 24, looks: 0, onLook: () => true }, async ({ stack, release, booted }) => {
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => stack.server.pendingJoinCount > 0, 'waiting join');
+    // The join waits for the pane, although nothing else holds it.
+    await Bun.sleep(50);
+    expect(cap.texts).toEqual([]);
+    release();
+    await booted;
+    await waitUntil(() => cap.binaries.length > 0, 'seed');
+    expect(textRows(await shown(cap.binaries))).toEqual(lines);
+    const profile = JSON.parse(cap.texts.find((t) => t.includes('"t":"profile"'))!) as { cols: number; rows: number };
+    expect([profile.cols, profile.rows]).toEqual([80, 24]);
+    socket.destroy();
+  });
+});
+
+test('seam_output_around_the_restart_capture_is_shown_once', async () => {
+  const pane: FakePane = { lines: ['old', 'before', ''], rows: 24, looks: 0, onLook: () => true };
+  await bootStack('restart02', pane, async ({ fake, stack, release, booted }) => {
+    pane.onLook = () => {
+      // Read before the capture's answer: tmux drew it first, so the capture
+      // holds it too.
+      fake.stdout.push(octalCtl('%0', 'before\r\n'));
+      void Promise.resolve().then(() => fake.stdout.push(octalCtl('%0', 'after\r\n')));
+      return true;
+    };
+    release();
+    await booted;
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => cap.binaries.length > 0, 'seed');
+    expect(textRows(await shown(cap.binaries))).toEqual(['old', 'before', 'after']);
+    // Live bytes go on from the offset of the seed.
+    fake.stdout.push(octalCtl('%0', 'live\r\n'));
+    await waitUntil(() => cap.binaries.length > 1, 'live bytes');
+    expect(textRows(await shown(cap.binaries))).toEqual(['old', 'before', 'after', 'live']);
+    socket.destroy();
+  });
+});
+
+test('seam_output_in_one_read_with_the_capture_replies_is_shown', async () => {
+  const pane: FakePane = { lines: ['old', ''], rows: 24, looks: 0, onLook: () => true, tail: octalCtl('%0', 'after\r\n') };
+  await bootStack('restart04', pane, async ({ stack, release, booted }) => {
+    release();
+    await booted;
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => cap.binaries.length > 0, 'seed');
+    expect(textRows(await shown(cap.binaries))).toEqual(['old', 'after']);
+    socket.destroy();
+  });
+});
+
+test('seam_a_first_start_on_a_blank_pane_captures_nothing_and_opens_joins', async () => {
+  const pane: FakePane = { lines: [''], rows: 24, looks: 0, onLook: () => true };
+  await bootStack('restart03', pane, async ({ fake, stack, release, booted }) => {
+    release();
+    await booted;
+    expect(pane.looks).toBe(0);
+    fake.stdout.push(octalCtl('%0', 'first\r\n'));
+    await waitUntil(() => stack.server.head === 7, 'first output');
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => cap.binaries.length > 0, 'seed');
+    expect(textRows(await shown(cap.binaries))).toEqual(['first']);
+    socket.destroy();
+  });
 });

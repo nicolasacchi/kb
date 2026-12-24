@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { PORT } from "./helpers";
 
 // G5: reading-progress chip. After a recordOpen + recordScroll round
@@ -97,7 +97,7 @@ test.describe("spa reading-progress chip", () => {
       .locator(".kb-card")
       .filter({ has: targetCard })
       .locator(".kb-card__progress");
-    await expect(cardBar).toHaveAttribute("aria-label", "50% read");
+    await expect(cardBar).toHaveAttribute("aria-label", "read up to 50%");
     await expect(cardBar).not.toHaveClass(/kb-card__progress--done/);
     // The fill style carries the percentage as a width.
     const fillWidth = await cardBar
@@ -211,6 +211,9 @@ test.describe("spa reading-progress chip", () => {
     const body = page.locator(".kb-pinsp__body");
     await expect(body).toContainText("Reading");
     await expect(page.locator(".kb-pinsp__readby").first()).toBeVisible();
-    await expect(body).toContainText("80% scrolled");
+    // Other specs open this document too, so the furthest point may be beyond
+    // the beacon's.
+    await expect(body).toContainText(/read up to \d+%/);
+    await expect(body).toContainText("at reading pace");
   });
 });

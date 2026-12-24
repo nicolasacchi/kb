@@ -6,7 +6,11 @@
 // therefore posts `{ kind: "kb:key", key }` for a CLOSED list of bare keys. The
 // parent whitelists here, then replays the key as an ordinary keydown on
 // `document.body`, so the EXISTING handlers (and their own guards) run exactly
-// as if the key had been pressed on the page. Nothing new binds a key.
+// as if the key had been pressed on the page. Nothing new binds a key. Every
+// forwarded key is a plain character, so none acts while "Single-key shortcuts"
+// is off.
+
+import { getSingleKeys } from "./singleKeys";
 
 /// Keys the runtime may forward. Must equal `FWD_KEYS` in
 /// `crates/kb-server/src/routes/artifact.rs` (a Rust test pins that side).
@@ -19,6 +23,7 @@ export const FORWARDED_KEYS: readonly string[] = [
   "n",
   "p",
   "u",
+  "x",
 ];
 
 /// The whitelisted key of a `kb:key` message, or null for anything else
@@ -40,14 +45,15 @@ export function dispatchForwardedKey(key: string, doc: Document = document): voi
 /// Route a `kb:key` message from ONE pane's frame: `r` toggles that pane's
 /// reading mode directly (the frame it came from is unambiguous, so two panes
 /// never both act); every other whitelisted key is replayed into the window's
-/// handlers. Returns the key acted on, or null when the message was dropped.
+/// handlers. Returns the key acted on, or null when the message was dropped
+/// (always, while single-key shortcuts are off).
 export function routeForwardedKey(
   msg: unknown,
   toggleReading: () => void,
   replay: (key: string) => void = dispatchForwardedKey,
 ): string | null {
   const key = forwardedKey(msg);
-  if (!key) return null;
+  if (!key || !getSingleKeys()) return null;
   if (key === "r") toggleReading();
   else replay(key);
   return key;

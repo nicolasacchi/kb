@@ -1,0 +1,171 @@
+// One terminal of the terminal page: its panel with everything the page gives it (the first prompt of a
+// launch, End, Restart, the Commands button, the switcher). The page mounts one of these per pane; a pane
+// knows nothing of the other one.
+
+import { Suspense, lazy, useEffect, useMemo, useState, type ReactElement } from "react";
+import { StateCard } from "@kb/ui/StateCard";
+import { usePhonePanel } from "../../hooks/useIsMobile";
+import { useEndTerm } from "../../components/TermControls";
+import type { TermRow } from "../../api/terms";
+import { BindingChip } from "../BindingChip";
+import { CommandsButton } from "../commands/palette/CommandsButton";
+import { pressOf } from "../focusIntent";
+import { rowActions } from "../hub/hubActions";
+import { takeFirstPrompt } from "../hub/firstPromptStash";
+import { joinHub } from "../hub/termHub";
+import { useHubRowActions } from "../hub/useHubActions";
+import { useTermPrefs } from "../hub/useTermPrefs";
+import { TermRestartContext, type TermRestartContextValue } from "../TermRestartContext";
+import TermSwitcher from "../switcher/TermSwitcher";
+import type { TermBinding } from "../binding";
+import { useTermTitle } from "../useTermTitle";
+import { EndedCard } from "../pause/EndedCard";
+
+const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
+
+/** TIDY2: a row stand-in while only a launch hint exists (Restart is then not offered). */
+function placeholderRow(id: string, harness: string): TermRow {
+  return {
+    id,
+    harness,
+    cwd: null,
+    started_unix: null,
+    resume_sid: null,
+    pane_pid: null,
+    cols: null,
+    rows: null,
+    bracket_paste_flag: false,
+    pane_dead: false,
+    exit_code: null,
+    grid_owner: null,
+    conf_version: 0,
+    anchor_pid: null,
+    stale: false,
+  };
+}
+
+const NOOP = (): void => {};
+const ASSUME_ENDED = { assumeEnded: true } as const;
+
+/**
+ * TIDY2: provides the ended card's Restart: the hub row's own restart path (resume the
+ * same session in the same cwd, carry the label/pin, kill the old row). Always rendered
+ * at the same tree position (so the panel never remounts when the row appears); with no
+ * row it provides nothing and the card offers no Restart. The context value keeps its
+ * identity until the row, the prefs or the launch state change, so the panel subtree is
+ * not handed a new object on every render of the route.
+ */
+function TermRestartHost({
+  row,
+  termId,
+  harness,
+  children,
+}: {
+  row: TermRow | undefined;
+  termId: string;
+  harness: string;
+  children: ReactElement;
+}): ReactElement {
+  const prefs = useTermPrefs();
+  const hubRow = useMemo(() => joinHub([row ?? placeholderRow(termId, harness)], [], prefs)[0]!, [row, termId, harness, prefs]);
+  const { restart, busy } = useHubRowActions(hubRow, NOOP, ASSUME_ENDED);
+  const hasRow = row !== undefined;
+  const value = useMemo((): TermRestartContextValue | null => {
+    if (!hasRow) return null;
+    const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
+    return { run: (e) => void restart(pressOf(e)), busy, why: plan.ok ? null : plan.why };
+  }, [hasRow, hubRow, restart, busy]);
+  return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
+}
+
+export interface TermPaneProps {
+  termId: string;
+  harness: string;
+  /** The terminal's row; absent while only its launch is known. */
+  row: TermRow | undefined;
+  binding: TermBinding;
+  /** This terminal was launched from this window just now. */
+  fitOnOpen: boolean;
+  /** The panel asked to go (`byFinger`: with a touch). Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`). */
+  onClose: (byFinger?: boolean) => void;
+  /** After an End: the list is read again. */
+  onEnded: () => void;
+  /** Desktop, two terminals on the page: they trade places. */
+  onSwapSides?: () => void;
+  /** BPH-S3: after the ended card's Remove (absent: the list is read again, as after an End). */
+  onRemoved?: () => void;
+}
+
+export function TermPane({
+  termId,
+  harness,
+  row,
+  binding,
+  fitOnOpen,
+  onClose,
+  onEnded,
+  onSwapSides,
+  onRemoved,
+}: TermPaneProps): ReactElement {
+  const phonePanel = usePhonePanel();
+  // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
+  // dev double-render cannot eat it); a reload or a second visit gets none.
+  const [first, setFirst] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const text = takeFirstPrompt(termId);
+    if (text !== undefined) setFirst(text);
+  }, [termId]);
+  // "Open beside" of the More menu: the switcher's list opens and asks which one. Counted, so each press asks.
+  const [asked, setAsked] = useState(0);
+  // DK-TERM-A: End is a row of the panel's own menu (the phone's is the More sheet's last row): it asks this
+  // host through `onRequestEnd`, which keeps the one confirm and the one kill (#30).
+  const endCtl = useEndTerm(onEnded);
+  const named = useTermTitle(termId);
+  const name = named !== null && named.source !== "fallback" ? named.title : undefined;
+  const ended = row?.pane_dead === true;
+  const chip = binding.presumed ? <BindingChip /> : null;
+  if (row?.ended !== undefined) {
+    // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
+    // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
+    return (
+      <EndedCard
+        term={row}
+        name={named?.title ?? harness}
+        sessionId={binding.presumed ? null : (binding.sid ?? null)}
+        onRemoved={onRemoved ?? onEnded}
+      />
+    );
+  }
+  return (
+    <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
+      <TermRestartHost row={row} termId={termId} harness={harness}>
+        <TerminalPanel
+          termId={termId}
+          sid={binding.sid ?? ""}
+          harness={harness}
+          initialInput={first}
+          fitOnOpen={fitOnOpen}
+          onClose={onClose}
+          headerActions={
+            <>
+              {chip}
+              {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
+              <TermSwitcher currentId={termId} iconOnly askBeside={asked} />
+            </>
+          }
+          switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
+          binding={chip ?? undefined}
+          onRequestEnd={
+            endCtl.available
+              ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
+              : undefined
+          }
+          endRemove={ended || row?.stale === true}
+          endPending={endCtl.pending}
+          onOpenBeside={() => setAsked((n) => n + 1)}
+          onSwapSides={onSwapSides}
+        />
+      </TermRestartHost>
+    </Suspense>
+  );
+}

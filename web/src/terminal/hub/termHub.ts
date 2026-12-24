@@ -2,25 +2,43 @@
 //
 // No React, no DOM, no clock: the join of terminal rows with live-session rows,
 // the row order, the filters and the one URL builder/parser for `/terminals`.
-// Labels and pins arrive as plain arguments (see termPrefs.ts for the browser
-// storage). Nothing here fetches anything.
+// A row's own label, pin and program title are the server's and always win. The
+// browser-local ones and the remembered names arrive as plain arguments (see
+// termPrefs.ts): a local label or pin speaks for a row that has none, a
+// remembered title for a row that lacks the field. Nothing here fetches anything.
+//
+// A row carries two readings of the same daemon facts: `tier` is the ORDER
+// (a pin is a tier), `run` is what the terminal is doing (a pin is not a run
+// state). Neither is ever guessed from screen text.
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { isLaunchHarness } from "../../lib/termLaunch";
+import { describeActivity, isUnplaced } from "./activity";
+import { resolveTitle, type AutoNameEntry } from "./autoName";
+import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
 
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
 export interface HubRow {
-  term: TermRow;
+  term: WholeTermRow;
   /** The live-status row whose `session_id` equals the term's; null when unbound or absent. */
   live: LiveStatusRow | null;
   tier: HubTier;
+  /** What the terminal is doing; never "pinned" (a pinned terminal is still working or idle). */
+  run: RunState;
+  /** `run` in words plus the typed facts behind it. */
+  activity: TermActivity;
   label: string | null;
   pinned: boolean;
-  /** label, else the live title, else "ended terminal" (a stale row), else "starting…" (unbound), else the project name. */
+  /** The name from the one ladder (`resolveTitle`). */
   title: string;
-  /** Basename of the term's cwd ("/" for the root or an empty cwd, "unknown" when the runner reported none). */
+  /** Which rung of the ladder produced `title`. */
+  titleSource: TitleSource;
+  /**
+   * Basename of the term's cwd ("/" for the root); `UNPLACED_PROJECT` for a
+   * terminal that does not answer and whose folder this browser never learned.
+   */
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
   needsSince: number | null;
@@ -50,11 +68,55 @@ export interface HubUrlInput {
 }
 
 export interface HubPrefs {
+  /** Browser-local labels and pins: for a runner that does not keep them, or not moved to it yet. */
   labels: Readonly<Record<string, string>>;
   pins: ReadonlySet<string>;
+  /** Automatic names this browser remembers, by term id. */
+  names?: Readonly<Record<string, AutoNameEntry>>;
 }
 
 export const HUB_PATH = "/terminals";
+
+/**
+ * The project of a stale terminal with no known cwd. Not "/": that is the root
+ * directory, and this terminal is in no folder we can name. It reads as the
+ * heading of its own group.
+ */
+export const UNPLACED_PROJECT = "Not answering";
+
+/** A `TermRow` whose runner facts are made whole ("" and 0 stand for "not known"); see `coerceTermFacts`. */
+export type WholeTermRow = Omit<TermRow, "harness" | "cwd" | "started_unix" | "pane_pid" | "cols" | "rows"> & {
+  harness: string;
+  cwd: string;
+  started_unix: number;
+  pane_pid: number;
+  cols: number;
+  rows: number;
+};
+
+/**
+ * The daemon lists a terminal whose holder does not answer with EVERY runner
+ * fact null (`harness`, `cwd`, `started_unix`, `pane_pid`, `cols`, `rows`),
+ * whatever `TermRow` says. This is the row with those as ""/0, so nothing
+ * downstream meets a null; a complete row is returned as it is.
+ */
+export function coerceTermFacts(term: TermRow): WholeTermRow {
+  const t: Record<"harness" | "cwd" | "started_unix" | "pane_pid" | "cols" | "rows", unknown> = term;
+  const str = (v: unknown): v is string => typeof v === "string";
+  const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (str(t.harness) && str(t.cwd) && num(t.started_unix) && num(t.pane_pid) && num(t.cols) && num(t.rows)) {
+    return term as WholeTermRow;
+  }
+  return {
+    ...term,
+    harness: str(t.harness) ? t.harness : "",
+    cwd: str(t.cwd) ? t.cwd : "",
+    started_unix: num(t.started_unix) ? t.started_unix : 0,
+    pane_pid: num(t.pane_pid) ? t.pane_pid : 0,
+    cols: num(t.cols) ? t.cols : 0,
+    rows: num(t.rows) ? t.rows : 0,
+  };
+}
 
 /** Router state stamped on an entry reached FROM the hub. `depth` counts the entries pushed since the
  * hub (1 for the row's own push, +1 per terminal-to-terminal switch), so a phone's panel close can
@@ -95,7 +157,8 @@ export function termHarness(term: Pick<TermRow, "harness">): string {
   return typeof term.harness === "string" && term.harness !== "" ? term.harness : UNKNOWN_FACT;
 }
 
-function cwdProject(cwd: string | null | undefined): string {
+/** Basename of a directory, "/" for the root, "unknown" when the runner reported none. */
+export function cwdProject(cwd: string | null | undefined): string {
   // A stale row's cwd is null and stays null (the wire type says so); a
   // non-string from any other source must not crash every page either.
   if (typeof cwd !== "string") return UNKNOWN_FACT;
@@ -108,9 +171,13 @@ function isBlocked(term: TermRow, live: LiveStatusRow | null): boolean {
   return term.blocked === true || live?.blocked === true;
 }
 
-function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean): HubTier {
-  // BPH-S3: a terminal that carries an `ended` fact is ended whatever the pane says (a paused one has no pane).
-  if (term.pane_dead || term.ended !== undefined) return "ended";
+/** Own-property read: a term id such as "constructor" must not reach the prototype. */
+function own<T>(rec: Readonly<Record<string, T>> | undefined, id: string): T | undefined {
+  return rec !== undefined && Object.prototype.hasOwnProperty.call(rec, id) ? rec[id] : undefined;
+}
+
+function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean, ended: boolean): HubTier {
+  if (ended) return "ended";
   if (isBlocked(term, live)) return "needs";
   if (pinned) return "pinned";
   const s = live?.state ?? term.state ?? null;
@@ -128,23 +195,46 @@ export function joinHub(
 ): HubRow[] {
   const bySid = new Map<string, LiveStatusRow>();
   for (const l of live) if (!bySid.has(l.session_id)) bySid.set(l.session_id, l);
-  return terms.map((term) => {
+  return terms.map((given) => {
+    // First thing: a caller may hand in the daemon's stale shape (null facts) directly.
+    const term = coerceTermFacts(given);
     const sid = term.session_id ?? null;
     const lv = sid !== null ? (bySid.get(sid) ?? null) : null;
-    const rawLabel = Object.prototype.hasOwnProperty.call(prefs.labels, term.id)
-      ? prefs.labels[term.id]
-      : null;
-    const label = rawLabel !== null && rawLabel !== "" ? rawLabel : null;
-    const pinned = prefs.pins.has(term.id);
-    const project = cwdProject(term.cwd);
-    const tier = tierOf(term, lv, pinned);
-    const title =
-      label ?? lv?.title ?? (term.stale === true ? "ended terminal" : sid === null && term.ended === undefined ? "starting…" : project);
+    // A local copy is forgotten once the server has it, so one that is left speaks where the server has none.
+    const label = term.label || own(prefs.labels, term.id) || null;
+    const pinned = term.pinned === true || prefs.pins.has(term.id);
+    const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
+    // Ended, for every surface and every reading of the row = the pane died, its holder does
+    // not answer, or it carries an `ended` fact (BPH-S3: a paused one has no pane).
+    // `tier === "ended"` holds exactly when `run === "ended"`.
+    const ended = term.pane_dead || term.stale || term.ended !== undefined;
+    const tier = tierOf(term, lv, pinned, ended);
+    const run = runOf({
+      paneDead: ended,
+      blocked: isBlocked(term, lv),
+      state: lv?.state ?? term.state ?? null,
+      bound: sid !== null,
+    });
+    const { title, source: titleSource } = resolveTitle({
+      id: term.id,
+      label,
+      live: lv,
+      bound: sid !== null,
+      sid,
+      paneDead: ended,
+      project,
+      harness: term.harness,
+      cwd: term.cwd,
+      started: term.started_unix,
+      programTitle: term.title,
+      remembered: own(prefs.names, term.id),
+    });
     const needsSince =
       tier === "needs"
         ? ((lv?.blocked ? (lv.blocked_since_unix ?? lv.since_unix) : null) ?? term.started_unix)
         : null;
-    return { term, live: lv, tier, label, pinned, title, project, needsSince };
+    const activity = describeActivity(term, lv, run, needsSince);
+    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince };
   });
 }
 

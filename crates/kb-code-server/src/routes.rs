@@ -5510,18 +5510,13 @@ pub async fn branches_route(
             .chain(remotes)
             .map(|r| {
                 let last = git.commit_info(&r.target_sha).ok().map(|c| BranchLast {
-                    // `CommitInfo::title` is gix's raw, lossless
-                    // `MessageRef::title` — for a single-line message (no
-                    // blank-line body separator) that's the WHOLE message
-                    // verbatim, trailing newline included (see
-                    // `git::commit`'s own module doc/tests). Every other
-                    // `subject` field in this crate's wire responses
-                    // (`CommitMeta::subject`, `CommitSummary::subject`)
-                    // comes from git's `%s` format placeholder instead,
-                    // which never carries one — trimmed here so
-                    // `branches/1`'s `last.subject` matches that same
-                    // convention rather than leaking gix's own internal
-                    // representation.
+                    // `CommitInfo::title` is gix's `MessageRef::title`,
+                    // which drops the final newline but keeps any other
+                    // trailing whitespace. Every other `subject` field in
+                    // this crate's wire responses (`CommitMeta::subject`,
+                    // `CommitSummary::subject`) comes from git's `%s`
+                    // format placeholder, which never carries any, so
+                    // `branches/1`'s `last.subject` is trimmed to match.
                     subject: c.title.trim_end().to_string(),
                     author_time: c.author_time_unix,
                 });
@@ -5999,9 +5994,9 @@ pub struct StacksResponse {
 }
 
 /// Branch-tip enumeration shared by the two stacks routes, CAPPED at
-/// `branches::MAX_BRANCHES` (same ceiling as `/api/branches`). Detection
-/// is O(branches²) `git merge-base` spawns — an uncapped 500-branch repo
-/// would turn one GET into tens of thousands of subprocesses. Sorted by
+/// `branches::MAX_BRANCHES` (same ceiling as `/api/branches`). The first
+/// detection walks the commit graph once per pair of branches, so its cost
+/// grows with the square of their number. Sorted by
 /// name BEFORE the cap so the surviving set is deterministic.
 fn stack_branch_tips(
     repo_path: &std::path::Path,

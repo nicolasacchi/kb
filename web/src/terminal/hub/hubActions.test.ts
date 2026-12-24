@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import { joinHub, type HubRow } from "./termHub";
-import { isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
+import { clearCompletedPlan, isEndedRow, problemDetail, resumeToken, rowActions } from "./hubActions";
 
 const term = (o: Partial<TermRow> = {}): TermRow => ({
   id: "t1",
@@ -25,6 +25,41 @@ const term = (o: Partial<TermRow> = {}): TermRow => ({
 const row = (o: Partial<TermRow> = {}): HubRow =>
   joinHub([term(o)], [], { labels: {}, pins: new Set() })[0];
 
+describe("clearCompletedPlan", () => {
+  const rows = (ts: TermRow[]): HubRow[] => joinHub(ts, [], { labels: {}, pins: new Set() });
+
+  it("removes every ended row, a stale one reap-only, and never a live one (BPH-A4)", () => {
+    const plan = clearCompletedPlan(
+      rows([
+        term({ id: "live1" }),
+        term({ id: "dead1", pane_dead: true }),
+        term({ id: "gone1", stale: true }),
+        term({ id: "dead2", pane_dead: true, exit_code: 1 }),
+        term({ id: "both", pane_dead: true, stale: true }),
+      ]),
+    );
+    expect(plan.targets).toEqual([
+      { id: "dead1", stale: false },
+      { id: "gone1", stale: true },
+      { id: "dead2", stale: false },
+      { id: "both", stale: false },
+    ]);
+    expect(plan.title).toBe("Remove 4 ended terminals");
+  });
+
+  it("offers stale rows too, and nothing when every row runs", () => {
+    const all = rows([term({ id: "live1" }), term({ id: "gone1", stale: true }), term({ id: "gone2", stale: true })]);
+    expect(clearCompletedPlan(all).targets.map((t) => t.id)).toEqual(["gone1", "gone2"]);
+    expect(clearCompletedPlan(rows([term({ id: "live1" })])).targets).toEqual([]);
+  });
+
+  it("the confirm says what goes and that running terminals are not touched", () => {
+    const base = "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.";
+    const dead = term({ id: "dead1", pane_dead: true });
+    expect(clearCompletedPlan(rows([dead]))).toMatchObject({ title: "Remove 1 ended terminal", body: base });
+  });
+});
+
 describe("rowActions", () => {
   it("a live row can be ended and duplicated, never removed or restarted", () => {
     const a = rowActions(row({ session_id: "s-1" }));
@@ -42,11 +77,20 @@ describe("rowActions", () => {
     expect(a.restart).toEqual({ ok: true, sid: "s-1" });
   });
 
-  it("a stale row counts as ended", () => {
+  it("a stale row is filed as ended and can be restarted, and its action is Remove (reap-only, BPH-A4)", () => {
     const r = row({ stale: true, resume_sid: "s-2" });
     expect(isEndedRow(r)).toBe(true);
-    expect(rowActions(r).remove).toBe(true);
-    expect(rowActions(r).restart).toEqual({ ok: true, sid: "s-2" });
+    const a = rowActions(r);
+    expect(a.restart).toEqual({ ok: true, sid: "s-2" });
+    // It may be alive: Remove is reap-only, so a holder that answers is never ended; Restart asks first.
+    expect([a.end, a.remove, a.unanswering]).toEqual([false, true, true]);
+  });
+
+  it("only a row that is stale and not reported dead is unanswering", () => {
+    expect(rowActions(row()).unanswering).toBe(false);
+    expect(rowActions(row({ pane_dead: true })).unanswering).toBe(false);
+    const both = rowActions(row({ pane_dead: true, stale: true }));
+    expect([both.end, both.remove, both.unanswering]).toEqual([false, true, false]);
   });
 
   it("session_id wins over resume_sid", () => {

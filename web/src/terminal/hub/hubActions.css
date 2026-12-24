@@ -38,15 +38,21 @@
   opacity: 0.5;
   cursor: default;
 }
+/* Wide enough for the longest label (MAX_LABEL_CHARS); the row's link gives up the room. */
 .kb-hubact__input {
+  box-sizing: border-box;
   min-height: 36px;
-  width: 12em;
+  width: 40ch;
   max-width: 40vw;
   padding: 0 var(--pad-2);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--ink);
+}
+.kb-hubact__input::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
 }
 .kb-hubact__menu {
   position: absolute;
@@ -64,6 +70,12 @@
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
   box-shadow: var(--shadow-card-hover);
+}
+/* No room below the row (HubRowActions sets it when the menu opens). */
+.kb-hubact__menu[data-up] {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 var(--pad-1);
 }
 .kb-hubact__item {
   min-height: 36px;
@@ -97,8 +109,7 @@
   }
 }
 
-/* Clear ended: a bordered button on desktop (a sibling of the Ended details,
-   overlaid on its summary row); the note is a caption. */
+/* Clear completed: a bordered button in the tools row under the groups; the note is a caption. */
 .kb-hub__clear {
   margin-left: var(--pad-3);
   min-height: 28px;
@@ -127,14 +138,9 @@
     min-height: 44px;
   }
 }
-/* PHUIHUB: on a phone the Ended summary draws a rotating chevron icon (no CSS
- * triangle) and "Clear ended" is a 44 px trash icon button at the right end of the
- * summary row, a sibling of the details sharing its first grid row. */
+/* PHUIHUB: on a phone each project's Completed summary draws a rotating chevron icon (no CSS
+ * triangle). */
 @media (max-width: 860px) {
-  .kb-hub__ended-wrap {
-    grid-template-columns: minmax(0, 1fr) var(--touch-min);
-    align-items: center;
-  }
   .kb-hub__ended > summary {
     display: flex;
     align-items: center;
@@ -151,18 +157,6 @@
   }
   .kb-hub__ended[open] .kb-hub__chev {
     transform: rotate(90deg);
-  }
-  .kb-hub__ended-wrap > .kb-hub__clear {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--touch-min);
-    height: var(--touch-min);
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--ink-mute);
   }
 }
 @media (max-width: 860px) and (prefers-reduced-motion: no-preference) {

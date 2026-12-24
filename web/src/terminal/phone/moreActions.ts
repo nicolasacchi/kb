@@ -4,7 +4,7 @@
 // take/release calls), Commands in the key bar (it owns the sheet), the replies editor in the quick replies
 // (they own the list). More is rendered by the panel, so each owner REGISTERS a handler here and More only
 // calls it. One tiny external store, phone-local: no server, no persistence, nothing survives the panel.
-// Font size and full screen are owned by the panel itself and reach More as props, not through this store.
+// Text size and full screen are owned by the panel itself and reach More as props, not through this store.
 
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 

@@ -8,6 +8,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
+import { invalidateNow } from "../../api/eventRefresh";
 import type { KeptFile } from "../../api/generated/KeptFile";
 import type { TermRow } from "../../api/terms";
 import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
@@ -60,7 +61,7 @@ function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefine
     try {
       const a = await sendKeptToTerminal(termId, item, { transport: currentUploadTransport() });
       addRecent(termId, a);
-      void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+      invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
       // The path only: no Enter, the operator presses it.
       await pastePath(termId, a.path);
       setNote("Path pasted. Press Enter in the terminal yourself.");

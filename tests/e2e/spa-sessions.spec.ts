@@ -1,5 +1,6 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { appendFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { join } from "node:path";
 import {
   PORT,
@@ -1455,26 +1456,45 @@ test.describe("DK-SESS-A - desktop /sessions chrome", () => {
       },
     });
     expect(seed.ok()).toBeTruthy();
+
+    const deadline = Date.now() + 15_000;
+    let surfaced = false;
+    while (Date.now() < deadline) {
+      const r = await page.request.get(`${base}/api/sessions`);
+      if (r.ok()) {
+        const b = (await r.json()) as { sessions: { session_id: string }[] };
+        if (b.sessions.some((s) => s.session_id === sid)) {
+          surfaced = true;
+          break;
+        }
+      }
+      await new Promise((rs) => setTimeout(rs, 200));
+    }
+    expect(surfaced, "seeded session must surface in /api/sessions").toBeTruthy();
+
     await page.goto(`${base}/sessions`);
     const row = page.locator(`[data-session-id="${sid}"]`);
     await expect(row).toBeVisible({ timeout: 15_000 });
 
     // One head row: the title, the pill and the Worklog tabs share a line.
-    const head = page.locator(".kb-ses__head");
-    const h1 = await head.locator("h1").boundingBox();
-    const pill = await page.locator('[data-testid="sessions-project-pill"]').boundingBox();
-    const tabs = await head.locator("nav.kb-sectiontabs").boundingBox();
-    expect(h1 && pill && tabs).toBeTruthy();
-    expect(Math.abs((pill!.y + pill!.height / 2) - (h1!.y + h1!.height / 2))).toBeLessThan(h1!.height);
-    expect(Math.abs((tabs!.y + tabs!.height / 2) - (h1!.y + h1!.height / 2))).toBeLessThan(h1!.height);
+    await expect(async () => {
+      const { h1, pill, tabs } = await boxesOf(page, {
+        h1: ".kb-ses__head h1",
+        pill: '[data-testid="sessions-project-pill"]',
+        tabs: ".kb-ses__head nav.kb-sectiontabs",
+      });
+      expect(Math.abs((pill.y + pill.height / 2) - (h1.y + h1.height / 2))).toBeLessThan(h1.height);
+      expect(Math.abs((tabs.y + tabs.height / 2) - (h1.y + h1.height / 2))).toBeLessThan(h1.height);
+    }).toPass(SETTLE);
 
     // One bar, one meta line, in that order, the meta line holding the count.
     await expect(page.locator("[data-kb-viewbar]")).toHaveCount(1);
     await expect(page.locator(".kb-ses__metaline")).toHaveCount(1);
     await expect(page.locator('[data-testid="sessions-meta-line"] [data-testid="sessions-count"]')).toContainText("session");
-    const bar = await page.locator(".kb-ses__viewbar").boundingBox();
-    const meta = await page.locator(".kb-ses__metaline").boundingBox();
-    expect(meta!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+    await expect(async () => {
+      const { bar, meta } = await boxesOf(page, { bar: ".kb-ses__viewbar", meta: ".kb-ses__metaline" });
+      expect(meta.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
+    }).toPass(SETTLE);
 
     // Selecting the row marks it with a 2px accent bar and opens the rail at its clamped width.
     await row.locator(".kb-ses__row-btn").click();

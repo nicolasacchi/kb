@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // Obsidian-class markdown editor (CodeMirror 6). The shared MarkdownEditor keeps
@@ -54,11 +54,15 @@ test.describe("markdown editor — CodeMirror 6", () => {
     await page.locator(cm).click();
     await page.keyboard.press("/");
     await expect(page.locator(".cm-tooltip-autocomplete")).toBeVisible();
-    await page.keyboard.type("quote");
-    // Wait for the typing-debounced filter to settle on "Quote" before Enter,
-    // else acceptCompletion fires with no active selection (a newline instead).
+    // CodeMirror ignores an accept key during the first 75 ms a completion
+    // list is open (`interactionDelay` of @codemirror/autocomplete), and Enter
+    // then inserts a newline. Typed without a delay, the whole word and Enter
+    // land inside that window on a fast machine (43-57 ms in the traces).
+    await page.keyboard.type("quote", { delay: 25 });
+    // The unfiltered list already shows "Quote"; it is the SELECTED option
+    // only once the filter has run.
     await expect(
-      page.getByRole("option", { name: /Quote/ }),
+      page.getByRole("option", { name: /Quote/, selected: true }),
     ).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(panel.locator(mirror)).toHaveValue("> ");

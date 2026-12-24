@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // GLANCE3 - the /sessions Now band's By folder view. Beats go straight to the daemon (the hook's own wire
@@ -77,8 +77,8 @@ test.describe("By folder", () => {
     await expect(row.getByRole("link")).toHaveCount(await row.getByTestId("nowf-open-terminal").count() + 1);
 
     // The summary line and the Header chip anchor.
-    await expect(page.getByTestId("now-summary")).toContainText("need you");
-    await expect(page.getByTestId("now-summary-needyou")).toHaveText(/^\d+ need you$/);
+    await expect(page.getByTestId("now-summary")).toContainText(/needs? you/);
+    await expect(page.getByTestId("now-summary-needyou")).toHaveText(/^(1 needs|(?!1 )\d+ need) you$/);
     expect(await page.locator("#kb-now-blocked").count()).toBe(1);
     await expect(page.getByTestId("header-waiting")).toHaveAttribute("href", /#kb-now-blocked$/);
 

@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { endRoutes, test, expect, type BrowserContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -120,7 +120,8 @@ for (const phone of [false, true]) {
 
     test("add two, reorder, Send pastes one line without Enter and the item moves to Done", async ({ page }) => {
       const s = newSrv();
-      const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true });
+      // The card names the project the mocked detail names (the rail reads it off the card).
+      const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, drive: true, project: "demo" });
       await admit(page);
       await mockPrompts(page, s);
       await openNow(page, phone);
@@ -177,7 +178,7 @@ test.describe("PQUI second device", () => {
       const a = await ctx.newPage();
       const b = await ctx.newPage();
       for (const p of [a, b]) {
-        await installFakeTerminal(p, { total: 300, seedLines: 100, drive: true });
+        await installFakeTerminal(p, { total: 300, seedLines: 100, drive: true, project: "demo" });
         await admit(p);
         await mockPrompts(p, s);
       }
@@ -193,6 +194,7 @@ test.describe("PQUI second device", () => {
       emit(s.rev);
       await expect.poll(() => texts(b), { timeout: 20_000 }).toEqual(["from device A"]);
     } finally {
+      await endRoutes(ctx);
       await ctx.close();
     }
   });

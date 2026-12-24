@@ -1,11 +1,14 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // RAILNOW - the Now tab (first tab of the terminal's right panel). The live
 // status and the session card are mocked with synthetic values; unblocking the
 // mocked row must remove the needs-you section and the badge on the next
-// live-status poll. CHROMIUM desktop only.
+// live-status poll. TERMUI: for a verified session the tab leads with the
+// session pulse (the same facts as graphics, each block saying how fresh it
+// is), and the rail's 44 px mini strip carries the tab's badge and the jump to
+// the request. CHROMIUM desktop only.
 
 const T0 = Math.floor(Date.now() / 1000);
 
@@ -83,10 +86,73 @@ test.describe("RAILNOW Now tab", () => {
     // PQUI filled the seam: the queue section is visible (unbound caption here).
     await expect(page.locator('[data-testid="now-queue"]')).toBeVisible();
 
+    // TERMUI: the pulse leads the tab, above the sections (which are unchanged). One block per fact that
+    // was reported, none for a fact that was not (no cost here), every block with its freshness line.
+    const pulse = page.locator('[data-testid="now-pulse"]');
+    await expect(pulse).toBeVisible();
+    await expect(pulse).toHaveAccessibleName("Session pulse");
+    await expect(page.locator('[data-testid="pulse-empty"]')).toHaveCount(0);
+    // Both boxes in one read: the tab still grows while its facts arrive.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const box = (id: string) => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+          return box("now-pulse").bottom - box("now-sec-needs").top;
+        }),
+        { message: "the pulse sits above the first section" },
+      )
+      .toBeLessThanOrEqual(0.5);
+    await expect(pulse.locator('[data-testid="pulse-context"] h3')).toHaveText("Context 41%");
+    await expect(pulse.locator('[data-testid="pulse-cost"]')).toHaveCount(0);
+    await expect(pulse.locator('[data-testid="pulse-time"] h3')).toHaveText("Time split");
+    await expect(pulse.locator('[data-testid="pulse-tokens"]')).toContainText("Cache hit");
+    await expect(pulse.locator('[data-testid="pulse-tokens"] [data-testid="pulse-meter-cache_hit"]')).toContainText("75%");
+    await expect(pulse.locator('[data-testid="pulse-turns-counts"]')).toHaveText("2 turns · 5 tool calls");
+    for (const block of ["context", "time", "tokens", "turns"]) {
+      await expect(pulse.locator(`[data-testid="pulse-fresh-${block}"]`), `${block} says how fresh it is`).not.toBeEmpty();
+    }
+
     state.blocked = false;
     await expect(tab.locator(".kb-termshell__badge")).toHaveCount(0, { timeout: 25_000 });
     await expect(page.locator('[data-testid="now-sec-needs"]')).toHaveCount(0);
     expect(state.livePaths).toEqual([]);
+  });
+
+  // TERMUI: the rail shrunk to its strip still says the terminal needs you: the Now icon carries the tab's
+  // badge, and the state block is the jump to the request (the full rail on Conversation).
+  test("mini strip: the Now icon carries the badge and the needs-you state jumps to the request", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await page.route("**/api/sessions/live-status", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [liveRow(true)] }) }),
+    );
+    await page.route(new RegExp(`/api/sessions/${SID}/card$`), (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(card) }),
+    );
+    await page.addInitScript(() => {
+      window.localStorage.setItem("kb-term-rail-open", "1");
+      window.localStorage.setItem("kb-term-rail-mini", "1");
+    });
+    await page.goto(`${BASE}/term/${TERM_ID}`);
+    const shell = page.locator('[data-testid="term-shell"]');
+    await expect(shell).toHaveAttribute("data-rail", "mini", { timeout: 20_000 });
+    // No tab body is mounted: the Now sections are not in the page.
+    await expect(page.locator('[data-testid="now-sec-needs"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="now-pulse"]')).toHaveCount(0);
+    const now = page.locator('[data-testid="mini-tab-now"]');
+    await expect(page.locator('[data-testid="mini-badge-now"]')).toHaveText("1", { timeout: 20_000 });
+    await expect(now).toHaveAttribute("aria-label", "Open Now, 1 pending");
+    await expect(page.locator('[data-testid="mini-badge-conversation"]')).toHaveCount(0);
+    const state = page.locator('button[data-testid="mini-state"]');
+    await expect(state).toHaveAttribute("data-run", "needs");
+    await expect(state).toHaveAccessibleName(/^Go to the request: needs you/);
+    await expect(page.locator('[data-testid="mini-context"]')).toContainText("41");
+
+    await state.click();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(page.locator('[data-testid="term-tab-conversation"]')).toHaveAttribute("aria-selected", "true");
+    // The Now tab of the full rail shows the same count the icon did.
+    await expect(page.locator('[data-testid="term-tab-now"] .kb-termshell__badge')).toHaveText("1");
   });
 
   test("NOWSUB: the subagents line expands to read-only rows from the card; no children or live request", async ({ page }) => {

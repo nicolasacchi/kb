@@ -2289,6 +2289,10 @@ found`. The code says so itself — `review_agent.rs`'s test
 `exit_codes_are_the_shipped_numbers` carries the comment "README §13's
 table was NOT adopted; these are envelope.rs's".
 
+A `review list` that times out on a large repository is usually a first read: the
+daemon runs one git process per review whose diff it has not read since it
+started, and keeps the result in memory. Repeat the command.
+
 A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
 these: the rest of the output is dropped and the verb keeps its own code. A
 verb that follows a stream (`events`, `watch`, `--watch`) stops with 0.
@@ -2300,7 +2304,7 @@ verb that follows a stream (`events`, `watch`, `--watch`) stops with 0.
 | 2 | usage | a clap parse error, a malformed `<id>`/`pr:<N>`/`<id>/ps<n>` address, an ambiguous `pr:<N>`, or a daemon 400 (any verb) |
 | 3 | conflict | HTTP 409, HTTP 503 (including a store still seeding), a `verify` that FAILS, and a `lint` ERROR — the request was fine, the state refuses it |
 | 4 | refused | an UNAMBIGUOUS 401/403 bearer-auth failure, including the secret denylist; or `needs-daemon-host` — a loopback-only route's bodiless 404 when `/api/identity` says the caller is not loopback |
-| 5 | unreachable | the daemon could not be reached at all — connection refused, DNS failure, timeout; never got as far as an HTTP status. A timeout on a MUTATING verb is the exception to "never got as far": the daemon may already have accepted the work, so read its state first (`kb-code review status` for a review verb) before re-running. Only `review retrack` gives a timeout its own envelope code (`timeout`); on every other verb exit 5 alone cannot tell a timeout from a refused connection. |
+| 5 | unreachable | the daemon could not be reached at all — connection refused, DNS failure, timeout; never got as far as an HTTP status. A timeout on a MUTATING verb is the exception to "never got as far": the daemon may already have accepted the work, so read its state first (`kb-code review status` for a review verb) before re-running. Only `review retrack` gives a timeout its own envelope code (`timeout`); on every other verb exit 5 alone cannot tell a timeout from a refused connection; the message of most verbs does (`no answer within the client's time limit` against `is kb-code-server running`). |
 | 6 | upstream | an upstream the daemon depends on failed: a forge fetch/API call that is offline, unauthenticated or vanished (`store sync`, a `sync` job whose forge leg failed) |
 | 7 | partial | the verb partly succeeded — `sync --open` synced some PRs and failed others, `store sync` fetched some members and not all. The envelope carries `degraded: true` |
 | 8 | not found | EVERY HTTP 404 — the status alone decides it, never the body (any verb) |
@@ -2534,9 +2538,9 @@ omit the field).
 **Wire types (V76-R4a).** kb-code-server exports a curated set of HTTP
 wire structs through ts-rs (the same generator kb-server uses, not
 schemars) behind the `ts-export` cargo feature. `just gen-ts-code` writes
-committed files to `web-code/src/api/generated/`; the `code-drift` CI job
-regenerates and `git diff --exit-code`s that directory (its own job —
-never a step on the kb SPA `drift` job). A `#[serde(skip_serializing_if)]`
+committed files to `web-code/src/api/generated/`; the last step of the
+`code-test` CI job (`just gen-ts-code-check`) regenerates that directory and
+fails when it differs. A `#[serde(skip_serializing_if)]`
 field is `field?: T` on the TS side (`#[ts(optional)]`); readers that
 still see a `Vec` must guard with `?? []`. Never hand-write a type the
 generator already emits.
@@ -3831,7 +3835,7 @@ plain text.
 **Both `POST /api/highlight` handlers parse off the async worker (V80-H1).**
 `highlight_snippet` builds a fresh `tree_sitter::Parser` and runs a full
 parse per item — up to 64 per batch. Both handlers now run that inside
-`tokio::task::spawn_blocking` (`highlight.rs:798-835`), the same discipline
+`tokio::task::spawn_blocking` (`highlight.rs:753-790`), the same discipline
 `routes::diff_route` uses for its `git diff` subprocess
 (`crates/kb-code-server/src/routes.rs:2282-2298`).
 This is invisible in the contract: response bodies, status codes, the

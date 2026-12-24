@@ -16,6 +16,8 @@ import { useTermRail } from "./rail/context";
 
 beforeEach(() => {
   window.localStorage.clear();
+  // Wide enough that the rail is shown open.
+  vi.stubGlobal("innerWidth", 1920);
   vi.stubGlobal(
     "matchMedia",
     (q: string) =>

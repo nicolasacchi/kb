@@ -66,6 +66,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/kb/{kb}/artifacts/{id}` | `routes::artifacts::delete` |
 | PUT | `/api/kb/{kb}/artifacts/{id}/content` | `routes::artifacts::put_content` |
 | GET | `/api/kb/{kb}/artifacts/{id}/diff` | `routes::versions::diff` |
+| PUT | `/api/kb/{kb}/artifacts/{id}/mark` | `routes::history::put_mark` |
 | PATCH | `/api/kb/{kb}/artifacts/{id}/meta` | `routes::artifacts::patch_meta` |
 | GET | `/api/kb/{kb}/artifacts/{id}/prompt` | `routes::prompt::get` |
 | GET | `/api/kb/{kb}/artifacts/{id}/reading` | `routes::history::get_reading` |
@@ -283,6 +284,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/slates/{slug}/reopen` | `routes::slates::reopen` |
 | POST | `/api/slates/{slug}/rotate` | `routes::slates::rotate` |
 | GET | `/api/stats` | `routes::stats::cross` |
+| GET | `/api/term-launches` | `terminal::launches::list` |
+| POST | `/api/term-launches` | `terminal::launches::add` |
+| DELETE | `/api/term-launches/{id}` | `terminal::launches::delete` |
+| PATCH | `/api/term-launches/{id}` | `terminal::launches::patch` |
 | GET | `/api/term-prompts/{project}` | `terminal::prompts::list` |
 | POST | `/api/term-prompts/{project}` | `terminal::prompts::add` |
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
@@ -294,6 +299,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
+| POST | `/api/terms/search` | `terminal::search::search` |
+| PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |
@@ -320,4 +327,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_310 routes._
+_317 routes._

@@ -10,8 +10,8 @@ import type { ConvRow } from "../../../api/generated/ConvRow";
 import { useConfirmOptional } from "../../../components/ConfirmProvider";
 import { useTermRail } from "../context";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
-import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { toast } from "../../../lib/toast";
+import { focusStayed } from "../../barFocus";
 import { refocusTermInput } from "../../commands/palette/CommandList";
 import { flattenToLine } from "../../commands/palette/flatten";
 import { focusTerminalPane } from "../../commands/palette/sendEntry";
@@ -20,11 +20,11 @@ import { PromptsApiError } from "../../prompts/promptsApi";
 import { textOk, validProject } from "../../prompts/promptsModel";
 import { FLATTENED_CAPTION } from "../../prompts/sendPrompt";
 import { usePromptActions } from "../../prompts/usePrompts";
-import { useTerms } from "../../useTerms";
 import { excerpt } from "../conversationRows";
 import { PASTED_CAPTION } from "../now/NowQueueSeam";
 import { fetchTurnPrompt } from "./turnText";
-import { resendState, type ResendState } from "./resendModel";
+import type { ResendState } from "./resendModel";
+import { useSendGate } from "./useSendGate";
 
 export const LOAD_FAILED = "Could not load the full prompt";
 export const TOO_LONG_CAPTION = "Too long for the queue";
@@ -73,11 +73,7 @@ export function useResend(args: {
   const confirm = useConfirmOptional() ?? declineAll;
   const phone = usePhonePanel();
   const { onPasted } = useTermRail();
-  const { terms, isLoading: termsLoading } = useTerms();
-  const { rows: live } = useLiveSessions();
-  const row = terms.find((t) => t.id === termId);
-  const blocked = sid && !presumed ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
-  const state = resendState({ termId, paneDead: row ? row.pane_dead || row.ended !== undefined : null, blocked, loading: termsLoading });
+  const state = useSendGate({ termId, sid, presumed });
   const actions = usePromptActions(project ?? "");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);
@@ -113,6 +109,7 @@ export function useResend(args: {
         return;
       }
       if (!stateRef.current.ok) return;
+      const from = document.activeElement;
       const drive: Drive = { termId, harness, viewer: null, confirm };
       let declined = false;
       try {
@@ -128,7 +125,7 @@ export function useResend(args: {
       setNote({ id, text: more ? `${base} (${[...line].length} characters pasted)` : base });
       onPasted?.();
       if (phone) refocusTermInput();
-      else focusTerminalPane();
+      else if (focusStayed(from)) focusTerminalPane();
     },
     [termId, harness, confirm, phone, onPasted],
   );

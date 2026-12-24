@@ -115,7 +115,7 @@ indexer →  storage  →  lance (vectors + body)  +  sqlite (metadata)
   <li><strong>Quarantena</strong> — i file non parsabili compaiono nell'API di quarantena invece di sparire.</li>
   <li><strong>Percorsi forzati</strong> — <code>kb reindex</code> ri-percorre; <code>kb reset --kb NAME</code> azzera lo stato dell'indice (i commenti in <code>.review/</code> restano salvo con <code>--all</code>).</li>
 </ul>
-<p>Gli id degli artefatti sono un digest esadecimale stabile di 12 caratteri del path relativo alla sorgente. Rinominare cambia l'id; modificare il contenuto no. Preferire il motore di relocate (<code>kb mv</code> / API move) agli spostamenti grezzi sul filesystem quando contano commenti e history.</p>
+<p>Gli id degli artefatti sono un digest esadecimale stabile di 12 caratteri del path relativo alla sorgente. Rinominare cambia l'id; modificare il contenuto no. Commenti, history, pin e liste seguono un file rinominato, con <code>kb mv</code>, con l'API move o con un semplice <code>mv</code>. Un file spostato e modificato mentre il daemon è fermo non può essere riconosciuto: nel dubbio usare <code>kb mv</code>.</p>
 </section>
 
 <section id="interfaces">

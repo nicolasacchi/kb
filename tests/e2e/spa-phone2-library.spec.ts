@@ -1,7 +1,8 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE, installCloseWatcherStub } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { SIZES, boxOf, keyboard, noHorizontalOverflow, probeSurface, type Region, type Row, type Size } from "./fixtures/phone2-probe";
 
 // PH2LIB (PHUI2 LIB) - the Library and Search on a phone. At 390x760 with touch: the Library bar is one 44 px
@@ -22,20 +23,22 @@ test.describe("library (390x760)", () => {
     await page.goto(`${BASE}/?kb=canon&sort=title`);
     const bar = page.locator("[data-kb-viewbar]").first();
     await expect(bar).toBeVisible();
-    const box = (await bar.boundingBox())!;
-    expect(box.height).toBeLessThanOrEqual(44.5);
-    expect(box.height).toBeGreaterThanOrEqual(43.5);
     const sort = page.locator('[data-kb-viewbar-trigger="sort"]');
     const view = page.locator('[data-kb-viewbar-trigger="view"]');
     await expect(sort).toBeVisible();
     await expect(view).toBeVisible();
-    for (const t of [sort, view]) {
-      const b = (await t.boundingBox())!;
-      expect(b.height).toBeGreaterThanOrEqual(43.5);
-      expect(b.width).toBeGreaterThanOrEqual(43.5);
-      expect(b.y).toBeGreaterThanOrEqual(box.y - 0.5);
-      expect(b.y + b.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
-    }
+    await expect(async () => {
+      const parts = { bar: "[data-kb-viewbar]", sort: '[data-kb-viewbar-trigger="sort"]', view: '[data-kb-viewbar-trigger="view"]' };
+      const box = await boxesOf(page, parts, { first: true });
+      expect(box.bar.height).toBeLessThanOrEqual(44.5);
+      expect(box.bar.height).toBeGreaterThanOrEqual(43.5);
+      for (const b of [box.sort, box.view]) {
+        expect(b.height).toBeGreaterThanOrEqual(43.5);
+        expect(b.width).toBeGreaterThanOrEqual(43.5);
+        expect(b.y).toBeGreaterThanOrEqual(box.bar.y - 0.5);
+        expect(b.y + b.height).toBeLessThanOrEqual(box.bar.y + box.bar.height + 0.5);
+      }
+    }).toPass(SETTLE);
     // the current sort rides the trigger as generated content, never a second node
     expect(await sort.evaluate((el) => getComputedStyle(el, "::after").content)).toBe('"title"');
     // no ms in the count, and no second row

@@ -9,20 +9,20 @@
 import { useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { useConfirm } from "../../../components/ConfirmProvider";
-import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import type { Drive } from "../../phone/driveApi";
 import { PromptsApiError, type PromptItem } from "../../prompts/promptsApi";
 import { byteLength, COUNT_NEAR_BYTES, MAX_PROMPT_BYTES, moveTarget, splitItems, textOk } from "../../prompts/promptsModel";
 import { FLATTENED_CAPTION, MARK_FAILED_CAPTION, sendPrompt } from "../../prompts/sendPrompt";
 import { usePromptActions, useTermPrompts } from "../../prompts/usePrompts";
+import { useDraft, useSending } from "../../drafts";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
+import { useSendGate } from "../resend/useSendGate";
 import "./nowRail.css";
 import "./nowQueue.css";
 
 export const STALE_CAPTION = "The queue changed on another device; it was reloaded. Try again.";
-export const BLOCKED_CAPTION = "Session is waiting on you; answer it first";
 export const PASTED_CAPTION = "Pasted into the terminal. Press Enter there to send it.";
 
 export function NowQueueSeam(): ReactElement {
@@ -56,16 +56,23 @@ function Queue({ project }: { project: string }): ReactElement {
   const { termId, harness, sid, presumed, onPasted } = useTermRail();
   const confirm = useConfirm();
   const phone = usePhonePanel();
-  const { rows: live } = useLiveSessions();
-  // A presumed session's blocked flag is a guess: it never gates a Send (the paste targets the terminal).
-  const blocked = sid && !presumed ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
+  // The same gate, and the same sentence, as the Conversation tab's resend: Send needs a terminal that is
+  // running (not ended, not stale) and a session that is not waiting on the operator.
+  const gate = useSendGate({ termId, sid, presumed });
   const q = useTermPrompts(project);
   const act = usePromptActions(project);
   const { open, done } = splitItems(q.data);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useDraft(termId, "queue-new");
+  const [busy, setBusy] = useSending(termId, "queue");
   const [note, setNote] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  // The entry being edited, and its text.
+  const [editId, setEditId] = useDraft(termId, "queue-edit-id");
+  const [editText, setEditText] = useDraft(termId, "queue-edit");
+  const editing = editId === "" ? null : { id: editId, text: editText };
+  const setEditing = (next: { id: string; text: string } | null): void => {
+    setEditId(next?.id ?? "");
+    setEditText(next?.text ?? "");
+  };
 
   // One in-flight request at a time: every control is disabled while it runs.
   async function run(fn: () => Promise<void>): Promise<boolean> {
@@ -90,11 +97,11 @@ function Queue({ project }: { project: string }): ReactElement {
 
   const addNow = async (): Promise<void> => {
     if (!textOk(draft)) return;
-    if (await run(async () => void (await act.add(draft)))) setDraft("");
+    if (await run(async () => void (await act.add(draft)))) setDraft((now) => (now === draft ? "" : now));
   };
 
   const send = async (item: PromptItem): Promise<void> => {
-    if (busy || blocked) return;
+    if (busy || !gate.ok) return;
     setBusy(true);
     setNote(null);
     try {
@@ -176,11 +183,11 @@ function Queue({ project }: { project: string }): ReactElement {
           {note}
         </p>
       ) : null}
-      {blocked ? (
+      {gate.ok ? null : (
         <p className="kb-nowrail__muted" data-testid="queue-blocked">
-          {BLOCKED_CAPTION}
+          {gate.caption}
         </p>
-      ) : null}
+      )}
 
       {q.isError && body === undefined ? (
         <StateCard kind="degraded" size="inline" title="Could not read the queue" reason={q.error instanceof Error ? q.error.message : undefined} />
@@ -218,7 +225,7 @@ function Queue({ project }: { project: string }): ReactElement {
                       {it.text}
                     </p>
                     <div className="kb-nowq__actions">
-                      <button type="button" className="kb-nowq__btn kb-nowq__btn--go" data-testid="queue-send" disabled={busy || blocked} onClick={() => void send(it)}>
+                      <button type="button" className="kb-nowq__btn kb-nowq__btn--go" data-testid="queue-send" disabled={busy || !gate.ok} onClick={() => void send(it)}>
                         Send
                       </button>
                       <button type="button" className="kb-nowq__btn" data-testid="queue-edit" disabled={busy} onClick={() => setEditing({ id: it.id, text: it.text })}>

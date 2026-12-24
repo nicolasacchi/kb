@@ -5,8 +5,10 @@
 # share ONE per-transcript lock around `kb sessions capture`'s read AND publish
 # so the corpus file can never go backwards. Real processes, a fake `kb`.
 #
-# DETERMINISM: timing bounds are generous (a hung fake sleeps seconds, bounds are
-# well apart); counts are exact and polled with a deadline, never slept for.
+# DETERMINISM: a slow capture is held open until the scenario has seen what it
+# waits for, then released. Counts are exact and polled with a deadline. "Nothing
+# more happened" is checked once every process the hook left has exited
+# (`settled`), so no process is left that could still do it.
 #
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-capture-detached.sh
 set -u
@@ -30,9 +32,9 @@ check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2', got '$3')";
 wait_for() {
   local desc="$1" i=0
   shift
-  while [ "$i" -lt 100 ]; do
+  while [ "$i" -lt 400 ]; do
     if "$@"; then ok "$desc"; return 0; fi
-    sleep 0.2
+    sleep 0.05
     i=$((i + 1))
   done
   bad "$desc (timed out)"
@@ -67,8 +69,9 @@ setup_rig() {
   mkdir -p "$rig/hooks" "$rig/bin" "$rig/sessions"
   cp "$HOOKS_DIR/kb-capture.sh" "$HOOKS_DIR/kb-capture-throttle.sh" "$HOOKS_DIR/kb-hook-lib.sh" "$rig/hooks/"
   printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$rig/hooks/kb-beat.sh"
-  # The fake kb reads the transcript at ITS START (like the real engine), sleeps,
-  # then publishes what it read: a slow capture publishes old bytes late.
+  # The fake kb reads the transcript at ITS START (like the real engine), stays
+  # open until $MOCK_KB_RELEASE exists (MOCK_KB_SLEEP seconds at most), then
+  # publishes what it read: a slow capture publishes old bytes late.
   cat >"$rig/bin/kb" <<'KB'
 #!/usr/bin/env bash
 T=""; O=""
@@ -79,13 +82,14 @@ done
 snap="$(cat "$T")"
 echo "start $$" >>"$MOCK_KB_LOG"
 echo "start $$ $(date +%s%3N)" >>"${MOCK_KB_LOG}.events"
-[ -z "${MOCK_KB_SLEEP:-}" ] || sleep "$MOCK_KB_SLEEP"
+i=0
+while [ "$i" -lt $((${MOCK_KB_SLEEP:-0} * 50)) ] && [ ! -e "$MOCK_KB_RELEASE" ]; do sleep 0.02; i=$((i + 1)); done
 echo "end $$ $(date +%s%3N)" >>"${MOCK_KB_LOG}.events"
 printf '%s' "$snap" >"$O/published.tmp.$$" && mv -f "$O/published.tmp.$$" "$O/published.txt"
 exit "${MOCK_KB_RC:-0}"
 KB
   chmod +x "$rig/bin/kb" "$rig/hooks/kb-beat.sh"
-  export MOCK_KB_LOG="$rig/kb.log"
+  export MOCK_KB_LOG="$rig/kb.log" MOCK_KB_RELEASE="$rig/release"
   : >"$MOCK_KB_LOG"
   : >"${MOCK_KB_LOG}.events"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
@@ -96,13 +100,31 @@ KB
   printf 'v1' >"$tr"
   payload="{\"session_id\":\"sess-d1\",\"transcript_path\":\"$tr\",\"cwd\":\"$rig\"}"
 }
-trigger() { printf '%s' "$payload" | PATH="$rig/bin:$PATH" bash "$rig/hooks/kb-capture-throttle.sh"; }
+# Every hook runs with a shared lock on the file $alive ($rig/alive unless the
+# caller names another), and each process it leaves behind inherits that lock.
+trigger() {
+  (
+    flock -s 7
+    printf '%s' "$payload" | PATH="$rig/bin:$PATH" bash "$rig/hooks/kb-capture-throttle.sh"
+  ) 7>>"${alive:-$rig/alive}"
+}
 # stop_traced: the same Stop, with an xtrace (EPOCHREALTIME-stamped) kept in
 # $rig/stop.xtrace so a failure can print where the time went.
 stop_traced() {
-  printf '%s' "$payload" | PS4='+ ${EPOCHREALTIME:-?} ' BASH_XTRACEFD=8 PATH="$rig/bin:$PATH" \
-    bash -x "$rig/hooks/kb-capture.sh" 8>"$rig/stop.xtrace" 2>/dev/null
+  (
+    flock -s 7
+    printf '%s' "$payload" | PS4='+ ${EPOCHREALTIME:-?} ' BASH_XTRACEFD=8 PATH="$rig/bin:$PATH" \
+      bash -x "$rig/hooks/kb-capture.sh" 8>"$rig/stop.xtrace" 2>/dev/null
+  ) 7>>"${alive:-$rig/alive}"
 }
+# settled <desc> [file]: the last process that inherited the lock has exited.
+settled() {
+  if flock -w 20 "${2:-$rig/alive}" true; then ok "$1"; else bad "$1 (timed out)"; fi
+}
+# The traced Stop found the lock held: it is in flock's wait, or in the mkdir
+# lock's retry sleep.
+stop_waits() { grep -qE ' flock -w |sleep 0\.2' "$rig/stop.xtrace" 2>/dev/null; }
+release() { : >"$MOCK_KB_RELEASE"; }
 holder_ended() { grep -q '^end ' "${MOCK_KB_LOG}.events" 2>/dev/null; }
 stop() { printf '%s' "$payload" | PATH="$rig/bin:$PATH" bash "$rig/hooks/kb-capture.sh"; }
 published() { cat "$rig/sessions/published.txt" 2>/dev/null; }
@@ -121,19 +143,23 @@ for mode in flock mkdir; do
   el=$(( $(now_ms) - t0 ))
   [ "$el" -lt 2000 ] && ok "throttle returned in ${el} ms with a 4 s capture" || bad "throttle waited ${el} ms"
   wait_for "the detached capture started" calls_is 1
+  release
   wait_for "and published" pub_is v1
 
   echo "-- single-flight: a second trigger finding the lock held exits, one capture only --"
   setup_rig "single-$mode"
   [ "$mode" = mkdir ] && export KB_CAPTURE_NO_FLOCK=1
-  export MOCK_KB_SLEEP=3
+  export MOCK_KB_SLEEP=20
   trigger
   wait_for "first capture running" calls_is 1
-  trigger
-  trigger
-  sleep 1
+  alive="$rig/alive-extra" trigger
+  alive="$rig/alive-extra" trigger
+  settled "the workers of two more triggers have exited" "$rig/alive-extra"
+  if holder_ended; then bad "the first capture ended before the extra workers did"; else ok "and the first capture still runs"; fi
   check "two more triggers started nothing" "1" "$(calls)"
+  release
   wait_for "the one capture published" pub_is v1
+  settled "its worker has exited"
   check "still exactly one capture" "1" "$(calls)"
   unset MOCK_KB_SLEEP
   trigger
@@ -142,24 +168,31 @@ for mode in flock mkdir; do
   echo "-- slow detached capture, then a fast Stop: the final content is the NEWER --"
   setup_rig "order-$mode"
   [ "$mode" = mkdir ] && export KB_CAPTURE_NO_FLOCK=1
-  export MOCK_KB_SLEEP=3
+  export MOCK_KB_SLEEP=20
   trigger
   wait_for "slow capture of v1 running" calls_is 1
   printf 'v2' >"$tr"
   unset MOCK_KB_SLEEP
-  KB_CAPTURE_LOCK_WAIT_SECS=15 stop
+  KB_CAPTURE_LOCK_WAIT_SECS=15 stop_traced &
+  stop_pid=$!
+  wait_for "Stop found the lock held" stop_waits
+  # Longer than the 1 s wait "handover" sets: a Stop cut to that would be gone.
+  sleep 1.5
+  if kill -0 "$stop_pid" 2>/dev/null; then ok "and still waits 1.5 s later"; else bad "Stop gave up its 15 s wait within 1.5 s"; fi
+  release
+  wait "$stop_pid"
   check "Stop waited for the lock, then captured v2: final is v2" "v2" "$(published)"
-  sleep 1
+  settled "every capture process has exited"
   check "and v1 never overwrote it afterwards" "v2" "$(published)"
   check "two captures ran" "2" "$(calls)"
 
   echo "-- Stop with the lock held for longer than its wait hands over, exact counts --"
   setup_rig "handover-$mode"
   [ "$mode" = mkdir ] && export KB_CAPTURE_NO_FLOCK=1
-  # The holder sleeps far longer than any plausible scheduling stall, so load
-  # can never push Stop's return past the holder's end: the upper bound is the
-  # CAUSAL "the holder has not ended when Stop returns", not a wall-clock window.
-  export MOCK_KB_SLEEP=8
+  # The holder is released only after Stop has returned, so load can never push
+  # Stop's return past the holder's end: the upper bound is the CAUSAL "the
+  # holder has not ended when Stop returns", not a wall-clock window.
+  export MOCK_KB_SLEEP=20
   trigger
   wait_for "slow capture running" calls_is 1
   printf 'v2' >"$tr"
@@ -180,9 +213,10 @@ for mode in flock mkdir; do
     echo "--- stop xtrace ---"; cat "$rig/stop.xtrace" 2>/dev/null
   fi
   check "Stop itself captured nothing yet" "1" "$(calls)"
+  release
   wait_for "the handed-over worker captured once the lock freed" calls_is 2
   wait_for "and the final content is v2" pub_is v2
-  sleep 1
+  settled "every capture process has exited"
   check "exactly one extra capture" "2" "$(calls)"
 done
 unset KB_CAPTURE_NO_FLOCK
@@ -197,7 +231,8 @@ check "negative control: an immediate return is judged early" "early" "$(judge_w
 check "negative control: a full wait is judged ok" "ok" "$(judge_wait 1000 1000 0)"
 check "negative control: a starved rig is not blamed on the hook" "holder-ended-first" "$(judge_wait 5 1000 1)"
 # The product function itself, against a real flock holder, N times: a wait of
-# 300 ms must last >= 200 ms every time and report busy (126).
+# 300 ms must last >= 200 ms every time and report busy (126). The waits do not
+# affect each other, so ten run at a time.
 setup_rig loop
 lockdir="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_lock_dir)"
 lkey="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_key "$tr")"
@@ -207,19 +242,26 @@ rm -f "$rig/holder.ready"
 ( exec 9>"$lockdir/$lkey.cap.lock"; flock 9; : >"$rig/holder.ready"; exec sleep 60 ) &
 holder_pid=$!
 wait_for "the lock holder is ready" test -e "$rig/holder.ready"
-loop_bad=0
-for i in $(seq 1 "${HOOK_LOCK_LOOP:-20}"); do
+bounded_wait() { # prints "ok", or what went wrong
+  local l0 lel lrc=0
   l0="$(mono_ms)"
-  lrc=0
   ( . "$rig/hooks/kb-hook-lib.sh"; hook_capture_lock_run "$tr" 300 true ) || lrc=$?
   lel=$(( $(mono_ms) - l0 ))
-  if [ "$lrc" != 126 ] || [ "$(judge_wait "$lel" 300 0)" != ok ]; then
-    loop_bad=$((loop_bad + 1))
-    echo "iteration $i: rc=$lrc elapsed=${lel} ms"
+  if [ "$lrc" = 126 ] && [ "$(judge_wait "$lel" 300 0)" = ok ]; then echo ok; else echo "rc=$lrc elapsed=${lel} ms"; fi
+}
+loop_n="${HOOK_LOCK_LOOP:-20}"
+loop_pids=()
+for i in $(seq 1 "$loop_n"); do
+  bounded_wait >"$rig/loop.$i" &
+  loop_pids+=("$!")
+  if [ $((i % 10)) = 0 ] || [ "$i" = "$loop_n" ]; then
+    wait "${loop_pids[@]}"
+    loop_pids=()
   fi
 done
 kill "$holder_pid" 2>/dev/null
-check "hook_capture_lock_run: ${HOOK_LOCK_LOOP:-20} bounded waits all busy and none early" "0" "$loop_bad"
+grep -vx ok "$rig"/loop.*
+check "hook_capture_lock_run: $loop_n bounded waits all busy and none early" "$loop_n" "$(cat "$rig"/loop.* | grep -cx ok)"
 
 echo "== a stale mkdir lock is reclaimed =="
 setup_rig stale
@@ -245,15 +287,53 @@ key="$(. "$rig/hooks/kb-hook-lib.sh"; hook_capture_key "$tr")"
 mkdir -p "$rig/locks/$key.cap.lockd"
 printf '%s' "$$" >"$rig/locks/$key.cap.lockd/pid"
 trigger
-sleep 1.5
+settled "the worker has exited"
 check "a fresh lock held by a live pid is respected" "0" "$(calls)"
+
+echo "== waiters of one mkdir lock never run together, and each gets its turn =="
+setup_rig crowd
+export KB_CAPTURE_NO_FLOCK=1
+# Real processes: a waiter that has ended leaves a dead pid behind, and the one
+# that read it must not take the lock of the next holder for the old one. Their
+# `mkdir` looks first and creates later, like the one of uutils, so two at once
+# both succeed: the lock must not depend on it.
+cat >"$rig/bin/mkdir" <<'MKDIR'
+#!/usr/bin/env bash
+if [ "$#" != 1 ]; then exec "$REAL_MKDIR" "$@"; fi
+[ ! -e "$1" ] || exit 1
+sleep 0.01
+"$REAL_MKDIR" "$1" 2>/dev/null || [ -d "$1" ]
+MKDIR
+chmod +x "$rig/bin/mkdir"
+cat >"$rig/turn.sh" <<'TURN'
+. "$1/hooks/kb-hook-lib.sh"
+turn() {
+  if (set -C && : >"$t.inside") 2>/dev/null; then sleep 0.02; rm -f "$t.inside"; else echo together; fi
+  echo ran
+}
+t="$2"
+hook_capture_lock_run "$t" 60000 turn
+TURN
+crowd_pids=()
+for t in 1 2 3 4; do
+  printf 'x' >"$rig/t$t.jsonl"
+  for i in $(seq 1 10); do
+    REAL_MKDIR="$(command -v mkdir)" PATH="$rig/bin:$PATH" bash "$rig/turn.sh" "$rig" "$rig/t$t.jsonl" >"$rig/out.$t.$i" 2>&1 &
+    crowd_pids+=("$!")
+  done
+done
+wait "${crowd_pids[@]}"
+grep -vhx ran "$rig"/out.*
+check "40 waiters on 4 locks: every one ran" "40" "$(cat "$rig"/out.* | grep -cx ran)"
+check "40 waiters on 4 locks: no two at once" "0" "$(cat "$rig"/out.* | grep -cx together)"
+check "and no lock is left" "" "$(find "$rig/locks" -name '*.cap.lockd*')"
 unset KB_CAPTURE_NO_FLOCK
 
 echo "== flag off: nothing runs, nothing is spawned =="
 setup_rig off
 unset KB_CAPTURE_LIVE
 trigger
-sleep 1
+settled "nothing the trigger started is left"
 check "KB_CAPTURE_LIVE unset: no capture" "0" "$(calls)"
 export KB_CAPTURE_LIVE=1
 
@@ -265,7 +345,7 @@ trigger
 wait_for "capture started" calls_is 1
 sk="$XDG_CACHE_HOME/kb/capture-state-sess-d1"
 i=0
-while [ "$i" -lt 60 ] && [ ! -f "$sk" ]; do sleep 0.2; i=$((i + 1)); done
+while [ "$i" -lt 240 ] && [ ! -f "$sk" ]; do sleep 0.05; i=$((i + 1)); done
 check "the worker was cut at its own 2 s budget: failed/timeout" "failed/timeout" "$(sed -n 's/^state=//p;s/^reason=//p' "$sk" 2>/dev/null | paste -sd/)"
 
 echo "== Stop stays synchronous within its budget when nothing contends =="

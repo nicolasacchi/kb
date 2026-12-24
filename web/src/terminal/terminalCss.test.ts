@@ -28,11 +28,23 @@ describe("terminal.css", () => {
     expect(css).toMatch(/\.kb-term \{\s*scroll-margin-top:/);
   });
 
-  it("W5: the focus ring and the scrollbar sit on the grid's box (the xterm element shrink-wraps its screen), not the host", () => {
+  it("W5: the scrollbar sits on the grid's box (the xterm element shrink-wraps its screen), not the host", () => {
     expect(rule(".kb-term__view .xterm")).toContain("width: max-content");
-    const typing = rule(".kb-term--typing .kb-term__view .xterm");
-    expect(typing).toContain("outline");
-    expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view \{/);
+  });
+
+  it("the focus ring is a box of the pane's own above xterm's layers, around the grid and out of the pointer's way", () => {
+    const ring = rule(".kb-term--typing .kb-term__pane::after");
+    expect(ring).toContain('content: ""');
+    expect(ring).toContain("position: absolute");
+    expect(ring).toContain("z-index: var(--z-popover)");
+    expect(ring).toContain("outline: var(--pad-1) solid var(--accent)");
+    expect(ring).toContain("pointer-events: none");
+    // Outside the pane's box: an inset ring would cover the first column and the first row of the grid.
+    expect(ring).not.toContain("outline-offset");
+    // The pane ends at the window's edge in full screen: a frame there would lack its bottom.
+    expect(rule('.kb-term:is(:fullscreen, .kb-term--max, [data-kb-reader="full"]) .kb-term__pane::after')).toContain("content: none");
+    // An outline on the view or on the xterm element is painted under xterm's own layers.
+    expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view[^{]*\{/);
   });
 });
 
@@ -126,10 +138,17 @@ describe("CVVIEW conversation view css contract", () => {
     for (const m of view.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
   });
 
-  it("the panel adds no CSS transform or size to the xterm host for the view", () => {
-    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(rules).not.toMatch(/\.kb-term__view/);
-    expect(rules).not.toMatch(/\.xterm/);
+  it("the view never sizes the xterm, and places it only while the view is open and not collapsed", () => {
+    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+    let seen = 0;
+    for (const [, sel, body] of rules) {
+      if (!/\.kb-term__view|\.xterm/.test(sel)) continue;
+      seen += 1;
+      expect(sel).toMatch(/\.kb-term\[data-kb-reader/);
+      expect(sel).toContain(":has(+ .kb-convview:not([data-collapsed]))");
+      expect(body).not.toMatch(/(^|[\s;-])(width|height|font-size|transform|zoom|scale)\s*:/);
+    }
+    expect(seen).toBeGreaterThan(0);
   });
 });
 
@@ -164,12 +183,11 @@ describe("DK-TERM-A title bar css contract", () => {
     for (const m of section.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
   });
 
-  it("the desktop sheet gives the freed shell-bar row back to the view, only under data-toolbar=header and never in full screen", () => {
-    expect(desk).toContain('.kb-termshell[data-toolbar="header"] .kb-term:not(.kb-term--max) .kb-term__view');
-    expect(desk).toMatch(/--pad-3\) \* 6\)/);
+  it("a panel in a scrolling page reserves its real chrome under the app bar (4 x pad-3), and the desktop sheet sets no second view height", () => {
+    expect(rule(".kb-term__view")).toContain("var(--pad-3) * 4)");
+    const deskRules = desk.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(deskRules).not.toContain(".kb-term__view");
     expect(desk).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
-    // The shared reservation stays 8 x pad-3 for every other host.
-    expect(rule(".kb-term__view")).toContain("var(--pad-3) * 8");
   });
 
   it("the switcher's icon trigger is one control high inside the desktop bar, so the bar never changes height", () => {
@@ -184,6 +202,86 @@ describe("DK-TERM-A title bar css contract", () => {
     expect(r).toContain("position: absolute");
     expect(r).toContain("z-index: var(--z-float)");
     expect(r).not.toContain("align-self");
+  });
+
+  it("nothing sits under the view but the panel's border: no bottom padding, in the normal state or maximised", () => {
+    expect(rule(".kb-term")).toMatch(/padding:\s*var\(--pad-2\) var\(--pad-2\) 0;/);
+    const max = rule(".kb-term--max");
+    expect(max).toMatch(/padding-bottom:\s*env\(safe-area-inset-bottom, 0\);/);
+    // The other three sides keep their pad.
+    for (const side of ["top", "right", "left"]) expect(max).toMatch(new RegExp(`padding-${side}:\\s*calc\\(var\\(--pad-2\\) \\+ env\\(`));
+  });
+
+  it("the status sentence is an overlay that takes no room: a zero-height anchor whose margin gives back the gap, with or without a sentence", () => {
+    const r = rule(".kb-term__status");
+    expect(r).toContain("height: 0");
+    expect(r).toContain("margin-bottom: calc(-1 * var(--pad-2))");
+    expect(r).toContain("flex: none");
+    expect(r).toContain("pointer-events: none");
+    // The panel's gap is the one the margin cancels.
+    expect(rule(".kb-term")).toContain("gap: var(--pad-2)");
+    // No state of the anchor has other layout: a sentence coming or going moves nothing.
+    expect(css).not.toMatch(/\.kb-term__status(:empty|\[[^\]]*\])\s*\{/);
+    // The sentence itself is out of flow, inside the pane's width, at most three lines.
+    const text = rule(".kb-term__status-text");
+    expect(text).toContain("position: absolute");
+    expect(text).toMatch(/max-width:\s*calc\(100% - /);
+    expect(text).toContain("line-clamp: 3");
+    expect(text).toContain("overflow-wrap: anywhere");
+    expect(text).not.toContain("nowrap");
+  });
+
+  it("the status sentence has an edge of its own and keeps off the controls under it", () => {
+    // The quiet rule can equal the background the chip lies on.
+    expect(rule(".kb-term__status-text")).toContain("border: 1px solid var(--rule-hi)");
+    // With the conversation view open: below that view's bar, where its Close is.
+    expect(rule(".kb-term:has(.kb-term__pane .kb-convview) .kb-term__status-text")).toMatch(/top:\s*calc\(var\(--kb-term-conv-head\)/);
+    expect(rule(".kb-term__status")).toMatch(/--kb-term-conv-head:\s*calc\(var\(--ctl-h\) \+ var\(--pad-2\) \+ 1px\)/);
+    // With the icon guide open: the other corner, over the guide, short of its close button.
+    const besideGuide = rule(".kb-term__status:has(+ .kb-term__guide) .kb-term__status-text");
+    expect(besideGuide).toContain("right: auto");
+    expect(besideGuide).toContain("left: var(--pad-2)");
+    expect(besideGuide).toMatch(/max-width:\s*calc\(100% - var\(--pad-2\) \* 4 - var\(--ctl-h\)\)/);
+    expect(rule(".kb-term__status:has(+ .kb-term__guide)")).toContain("z-index: var(--z-popover-hi)");
+    expect(rule(".kb-term__guide")).toContain("z-index: var(--z-popover)");
+  });
+
+  it("xterm's scrollbar stands in a gutter beside the screen, as wide as the fit says", () => {
+    expect(rule(".kb-term__view .xterm-scrollable-element")).toContain("padding-right: var(--kb-term-gutter, 0px)");
+    expect(rule(".kb-term__view .xterm")).toContain("width: max-content");
+  });
+
+  it("the status sentence is over everything the pane holds (the conversation view too) and under the bar's menus", () => {
+    // The pane is a stacking context, so the conversation view's --z-float stays inside it.
+    expect(rule(".kb-term__pane")).toContain("isolation: isolate");
+    expect(read("./convview/convview.css")).toMatch(/\.kb-convview\s*\{[^}]*z-index:\s*var\(--z-float\)/);
+    expect(rule(".kb-term__status")).toContain("z-index: var(--z-bar)");
+    expect(rule(".kb-term__more-body")).toContain("z-index: var(--z-popover)");
+    const z = (name: string): number => Number(new RegExp(`--z-${name}:\\s*(\\d+)`).exec(read("../../../ui/src/tokens.css"))?.[1]);
+    expect(z("bar")).toBeGreaterThan(0);
+    expect(z("bar")).toBeLessThan(z("popover"));
+    expect(z("popover")).toBeLessThan(z("float"));
+  });
+
+  it("under reduced motion the boxes the fit measures take a new size at once (no near-zero transition holds it back)", () => {
+    const i = css.indexOf(".kb-term,\n  .kb-term__status,");
+    expect(i).toBeGreaterThan(0);
+    const block = css.slice(css.lastIndexOf("@media", i), css.indexOf("}", i));
+    expect(block).toContain("prefers-reduced-motion: reduce");
+    for (const sel of [".kb-term__pane", ".kb-term__view", ".kb-term__view .xterm-screen"]) expect(block).toContain(sel);
+    expect(block).toContain("transition: none !important");
+  });
+
+  it("under reduced motion xterm's own glyph measure reads the font size it just set, on every panel (the DOM renderer's letter spacing depends on it)", () => {
+    const i = css.indexOf(".kb-term,\n  .kb-term__status,");
+    const block = css.slice(css.lastIndexOf("@media", i), css.indexOf("}", i));
+    // The class names are xterm's own (WidthCache, CharSizeService): not scoped to the desktop view, so the phone panel is covered.
+    expect(block).toMatch(/\n {2}\.xterm-width-cache-measure-container,/);
+    expect(block).toMatch(/\n {2}\.xterm-char-measure-element \{/);
+    const src = (rel: string): string => read(`../../node_modules/@xterm/xterm/src/browser/${rel}`);
+    expect(src("renderer/dom/WidthCache.ts")).toContain("'xterm-width-cache-measure-container'");
+    expect(src("renderer/dom/WidthCache.ts")).toContain("'xterm-char-measure-element'");
+    expect(src("services/CharSizeService.ts")).toContain("'xterm-char-measure-element'");
   });
 
   it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {

@@ -73,6 +73,7 @@ for app in web web-code; do
   : > "$drift_code"
   if [ -f "$drift" ]; then strip_comments "$drift" > "$drift_code"; fi
   for f in "$gen"/*.ts; do
+    [ -e "$f" ] || continue  # an empty generated dir leaves the literal glob
     base=$(basename "$f" .ts)
     for prefix in "" $PREFIXES; do
       name="${prefix}${base}"

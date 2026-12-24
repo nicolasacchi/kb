@@ -41,7 +41,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cellWidth: 7.2, cellHeight: 17 };
+const MEASURE: PhoneMeasure = { visibleWidth: 390, visibleHeight: 400, cell: { w: 7.2, h: 17, dpr: 1 } };
 
 const row = (over: Partial<TermRow> = {}): TermRow =>
   ({
@@ -216,6 +216,50 @@ describe("DriveDock: Fit to phone", () => {
     expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Cannot measure the screen yet.");
   });
 
+  it("measures the view at rest: the line of an earlier answer is gone before the screen is read", async () => {
+    // The line is in flow above the keys: a view read with it showing is one line short.
+    const lineShown: boolean[] = [];
+    let ready = false;
+    dock(row(), () => {
+      lineShown.push(maybeById(m!.host, "kb-drive-caption") !== null);
+      return ready ? MEASURE : null;
+    });
+    await fit();
+    expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Cannot measure the screen yet.");
+    ready = true;
+    rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+    await fit();
+    expect(lineShown).toEqual([false, false]);
+    expect(rig.calls[0].json).toMatchObject({ cols: 54, rows: 23 });
+  });
+
+  it("with the composer, an accepted fit's line lets go by itself (it takes a line from the fitted view); a refusal stays", async () => {
+    vi.useFakeTimers();
+    try {
+      rig.reply(200, { cols: 54, rows: 23, owner: "kb-term" });
+      dock(row());
+      await fit();
+      expect(byId(m!.host, "kb-drive-caption").textContent).toBe("Grid set to 54x23.");
+      act(() => {
+        vi.advanceTimersByTime(GUARD_LINE_MS - 1);
+      });
+      expect(maybeById(m!.host, "kb-drive-caption")).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(maybeById(m!.host, "kb-drive-caption")).toBeNull();
+
+      rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+      await fit();
+      act(() => {
+        vi.advanceTimersByTime(GUARD_LINE_MS * 2);
+      });
+      expect(byId(m!.host, "kb-drive-caption").textContent).toBe("grid is owned by desk-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("nothing but the explicit action resizes: mounting, focusing and typing send no take-size or resize", async () => {
     dock(row());
     const ta = byId(m!.host, "kb-drive-input") as HTMLTextAreaElement;
@@ -227,6 +271,71 @@ describe("DriveDock: Fit to phone", () => {
     (window.visualViewport ?? window).dispatchEvent(new Event("resize"));
     await settle();
     expect(rig.calls).toHaveLength(0);
+  });
+});
+
+describe("DriveDock: Fit to phone while the list cannot name the owner", () => {
+  const OLD = { cols: 120, rows: 40 };
+  /** What MEASURE is fitted to. */
+  const FITTED = { cols: 54, rows: 23 };
+
+  /** The dock as the panel draws it again with every grid the stream shows; the list row stays the OLD grid's. */
+  function streamed(): (grid: { cols: number; rows: number }, ownerKnown?: boolean) => void {
+    const qc = seededClient();
+    const tree = (grid: { cols: number; rows: number }, ownerKnown: boolean) => (
+      <QueryClientProvider client={qc}>
+        <MoreActionsContext.Provider value={more}>
+          <DriveDock termId="abcd1234" harness="omp" viewer={null} row={row(OLD)} measure={() => MEASURE} grid={grid} ownerKnown={ownerKnown} />
+        </MoreActionsContext.Provider>
+      </QueryClientProvider>
+    );
+    m = mount(tree(OLD, true));
+    return (grid, ownerKnown = true) => act(() => m!.root.render(tree(grid, ownerKnown)));
+  }
+
+  it("asks first, as for another owner: no row, or a row of another grid; a refusal sends nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    for (const r of [undefined, row(OLD)]) {
+      confirmMock.mockClear();
+      dock(r, () => MEASURE, { grid: FITTED });
+      await fit();
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(rig.calls).toHaveLength(0);
+      m!.unmount();
+    }
+    m = null;
+  });
+
+  it("a second Fit does not ask while the live grid is the one this dock just took", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    await fit();
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/take-size", "/api/terms/abcd1234/take-size"]);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("asks again once somebody else resized the session, also when the grid comes back to the same size", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    show({ cols: 100, rows: 30 });
+    show(FITTED);
+    await fit();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again after the stream was not live: nobody saw who took the grid meanwhile", async () => {
+    const show = streamed();
+    rig.reply(200, { ...FITTED, owner: "kb-term" });
+    await fit();
+    show(FITTED);
+    show(FITTED, false);
+    show(FITTED);
+    await fit();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
   });
 });
 

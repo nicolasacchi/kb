@@ -1,8 +1,9 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./helpers";
 
 // DISP24 - the control surfaces of the Dispatch board end to end. A daemon of its own (port 4741) with
 // `[dispatch]` and `[terminal]` both on and a hand-seeded SYNTHETIC ledger: a pending send to one session and a
@@ -16,7 +17,7 @@ import { join, resolve } from "node:path";
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4741;
+const PORT = e2ePort(4741);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "dispatch-control-e2e";
 const TARGET = "s-demo-bb22";

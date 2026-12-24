@@ -28,7 +28,19 @@
     min-width: 0;
   }
 
-  /* Header: a title and two 44 px icon buttons (Upload, More). */
+  /* Projects: no card around a card. A phone group is its header line and its rows; the count of
+   * terminals per state drops to its own line when the name is long. */
+  .kb-hub__group {
+    gap: var(--pad-1);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .kb-hub__group-head {
+    padding: var(--pad-1) 0 0;
+  }
+
+  /* Header: a title and three 44 px icon buttons (Upload, Search, More). */
   .kb-hub__head--phone {
     flex-wrap: nowrap;
     align-items: center;
@@ -131,28 +143,37 @@
     background: var(--rule);
   }
 
-  /* Row: ONE card (the item), 52 px, 68 when line 2 wraps. The link and the More cell are
-   * siblings: the link never extends under More. */
+  /* Row: ONE card (the item), 52 px, taller when line 2 wraps. The link and the More cell are
+   * siblings: the link never extends under More. The card's left edge repeats the state the
+   * badge spells out; a completed terminal's card steps back. */
   .kb-hub__item--phone {
     align-items: stretch;
     gap: 0;
     min-height: 52px;
     box-sizing: border-box;
     border: 1px solid var(--rule);
+    border-left: 3px solid var(--rule-hi);
     border-radius: var(--radius-md);
     background: var(--bg-card);
   }
-  .kb-hub__item--phone[data-tier="needs"] {
-    border-color: var(--warn);
+  .kb-hub__item--phone[data-run="working"] {
+    border-left-color: var(--ok);
+  }
+  .kb-hub__item--phone[data-run="needs"] {
+    border-left-color: var(--warn);
+  }
+  .kb-hub__item--phone[data-run="ended"] {
+    border-left-color: var(--rule);
+    background: transparent;
   }
   .kb-hub__item--phone > .kb-hub__row {
     flex: 1 1 auto;
     min-width: 0;
     min-height: 50px;
     box-sizing: border-box;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
+    align-content: center;
     gap: 0 var(--pad-1);
-    padding: var(--pad-1) var(--pad-2) var(--pad-1) var(--pad-1);
+    padding: var(--pad-1) var(--pad-2);
     border: 0;
     border-radius: var(--radius-md) 0 0 var(--radius-md);
     background: transparent;
@@ -160,47 +181,13 @@
   .kb-hub__item--phone > .kb-hub__row:hover {
     background: var(--bg-card-hi);
   }
-  .kb-hub__lead {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .kb-hub__nameline {
-    display: flex;
-    align-items: center;
-    gap: var(--pad-1);
-    min-width: 0;
-  }
-  .kb-hub__nameline .kb-hub__name {
-    flex: 0 1 auto;
-    min-width: 0;
-    font-size: var(--fs-md);
-    font-weight: 600;
-  }
-  .kb-hub__pinmark {
-    flex: none;
-    color: var(--accent);
-  }
   .kb-hub__line2 {
-    display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--pad-2);
-    min-width: 0;
-    color: var(--ink-mute);
-    font-family: var(--font-mono);
+    gap: var(--pad-1) var(--pad-2);
+    overflow: visible;
     font-size: var(--fs-xs);
   }
-  .kb-hub__state {
-    flex: none;
-    font-weight: 600;
-  }
-  .kb-hub__state[data-tier="needs"] {
-    color: var(--warn);
-  }
-  .kb-hub__line2 .kb-hub__meta {
-    flex: 1 1 8em;
-    min-width: 0;
+  .kb-hub__line2 .kb-hub__headline {
     max-width: 100%;
   }
   .kb-hubmarks--phone {
@@ -234,6 +221,7 @@
   .kb-hub__item--phone .kb-hubact__input {
     width: min(12em, 45vw);
     margin-right: var(--pad-1);
+    font-size: var(--fs-input); /* iOS zooms the page when a smaller field takes the focus */
   }
 
   /* New session: a 56 px floating button at the bottom right, above the tab bar, present

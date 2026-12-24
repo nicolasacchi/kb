@@ -1,8 +1,10 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { MORE_ROW, closeMore, openMore, tapMoreRow } from "./fixtures/phone-more";
+import { MORE_ROW, closeMore, enterReadMode, openMore, tapMoreRow } from "./fixtures/phone-more";
+import { GfxFake, placeholderRows, quadPng } from "./spa-terminal-gfx-lib";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -80,6 +82,9 @@ async function cellHeight(page: Page): Promise<number> {
 
 type Drag = { x0: number; y0: number; x1: number; y1: number; steps?: number; stepMs?: number; holdMs?: number; wobble?: number };
 
+/** A drag with a finger. Its id is not 1: that is the mouse, which still stands where the test clicked
+ * last, and WebKit sends its place again when the layout moves. Ends once the page has written the
+ * new position (it does so once per frame). */
 async function drag(page: Page, d: Drag): Promise<void> {
   await page.evaluate(async (a) => {
     const vp = document.querySelector("[data-kb-term-viewport]") as HTMLElement;
@@ -87,7 +92,7 @@ async function drag(page: Page, d: Drag): Promise<void> {
     const fire = (type: string, x: number, y: number) =>
       vp.dispatchEvent(
         new PointerEvent(type, {
-          pointerId: 1,
+          pointerId: 11,
           pointerType: "touch",
           isPrimary: true,
           bubbles: true,
@@ -107,6 +112,7 @@ async function drag(page: Page, d: Drag): Promise<void> {
     }
     if (a.holdMs) await sleep(a.holdMs);
     fire("pointerup", a.x1, a.y1);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   }, d);
 }
 
@@ -118,7 +124,7 @@ async function pinch(page: Page, d0: number, d1: number): Promise<void> {
       const fire = (type: string, id: number, x: number, y: number) =>
         vp.dispatchEvent(
           new PointerEvent(type, {
-            pointerId: id,
+            pointerId: 10 + id,
             pointerType: "touch",
             isPrimary: id === 1,
             bubbles: true,
@@ -161,7 +167,7 @@ async function settled(page: Page, quietMs = 300): Promise<number> {
 }
 
 async function readText(page: Page): Promise<string> {
-  await page.locator('[data-testid="kb-term-phone-mode"]').click();
+  await enterReadMode(page);
   const el = page.locator('[data-testid="kb-term-read-text"]');
   await expect(el).toBeVisible();
   const t = (await el.textContent()) ?? "";
@@ -265,6 +271,12 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
       return found;
     });
     expect(bad).toEqual([]);
+    // xterm's own scrollbar is not drawn on the phone: it would lie over the last columns, and the page's scroller owns every gesture.
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>("[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar")].filter((b) => b.getBoundingClientRect().width > 0).length,
+      ),
+    ).toBe(0);
     expect(await page.evaluate(() => localStorage.getItem("kb-term-phone-font"))).toBe("8");
     // The persisted step survives a reload.
     // /term/:id reopens the panel by itself after a reload.
@@ -394,7 +406,7 @@ test.describe("T17 phone terminal: reconnect @phone", () => {
     expect(await page.locator(VP).getAttribute("data-kb-term-resets")).toBe("1");
     await expect(page.locator('[data-testid="kb-term-phone-jump"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-phone-jump"]').click();
-    expect(await num(page, "vy")).toBe(await num(page, "base"));
+    await expect.poll(async () => (await num(page, "base")) - (await num(page, "vy"))).toBe(0);
   });
 });
 
@@ -454,7 +466,8 @@ test.describe("T17 phone terminal: host and lifecycle @phone", () => {
     expect(stats.sockets).toBe(1);
     expect(stats.tickets).toBe(1);
     expect(await page.locator(VP).getAttribute("data-kb-term-resets")).toBe("1");
-    expect(await num(page, "len")).toBeGreaterThanOrEqual(1500);
+    // The line count is written once per frame, after the offset: wait for it.
+    await expect.poll(() => num(page, "len")).toBeGreaterThanOrEqual(1500);
   });
 });
 
@@ -478,6 +491,8 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     await expect(page.locator('[data-testid="kb-drive-caption"]')).toContainText("Took the grid from the local attach");
     // No confirm was ever raised.
     await expect(page.locator(".confirm__go")).toHaveCount(0);
+    // The sentence is a passing one, with the composer as with direct typing: it goes after 5 s.
+    await expect(page.getByText("Took the grid from the local attach")).toHaveCount(0, { timeout: 9_000 });
   });
 
   test("Release grid is visible while the web owns the grid, and posts release-size", async ({ page }) => {
@@ -507,8 +522,10 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
         innerHeight: window.innerHeight,
         sheetTitleW: hr.width,
         sheetTitleH: hr.height,
-        barTitle: bar.textContent,
+        titles: sheet.querySelectorAll(".kb-term-phone__title").length,
+        barTitle: (bar.textContent ?? "").trim(),
         barTitleW: bar.getBoundingClientRect().width,
+        secondLine: (sheet.querySelector('[data-testid="kb-term-phone-line"]')?.textContent ?? "").trim(),
         fsAvailable: document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === "function",
       };
     });
@@ -516,15 +533,19 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     expect(Math.abs(m.top)).toBeLessThanOrEqual(2);
     expect(m.sheetTitleW).toBeLessThanOrEqual(1);
     expect(m.sheetTitleH).toBeLessThanOrEqual(1);
-    // PHUI-TERM: the title names the terminal by its folder (the fake relay's is "synthetic"; without a row
-    // the harness, omp, which is the second line's job otherwise).
-    expect(["synthetic", "omp"]).toContain(m.barTitle);
+    // PHUI-TERM: ONE visible title, never empty: the terminal's automatic name when it has one, else its
+    // folder, else its harness. Which of them it is depends on what the daemon knows of the session, so the
+    // rule is pinned and not the value. The second line says what the title does not: when the title IS the
+    // harness, the harness is not said again under it.
+    expect(m.titles).toBe(1);
+    expect(m.barTitle).not.toBe("");
     expect(m.barTitleW).toBeGreaterThan(8);
+    expect(m.secondLine.split(" · "), `title "${m.barTitle}", second line "${m.secondLine}"`).not.toContain(m.barTitle);
     await openMore(page);
     await expect(page.locator(MORE_ROW.fullscreen)).toHaveCount(m.fsAvailable ? 1 : 0);
     await closeMore(page);
-    // the bar still works: Read and back, a font step (a More row; the sheet stays open while stepping)
-    await page.locator('[data-testid="kb-term-phone-mode"]').click();
+    // Read and back (the slot, or the More row where the slot is Conversation), a font step (a More row; the sheet stays open while stepping)
+    await enterReadMode(page);
     await expect(page.locator('[data-testid="kb-term-read-text"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-read-watch"]').click();
     const before = await num(page, "font");
@@ -978,6 +999,62 @@ test.describe("FUPHONELINKS tap to open @phone", () => {
   });
 });
 
+// The scroller captures the pointer, so only it knows a tap on a picture from a drag that starts there.
+test.describe("a picture in the phone's terminal @phone", () => {
+  test("a drag from it scrolls, a real tap opens the viewer, Tab stays inside and Escape closes only the viewer", async ({ page }) => {
+    const fake = new GfxFake({ cols: 40, rows: 24 });
+    const id = 0x3a7f21;
+    fake.def({ id, png: quadPng(640, 360), cols: 30, rows: 8 });
+    fake.push("earlier output\r\n".repeat(80) + placeholderRows(id, 30, 8, 3) + "later output\r\n".repeat(4));
+    await fake.install(page);
+    await page.goto(`${BASE}/sessions/${SID}`);
+    await page.locator('[data-testid="session-sec-terminal"] > summary').click();
+    await page.locator('[data-testid="kb-term-open"]').click();
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    const picture = page.locator(".kbgfx-img");
+    const viewer = page.getByRole("dialog", { name: "Picture" });
+    const middle = async (): Promise<{ x: number; y: number }> => {
+      await expect(picture).toBeVisible();
+      const b = (await picture.boundingBox())!;
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+
+    const from = await middle();
+    const vy = await num(page, "vy");
+    await drag(page, { x0: from.x, y0: from.y, x1: from.x, y1: from.y + 40, holdMs: 150 });
+    await expect.poll(() => num(page, "vy")).toBeLessThan(vy);
+    // The viewer opens in the task after the release: two frames later it would be there.
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    await expect(viewer).toHaveCount(0);
+
+    const at = await middle();
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(viewer).toBeVisible();
+    await expect(viewer).toBeFocused();
+    const { width, height } = page.viewportSize()!;
+    const shown = (await viewer.locator("img").boundingBox())!;
+    expect(shown.x).toBeGreaterThanOrEqual(0);
+    expect(shown.y).toBeGreaterThanOrEqual(0);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(width);
+    expect(shown.y + shown.height).toBeLessThanOrEqual(height);
+    const close = page.getByRole("button", { name: "Close picture" });
+    const box = (await close.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    for (const key of ["Shift+Tab", "Tab", "Tab"]) {
+      await page.keyboard.press(key);
+      await expect(close).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    await expect(page.locator("[data-kb-sheet]")).toBeVisible();
+
+    await page.touchscreen.tap(at.x, at.y);
+    await expect(viewer).toBeVisible();
+    await close.tap();
+    await expect(viewer).toHaveCount(0);
+  });
+});
+
 // FUMINPHONE (FUTERMFULL follow-up) - the Full screen button really enters element
 // full screen on an Android-class phone and the same button leaves it.
 test.describe("FUMINPHONE full screen button @phone", () => {
@@ -1101,12 +1178,17 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
       expect(b.x + b.width, id).toBeLessThanOrEqual(vp.width + 1);
     }
     // A reply chip shares the key row; the textarea and Send share the composer row.
-    const key = await box(page, '[data-testid="kb-drive-key-Enter"]');
-    const reply = await box(page, '[data-testid="kb-drive-reply-0"]');
-    expect(Math.abs(centreY(key) - centreY(reply))).toBeLessThanOrEqual(3);
-    const input = await box(page, '[data-testid="kb-drive-input"]');
-    const send = await box(page, '[data-testid="kb-drive-send"]');
-    expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
+    await expect(async () => {
+      const parts = {
+        key: '[data-testid="kb-drive-key-Enter"]',
+        reply: '[data-testid="kb-drive-reply-0"]',
+        input: '[data-testid="kb-drive-input"]',
+        send: '[data-testid="kb-drive-send"]',
+      };
+      const { key, reply, input, send } = await boxesOf(page, parts, { first: true });
+      expect(Math.abs(centreY(key) - centreY(reply))).toBeLessThanOrEqual(3);
+      expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
+    }).toPass(SETTLE);
   });
 
   // BPHONE (c): the commands sheet is capped at half the viewport; in landscape its head folds to one

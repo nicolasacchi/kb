@@ -154,6 +154,13 @@ impl KbPaths {
         self.kb_state(kb).join(".review")
     }
 
+    /// `<state>/<kb>/.deletes-held` — exists while reconcile holds back the
+    /// deletes of files that went missing in bulk. Empty; only its presence
+    /// counts.
+    pub fn kb_deletes_held_file(&self, kb: &KbName) -> PathBuf {
+        self.kb_state(kb).join(DELETES_HELD_FILE)
+    }
+
     /// `<state>/<kb>/.review/<id>.json` — review file for a single artifact.
     pub fn kb_review_file(&self, kb: &KbName, id: &str) -> PathBuf {
         self.kb_review_dir(kb).join(format!("{id}.json"))
@@ -279,6 +286,13 @@ impl KbPaths {
     /// touch it.
     pub fn term_commands_file(&self) -> PathBuf {
         self.state.join("term-commands.json")
+    }
+
+    /// `<state>/term-launches.json` — the operator's saved terminal launches
+    /// (`kb-term-launches/1`): ONE daemon-wide file beside the command overlay,
+    /// for the same reasons.
+    pub fn term_launches_file(&self) -> PathBuf {
+        self.state.join("term-launches.json")
     }
 
     /// `<state>/dispatch/` — the `kb-dispatch/1` ledger directory (kbt2
@@ -510,6 +524,14 @@ impl KbPaths {
                 PerKb,
                 Persistent(Copy),
             ),
+            // Not packed: `kb restore` always sets it, and the first reconcile
+            // pass that misses no file clears it.
+            member(
+                DELETES_HELD_FILE,
+                self.kb_deletes_held_file(kb),
+                PerKb,
+                Regenerable,
+            ),
             member(
                 "slates",
                 self.state.join("slates"),
@@ -525,6 +547,12 @@ impl KbPaths {
             member(
                 "term-commands.json",
                 self.term_commands_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "term-launches.json",
+                self.term_launches_file(),
                 Daemon,
                 Persistent(Copy),
             ),
@@ -757,6 +785,9 @@ pub fn doc_folder(absolute_path: &str, source_root: &Path) -> String {
         None => String::new(),
     }
 }
+
+/// File name of [`KbPaths::kb_deletes_held_file`].
+pub const DELETES_HELD_FILE: &str = ".deletes-held";
 
 /// Whose state a [`StateMember`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1089,6 +1120,28 @@ mod tests {
         assert!(!paths
             .term_commands_file()
             .starts_with(tmp.path().join("corpus")));
+    }
+
+    /// The saved launches are ONE daemon-wide file in the state dir,
+    /// registered like the command overlay, outside every kb dir.
+    #[test]
+    fn term_launches_member_is_daemon_persistent_and_outside_every_kb_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("canon").unwrap();
+        assert_eq!(
+            paths.term_launches_file(),
+            tmp.path().join("state/smoke/term-launches.json")
+        );
+        let members = paths.state_members(&kb);
+        let m = members
+            .iter()
+            .find(|m| m.name == "term-launches.json")
+            .expect("term-launches.json must be registered");
+        assert_eq!(m.scope, StateScope::Daemon);
+        assert!(m.is_persistent());
+        assert_eq!(m.path, paths.term_launches_file());
+        assert!(!paths.term_launches_file().starts_with(paths.kb_state(&kb)));
     }
 
     /// GCONF — `guest` is a persistent daemon member; `guest-access` is a

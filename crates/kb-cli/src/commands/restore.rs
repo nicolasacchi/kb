@@ -22,11 +22,17 @@
 //! restores every one of them; `--force` replaces the whole kb state,
 //! which is why a tarball that PREDATES `.attachments/`/`.proposals/` in
 //! the backup scope warns before it drops the live ones.
+//!
+//! The source files may not be back yet, so the restored kb starts with its
+//! deletes held: the daemon keeps the documents of missing files, with the
+//! comments just restored, until every file is there.
 
 use super::{load_config_or_default, resolve_config_path};
 use anyhow::{anyhow, bail, Context, Result};
-use kb_core::fsx::{create_private_dir_all, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE};
-use kb_core::paths::KbPaths;
+use kb_core::fsx::{
+    create_private_dir_all, write_atomic_private, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE,
+};
+use kb_core::paths::{KbPaths, DELETES_HELD_FILE};
 use kb_core::types::KbName;
 use std::ffi::OsStr;
 use std::io::{Read, Write as _};
@@ -135,7 +141,9 @@ fn restore(
     let mut wanted = daemon_members.clone();
     wanted.push(kb_name.as_str());
     unpack(tarball, &staging.0, &wanted, limits)?;
-    swap_in(&staging.0.join(kb_name.as_str()), &kb_state)?;
+    let staged = staging.0.join(kb_name.as_str());
+    write_atomic_private(&staged.join(DELETES_HELD_FILE), b"")?;
+    swap_in(&staged, &kb_state)?;
     for member in daemon_members {
         let dest = parent.join(member);
         std::fs::rename(staging.0.join(member), &dest)
@@ -353,6 +361,7 @@ const DAEMON_MEMBERS: [&str; 9] = [
     "slates",
     "term-prompts",
     "term-commands.json",
+    "term-launches.json",
     "dispatch",
     "term-pauses",
     "saved-queries.json",
@@ -580,6 +589,10 @@ mod tests {
         assert_eq!(std::fs::read(state.join("index.db")).unwrap(), b"NEW-DB");
         assert_eq!(std::fs::read(state.join(".review/c.json")).unwrap(), b"{}");
         assert!(!state.join(".review/mine.json").exists(), "replaced whole");
+        assert!(
+            state.join(DELETES_HELD_FILE).is_file(),
+            "files that are not back yet must not cost their comments"
+        );
         assert!(paths.state.join("slates/p/ledger.jsonl").is_file());
         assert!(!paths.state.join("unknown.json").exists());
 
@@ -623,6 +636,7 @@ mod tests {
             "term-prompts",
             "term-prompts/proj.json",
             "term-commands.json",
+            "term-launches.json",
             "dispatch",
             "dispatch/ledger.jsonl",
             "term-pauses",
@@ -640,6 +654,7 @@ mod tests {
                 "slates",
                 "term-prompts",
                 "term-commands.json",
+                "term-launches.json",
                 "dispatch",
                 "term-pauses",
                 "saved-queries.json",

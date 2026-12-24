@@ -42,6 +42,7 @@ import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
 import { relativeAge } from "../lib/time";
 import { harnessGlyph } from "../lib/sessionChips";
+import { needWord } from "../terminal/needs/needsYou";
 import type { LiveStatusRow } from "../api/sessions";
 import {
   backgroundLabel,
@@ -449,10 +450,12 @@ function FolderBand({
       <div className="kb-nowf__summary" data-testid="now-summary">
           {hasBlocked && sum.needYou > 0 ? (
             <button type="button" className="kb-nowf__needyou" data-testid="now-summary-needyou" onClick={scrollToBlocked}>
-              {sum.needYou} need you
+              {sum.needYou} {needWord(sum.needYou)}
             </button>
           ) : (
-            <span data-testid="now-summary-needyou">{sum.needYou} need you</span>
+            <span data-testid="now-summary-needyou">
+              {sum.needYou} {needWord(sum.needYou)}
+            </span>
           )}
           <span data-testid="now-summary-working">{sum.working} working</span>
           <span data-testid="now-summary-idle">{sum.idle} idle</span>
@@ -532,7 +535,7 @@ function FolderGroupSection({
             <span className="kb-nowf__group-count">{group.rows.length}</span>
             {group.blocked > 0 ? (
               <span className="kb-nowf__group-needyou" data-testid="nowf-group-needyou">
-                {group.blocked} need you
+                {group.blocked} {needWord(group.blocked)}
               </span>
             ) : null}
             <Icon.Chevron aria-hidden="true" className="kb-nowf__group-chev" />

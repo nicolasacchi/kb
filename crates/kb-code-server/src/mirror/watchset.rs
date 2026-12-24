@@ -41,14 +41,12 @@ pub const ALWAYS_SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
 /// into it only burns watch descriptors on churn
 /// [`event_skip_patterns`] would drop anyway).
 ///
-/// Known limitation: a new top-level directory created after boot is
-/// covered by the non-recursive root watch (its own creation is seen) but
-/// its CONTENTS are not automatically watched recursively until the daemon
-/// restarts and re-derives the watch-set — mirrors kb's own "reconcile is
-/// the backstop, not every corner of live-watch" model (`kb-core`'s own
-/// watcher accepts the analogous gap for the mtime-map fast path) rather
-/// than adding dynamic re-arm machinery for what is, for this fleet, a rare
-/// event (5-15 repos, not thousands of directories appearing at runtime).
+/// A top-level directory that appears later is seen by the root watch and
+/// added by `scan_new_dirs` in the parent module, in the same recursive
+/// mode and with the same skips. The one difference: a checkout of its own
+/// ([`is_foreign_dir`]) that appears while running is not added until a
+/// restart or a recovery that arms the watches, because every file git
+/// writes into it would be indexed as this repo's.
 pub fn working_tree_watch_set(root: &Path) -> Vec<WatchEntry> {
     let mut skip: HashSet<String> = ALWAYS_SKIP_DIRS.iter().map(|s| s.to_string()).collect();
     skip.extend(gitignore_top_level_dirs(root));
@@ -180,7 +178,7 @@ pub fn gitignore_top_level_dirs(root: &Path) -> HashSet<String> {
 ///   write; measured on a busy multi-worktree host: 728k junk `files` rows, ~96% of the store,
 ///   from months of `.claude/worktrees/agent-*` indexing).
 /// - SELF-IGNORING top-level directories: a child dir whose own
-///   `.gitignore` is exactly `*` (the agent-worktree convention, e.g.
+///   `.gitignore` holds only `*` (the agent-worktree convention, e.g.
 ///   `.grokclaude-worktrees/.gitignore`) — the root `.gitignore` never
 ///   mentions these, but the dir's own ignore file declares every
 ///   content un-trackable, so its events are never ingest-worthy either.
@@ -196,7 +194,8 @@ pub fn gitignore_top_level_dirs(root: &Path) -> HashSet<String> {
 ///   `legacy/`).
 ///
 /// Negations and wildcard patterns stay out of scope (skipped by the
-/// parser): the worst case of a missed pattern is extra events, and the
+/// parser): the worst case of a missed pattern is rows for ignored files,
+/// from their own events or from the listing of a new directory. The
 /// reconcile backstop is unaffected either way since it derives from
 /// tracked paths only.
 pub fn event_skip_patterns(root: &Path) -> Vec<String> {
@@ -272,7 +271,7 @@ pub fn gitmodules_submodule_paths(root: &Path) -> Vec<String> {
     parse_gitmodules_paths(&raw)
 }
 
-/// Immediate child directories of `root` whose own `.gitignore` is exactly
+/// Immediate child directories of `root` whose own `.gitignore` holds only
 /// `*` — the "everything in here is scratch" convention used by agent
 /// session dirs (`.grokclaude-worktrees/`, changelog scratch dirs, …).
 /// Such a dir's contents are un-trackable by git's own rules regardless of
@@ -289,16 +288,55 @@ fn self_ignoring_top_level_dirs(root: &Path) -> Vec<String> {
         if !file_type.is_dir() {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(entry.path().join(".gitignore")) else {
-            continue;
-        };
-        if raw.trim() == "*" {
+        if ignores_itself(&entry.path()) {
             if let Some(name) = entry.file_name().to_str() {
                 out.push(name.to_string());
             }
         }
     }
     out
+}
+
+/// `*` is the only rule in `dir`'s own `.gitignore`. Comments are allowed:
+/// Python's venv and pytest write one above the rule.
+fn ignores_itself(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".gitignore")).is_ok_and(|raw| {
+        raw.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .eq(["*"])
+    })
+}
+
+/// Git never tracks files of the outer repo inside `dir`: it is another
+/// checkout (a clone, a linked worktree or a submodule, each with its own
+/// `.git`), or it ignores all of its content.
+pub fn is_foreign_dir(dir: &Path) -> bool {
+    dir.join(".git").symlink_metadata().is_ok() || ignores_itself(dir)
+}
+
+/// Every regular file under `dir`, without entering a directory `skipped`
+/// accepts. Links are neither followed nor listed.
+pub fn files_under(dir: PathBuf, skipped: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_file() {
+                files.push(path);
+            } else if file_type.is_dir() && !skipped(&path) {
+                pending.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// Sub-step (a) — git-internals watch-set for one repo: this repo's own
@@ -436,6 +474,10 @@ mod tests {
         let self_ignoring = root.join(".grokclaude-worktrees");
         std::fs::create_dir_all(&self_ignoring).unwrap();
         std::fs::write(self_ignoring.join(".gitignore"), "*\n").unwrap();
+        // …also with a comment above the rule, as Python's venv writes it…
+        let venv = root.join(".venv");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join(".gitignore"), "# Created by venv\n*\n").unwrap();
         // …a dir whose .gitignore has real content is NOT self-ignoring…
         let ordinary = root.join("docs");
         std::fs::create_dir_all(&ordinary).unwrap();
@@ -455,6 +497,7 @@ mod tests {
         assert!(matches(".codex-worktrees/f6-plan/apps/server/Gemfile"));
         assert!(matches(".grokclaude-worktrees/gc-01KZX/x.rb"));
         assert!(matches(".grokclaude-worktrees")); // the dir itself (a Remove)
+        assert!(matches(".venv/lib/site.py"));
         assert!(matches("apps/server/log/production.log"));
         assert!(matches("apps/server/tmp/pids/server.pid"));
         // ALWAYS_SKIP_DIRS as any-depth patterns: a nested build-output dir.

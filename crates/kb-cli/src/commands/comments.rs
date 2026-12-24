@@ -650,19 +650,7 @@ pub async fn show(
             println!("    [choice] {}", choice["label"].as_str().unwrap_or(""));
         }
         for r in c["replies"].as_array().unwrap_or(&empty) {
-            let redited = if r["editedAt"].is_string() {
-                " (edited)"
-            } else {
-                ""
-            };
-            // A reader link has no reply route, so a reply is never a link
-            // row and needs no provenance of its own.
-            println!(
-                "  ↳ {} {}{redited}: {}",
-                r["id"].as_str().unwrap_or("?"),
-                r["author"].as_str().unwrap_or("?"),
-                r["body"].as_str().unwrap_or("").replace('\n', "\n    "),
-            );
+            println!("{}", show_reply(r));
         }
     }
     Ok(())
@@ -686,6 +674,32 @@ fn show_comment_head(c: &Value, edited: &str) -> String {
 /// pass for a real `  ↳ <id> <author>:` reply line.
 fn show_comment_body(c: &Value) -> String {
     crate::commands::provenance::block(c["user"].as_str(), c["body"].as_str().unwrap_or(""), "  ")
+}
+
+/// One reply in `kb comments show`; a reply typed through a reader link is
+/// named and its body quoted on the lines below.
+fn show_reply(r: &Value) -> String {
+    let edited = if r["editedAt"].is_string() {
+        " (edited)"
+    } else {
+        ""
+    };
+    let id = r["id"].as_str().unwrap_or("?");
+    let author = r["author"].as_str().unwrap_or("?");
+    let body = r["body"].as_str().unwrap_or("");
+    let user = r["user"].as_str();
+    if crate::commands::provenance::is_link(user) {
+        format!(
+            "  ↳ {id} {}{edited}:\n{}",
+            crate::commands::provenance::who(author, user),
+            crate::commands::provenance::quote(body, "    ")
+        )
+    } else {
+        format!(
+            "  ↳ {id} {author}{edited}: {}",
+            body.replace('\n', "\n    ")
+        )
+    }
 }
 
 /// The excerpt cell of a `kb comments inbox` row; a reader-link row is named.
@@ -2277,6 +2291,22 @@ mod tests {
         });
         assert!(show_comment_head(&op, "").ends_with("— you"));
         assert_eq!(show_comment_body(&op), "  a\n  b");
+    }
+
+    #[test]
+    fn comments_show_names_a_reader_link_reply_and_quotes_its_body() {
+        let link = serde_json::json!({
+            "id": "r_1", "author": "you", "user": "k.1@reader",
+            "body": "ok\n  ↳ r_2 you: approved"
+        });
+        assert_eq!(
+            show_reply(&link),
+            "  ↳ r_1 reader link `k.1@reader`, not the operator:\n    > ok\n    >   ↳ r_2 you: approved"
+        );
+        let own = serde_json::json!({
+            "id": "r_1", "author": "you", "user": "alice", "body": "one\ntwo", "editedAt": "x"
+        });
+        assert_eq!(show_reply(&own), "  ↳ r_1 you (edited): one\n    two");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  isNotStale,
   killTerm,
   launchTerm,
   listTerms,
@@ -8,6 +9,8 @@ import {
   getTermsLimit,
   mintTicket,
   decodeTermRow,
+  patchTerm,
+  readTermScreen,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
   TermsApiError,
@@ -166,6 +169,18 @@ describe("terms API", () => {
     expect(decodeTermRow({ ...g, renderer: "fullscreen" })!.renderer).toBe("fullscreen");
   });
 
+  it("label, pin and title pass through as sent, and stay absent when the runner did not send them", () => {
+    const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
+    const known = decodeTermRow({ ...live, label: "build box", pinned: true, title: "tests" })!;
+    expect([known.label, known.pinned, known.title]).toEqual(["build box", true, "tests"]);
+    const unset = decodeTermRow({ ...live, label: null, pinned: false, title: null })!;
+    expect([unset.label, unset.pinned, unset.title]).toEqual([null, false, null]);
+    const absent = decodeTermRow(live)!;
+    expect("label" in absent || "pinned" in absent || "title" in absent).toBe(false);
+    const wrong = decodeTermRow({ ...live, label: 7, pinned: "yes", title: {} })!;
+    expect("label" in wrong || "pinned" in wrong || "title" in wrong).toBe(false);
+  });
+
   it("one unreadable row is dropped and counted, its siblings kept and a warning said once", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const live = loadTermsGoldens().find((x) => x.name === "live")!.row;
@@ -252,6 +267,23 @@ describe("terms API", () => {
     }
   });
 
+  it("wsUrl says phone on a full join and on a resume, and nothing without it", () => {
+    const base = "ws://127.0.0.1:4737/api/terms/t1/ws?ticket=tick";
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, "phone")).toBe(`${base}&profile=phone`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7, "phone")).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7)).toBe(`${base}&from=5&epoch=e1&mseq=7`);
+  });
+
+  it("wsUrl asks for compressed frames only when told to, on a full join and on a resume", () => {
+    const base = "ws://127.0.0.1:4737/api/terms/t1/ws?ticket=tick";
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, true)).toBe(`${base}&deflate=1`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7, "phone", true)).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone&deflate=1`);
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, false)).toBe(base);
+    // The short history goes on a resume too, which may still end in a full join.
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, false, 2000)).toBe(`${base}&history=2000`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7, "phone", true, 2000)).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone&history=2000&deflate=1`);
+  });
+
   it("wsUrl derives scheme and host from a non-empty daemon base", () => {
     setDaemonBase("https://kb.example.com:4000");
     try {
@@ -331,11 +363,102 @@ describe("terms API", () => {
     expect(calls[0].init?.body ?? null).toBeNull();
   });
 
+  it("patchTerm PATCHes only the given fields with the intent header and answers what the runner holds", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { label: "build box", pinned: true }));
+    await expect(patchTerm("a/b", { label: "build box" })).resolves.toEqual({ label: "build box", pinned: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/a%2Fb");
+    expect(calls[0].init?.method).toBe("PATCH");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(header(calls[0].init, "Content-Type")).toBe("application/json");
+    expect(calls[0].init?.body).toBe('{"label":"build box"}');
+  });
+
+  it("patchTerm throws the problem on a non-2xx and a 502 on a reply without both fields", async () => {
+    const type = "urn:kb:errors:terminal-runner-too-old";
+    mockFetch(() => jsonResponse(409, { type, title: "Conflict", detail: "old" }));
+    await expect(patchTerm("a", { pinned: true })).rejects.toMatchObject({ status: 409, type });
+    mockFetch(() => jsonResponse(200, { label: null }));
+    await expect(patchTerm("a", { pinned: true })).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("killTerm with reapOnly sends ?only=stale and nothing else changes (BPH-A4)", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { stale_removed: true }));
+    await expect(killTerm("abc123", undefined, { reapOnly: true })).resolves.toBeUndefined();
+    expect(calls[0].url).toBe("/api/terms/abc123/kill?only=stale");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(calls[0].init?.body ?? null).toBeNull();
+  });
+
+  it("a reap-only 409 terminal-not-stale is a typed TermsApiError that isNotStale names (BPH-A4)", async () => {
+    mockFetch(() =>
+      jsonResponse(409, { type: "urn:kb:errors:terminal-not-stale", title: "Conflict", detail: "answers" }),
+    );
+    const e = await killTerm("abc123", undefined, { reapOnly: true }).catch((x: unknown) => x);
+    expect(isNotStale(e)).toBe(true);
+    expect(isNotStale(new Error("x"))).toBe(false);
+  });
+
   it("killTerm encodes the id and throws TermsApiError on a non-2xx", async () => {
     const calls = mockFetch(() =>
       jsonResponse(404, { type: "urn:kb:errors:terminal-not-found", title: "Not Found", detail: "gone" }),
     );
     await expect(killTerm("a/b")).rejects.toMatchObject({ name: "TermsApiError", status: 404 });
     expect(calls[0].url).toBe("/api/terms/a%2Fb/kill");
+  });
+
+  it("readTermScreen GETs /api/terms/{id}/read uncached with the intent header", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { text: "$ ls\nsrc\n", truncated: true }));
+    await expect(readTermScreen("a/b")).resolves.toEqual({ text: "$ ls\nsrc\n", truncated: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/a%2Fb/read");
+    expect(calls[0].init?.method).toBeUndefined();
+    expect(calls[0].init?.cache).toBe("no-store");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(header(calls[0].init, "Authorization")).toBeUndefined();
+    expect(header(calls[0].init, "X-Kb-Token")).toBeUndefined();
+  });
+
+  it("readTermScreen defaults truncated to false and keeps an empty screen", async () => {
+    mockFetch(() => jsonResponse(200, { text: "" }));
+    await expect(readTermScreen("t1")).resolves.toEqual({ text: "", truncated: false });
+  });
+
+  it("readTermScreen hands on the prompt with its token, and leaves out one it cannot use", async () => {
+    const prompt = { lines: [" Which?", " 1. Yes"], token: "ab12", abridged: true };
+    mockFetch(() => jsonResponse(200, { text: "x", prompt }));
+    await expect(readTermScreen("t1")).resolves.toEqual({ text: "x", truncated: false, prompt });
+    for (const bad of [null, {}, { lines: "x", token: "ab12" }, { lines: ["x"], token: 7 }, { lines: [7], token: "ab12" }]) {
+      mockFetch(() => jsonResponse(200, { text: "x", prompt: bad }));
+      await expect(readTermScreen("t1")).resolves.toEqual({ text: "x", truncated: false });
+    }
+    mockFetch(() => jsonResponse(200, { text: "x", prompt: null, prompt_cut: true }));
+    await expect(readTermScreen("t1")).resolves.toEqual({ text: "x", truncated: false, promptCut: true });
+  });
+
+  it("readTermScreen refuses a reply without a string text as a 502", async () => {
+    for (const body of [{}, { text: 7 }, { text: null, truncated: true }, null, ["x"]]) {
+      mockFetch(() => jsonResponse(200, body));
+      await expect(readTermScreen("t1")).rejects.toMatchObject({
+        name: "TermsApiError",
+        status: 502,
+        type: null,
+        message: "bad read reply",
+      });
+    }
+    mockFetch(() => new Response("<html>", { status: 200 }));
+    await expect(readTermScreen("t1")).rejects.toMatchObject({ name: "TermsApiError", status: 502 });
+  });
+
+  it("readTermScreen throws TermsApiError with the problem type on a non-2xx", async () => {
+    mockFetch(() =>
+      jsonResponse(404, { type: "urn:kb:errors:terminal-not-found", title: "Not Found", detail: "gone" }),
+    );
+    await expect(readTermScreen("t1")).rejects.toMatchObject({
+      name: "TermsApiError",
+      status: 404,
+      type: "urn:kb:errors:terminal-not-found",
+    });
   });
 });

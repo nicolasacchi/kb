@@ -44,6 +44,9 @@ zip = { workspace = true }
 # this crate is already in the graph via serde_urlencoded — so it adds no
 # new compile cost, only a direct dependency edge.
 form_urlencoded = "1.2"
+# terminal/deflate.rs — large terminal frames for a browser that asks.
+# Already in the graph (kb-cli, zip, the gzip layer).
+flate2 = "1"
 # X1 — the event→webhook bridge POSTs envelopes with the daemon's own
 # HTTP client. Already in the dep graph (lancedb → reqwest); promoting it
 # from a dev-dep to a runtime dep adds no new compile cost.

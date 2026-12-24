@@ -8,6 +8,9 @@ const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 const detailMock = vi.hoisted(() => ({ detail: null as unknown }));
 const phone = vi.hoisted(() => ({ on: false }));
 const confirmMock = vi.hoisted(() => ({ fn: vi.fn(async () => true) }));
+/** The shared terminals list the Send gate reads: this rail's terminal is `t1`. */
+const termsMock = vi.hoisted(() => ({ terms: [] as unknown[], isLoading: false, isError: false }));
+vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: termsMock.isLoading, isError: termsMock.isError }) }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.on }));
@@ -16,6 +19,7 @@ vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => confir
 import { NowQueueSeam, STALE_CAPTION } from "./NowQueueSeam";
 import { TermRailContext } from "../context";
 import { termPromptsKey } from "../../prompts/promptsApi";
+import { clearDrafts } from "../../drafts";
 
 interface Item {
   id: string;
@@ -99,6 +103,9 @@ beforeEach(() => {
   nextId = 1;
   srv = { rev: 0, items: [], calls: [], stale: 0 };
   live.rows = [{ session_id: "sid-1", blocked: false }];
+  termsMock.terms = [{ id: "t1", pane_dead: false, stale: false }];
+  termsMock.isLoading = false;
+  termsMock.isError = false;
   detailMock.detail = { project_slug: "demo" };
   phone.on = false;
   confirmMock.fn = vi.fn(async () => true);
@@ -107,6 +114,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.unstubAllGlobals();
 });
 
@@ -123,6 +131,35 @@ describe("NowQueueSeam", () => {
     expect(sec.getAttribute("data-seam")).toBe("pqui");
     expect(sec.hidden).toBe(false);
     expect(screen.getByTestId("now-fresh-queue").textContent).toBe("synced by the daemon");
+  });
+
+  it("a prompt being added cannot be added again by a tab that comes back before the answer", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => {
+      answer = r;
+    });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const reply = await real(url, init);
+        await held;
+        return reply;
+      }
+      return real(url, init);
+    });
+    const adds = () => srv.calls.filter((c) => c.method === "POST");
+    const one = render(mount());
+    fireEvent.change(await screen.findByTestId("queue-input"), { target: { value: "once only" } });
+    fireEvent.click(screen.getByTestId("queue-add"));
+    await waitFor(() => expect(adds()).toHaveLength(1));
+    one.unmount();
+    render(mount());
+    expect(((await screen.findByTestId("queue-input")) as HTMLTextAreaElement).value).toBe("once only");
+    expect((screen.getByTestId("queue-add") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId("queue-add").closest("form")!);
+    answer();
+    await waitFor(() => expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe(""));
+    expect(adds()).toHaveLength(1);
   });
 
   it("lists open items in stored order, done items in a collapsed Done group", async () => {
@@ -276,6 +313,90 @@ describe("NowQueueSeam", () => {
     expect(apiCalls("/paste")).toHaveLength(0);
   });
 
+  // The same gate and the same sentences as the Conversation tab's resend (resend/useSendGate.ts).
+  it.each([
+    ["stale (its holder does not answer)", { id: "t1", pane_dead: false, stale: true }],
+    ["ended (its pane is dead)", { id: "t1", pane_dead: true, stale: false }],
+  ])("a terminal that is %s disables Send, says it is not running and pastes nothing", async (_what, term) => {
+    termsMock.terms = [term];
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Terminal is not running");
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await act(async () => {});
+    expect(apiCalls("/paste")).toHaveLength(0);
+    // The rest of the queue still works beside a terminal that is gone.
+    expect((screen.getByTestId("queue-edit") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("not running outranks blocked, and a terminal that answers again enables Send", async () => {
+    live.rows = [{ session_id: "sid-1", blocked: true }];
+    termsMock.terms = [{ id: "t1", pane_dead: false, stale: true }];
+    seed("go");
+    const view = render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Terminal is not running");
+
+    live.rows = [{ session_id: "sid-1", blocked: false }];
+    termsMock.terms = [{ id: "t1", pane_dead: false, stale: false }];
+    view.rerender(mount());
+    expect(screen.queryByTestId("queue-blocked")).toBeNull();
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(apiCalls("/paste")).toHaveLength(1));
+  });
+
+  // A terminal the list does not name is UNKNOWN, not gone: it is live in front of the reader.
+  it.each([
+    ["the terminals list could not be read", { terms: [] as unknown[], isError: true }],
+    ["the terminal is not listed yet (just launched)", { terms: [{ id: "t-other", pane_dead: false, stale: false }], isError: false }],
+  ])("when %s, Send stays enabled, says nothing and pastes", async (_what, list) => {
+    termsMock.terms = list.terms;
+    termsMock.isError = list.isError;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.queryByTestId("queue-blocked")).toBeNull();
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(apiCalls("/paste")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("queue-done-text").textContent).toBe("go"));
+  });
+
+  it("an unknown terminal that really is gone is answered by the daemon, and that answer is shown", async () => {
+    termsMock.terms = [];
+    termsMock.isError = true;
+    srv.pasteStatus = 409;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    fireEvent.click(screen.getByTestId("queue-send"));
+    await waitFor(() => expect(screen.getByTestId("queue-note").textContent).toBe("pane busy"));
+    expect(texts()).toEqual(["go"]);
+  });
+
+  it("an unknown terminal whose session is waiting on the operator is still blocked", async () => {
+    termsMock.terms = [];
+    live.rows = [{ session_id: "sid-1", blocked: true }];
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Session is waiting on you; answer it first");
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("while the terminals list is still loading Send waits and says so, never that the terminal is gone", async () => {
+    termsMock.terms = [];
+    termsMock.isLoading = true;
+    seed("go");
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["go"]));
+    expect((screen.getByTestId("queue-send") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("queue-blocked").textContent).toBe("Loading terminal...");
+  });
+
   it("an unbound terminal, or a session with no valid project, makes no request", async () => {
     const { unmount } = render(mount(null));
     expect(screen.getByTestId("now-queue-unbound").textContent).toBe("No project folder is known for this terminal yet, so the queue is unavailable");
@@ -291,5 +412,28 @@ describe("NowQueueSeam", () => {
   it("shows the empty state for a project with no prompts", async () => {
     render(mount());
     expect(await screen.findByText("No saved prompts")).toBeTruthy();
+  });
+});
+
+describe("unsent text (drafts.ts)", () => {
+  it("a new prompt and an edit wait while the tab is off the page, and end when they are saved or cancelled", async () => {
+    seed("a");
+    const one = render(mount());
+    await waitFor(() => expect(texts()).toEqual(["a"]));
+    fireEvent.change(screen.getByTestId("queue-input"), { target: { value: "half a prompt" } });
+    fireEvent.click(screen.getByTestId("queue-edit"));
+    fireEvent.change(screen.getByTestId("queue-edit-input"), { target: { value: "a, but better" } });
+    one.unmount();
+    const two = render(mount());
+    expect(((await screen.findByTestId("queue-edit-input")) as HTMLTextAreaElement).value).toBe("a, but better");
+    expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe("half a prompt");
+    fireEvent.click(screen.getByTestId("queue-cancel"));
+    fireEvent.click(screen.getByTestId("queue-add"));
+    await waitFor(() => expect(texts()).toEqual(["a", "half a prompt"]));
+    two.unmount();
+    render(mount());
+    await waitFor(() => expect(texts()).toEqual(["a", "half a prompt"]));
+    expect((screen.getByTestId("queue-input") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByTestId("queue-edit-input")).toBeNull();
   });
 });

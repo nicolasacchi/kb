@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { tapMoreRow } from "./fixtures/phone-more";
@@ -30,10 +30,13 @@ type DriveCall = {
 type Stats = {
   drive: DriveCall[];
   replyDrive(op: string, status: number, body?: unknown): void;
-  setBlocked(on: boolean, tool?: string): void;
+  setBlocked(on: boolean, tool?: string, request?: Record<string, unknown>): void;
+  prompt: { lines: string[]; token: string } | null;
 };
 
 const VIEWER = "ws-e2eviewer01";
+/** Longer than the time in which an answer that has just appeared or changed takes no press. */
+const SETTLED = 1_000;
 const VP = "[data-kb-term-viewport]";
 const id = (t: string) => `[data-testid="${t}"]`;
 
@@ -126,12 +129,48 @@ test.describe("T18 phone Drive: choice bar", () => {
     const bar = page.locator(id("kb-drive-choicebar"));
     await expect(bar).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
+    await expect(page.locator(id("kb-drive-choice-1"))).toHaveAttribute("aria-label", "1. Yes");
+    // An answer that has only just appeared takes no press.
+    await page.waitForTimeout(SETTLED);
     await page.locator(id("kb-drive-choice-y")).click();
     await expect.poll(() => ops(stats)).toEqual(["keys"]);
-    expect(stats.drive[0].json).toEqual({ keys: ["y"], viewer: VIEWER });
+    // The prompt it is for goes with it; the daemon looks for it on the screen before it writes the key.
+    expect(stats.drive[0].json).toEqual({ keys: ["y"], viewer: VIEWER, prompt: stats.prompt!.token });
 
     stats.setBlocked(false);
     await expect(bar).toBeHidden({ timeout: 30_000 });
+  });
+
+  test("omp: Enter says which option it takes, as the screen marks it; when that moved nothing is sent and the bar says so", async ({ page }) => {
+    const request = { kind: "permission", tool: "bash", summary: "cargo test" };
+    const stats = (await installFakeTerminal(page, {
+      total: 200,
+      seedLines: 200,
+      drive: true,
+      viewer: VIEWER,
+    })) as Stats;
+    const marking = (label: string) => ({
+      lines: [" Bash: cargo test", ...["Approve", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
+      token: `e2e ${label}`,
+    });
+    stats.prompt = marking("Approve");
+    stats.setBlocked(true, "bash", request);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    const enter = page.locator(id("kb-drive-choice-Enter"));
+    await expect(enter).toHaveText("Approve", { timeout: 20_000 });
+    // No key that trusts the selection to be where the prompt put it.
+    await expect(page.locator(`${id("kb-drive-choice-approve")}, ${id("kb-drive-choice-session")}`)).toHaveCount(0);
+    // The prompt is read twice, and the bar has stood still for a while: the next read is the refusal's.
+    await page.waitForTimeout(1_500 + SETTLED);
+    stats.replyDrive("keys", 409, { type: "urn:kb:errors:term-prompt-changed", title: "Conflict", detail: "the question changed" });
+    stats.prompt = marking("Deny");
+    await enter.click();
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
+    await expect(enter).toHaveText("Deny");
+    await page.waitForTimeout(SETTLED);
+    await enter.click();
+    await expect.poll(() => stats.drive.map((c) => c.json)).toEqual(["Approve", "Deny"].map((o) => ({ keys: ["Enter"], prompt: `e2e ${o}`, viewer: VIEWER })));
   });
 
   test("Enter on a blocked row is refused 409 and the reason shows as the caption", async ({ page }) => {
@@ -204,25 +243,34 @@ test.describe("TERMLEFT: Left asks only when needed", () => {
 });
 
 test.describe("T18 phone Drive: Fit to phone", () => {
-  test("sends exactly one take-size with the cols and rows the page measures", async ({ page }) => {
+  test("sends exactly one take-size, for the grid that fills the visible Watch area: under one cell is left on each axis", async ({ page }) => {
     const stats = await openDrive(page, { bracketPaste: true });
-    const want = await page.evaluate(() => {
+    // The view the grid is planned for, and one cell as the screen on show renders it (the phone keeps its own font).
+    const view = await page.evaluate(() => {
       const vp = document.querySelector("[data-kb-term-viewport]") as HTMLElement;
       const wrap = vp.parentElement as HTMLElement;
       const watch = wrap.parentElement as HTMLElement;
-      const screen = document.querySelector(".xterm-screen") as HTMLElement;
-      const box = screen.getBoundingClientRect();
-      const cols = Number(vp.getAttribute("data-kb-term-cols"));
-      const rows = Number(vp.getAttribute("data-kb-term-rows"));
+      const box = (document.querySelector(".xterm-screen") as HTMLElement).getBoundingClientRect();
       return {
-        cols: Math.floor(wrap.clientWidth / (box.width / cols)),
-        rows: Math.floor(watch.clientHeight / (box.height / rows)),
+        width: wrap.clientWidth,
+        height: watch.clientHeight,
+        cellW: box.width / Number(vp.getAttribute("data-kb-term-cols")),
+        cellH: box.height / Number(vp.getAttribute("data-kb-term-rows")),
       };
     });
     // PHUI-TERM: "Fit to phone" is a row of the More sheet (the dock has no head row any more).
     await tapMoreRow(page, "fit");
     await expect.poll(() => ops(stats)).toEqual(["take-size"]);
-    expect(stats.drive[0].json).toEqual({ ...want, viewer: VIEWER });
+    const asked = stats.drive[0].json as { cols: number; rows: number; viewer: string };
+    expect(asked.viewer).toBe(VIEWER);
+    // The whole grid is inside the view and one more cell would not be. A cell read back from the screen is
+    // off by up to half a CSS px over the grid, hence the 1 px of tolerance on a whole axis.
+    const left = { w: view.width - asked.cols * view.cellW, h: view.height - asked.rows * view.cellH };
+    const note = JSON.stringify({ asked, view, left });
+    expect(left.w, note).toBeGreaterThanOrEqual(-1);
+    expect(left.w, note).toBeLessThan(view.cellW + 1);
+    expect(left.h, note).toBeGreaterThanOrEqual(-1);
+    expect(left.h, note).toBeLessThan(view.cellH + 1);
     await page.waitForTimeout(400);
     expect(ops(stats)).toEqual(["take-size"]);
   });

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // OL FX4 — semantic zoom: ctrl-wheel (trackpad pinch) and the `-` / `=` keys

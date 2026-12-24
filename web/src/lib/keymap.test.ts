@@ -4,6 +4,7 @@ import {
   groupRegistry,
   initialKeymapState,
   isEditableTarget,
+  isSingleKey,
   resetPending,
   resolve,
   type Binding,
@@ -135,6 +136,12 @@ describe("W2.6b — hints/marks single-key globals resolve without a pending ste
     expect(resolve(initialKeymapState(), { key: "r" }, "global").kind).toBe("none");
     // No `r <x>` chord, and no other row's chord ends in a bare `r` prefix.
     expect(REGISTRY.filter((b) => b.keys.startsWith("r "))).toEqual([]);
+  });
+
+  test("x is a doc-only reader binding and never resolves at scope global", () => {
+    const row = REGISTRY.find((b) => b.actionId === "reader.toggleReadMark");
+    expect(row).toMatchObject({ keys: "x", scope: "reader", group: "Reader" });
+    expect(resolve(initialKeymapState(), { key: "x" }, "global").kind).toBe("none");
   });
 
   test("y p is doc-only (reader scope) — resolve() never sees it at scope global", () => {
@@ -304,15 +311,28 @@ describe("groupRegistry", () => {
 describe("terminals scope (HUBSWITCH)", () => {
   const rows = REGISTRY.filter((b) => b.scope === "terminals");
 
-  test("the two switcher rows exist, doc-only, in a Terminals group", () => {
+  test("the switcher's keys and the pane's way out exist, doc-only, in a Terminals group", () => {
     expect(rows.map((b) => [b.keys, b.actionId])).toEqual([
       ["[ / ]", "terminals.stepLive"],
       ["n / N", "terminals.stepNeeds"],
+      ["Alt+Down / Alt+Up", "terminals.step"],
+      ["Alt+Shift+Down / Alt+Shift+Up", "terminals.stepOpen"],
+      ["Alt+N", "terminals.nextNeeds"],
+      ["F6", "terminals.leavePane"],
+      ["Shift+F6", "terminals.otherPane"],
     ]);
     for (const b of rows) {
       expect(b.group).toBe("Terminals");
-      expect(b.when).toMatch(/never while the pane or a text field has focus/);
+      // The switcher's bare keys stay out of the pane; its Alt chords work in it; F6 is the one key the pane
+      // itself answers.
+      if (b.keys.startsWith("Alt+") || b.actionId === "terminals.otherPane") expect(b.when).toMatch(/also with the terminal focused/);
+      else if (b.actionId === "terminals.leavePane") expect(b.when).toMatch(/never sent to the program/);
+      else expect(b.when).toMatch(/never while the pane or a text field has focus/);
     }
+  });
+
+  test("F6 is not dispatched globally: the pane and its title bar handle it", () => {
+    expect(resolve(initialKeymapState(), { key: "F6" }, "global").kind).toBe("none");
   });
 
   test("none of them is globally dispatched, and bare n / N / [ / ] stay unbound at global", () => {
@@ -327,6 +347,24 @@ describe("terminals scope (HUBSWITCH)", () => {
     expect(gn.kind === "matched" && gn.binding.actionId).toBe("nav.notes");
     const gt = REGISTRY.find((b) => b.scope === "global" && b.keys === "g t");
     expect(gt?.actionId).not.toMatch(/^terminals\./);
+  });
+});
+
+describe("isSingleKey", () => {
+  const bare = { ctrlKey: false, altKey: false, metaKey: false };
+
+  test.each(["n", "N", "?", "[", "`", "5", " ", "é"])("%s alone is one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(true);
+  });
+
+  test.each(["Escape", "Enter", "Tab", "ArrowDown", "F6", "Dead", "Process"])("%s is a named key, not one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(false);
+  });
+
+  test("Ctrl, Alt or Cmd makes it a chord", () => {
+    expect(isSingleKey({ ...bare, key: "k", ctrlKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", altKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", metaKey: true })).toBe(false);
   });
 });
 

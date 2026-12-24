@@ -1,6 +1,7 @@
-import { test, expect, devices, type Page } from "@playwright/test";
+import { test, expect, devices, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
+import { enterReadMode } from "./fixtures/phone-more";
 
 // PHONEMIN2 - phone terminal minors, Android Chrome emulation only (every read synthetic; the fake
 // terminal and openTerm are copied from spa-terminal-phone-direct.spec.ts, not imported):
@@ -116,7 +117,7 @@ test.describe("PHONEMIN2 phone minors", () => {
 
   test("(c) Read -> Find steps through the hits with a visible selection", async ({ page }) => {
     await openPhone(page);
-    await page.locator(id("kb-term-phone-mode")).tap();
+    await enterReadMode(page);
     await expect(page.locator(id("kb-term-read"))).toBeVisible();
     await page.locator(id("kb-term-read-find")).tap();
     await expect(page.locator(id("kb-term-read-findbar"))).toBeVisible();

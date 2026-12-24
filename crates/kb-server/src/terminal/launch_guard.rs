@@ -63,10 +63,14 @@ pub(crate) fn cap_refusal(live: u64, cap: u64) -> Response<Body> {
 }
 
 /// Live terminals among a parsed runner `list`: every row whose
-/// `pane_dead` is not `true` (a row without the field counts as live;
-/// `remain-on-exit` keeps dead panes in the list until they are killed).
+/// `pane_dead` is not `true` and that is not `stale` (a row without the
+/// fields counts as live; `remain-on-exit` keeps dead panes in the list
+/// until they are killed, and a stale row is a socket whose holder no longer
+/// answers, so neither holds a launch slot; BPH-A4). A holder that is
+/// merely slow can read as stale for a moment: that lets one extra launch
+/// through, never refuses one wrongly, and the limit itself is unchanged.
 pub(crate) fn count_live(items: &[TermItem]) -> u64 {
-    items.iter().filter(|i| !i.pane_dead).count() as u64
+    items.iter().filter(|i| !i.pane_dead && !i.stale).count() as u64
 }
 
 /// The one comparison a launch is refused on: `live >= cap` (so `cap == 0`
@@ -205,6 +209,21 @@ mod tests {
         ];
         assert_eq!(count_live(&rows), 2);
         assert_eq!(count_live(&[]), 0);
+    }
+
+    /// BPH-A4: a stale row (a holder that no longer answers) holds no slot;
+    /// an explicit `stale: false` does.
+    #[test]
+    fn count_live_skips_stale_rows() {
+        let rows = vec![
+            item(serde_json::json!({"id":"a1","pane_pid":1,"stale":false})),
+            item(serde_json::json!({"id":"b1","pane_pid":null,"stale":true})),
+            item(serde_json::json!({"id":"c1","stale":true,"pane_dead":false})),
+            item(serde_json::json!({"id":"d1","pane_pid":4})),
+        ];
+        assert_eq!(count_live(&rows), 2);
+        assert_eq!(cap_facts(&rows, 2), (2, 2));
+        assert!(at_cap(count_live(&rows), 2));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 // RAILNOW — the Now tab of the terminal's right panel: one calm column of
 // labelled sections (needs-you, activity, status, latest answer, asks for you,
 // sibling terminals, session stats), each from data the page already holds and
-// each stating its freshness. Every string from a session or slate is a text
+// each stating its freshness. A verified session leads with its pulse, the same
+// facts as graphics (NowPulse). Every string from a session or slate is a text
 // node. No xterm import, no new stream and no timer that fetches (the one
 // client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
 // last section is its empty seam.
 
-import { useMemo, type ReactElement } from "react";
+import { useMemo, type MouseEvent, type ReactElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
@@ -16,12 +17,14 @@ import { useSessionCard } from "../../../hooks/useSessionCard";
 import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
 import { useTermAttention } from "../../notify/attention";
+import { focusOnOpen } from "../../focusIntent";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
-import { buildHubUrl } from "../../hub/termHub";
+import { openTerminal } from "../../split/splitPage";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
+import { NowPulse } from "./NowPulse";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -105,7 +108,15 @@ function Head({
   );
 }
 
-function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: string) => void; onOpenBoard?: () => void }): ReactElement | null {
+function Body({
+  s,
+  onOpen,
+  onOpenBoard,
+}: {
+  s: NowSection;
+  onOpen: (e: MouseEvent, termId: string) => void;
+  onOpenBoard?: () => void;
+}): ReactElement | null {
   switch (s.id) {
     case "needs":
       return (
@@ -115,9 +126,12 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
             {s.needs.tool ? <span className="kb-nowrail__tool"> {s.needs.tool}</span> : null}
             {s.needs.since ? <span className="kb-nowrail__age" data-testid="now-needs-age"> {s.needs.since}</span> : null}
           </p>
-          <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
-            {s.needs.text}
-          </p>
+          {/* With nothing else known the lead already says "Waiting for you". */}
+          {s.needs.kind === "waiting" && s.needs.textSource === "default" ? null : (
+            <p className="kb-nowrail__q" data-testid="now-needs-text" data-source={s.needs.textSource}>
+              {s.needs.text}
+            </p>
+          )}
           {s.needs.lastLine ? (
             <p className="kb-nowrail__muted" data-testid="now-needs-last">
               {s.needs.lastLine}
@@ -160,8 +174,10 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
       ) : (
         <ul className="kb-nowrail__chips" role="list">
           {s.chips.map((c) => (
-            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title}>
+            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title} dir={c.id === "branch" ? "auto" : undefined}>
               {c.label}
+              {/* The title is pointer-only: the same words, read after the value. */}
+              <span className="kb-nowrail__sr">{`, ${c.title}`}</span>
             </li>
           ))}
         </ul>
@@ -211,9 +227,11 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
                 data-testid="now-sibling"
                 data-term={x.id}
                 data-mark={x.mark ?? undefined}
-                onClick={() => onOpen(x.id)}
+                onClick={(e) => onOpen(e, x.id)}
               >
-                <span className="kb-nowrail__sibtitle">{x.title}</span>
+                <span className="kb-nowrail__sibtitle" dir="auto">
+                  {x.title}
+                </span>
                 <span className="kb-nowrail__muted">
                   {x.harness} - {x.state}
                   {x.mark === "asks" ? " - asking" : x.mark === "finished" ? " - finished" : ""}
@@ -283,7 +301,10 @@ export function NowRail(): ReactElement {
     [termId, sid, row, card, conv.data, asks, terms, isError, live, marks, presumed, nowUnix],
   );
 
-  const open = (id: string): void => void navigate(buildHubUrl({ id }));
+  const open = (e: MouseEvent, id: string): void => {
+    focusOnOpen(e, id);
+    openTerminal(navigate, id);
+  };
 
   return (
     <div className="kb-nowrail" data-testid="now-rail" data-linked={model.linked ? "1" : "0"}>
@@ -291,6 +312,7 @@ export function NowRail(): ReactElement {
       {!model.linked ? (
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
+      {sid && !presumed ? <NowPulse sid={sid} row={row} card={card} nowUnix={nowUnix} /> : null}
       {model.sections.map((s) =>
         s.id === "queue" ? (
           <NowQueueSeam key="queue" />

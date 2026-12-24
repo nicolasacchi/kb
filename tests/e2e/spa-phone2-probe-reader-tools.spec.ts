@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE } from "./helpers";
@@ -37,13 +37,48 @@ const SHEET: Record<string, Region> = {
   "versions head": { sel: ".vp__head" },
 };
 
+/**
+ * The sheet has slid in: no transition runs in it, and two readings of its boxes six frames apart are equal.
+ * Without a sheet there is nothing to wait for, and the caller's reading says so.
+ */
+async function sheetSettled(page: Page): Promise<void> {
+  // Not waitForFunction: it does not await an async predicate, so the pending promise would pass as true.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const sheet = document.querySelector(".kb-pinsp");
+          if (!sheet) return true;
+          const read = () =>
+            JSON.stringify(
+              [sheet, ...sheet.querySelectorAll("*")].map((e) => {
+                const r = e.getBoundingClientRect();
+                return [r.x, r.y, r.width, r.height];
+              }),
+            );
+          const before = read();
+          for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+          const moving = sheet
+            .getAnimations({ subtree: true })
+            .some((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity);
+          return !moving && read() === before;
+        }),
+      { message: "the reader sheet never came to rest", timeout: 10_000 },
+    )
+    .toBe(true);
+}
+
 async function openSheet(page: Page, dock?: "dock-comments" | "dock-versions"): Promise<void> {
   await page.goto(`${BASE}${ARTIFACT}`);
   await page.locator(".kb-ctxbar").waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
   await page.locator('[data-kb-act="inspect"]').click().catch(() => undefined);
   await page.locator(".kb-pinsp").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
-  if (dock) await page.locator(`.kb-pinsp [data-kb-act="${dock}"]`).click().catch(() => undefined);
-  await page.waitForTimeout(400);
+  if (dock) {
+    await page.locator(`.kb-pinsp [data-kb-act="${dock}"]`).click().catch(() => undefined);
+    const panel = dock === "dock-comments" ? ".comments-panel" : ".versions-panel";
+    await page.locator(panel).waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+  }
+  await sheetSettled(page);
 }
 
 test("reader tools: sheet open (About)", async ({ page }, info) => {
@@ -67,7 +102,8 @@ test("reader tools: comments panel with the keyboard", async ({ page }, info) =>
     regions: SHEET,
     keyboard: true,
     beforeKeyboard: async (p) => {
-      await p.locator(".cp__compose textarea, .cp__compose .cm-content").first().focus().catch(() => undefined);
+      // With no text selected the panel's only editor is the file-scope composer; `.cp__compose` needs an anchor.
+      await p.locator(".cp__file-scope .cm-content").first().focus().catch(() => undefined);
     },
   });
 });
@@ -107,9 +143,11 @@ test("Q11: comments reachability and the Desk pill", async ({ page }) => {
   const dock = page.locator('.kb-pinsp [data-kb-act="dock-comments"]');
   const dockVisible = await dock.isVisible().catch(() => false);
   await dock.click().catch(() => undefined);
-  await page.waitForTimeout(400);
+  await page.locator(".comments-panel").waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
+  const card = page.locator(".comments-panel [data-comment-id], .comments-panel .cp__card, .comments-panel li");
+  if (seed?.commentIds.length) await card.first().waitFor({ state: "visible", timeout: 10_000 }).catch(() => undefined);
   const panel = await page.locator(".comments-panel").isVisible().catch(() => false);
-  const cards = await page.locator(".comments-panel [data-comment-id], .comments-panel .cp__card, .comments-panel li").count().catch(() => 0);
+  const cards = await card.count().catch(() => 0);
   answer(
     11,
     `web 390x760 no review active: annotate button visible=${before.annotate}, standalone comments toggle count=${before.standaloneComments}, reader-tools button visible=${before.inspect}, dock-comments in sheet visible=${dockVisible}, comments panel visible after tap=${panel} (cards ${cards}, seeded ${seed?.commentIds.length ?? "null"}) | Desk pill visible=${before.desk} box=${before.deskBox} wrap=${before.deskWrap}`,

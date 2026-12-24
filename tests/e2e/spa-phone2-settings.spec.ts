@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { noHorizontalOverflow, sweepTargets } from "./fixtures/phone2-probe";
 

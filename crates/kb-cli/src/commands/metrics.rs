@@ -1,7 +1,7 @@
 //! `kb metrics` — print the daemon's `GET /api/metrics` snapshot.
 //!
 //! The coarse per-route latency table is always shown. The detailed tables
-//! (search stages / per-kb / ingest pipeline) appear only when the daemon was
+//! (search stages / per-kb / slowest routes / ingest pipeline) appear only when the daemon was
 //! started with `[server] metrics = true`; otherwise a hint is printed.
 //! Percentiles are bucket-approximated — indicative, not exact.
 
@@ -111,7 +111,7 @@ fn print_human(base: &str, body: &Value) {
     {
         println!(
             "\n(detailed metrics off — set `[server] metrics = true` in kb.toml to enable\n \
-             per-search-stage, per-kb, and ingest-pipeline timing.)"
+             per-search-stage, per-kb, per-route, and ingest-pipeline timing.)"
         );
         return;
     }
@@ -132,6 +132,26 @@ fn print_human(base: &str, body: &Value) {
         "kb", "count", "p50", "p95", "p99"
     );
     print_latency_rows(detailed.get("per_kb"));
+
+    // Absent from a daemon that predates the list.
+    if let Some(routes) = detailed.get("slowest_routes").and_then(Value::as_array) {
+        println!("\nroutes by total time:");
+        println!(
+            "  {:>8} {:>8} {:>7} {:>7} {:>9}  route",
+            "total", "count", "p50", "p95", "max"
+        );
+        for r in routes {
+            println!(
+                "  {:>8} {:>8} {:>7} {:>7} {:>9}  {}",
+                format!("{:.1}s", u(r, "total_ms") as f64 / 1000.0),
+                u(r, "count"),
+                ms(u(r, "p50_ms")),
+                ms(u(r, "p95_ms")),
+                format!("{}ms", u(r, "max_ms")),
+                r.get("route").and_then(Value::as_str).unwrap_or("?"),
+            );
+        }
+    }
 
     // Ingest pipeline.
     if let Some(p) = detailed.get("pipeline") {
@@ -158,12 +178,12 @@ fn print_human(base: &str, body: &Value) {
         if let Some(storage) = p.get("storage").and_then(Value::as_array) {
             println!("  storage actor (handler / queue-wait):");
             println!(
-                "    {:<9} {:>7} {:>16} {:>16}",
+                "    {:<11} {:>7} {:>16} {:>16}",
                 "kind", "count", "handler p50/95/99", "queue p50/95/99"
             );
             for s in storage {
                 println!(
-                    "    {:<9} {:>7} {:>16} {:>16}",
+                    "    {:<11} {:>7} {:>16} {:>16}",
                     s.get("kind").and_then(Value::as_str).unwrap_or("?"),
                     u(s, "count"),
                     trio(

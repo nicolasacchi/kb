@@ -1237,8 +1237,10 @@ async fn more_kept_rows_than_the_cap_are_cut_oldest_first_and_flagged_truncated(
         }
     })
     .await;
-    // The watcher indexes asynchronously: wait until the cap shows.
+    // The watcher indexes asynchronously: the cap shows before the last stub is
+    // in, and a row that arrives between two pages moves the cut.
     let addr = st.addr;
+    wait_files_indexed(addr, total + 1).await;
     let first: serde_json::Value = common::poll_until("the cap reached", || async move {
         let v: serde_json::Value = list_req(addr, "?limit=200")
             .send()
@@ -1313,6 +1315,7 @@ async fn ties_in_mtime_across_the_cap_boundary_keep_the_old_order_and_the_exact_
     })
     .await;
     let addr = st.addr;
+    wait_files_indexed(addr, total + 1).await;
     let first: serde_json::Value = common::poll_until("the cap reached", || async move {
         let v: serde_json::Value = list_req(addr, "?limit=200")
             .send()
@@ -1364,6 +1367,23 @@ async fn ties_in_mtime_across_the_cap_boundary_keep_the_old_order_and_the_exact_
             .all(|r| ["t0000.txt", "t0001.txt", "t0002.txt", "t0003.txt"].contains(&r.2.as_str())),
         "only the oldest group is cut"
     );
+}
+
+/// Waits until the files corpus holds `want` documents (its seed included).
+async fn wait_files_indexed(addr: std::net::SocketAddr, want: usize) {
+    common::poll_until("every stub indexed", || async move {
+        let kbs: serde_json::Value = reqwest::Client::new()
+            .get(format!("http://{addr}/api/kbs"))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let files = kbs.as_array()?.iter().find(|k| k["name"] == "files")?;
+        (files["doc_count"].as_u64()? >= want as u64).then_some(())
+    })
+    .await;
 }
 
 fn hex_cursor(mtime: i64, id: &str) -> String {

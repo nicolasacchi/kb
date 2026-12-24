@@ -46,10 +46,10 @@
 //! first, in a task of their own that keeps it until the work ends, and never
 //! a grant lock), and no code that holds a std guard waits for the grant lock
 //! or `drops_lock`. `on_act` never takes either. Of the background
-//! tasks only the store ticker's two drop jobs, the index heal and the
-//! retention sweep, take a lock: `drops_lock` alone, never a grant lock and
-//! nothing above it; everything else they do takes leaves only. So the groups
-//! cannot deadlock.
+//! tasks only the store ticker takes a lock, for the index heal, for the
+//! retention sweep and for each act it writes (`announce`): `drops_lock`
+//! alone, one job at a time, never a grant lock and nothing above it;
+//! everything else they do takes leaves only. So the groups cannot deadlock.
 //!
 //! A CALL RUNS TO ITS END. `serve` runs everything after its path check in its
 //! own task and awaits that task: a client that hangs up drops the awaiting
@@ -110,6 +110,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::Instrument;
 
+/// `GET /g/v1/sessions` and `GET /g/v1/sessions/{id}`: a child module, so it
+/// shares this file's private call plumbing (`Call`, `Done`, `Reply`) and adds
+/// no route.
+#[path = "guest_sessions.rs"]
+mod guest_sessions;
+
 /// The path prefix the surface owns.
 const SURFACE: &str = "/g/v1";
 /// Documents per list page.
@@ -124,9 +130,9 @@ const DEFAULT_READ_LIMIT: usize = 16_384;
 /// A grant makes the daemon rebuild its budget from the log (a scan) at most
 /// this often to confirm a trip.
 const REBUILD_MIN: Duration = Duration::from_secs(10);
-/// How often a budget pause is decided again when another act lands between
-/// its decision and its append.
-const TRIP_TRIES: usize = 5;
+/// How often a budget pause, a submit or a withdraw is decided again when
+/// another act lands between its decision and its append.
+const ACT_TRIES: usize = 5;
 /// How often the token store is diffed against the last snapshot.
 const STORE_TICK: Duration = Duration::from_secs(5);
 /// How often the access log is fsynced.
@@ -143,22 +149,40 @@ const SWEEP_EVERY: Duration = Duration::from_secs(3_600);
 /// removed once it is this old (seconds).
 const ORPHAN_GRACE_SECS: i64 = 3_600;
 
+/// The two session calls: only a key that carries the `sessions` grant, while
+/// `[guest] session_roots` lists at least one directory, has them.
+const SESSION_VERBS: [&str; 2] = ["sessions", "session"];
+
 /// The calls that exist FOR THIS GRANT, from the one verb table: what the
 /// self-description lists AND what an `unknown-verb` answer lists. The three
-/// drop verbs only when the grant can drop.
-fn served_verbs(can_drop: bool) -> Vec<&'static str> {
+/// drop verbs only when the grant can drop; the two session verbs only when
+/// it can follow sessions.
+fn served_verbs(can_drop: bool, can_sessions: bool) -> Vec<&'static str> {
     kb_core::guest::render::VERBS
         .iter()
         .map(|v| v.name)
-        .filter(|n| can_drop || READ_VERBS.contains(n))
+        .filter(|n| {
+            if SESSION_VERBS.contains(n) {
+                can_sessions
+            } else {
+                can_drop || READ_VERBS.contains(n)
+            }
+        })
         .collect()
 }
 
 /// `unknown-verb`, listing only the calls this grant can make.
-fn unknown_verb_problem(can_drop: bool) -> Problem {
+fn unknown_verb_problem(can_drop: bool, can_sessions: bool) -> Problem {
     let mut p = Problem::unknown_verb();
-    p.verbs = Some(served_verbs(can_drop));
+    p.verbs = Some(served_verbs(can_drop, can_sessions));
     p
+}
+
+/// May this grant follow sessions? The grant carries `sessions` AND
+/// `[guest] session_roots` names at least one usable directory. With either
+/// missing the two calls do not exist (`unknown-verb`).
+fn can_sessions(rt: &GuestRuntime, rec: &TokenRecord) -> bool {
+    rec.sessions && !rt.cfg.session_roots_clean().is_empty()
 }
 
 /// May this grant drop? The grant carries `drop` AND `[guest] drops` is on.
@@ -279,6 +303,8 @@ struct Call<'a> {
     query: Vec<(String, String)>,
     /// May this grant make the three drop calls?
     can_drop: bool,
+    /// May this grant make the two session calls?
+    can_sessions: bool,
     /// Read only for the call that defines it (`Content-Type` and
     /// `Content-Length` for the submit, `If-None-Match` for the list).
     content_type: Option<String>,
@@ -403,6 +429,7 @@ async fn handle(
             };
             let now = chrono::Utc::now().timestamp();
             let call = make_call(state, rt, &fresh, &hash, now, &parts, &route, client);
+            let route = demote_session_route(route, &call);
             let verb = route_verb(&route, &call);
             return finish(
                 &call,
@@ -424,6 +451,7 @@ async fn handle(
     let rec = &fresh;
     let now = chrono::Utc::now().timestamp();
     let call = make_call(state, rt, rec, &hash, now, &parts, &route, client);
+    let route = demote_session_route(route, &call);
     let verb = route_verb(&route, &call);
 
     // A drop call admitted by a runtime that has since been shut down or
@@ -460,7 +488,10 @@ async fn handle(
     if route == Route::Unknown {
         return finish(
             &call,
-            call.refuse(call.row(verb), unknown_verb_problem(call.can_drop)),
+            call.refuse(
+                call.row(verb),
+                unknown_verb_problem(call.can_drop, call.can_sessions),
+            ),
         )
         .await;
     }
@@ -500,7 +531,12 @@ async fn handle(
         },
         Route::DropsList => drops_list(&call, &granted).await,
         Route::Withdraw(id) => withdraw(&call, &id).await,
-        Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem(call.can_drop)),
+        Route::Sessions => guest_sessions::list_sessions(&call).await,
+        Route::Session(id) => guest_sessions::read_session(&call, &id).await,
+        Route::Unknown => call.refuse(
+            call.row(verb),
+            unknown_verb_problem(call.can_drop, call.can_sessions),
+        ),
     };
     finish(&call, done).await
 }
@@ -575,6 +611,7 @@ fn make_call<'a>(
         hash,
         now,
         can_drop: can_drop(rt, rec),
+        can_sessions: can_sessions(rt, rec),
         content_type: (*route == Route::DropSubmit)
             .then(|| header_text(header::CONTENT_TYPE))
             .flatten(),
@@ -623,7 +660,21 @@ enum Route {
     /// `DELETE /g/v1/drops/{id}`: the id as sent (its SHAPE is checked by the
     /// handler, so a malformed one answers like an unknown one).
     Withdraw(String),
+    /// `GET /g/v1/sessions`.
+    Sessions,
+    /// `GET /g/v1/sessions/{id}`: the id as sent (its SHAPE is checked by the
+    /// handler, so a malformed one answers like an unknown one).
+    Session(String),
     Unknown,
+}
+
+/// A session call from a key that cannot follow sessions is a call that names
+/// no verb of this surface: `unknown-verb`, listing only what exists for it.
+fn demote_session_route(route: Route, call: &Call<'_>) -> Route {
+    match route {
+        Route::Sessions | Route::Session(_) if !call.can_sessions => Route::Unknown,
+        r => r,
+    }
 }
 
 /// The seven calls, each with its one method: `HEAD` and every other method
@@ -653,7 +704,15 @@ fn parse_route(method: &Method, path: &str) -> Route {
         "/search" => Route::Search,
         "/docs" => Route::List,
         "/drops" => Route::DropsList,
+        "/sessions" => Route::Sessions,
         _ => {
+            if let Some(id) = rest.strip_prefix("/sessions/") {
+                return if !id.is_empty() && !id.contains('/') {
+                    Route::Session(id.to_string())
+                } else {
+                    Route::Unknown
+                };
+            }
             let Some(tail) = rest.strip_prefix("/docs/") else {
                 return Route::Unknown;
             };
@@ -685,6 +744,8 @@ fn route_verb(route: &Route, call: &Call<'_>) -> Verb {
         Route::DropSubmit => Verb::Drop,
         Route::DropsList => Verb::Drops,
         Route::Withdraw(_) => Verb::Withdraw,
+        Route::Sessions => Verb::Sessions,
+        Route::Session(_) => Verb::Session,
         Route::Unknown => Verb::Unknown,
     }
 }
@@ -913,7 +974,7 @@ fn confirm_trip_with(
             }
         }
     }
-    for attempt in 0..TRIP_TRIES {
+    for attempt in 0..ACT_TRIES {
         // ONE view of the ledger, read before the rebuild: an act that lands
         // from here on moves the head and the append below refuses.
         let d = rt.derived();
@@ -1069,7 +1130,17 @@ pub(crate) fn on_act(state: &KbHandles, act: &Act) {
 
 /// Append an act as the daemon and announce it. `Err` carries a reason that
 /// is safe to log.
+///
+/// Under `drops_lock`: the ticker writes one act per key it sees for the first
+/// time, in a row, and each one moves the head a submit's own append is
+/// conditioned on. A submit also stores its files between the two, so it could
+/// lose every try to such a burst and answer `unavailable`. Taken per act, not
+/// for the burst, so a waiting submit goes in between.
 async fn announce(state: &Arc<KbHandles>, new: NewAct) -> Result<Act, String> {
+    let Some(rt) = state.guest.runtime() else {
+        return Err("unmounted".to_string());
+    };
+    let _drops = rt.drops_lock.lock().await;
     let st = Arc::clone(state);
     tokio::task::spawn_blocking(move || {
         let rt = st.guest.runtime().ok_or_else(|| "unmounted".to_string())?;
@@ -1200,12 +1271,16 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         Caps {
             read: true,
             drop: call.can_drop,
+            sessions: false,
         },
         corpora,
         limits,
     );
-    let served = served_verbs(call.can_drop);
+    let served = served_verbs(call.can_drop, call.can_sessions);
     manifest.verbs.retain(|v| served.contains(&v.name.as_str()));
+    if call.can_sessions {
+        manifest = manifest.with_sessions(rt.cfg.session_projects());
+    }
     Done {
         reply: Reply::json(&manifest),
         row,
@@ -1851,7 +1926,7 @@ fn file_drop_with(
     };
     let max_pending = u64::from(rt.cfg.max_pending_drops);
     let per_day = u64::from(rt.cfg.drops_per_day);
-    for attempt in 0..2 {
+    for attempt in 0..ACT_TRIES {
         // (a) ONE view: its drop states, its pause marks, and its head is what
         // the append is conditioned on. The ledger file is never read here.
         let d = rt.derived();
@@ -2224,7 +2299,7 @@ fn withdraw_drop(
     if rt.drops.is_err() {
         return Withdrew::Unavailable;
     }
-    for _attempt in 0..2 {
+    for _ in 0..ACT_TRIES {
         let d = rt.derived();
         if d.everything_paused.is_some() {
             return Withdrew::Unavailable;
@@ -2580,6 +2655,8 @@ struct Fields {
     label: String,
     kbs: Vec<String>,
     drop: bool,
+    /// Absent in a row written before the flag existed: reads as `false`.
+    sessions: bool,
     expires: i64,
 }
 
@@ -2590,6 +2667,7 @@ fn fields_of(r: &TokenRecord) -> Fields {
         label: clean_field(&r.label, 64),
         kbs: r.kbs.iter().map(|k| clean_field(k, 128)).collect(),
         drop: r.drop,
+        sessions: r.sessions,
         expires: r.expires,
     }
 }
@@ -2637,6 +2715,7 @@ fn known_from_acts(acts: &[Act]) -> Known {
                         label: a.label.clone().unwrap_or_default(),
                         kbs: a.kbs.clone().unwrap_or_default(),
                         drop: a.drop_flag.unwrap_or(false),
+                        sessions: a.sessions_flag.unwrap_or(false),
                         expires: a.expires.unwrap_or(0),
                     },
                 );
@@ -2675,6 +2754,9 @@ fn plan(known: &Known, now_recs: &[TokenRecord], at: i64) -> Vec<NewAct> {
             }
             n.kbs = Some(f.kbs.clone());
             n.drop_flag = Some(f.drop);
+            // Written only when set, so a grant without the flag keeps its
+            // rows byte-identical to the ones written before it existed.
+            n.sessions_flag = f.sessions.then_some(true);
             n.expires = Some(f.expires);
         }
         n
@@ -2845,7 +2927,7 @@ async fn store_tick(state: &Arc<KbHandles>) {
 
 /// Start the guest surface's two background tasks: the 5 s store ticker (the
 /// token-store diff, the drop-index heal on every tick and the retention sweep
-/// at boot and then hourly; the heal and the sweep take `drops_lock` alone) and
+/// at boot and then hourly; each of the three takes `drops_lock` alone) and
 /// the 1 s access-log fsync. Both do nothing when the runtime is not
 /// mounted (no task is started), and both exit on the shutdown watch (#13: an
 /// in-process restart must not leave one behind). Also rebuilds the budget
@@ -3078,6 +3160,7 @@ mod tests {
             label: None,
             kbs: None,
             drop_flag: None,
+            sessions_flag: None,
             expires: None,
             refused: None,
             extra: BTreeMap::new(),
@@ -3208,12 +3291,53 @@ mod tests {
         stored.label = appeared.label.clone();
         stored.kbs = appeared.kbs.clone();
         stored.drop_flag = appeared.drop_flag;
+        stored.sessions_flag = appeared.sessions_flag;
         stored.expires = appeared.expires;
         let known = known_from_acts(&[stored]);
         assert!(
             plan(&known, std::slice::from_ref(&a), 6).is_empty(),
             "a restart must not re-announce an unchanged grant"
         );
+    }
+
+    #[test]
+    fn a_grant_row_written_before_the_sessions_flag_existed_changes_nothing() {
+        // The ledger holds a row with no `sessions_flag`; the record has none
+        // either (`sessions: false`): that is NOT a change.
+        let a = rec("aaaaaaaa", "Muse", &["notes"], false);
+        let mut old = act(1, 5, ActKind::GrantAppeared, "aaaaaaaa");
+        old.label = Some("Muse".into());
+        old.kbs = Some(vec!["notes".into()]);
+        old.drop_flag = Some(false);
+        old.expires = Some(a.expires);
+        assert!(old.sessions_flag.is_none());
+        let known = known_from_acts(&[old.clone()]);
+        assert!(
+            plan(&known, std::slice::from_ref(&a), 6).is_empty(),
+            "an old row must not produce a grant-changed act by itself"
+        );
+        // Turning the flag on IS a change, and the act carries it.
+        let mut on = a.clone();
+        on.sessions = true;
+        let p = plan(&known, std::slice::from_ref(&on), 7);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, ActKind::GrantChanged);
+        assert_eq!(p[0].sessions_flag, Some(true));
+        // ...and a ledger row that carries it is the baseline for the next
+        // tick: no second act.
+        let mut changed = act(2, 7, ActKind::GrantChanged, "aaaaaaaa");
+        changed.label = Some("Muse".into());
+        changed.kbs = Some(vec!["notes".into()]);
+        changed.drop_flag = Some(false);
+        changed.sessions_flag = Some(true);
+        changed.expires = Some(on.expires);
+        let known = known_from_acts(&[old, changed]);
+        assert!(plan(&known, std::slice::from_ref(&on), 8).is_empty());
+        // Turning it off again is a change too.
+        let p = plan(&known, std::slice::from_ref(&a), 9);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, ActKind::GrantChanged);
+        assert_eq!(p[0].sessions_flag, None);
     }
 
     // ----- runtime-backed tests: the budget, the resume, the ticker -----
@@ -3738,13 +3862,21 @@ mod tests {
 
     #[test]
     fn the_unknown_verb_problem_lists_only_the_four_served_calls() {
-        let p = unknown_verb_problem(false);
+        let p = unknown_verb_problem(false, false);
         assert_eq!(
             p.verbs,
             Some(vec!["identity", "search", "list", "read"]),
             "a grant that cannot drop is not told about the drop calls"
         );
-        assert_eq!(unknown_verb_problem(true).verbs.unwrap().len(), 7);
+        assert_eq!(unknown_verb_problem(true, false).verbs.unwrap().len(), 7);
+        assert_eq!(
+            unknown_verb_problem(false, true).verbs,
+            Some(vec![
+                "identity", "search", "list", "read", "sessions", "session"
+            ]),
+            "the session calls are listed only for a key that has them"
+        );
+        assert_eq!(unknown_verb_problem(true, true).verbs.unwrap().len(), 9);
     }
 
     /// Z8: restarting on the same state directory must not re-announce grants
@@ -4510,7 +4642,53 @@ mod tests {
         assert_eq!(rt.drop_index.lock().unwrap().len(), 1);
     }
 
-    /// D8: a head that moves on both attempts gives up as `unavailable` and
+    /// D8: a submit that loses all its tries but the last is filed, with one
+    /// act and one pair of files. Put the bound back to two and it is
+    /// `Unavailable`.
+    #[tokio::test]
+    async fn a_submit_that_loses_four_races_in_a_row_is_still_filed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (_, rec) = grant_token(rt, true);
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut move_head = |attempt: usize, _: &str| {
+            if attempt < ACT_TRIES - 1 {
+                store_act(rt, ActKind::StoreOk);
+            }
+        };
+        let filed = file_drop_with(&h, rt, &sub, &rec, "n", now, &mut move_head);
+        assert!(matches!(filed, Filed::New { .. }));
+        assert_eq!(kinds(rt, ActKind::StoreOk), ACT_TRIES - 1);
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 1);
+        assert_eq!(drop_file_names(rt).len(), 2, "{:?}", drop_file_names(rt));
+    }
+
+    /// The daemon's own acts wait for a drop call that is under way, so a burst
+    /// of them (one per new key at boot) cannot move the ledger's head between
+    /// a submit's decision and its append. Take the lock out of `announce` and
+    /// the act is there while the lock is held.
+    #[tokio::test]
+    async fn the_daemons_own_acts_wait_for_the_drop_call_under_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let held = rt.drops_lock.lock().await;
+        let st = Arc::clone(&h);
+        let writer = tokio::spawn(async move {
+            let n = NewAct::new(1, ActKind::StoreOk, "daemon", Via::Daemon);
+            announce(&st, n).await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(kinds(rt, ActKind::StoreOk), 0, "written under a drop call");
+        drop(held);
+        writer.await.unwrap().unwrap();
+        assert_eq!(kinds(rt, ActKind::StoreOk), 1);
+    }
+
+    /// D8: a head that moves on every attempt gives up as `unavailable` and
     /// leaves nothing behind.
     #[tokio::test]
     async fn a_head_that_keeps_moving_gives_up_unavailable_and_leaves_no_file() {

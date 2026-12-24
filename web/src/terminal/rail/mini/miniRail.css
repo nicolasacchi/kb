@@ -1,0 +1,153 @@
+/* TERMUI — the right rail as a 44 px strip (the column width is the shell's, in
+ * termShell.css). Tokens only; fixed px only for the icon and button boxes. */
+.kb-termshell__mini {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-tight);
+}
+/* The strip takes the pane's height and scrolls inside it, so a short window
+ * never makes the strip stretch the row. No scrollbar: 44 px has no room for one
+ * (wheel, touch and keyboard focus still scroll it). */
+.kb-minirail__scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-1) 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.kb-minirail__scroll > * {
+  flex: none;
+}
+.kb-minirail__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+/* Quiet is the box only: the glyph keeps the ink of an enabled control. */
+.kb-minirail__btn--quiet {
+  background: transparent;
+  border-color: transparent;
+}
+.kb-minirail__btn:hover {
+  border-color: var(--accent);
+}
+/* Hide sits at the foot while there is room, and scrolls with the rest when there is not. */
+.kb-minirail__hide {
+  margin-top: auto;
+}
+
+/* Run state: the mark, the word set vertically (the strip is 44 px wide) and the time in state.
+ * The block IS the run-state pill (it also carries `.kb-runbadge`): its word colour, tint and
+ * border are hub/runBadge.css's one measured recipe, and the mark keeps the pure tone. Only the
+ * box is set here (two classes, so it wins over the pill's row layout whatever the load order);
+ * no colour and no background, which hub/runBadge.contrast.test.ts holds this file to. */
+.kb-termshell__mini .kb-minirail__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  width: 36px;
+  padding: var(--pad-1) 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.kb-termshell__mini .kb-minirail__state--jump {
+  cursor: pointer;
+}
+.kb-termshell__mini .kb-minirail__state--jump:hover {
+  border-color: var(--kb-runbadge-tone);
+}
+.kb-minirail__mark {
+  display: inline-flex;
+  flex: none;
+}
+.kb-minirail__word {
+  writing-mode: vertical-rl;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* The time inherits the word's colour: one measured text colour per pill. */
+.kb-minirail__age {
+  white-space: nowrap;
+}
+
+/* Context ring, cost, background work: the numbers are the content, so full ink. */
+.kb-minirail__fact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  color: var(--ink);
+  white-space: nowrap;
+}
+/* The chart kit sets the ring's centre text quieter; at this size it must read. */
+.kb-minirail__fact .kb-chart__ring-in {
+  color: var(--ink);
+}
+.kb-minirail__fact--row {
+  gap: var(--pad-1);
+}
+
+/* The seven tabs, stacked. */
+.kb-minirail__tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  width: 100%;
+  padding-top: var(--pad-2);
+  border-top: 1px solid var(--rule);
+}
+.kb-minirail__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+/* The count sits on the button's corner, clear of the glyph, as on the full strip's unselected
+ * tabs, in the same colours: the run-state pill's recipe on the warn tone, the tint mixed into the
+ * panel because the count covers the button's border (hub/runBadge.contrast.test.ts holds and
+ * measures the shares). */
+.kb-minirail__badge {
+  position: absolute;
+  top: calc(var(--pad-1) * -1 - 1px);
+  right: calc(var(--pad-1) * -1 - 1px);
+  min-width: var(--pad-3);
+  padding: 0 var(--pad-1);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
+  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
+  line-height: 1;
+  text-align: center;
+}
+
+/* Focus rings as on the rail's other controls. */
+.kb-minirail__btn:focus-visible,
+.kb-minirail__state--jump:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

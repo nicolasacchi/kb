@@ -1,7 +1,8 @@
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore } from "./fixtures/term-more";
+import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 // VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
 // pixels; these geometry and DOM assertions pin each defect those goldens
@@ -12,8 +13,6 @@ import { openTermMore } from "./fixtures/term-more";
 const T0 = Math.floor(Date.now() / 1000);
 const id = (t: string) => `[data-testid="${t}"]`;
 const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
-
-type Box = { x: number; y: number; width: number; height: number };
 
 async function box(page: Page | Locator, selector?: string): Promise<Box> {
   const loc = selector === undefined ? (page as Locator) : (page as Page).locator(selector);
@@ -112,7 +111,8 @@ async function mockTerminal(page: Page): Promise<void> {
 }
 
 async function openShell(page: Page, layout: "desktop" | "phone", tab = "now"): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
-  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  // The card names the project the mocked detail names (the rail reads it off the card).
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, project: "demo" });
   await mockTerminal(page);
   await page.addInitScript((t) => {
     localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));
@@ -136,12 +136,18 @@ for (const vp of [
     // V1: all seven tabs are visible inside the rail at once, no sideways scroll.
     test("V1 all seven rail tabs sit inside the rail box with no scrolling", async ({ page }) => {
       await openShell(page, "desktop");
-      const rail = await box(page, ".kb-termshell__rail");
-      for (const t of TABS) {
-        const b = await box(page, id(`term-tab-${t}`));
-        expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
-        expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
-      }
+      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
+      const tabs = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
+      const parts = { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...tabs };
+      await expect(async () => {
+        const { rail, shrink, ...tab } = await boxesOf(page, parts, { first: true });
+        for (const [t, b] of Object.entries(tab)) {
+          expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+          expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
+          expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
+        }
+        expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+      }).toPass(SETTLE);
       const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
       expect(strip.sw, "the strip does not scroll").toBeLessThanOrEqual(strip.cw);
       // Icon-only tabs keep their name; the selected one shows its label.
@@ -155,11 +161,12 @@ for (const vp of [
       await page.locator(id("term-tab-now")).click();
       const link = page.locator(id("now-open-board"));
       await expect(link).toBeVisible({ timeout: 25_000 });
-      const lb = await box(link);
-      const sec = await box(page, id("now-sec-asks"));
-      const head = await box(page, `${id("now-sec-asks")} .kb-nowrail__sechead`);
-      expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
-      expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
+      await expect(async () => {
+        const parts = { lb: id("now-open-board"), sec: id("now-sec-asks"), head: `${id("now-sec-asks")} .kb-nowrail__sechead` };
+        const { lb, sec, head } = await boxesOf(page, parts, { first: true });
+        expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
+        expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
+      }).toPass(SETTLE);
     });
   });
 }
@@ -178,7 +185,10 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
         { message: "no chip is ellipsized", timeout: 10_000 },
       )
       .toEqual([]);
-    await expect(page.locator('.kb-term__schip[data-chip="context"]')).toHaveText("ctx 42%");
+    // The chip shows its value; where the value came from follows as visually hidden text (and is its title).
+    const ctx = page.locator('.kb-term__schip[data-chip="context"]');
+    expect(await ctx.evaluate((el) => [...el.childNodes].filter((n) => !(n instanceof Element && n.classList.contains("kb-term__sr"))).map((n) => n.textContent ?? "").join("").trim())).toBe("ctx 42%");
+    await expect(ctx.locator(".kb-term__sr")).toContainText("Context window used");
     // DK-TERM-A: the menu always has these verbs as rows (the bar's copy folds away under width pressure).
     await openTermMore(page);
     const body = page.locator(".kb-menu__surface");
@@ -189,17 +199,30 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
     await expect(page.locator("[data-kb-term-fullscreen]")).toHaveCount(1);
   });
 
-  // V7: one "live" word in the header, and a real caption still shows.
-  test("V7 the bar never repeats live as a word; a reconnect caption still shows", async ({ page }) => {
+  // V7: no "live" word in the header. A lost connection is the state's own word, and the caption adds when.
+  test("V7 the bar never repeats live as a word; a lost connection reads reconnecting, and the caption says when", async ({ page }) => {
     const stats = await openShell(page, "desktop");
-    // DK-TERM-A: the state is a mark with a name, not a word: a live terminal says "live" nowhere in text.
-    const live = await page.locator(id("kb-term-bar")).innerText();
+    // TERMUI: the state is a pill of mark + run word ("working" here, "idle" for a quiet terminal); the
+    // connection phase "live" is still said nowhere in text, and the word is said exactly once.
+    const state = page.locator(id("kb-term-state"));
+    await expect(state).toHaveText("working", { timeout: 25_000 });
+    // What the bar SHOWS: the chips' visually hidden provenance ("... the last live-status poll ...") is not on it.
+    const live = await page.locator(id("kb-term-bar")).evaluate((bar) => {
+      const copy = bar.cloneNode(true) as HTMLElement;
+      for (const sr of copy.querySelectorAll(".kb-term__sr")) sr.remove();
+      document.body.append(copy);
+      const text = copy.innerText;
+      copy.remove();
+      return text;
+    });
     expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(0);
+    expect(live.match(/\bworking\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
     await expect(page.locator(`${id("kb-term-state")} [role="img"]`)).toBeVisible();
     await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
     stats.refuse(503);
     stats.dropNow();
-    await expect(page.locator(id("kb-term-caption"))).toContainText("reconnecting", { timeout: 20_000 });
+    await expect(state).toHaveText("reconnecting", { timeout: 20_000 });
+    await expect(page.locator(id("kb-term-caption"))).toHaveText(/^in \d+s/);
   });
 });
 
@@ -247,22 +270,32 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
     await expect(page.locator(id("hub-item"))).toHaveCount(2, { timeout: 20_000 });
     const items = page.locator(id("hub-item"));
     for (let i = 0; i < 2; i += 1) {
-      const item = await box(items.nth(i));
-      const row = await box(items.nth(i).locator(id("hub-row")));
-      const rowMid = row.y + row.height / 2;
-      for (const t of ["hub-pin", "hub-actions-menu", "kb-term-end"]) {
-        const b = await box(items.nth(i).locator(id(t)));
-        expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
-        expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
-        expect(Math.abs(b.y + b.height / 2 - rowMid), `${t} is centred on the row card`).toBeLessThanOrEqual(1.5);
-        expect(b.height, `${t} is 36 px tall`).toBe(36);
-      }
-      for (const t of ["hub-pin", "hub-actions-menu"]) {
-        const b = await box(items.nth(i).locator(id(t)));
-        expect(b.width, `${t} is square`).toBe(36);
-      }
+      await expect(async () => {
+        const parts = {
+          item: ":scope",
+          row: id("hub-row"),
+          "hub-pin": id("hub-pin"),
+          "hub-actions-menu": id("hub-actions-menu"),
+          "kb-term-end": id("kb-term-end"),
+        };
+        const { item, row, ...actions } = await boxesOf(items.nth(i), parts, { first: true });
+        for (const [t, b] of Object.entries(actions)) {
+          expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
+          expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
+          expect(Math.abs(b.y + b.height / 2 - (row.y + row.height / 2)), `${t} is centred on the row card`).toBeLessThanOrEqual(1.5);
+          expect(b.height, `${t} is 36 px tall`).toBe(36);
+        }
+        for (const t of ["hub-pin", "hub-actions-menu"] as const) expect(actions[t].width, `${t} is square`).toBe(36);
+      }).toPass(SETTLE);
       const svg = await box(items.nth(i).locator(`${id("hub-pin")} svg`));
       expect(svg.width, "pin icon at the standard size").toBeGreaterThanOrEqual(14);
+      // Each action says which terminal it is for: three buttons, one name.
+      const names = await Promise.all(
+        ["hub-pin", "kb-term-end", "hub-actions-menu"].map((t) => items.nth(i).locator(id(t)).evaluate((el) => el.getAttribute("aria-label") ?? "")),
+      );
+      const who = names[0].replace(/^Pin /, "");
+      expect(who).not.toBe("");
+      expect(names).toEqual([`Pin ${who}`, `End ${who}`, `Actions for ${who}`]);
     }
     await items.first().locator(id("hub-pin")).click();
     const pressed = page.locator(`${id("hub-pin")}[aria-pressed="true"]`);

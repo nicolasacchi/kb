@@ -3,8 +3,8 @@
 // selection over a snapshot of the buffer).
 //
 // Instance ownership: the `Terminal`, its socket and the reconnect state
-// live in `TerminalPanel` ABOVE the mobile/desktop switch. This view only
-// attaches the xterm element into its own host (`attachTerm`) and never
+// live in the engine `TerminalPanel` shows, ABOVE the mobile/desktop switch.
+// This view only attaches the xterm element into its own host (`attachTerm`) and never
 // disposes it, so a rotation across the mobile breakpoint re-parents the
 // view without a reconnect or a re-seed.
 //
@@ -16,6 +16,7 @@
 
 import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
+import type { HistoryState } from "../shortHistory";
 import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
 import { PhoneFindContext, type PhoneFind } from "./phoneFind";
@@ -24,14 +25,14 @@ import { isCroppedX } from "../cropHint";
 import { useFullscreen } from "../useFullscreen";
 import { FONT_STEPS, stepFont } from "./scrollerCore";
 import { readFont } from "./fontSteps";
-import { applyFont, measureCellHeight, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
+import { applyFont, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
+import { referenceCell } from "../fitHost";
 import type { PhoneMeasure } from "./fitPhone";
 import { InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle } from "./InputProxy";
 import { DEFAULT_VARIANT, inputDebugEnabled, readVariant, writeVariant, type ProxyVariant } from "./inputProxy";
 import { createFollowGate } from "./cursorFollow";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { DirectInputContext, type DirectInput } from "./directInput";
-import { isSubmit } from "./convSend";
 import { createDirectLine } from "./directLine";
 import { createStickyMods } from "./stickyMods";
 import { usePhoneDirectPref } from "./phoneDirectPref";
@@ -46,7 +47,7 @@ import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
 import { useIdLinkDispatch } from "../useIdLinkGate";
-import { usePhoneConvView, type PhoneConvCloseWhy, type PhoneConvTerm } from "./usePhoneConvView";
+import { usePhoneConvView, type PhoneConvTerm } from "./usePhoneConvView";
 import { altStateOf } from "../altState";
 import "./phone.css";
 
@@ -100,7 +101,7 @@ export interface PhoneStream {
 export interface PhoneTerminalProps {
   /** The harness name the title row shows (default "Terminal"). */
   harness?: string;
-  /** FSR2: this terminal's renderer; `"fullscreen"` keeps the Conversation view from opening by gesture. */
+  /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view. */
   renderer?: "fullscreen";
   term: PhoneTerm | null;
   profile: PhoneProfile | null;
@@ -109,6 +110,14 @@ export interface PhoneTerminalProps {
   mode: PhoneMode;
   onMode: (m: PhoneMode) => void;
   stream: PhoneStream;
+  /** Shown again a moment ago and reconnecting: the title bar and the state card say nothing of it yet. */
+  quiet?: boolean;
+  /**
+   * TERMPERF: the element that carries the stream attributes (null when it unmounts). An owner that
+   * passes this writes `data-kb-term-offset` on it itself, with every stream message and without a
+   * render; `stream.applied` is then not rendered. Must keep its identity (it is used as a ref).
+   */
+  onStreamEl?: (el: HTMLElement | null) => void;
   caption: string;
   onClose?: () => void;
   /** BSTATE: "Reconnect now" on the state overlay (the session's kick). */
@@ -135,8 +144,14 @@ export interface PhoneTerminalProps {
   contextPct?: number | null;
   /** BHEAD: the terminal's working-directory basename, shown beside the harness. */
   project?: string;
+  /** TERMUI: the program's own title (OSC 0/2). Not shown in the phone bar: the header remembers it per terminal. */
+  progTitle?: string;
   /** BHEAD: the typed live status chips (the panel header's single home, D7). */
   chips?: StatusChip[];
+  /** How much of its history the terminal holds (default: all of it), for Find and Read. */
+  history?: HistoryState;
+  /** Find or Read needs the rest of a short history. */
+  onNeedHistory?: () => void;
   /**
    * T18 — the Drive dock, rendered below the Watch grid (kept mounted, only
    * hidden, in Read mode so a half-typed message survives a mode switch).
@@ -183,28 +198,32 @@ function setAttr(el: HTMLElement, name: string, value: string | number | undefin
 }
 
 /**
- * CVTYPE: the dock reports through its `onTyped(submit?)`. It fires on typing, quick replies, Fit to phone and
- * real sends alike, so only the call sites that SUBMIT a line (composer Send with Enter, a REST Enter, a choice
- * pick) pass `true`; the Conversation view stays open for everything else. The dock is built by the panel, so
- * the seam is the element's own `onTyped` prop.
+ * The dock types over REST too, past `send` below: its `onTyped` also ends "reading history" for the cursor
+ * follow. The dock is built by the panel, so the seam is the element's own prop.
  */
-function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void, noteKey?: () => void): ReactNode {
-  if (!isValidElement<{ onTyped?: (submit?: boolean) => void }>(node)) return node;
+function withNoteKey(node: ReactNode, noteKey: () => void): ReactNode {
+  if (!isValidElement<{ onTyped?: () => void }>(node)) return node;
   const orig = node.props.onTyped;
   return cloneElement(node, {
-    onTyped: (submit?: boolean) => {
-      noteKey?.();
-      if (submit === true) orig?.(true);
-      else orig?.();
-      if (submit === true) close("send");
+    onTyped: () => {
+      noteKey();
+      orig?.();
     },
   });
 }
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
-  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const { term, profile, hostRef, mode, onMode, stream, onStreamEl, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, progTitle, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const shownPhase = props.quiet === true ? "live" : stream.phase;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const bindViewport = useCallback(
+    (el: HTMLDivElement | null): void => {
+      setViewport(el);
+      onStreamEl?.(el);
+    },
+    [onStreamEl],
+  );
   const [font, setFont] = useState<number>(() => readFont());
   const [behind, setBehind] = useState(false);
   // The grid is wider than the screen (Watch pans it until Fit to phone).
@@ -215,8 +234,14 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [moreActions] = useState(createMoreActions);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreBtn = useRef<HTMLButtonElement | null>(null);
+  // Whether More was opened with the keyboard on its button (a tap leaves the focus where it was).
+  const moreFromButton = useRef(false);
+  const openMore = useCallback((): void => {
+    moreFromButton.current = document.activeElement === moreBtn.current;
+    setMoreOpen(true);
+  }, []);
   const closeMore = useCallback((): void => {
-    restoreFocusAfterMore(moreBtn.current);
+    restoreFocusAfterMore(moreBtn.current, moreFromButton.current);
     setMoreOpen(false);
   }, []);
   // PHINPREF: the direct-typing pref is a live store (Settings and the dock's switch flip it; `?direct=` seeds it).
@@ -244,22 +269,23 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [mods] = useState(() => createStickyMods());
   const [line] = useState(() => createDirectLine());
   const rail = useTermRail();
+  // The panels lie over the screen's lower half: the focus is not handed to the proxy here, so the soft
+  // keyboard stays as it is, up or down.
+  const { openPanels } = rail;
+  const panelsFromMore = (): void => {
+    setMoreOpen(false);
+    openPanels?.(moreBtn.current);
+  };
   line.configure(harness || "", confirm, rail.termId || undefined);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
-  // CVPHONE: a SEND (an Enter outside a paste, see convSend.ts) brings the live terminal back; CVTYPE: typed
-  // characters, Backspace, arrows and pastes keep the Conversation view open.
-  const convCloseRef = useRef<(why: PhoneConvCloseWhy) => void>(() => {});
   const convKeyRef = useRef<() => void>(() => {});
   const send = useCallback(
     (d: string): boolean => {
       const ok = sendRef.current?.(d) ?? false;
       if (!ok) mods.release();
-      else {
-        // CVPHONE2: a real keystroke ends "reading history": the cursor follow may snap to the bottom again.
-        convKeyRef.current();
-        if (isSubmit(d)) convCloseRef.current("send");
-      }
+      // A real keystroke ends "reading history": the cursor follow may snap to the bottom again.
+      else convKeyRef.current();
       return ok;
     },
     [mods],
@@ -315,7 +341,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const fs = useFullscreen(root, "phone", { overlay: false, lockEscape: false });
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
-  // CVPHONE: the Conversation view (sid, harness and terminal id come from the shell's rail context).
+  // The Conversation view (sid, harness and terminal id come from the shell's rail context).
   const conv = usePhoneConvView({
     term: term as unknown as PhoneConvTerm | null,
     watch,
@@ -326,7 +352,6 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     sid: rail.sid || undefined,
     presumed: !!rail.presumed,
   });
-  convCloseRef.current = conv.close;
   convKeyRef.current = conv.noteKey;
   const canFullscreen = typeof document !== "undefined" && phoneFullscreenAvailable(document);
   // A refused requestFullscreen (no user activation, a policy) leaves no state change at all:
@@ -414,34 +439,67 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     const t = termRef.current;
     if (!t || !viewport || !wrap) return;
     const b = t.buffer.active;
+    // Read before anything is written: the layout is computed at most once.
+    const pan = Math.round(wrap.scrollLeft);
     setAttr(viewport, "data-kb-term-vy", b.viewportY);
     setAttr(viewport, "data-kb-term-base", b.baseY);
     setAttr(viewport, "data-kb-term-len", b.length);
     setAttr(viewport, "data-kb-term-font", t.options.fontSize);
     setAttr(viewport, "data-kb-term-cols", t.cols);
     setAttr(viewport, "data-kb-term-rows", t.rows);
-    setAttr(viewport, "data-kb-term-sl", Math.round(wrap.scrollLeft));
+    setAttr(viewport, "data-kb-term-sl", pan);
     setBehind(b.viewportY < b.baseY);
-    setCropped(isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: wrap.clientWidth }));
   }, [viewport, wrap]);
+  // Output and a finger's drag ask many times per frame, each time after the screen was written to: one
+  // look per frame is enough, and it does not force a layout for each write.
+  const frame = useRef(0);
+  const refreshSoon = useCallback((): void => {
+    if (frame.current !== 0) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      refresh();
+    });
+  }, [refresh]);
 
   useEffect(() => {
     if (!term) return;
     refresh();
-    const subs = [term.onScroll?.(refresh), term.onWriteParsed?.(refresh)];
-    wrap?.addEventListener("scroll", refresh, { passive: true });
+    const subs = [term.onScroll?.(refreshSoon), term.onWriteParsed?.(refreshSoon)];
+    wrap?.addEventListener("scroll", refreshSoon, { passive: true });
     return () => {
       for (const s of subs) s?.dispose();
-      wrap?.removeEventListener("scroll", refresh);
+      wrap?.removeEventListener("scroll", refreshSoon);
+      if (frame.current !== 0) cancelAnimationFrame(frame.current);
+      frame.current = 0;
     };
-  }, [term, wrap, refresh]);
+  }, [term, wrap, refresh, refreshSoon]);
+
+  // Whether the grid is wider than the screen: no output changes that, only the grid, the text size
+  // and the box, so it is measured with those.
+  const measureCrop = useCallback((): void => {
+    if (viewport && wrap) setCropped(isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: wrap.clientWidth }));
+  }, [viewport, wrap]);
+  useEffect(() => {
+    if (!term || !wrap) return;
+    measureCrop();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureCrop);
+    ro.observe(wrap);
+    // The rendered grid: its box follows the text size and the columns, some of it a frame later.
+    const screen = term.element?.querySelector(".xterm-screen");
+    if (screen) ro.observe(screen);
+    return () => ro.disconnect();
+  }, [term, wrap, measureCrop]);
 
   // A grid change (Fit to phone, another viewer's take) changes the width the pan
   // has to cover; the screen repaints after the resize, so look again shortly after.
   useEffect(() => {
-    const id = window.setTimeout(refresh, 100);
+    const id = window.setTimeout(() => {
+      refresh();
+      measureCrop();
+    }, 100);
     return () => window.clearTimeout(id);
-  }, [profile?.cols, profile?.rows, refresh]);
+  }, [profile?.cols, profile?.rows, refresh, measureCrop]);
 
   const dispatchOn = useIdLinkDispatch();
   usePhoneScroller({
@@ -451,29 +509,29 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     onLongPress: () => requestMode("read"),
     idLinks: () => ({ dispatchEnabled: dispatchOn, boundSid: rail.presumed ? undefined : rail.sid || undefined }),
     ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
-    onActivity: refresh,
+    onActivity: refreshSoon,
     onFont: setFont,
-    // CVPHONE: a manual drag also arms the Conversation view's trigger (with the proxy off too).
     onManual: () => {
       followGate.noteManual();
-      conv.arm();
+      conv.noteReading();
     },
     ...(proxyOn ? { onTapFocus: () => proxyHandle.current?.focus() } : {}),
   });
 
   // PHIN1: with direct typing on and the proxy focused, the cursor cell stays visible above the keyboard.
-  // CVPHONE2: it never snaps the viewport to the bottom while the operator reads history (a drag, a deferred
-  // Conversation view, Raw scrollback); a keystroke or send lets it snap, through the trigger's own flag.
-  useCursorFollow({ term, wrap, watch, enabled: proxyOn && proxyFocused, gate: followGate, shouldSnap: conv.shouldSnap, runSnap: conv.noteProgrammatic });
+  // It never snaps the viewport to the bottom while the operator reads history (a drag); a keystroke or a
+  // send lets it snap.
+  useCursorFollow({ term, wrap, watch, enabled: proxyOn && proxyFocused, gate: followGate, shouldSnap: conv.shouldSnap });
 
   // Apply the chosen font to the grid (Watch only: a hidden xterm cannot
   // measure its cells) and re-measure the wrapper height.
   useEffect(() => {
     if (!term || mode !== "watch") return;
-    if (applyFont(term, wrap, font)) refresh();
+    applyFont(term, wrap, font);
     term.refresh?.(0, Math.max(0, term.rows - 1));
     refresh();
-  }, [term, wrap, font, mode, refresh]);
+    measureCrop();
+  }, [term, wrap, font, mode, refresh, measureCrop]);
 
   // Keyboard never resizes the pty: lay out from the visual viewport only.
   useEffect(() => {
@@ -482,7 +540,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     const root = viewport.closest<HTMLElement>("[data-kb-term-root]");
     if (!root) return;
     const sync = (): void => {
-      root.style.setProperty("--kb-term-vvh", `${Math.round(vv.height)}px`);
+      // Less what the sheet draws above the root (its handle): the dock's last row then ends at the keyboard.
+      root.style.setProperty("--kb-term-vvh", `${Math.round(vv.height) - root.offsetTop}px`);
     };
     sync();
     vv.addEventListener("resize", sync);
@@ -495,19 +554,16 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   }, [viewport]);
 
   // T18 — what "Fit to phone" fills: the wrapper's visible width and the Watch
-  // area's allocated height, over one rendered cell. Measured on demand (a click),
-  // never observed: nothing here may drive a resize by itself.
+  // area's allocated height, over the cell xterm renders at the phone's own font
+  // (the desktop fit's `referenceCell`: one home for xterm's rounding). Measured
+  // on demand (a click), never observed: nothing here may drive a resize by itself.
   const measure = useCallback((): PhoneMeasure | null => {
     const t = termRef.current;
-    if (!t || !wrap) return null;
-    const screen = t.element?.querySelector(".xterm-screen");
-    if (!screen || t.cols <= 0) return null;
-    return {
-      visibleWidth: wrap.clientWidth,
-      visibleHeight: wrap.parentElement?.clientHeight ?? 0,
-      cellWidth: screen.getBoundingClientRect().width / t.cols,
-      cellHeight: measureCellHeight(t),
-    };
+    const font = t?.options.fontSize;
+    if (!t || !wrap || font === undefined) return null;
+    const cell = referenceCell(t, wrap, {}, font);
+    if (!cell) return null;
+    return { visibleWidth: wrap.clientWidth, visibleHeight: wrap.parentElement?.clientHeight ?? 0, cell };
   }, [wrap]);
 
   const fontIdx = FONT_STEPS.indexOf(font as (typeof FONT_STEPS)[number]);
@@ -518,7 +574,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         compact
         harness={harness || "Terminal"}
         project={project}
-        phase={stream.phase}
+        phase={shownPhase}
+        progTitle={progTitle}
         chips={chips ?? NO_CHIPS}
         phone={{
           needsYou: needsYou ?? false,
@@ -531,8 +588,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           binding,
           mode,
           onMode: requestMode,
+          conversation: conv.offered
+            ? {
+                open: conv.open,
+                toggle: () => {
+                  // The view lies over the live terminal: from Read mode the icon goes there first.
+                  if (mode === "read") onMode("watch");
+                  conv.toggle();
+                },
+              }
+            : undefined,
           moreOpen,
-          onMore: () => (moreOpen ? closeMore() : setMoreOpen(true)),
+          onMore: () => (moreOpen ? closeMore() : openMore()),
           moreRef: moreBtn,
           onClose,
         }}
@@ -553,10 +620,10 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
             className="kb-term-phone__viewport"
             data-kb-term-viewport=""
             data-kb-term-phase={stream.phase}
-            data-kb-term-offset={stream.applied}
+            data-kb-term-offset={onStreamEl ? undefined : stream.applied}
             data-kb-term-resets={stream.resets}
             data-kb-term-gaps={stream.gaps}
-            ref={setViewport}
+            ref={bindViewport}
           >
             <div className="kb-term-phone__host" ref={hostRef} />
             {proxyOn && term && viewport ? (
@@ -594,7 +661,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           {announce ?? ""}
         </div>
         <TermStateOverlay
-          phase={stream.phase}
+          phase={shownPhase}
           caption={caption}
           exitCode={stream.exitCode ?? null}
           blockedReason={stream.blockedReason ?? null}
@@ -616,20 +683,22 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         />
       ) : null}
       {findOpen && mode === "watch" && term ? (
-        <PhoneFindBar term={term} onClose={() => setFindOpen(false)} restoreFocus={() => (proxyOn ? proxyHandle.current?.focus() : undefined)} />
+        <PhoneFindBar term={term} history={props.history} onNeedHistory={props.onNeedHistory} onClose={() => setFindOpen(false)} restoreFocus={() => (proxyOn ? proxyHandle.current?.focus() : undefined)} />
       ) : null}
       {mode === "read" && term ? (
         <ReadView
           read={() => termRef.current?.buffer.normal ?? term.buffer.normal}
           fontSize={font}
           cols={profile?.cols ?? term.cols}
+          history={props.history}
+          onNeedHistory={props.onNeedHistory}
           onWatch={() => onMode("watch")}
         />
       ) : null}
       {renderDrive ? (
         <div hidden={mode === "read"}>
           <PhoneFindContext.Provider value={mode === "watch" && term ? find : null}>
-            <DirectInputContext.Provider value={direct}>{withConvClose(renderDrive({ measure, fullscreen: fs.on }), conv.close, conv.noteKey)}</DirectInputContext.Provider>
+            <DirectInputContext.Provider value={direct}>{withNoteKey(renderDrive({ measure, fullscreen: fs.on }), conv.noteKey)}</DirectInputContext.Provider>
           </PhoneFindContext.Provider>
         </div>
       ) : null}
@@ -647,6 +716,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
             up: () => setFont((f) => stepFont(f, 1)),
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
+          readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}
+          // In full screen only this root is on screen, and the panels are outside it.
+          onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
           menuItems={menuItems}
           expand={expand}

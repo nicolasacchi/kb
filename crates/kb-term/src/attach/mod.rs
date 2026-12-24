@@ -81,6 +81,9 @@ pub struct NewArgs {
 pub struct LsArgs {
     /// Print the raw RPC rows.
     pub json: bool,
+    /// Add the memory column and the host pressure line (needs a runner
+    /// that has the `memory` op; an older one is listed without it).
+    pub memory: bool,
     /// Runner socket path (flag/env override).
     pub runner_sock: Option<String>,
 }
@@ -458,6 +461,11 @@ async fn attach_session(mut ctx: AttachContext) -> u8 {
                 // Tap unreachable / reset / gap: backoff, then re-join
                 // with ResumeFrom{applied}.
                 eprintln!("kb-term: tap: {msg}; reconnecting");
+                // Without a reader there is no mirror to re-join, and
+                // nothing else would ever end this loop.
+                if crate::stdio::stdout_closed() {
+                    break 'outer SessionResult::Detached;
+                }
                 let d = backoff.next_delay(jitter_ms());
                 tokio::time::sleep(d).await;
                 continue 'outer;
@@ -1279,6 +1287,8 @@ async fn connect_tap(
         viewer: viewer.to_string(),
         profile: crate::wire::Profile::Desktop,
         resume,
+        // The outer terminal's own scrollback is filled once, by the seed.
+        history: None,
     };
     let body = serde_json::to_string(&msg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -1292,7 +1302,7 @@ async fn connect_tap(
     })
 }
 
-// ------------------------------------------------------------ new/ls/kill
+// ------------------------------------------------------ new/ls/kill/label
 
 /// Arguments for `kb-term kill`.
 #[derive(Debug, Clone)]
@@ -1326,9 +1336,10 @@ fn render_kill_reply(id: &str, reply: &serde_json::Value) -> String {
     }
 }
 
-/// The exit code for a runner error on `kill`: 4 not found (same as
-/// `attach`), 2 an id the runner refuses as malformed, 1 anything else.
-fn kill_error_exit(code: Option<&str>) -> u8 {
+/// The exit code for a runner error on `kill` and `label`: 4 not found
+/// (same as `attach`), 2 an id the runner refuses as malformed, 1 anything
+/// else.
+fn runner_error_exit(code: Option<&str>) -> u8 {
     match code {
         Some("not-found") => 4,
         Some("invalid-id") => 2,
@@ -1399,7 +1410,170 @@ async fn run_kill_with(args: KillArgs, budget: Option<Duration>) -> u8 {
         Err(e @ RunnerClientError::Unreachable(_)) => unreachable(&e),
         Err(e) => {
             eprintln!("kb-term: {e}");
-            kill_error_exit(e.code())
+            runner_error_exit(e.code())
+        }
+    }
+}
+
+/// Arguments for `kb-term label`.
+#[derive(Debug, Clone)]
+pub struct LabelArgs {
+    /// Session id.
+    pub id: String,
+    /// The new label; an empty one clears it.
+    pub label: String,
+    /// Runner socket path (flag/env override).
+    pub runner_sock: Option<String>,
+}
+
+/// What an older runner's `bad-request` says to the `set_meta` op.
+const SET_META_UNKNOWN_OP: &str = "unknown variant `set_meta`";
+
+/// The one line `kb-term label` prints: the label as the runner kept it.
+fn render_label_reply(id: &str, reply: &serde_json::Value) -> String {
+    match reply.get("label").and_then(serde_json::Value::as_str) {
+        Some(label) => format!("{id} is labelled {label}"),
+        None => format!("{id} has no label"),
+    }
+}
+
+/// `kb-term label <id> <text>`: set the label every device shows for the
+/// session, or clear it with an empty text. Exit codes: 0 done; 1 other
+/// failure; 2 usage (bad id); 3 runner unreachable; 4 not found.
+pub async fn run_label(args: LabelArgs) -> u8 {
+    if !crate::wire::is_valid_term_id(&args.id) {
+        eprintln!("kb-term: invalid session id");
+        return 2;
+    }
+    let runner_sock = crate::runner_client::resolve_runner_socket(args.runner_sock.as_deref());
+    let request = Request::SetMeta {
+        id: args.id.clone(),
+        label: Some(args.label),
+        pinned: None,
+    };
+    let answer = match RunnerClient::connect(&runner_sock).await {
+        Ok(mut runner) => runner.call(&request).await,
+        Err(e) => Err(e),
+    };
+    match answer {
+        Ok(reply) => {
+            println!("{}", render_label_reply(&args.id, &reply));
+            0
+        }
+        Err(e @ RunnerClientError::Unreachable(_)) => {
+            eprintln!("kb-term: {e}");
+            eprintln!(
+                "kb-term: the kb-termd user unit may not be running (socket: {})",
+                runner_sock.display()
+            );
+            3
+        }
+        Err(RunnerClientError::Code { message, .. }) if message.contains(SET_META_UNKNOWN_OP) => {
+            eprintln!("kb-term: this runner does not know labels; update kb-termd");
+            1
+        }
+        Err(e) => {
+            eprintln!("kb-term: {e}");
+            runner_error_exit(e.code())
+        }
+    }
+}
+
+/// Arguments for `kb-term pause` (BPH-S1).
+#[derive(Debug, Clone)]
+pub struct PauseArgs {
+    /// Session id.
+    pub id: String,
+    /// `--policy`: record the pause as the memory policy's (default is a
+    /// manual, operator pause).
+    pub policy: bool,
+    /// Grace in seconds before the forced path (the runner clamps 0..=60).
+    pub grace_secs: Option<u64>,
+    /// Runner socket path (flag/env override).
+    pub runner_sock: Option<String>,
+}
+
+/// The runner request `kb-term pause` sends. Default is a manual pause by
+/// the operator: the operator at the host is the viewer, so the viewer and
+/// input guards are off and every other guard stays on. `--policy` sends the
+/// strictest default guards. There is deliberately no way to turn the other
+/// guards off from here.
+pub(crate) fn pause_request(args: &PauseArgs) -> Request {
+    use crate::wire::{EndReason, EndedBy, PauseGuards};
+    let (reason, by, guards) = if args.policy {
+        (
+            EndReason::PausedMemory,
+            EndedBy::Policy,
+            PauseGuards::default(),
+        )
+    } else {
+        (
+            EndReason::PausedManual,
+            EndedBy::Operator,
+            PauseGuards {
+                check_viewers: false,
+                check_input: false,
+                ..PauseGuards::default()
+            },
+        )
+    };
+    Request::Pause {
+        id: args.id.clone(),
+        reason,
+        by,
+        grace_secs: args.grace_secs,
+        guards: Some(guards),
+        idle_secs: None,
+        resume_sid: None,
+    }
+}
+
+/// The exit code for a runner error on `pause`: 3 a guard refused it
+/// (`aborted:*`, nothing changed), 2 a malformed id, 1 anything else.
+fn pause_error_exit(code: Option<&str>) -> u8 {
+    match code {
+        Some(c) if c.starts_with("aborted:") => 3,
+        Some("invalid-id") => 2,
+        _ => 1,
+    }
+}
+
+/// `kb-term pause <id>`: the runner's guarded graceful pause, host-local
+/// (same trust as `kill`: whoever can open runner.sock). It bypasses the
+/// daemon's warn window and keep pins by design; it is an operator tool and
+/// is never scripted from the daemon. Prints the op's data as one JSON line.
+/// Exit codes: 0 paused; 1 other failure (including an unreachable runner);
+/// 2 usage (bad id); 3 a guard refused the pause (`aborted:*`).
+pub async fn run_pause(args: PauseArgs) -> u8 {
+    if !crate::wire::is_valid_term_id(&args.id) {
+        eprintln!("kb-term: invalid session id");
+        return 2;
+    }
+    let runner_sock = crate::runner_client::resolve_runner_socket(args.runner_sock.as_deref());
+    let mut runner = match RunnerClient::connect(&runner_sock).await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("kb-term: {e}");
+            eprintln!(
+                "kb-term: the kb-termd user unit may not be running (socket: {})",
+                runner_sock.display()
+            );
+            return 1;
+        }
+    };
+    // Guard samples (up to 30 s) plus the grace plus the stop path.
+    runner.set_timeout(kill_call_budget(args.grace_secs) + Duration::from_secs(30));
+    match runner.call(&pause_request(&args)).await {
+        Ok(data) => {
+            println!(
+                "{}",
+                serde_json::to_string(&data).unwrap_or_else(|_| "{}".into())
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("kb-term: {e}");
+            pause_error_exit(e.code())
         }
     }
 }
@@ -1436,17 +1610,73 @@ pub async fn run_ls(args: LsArgs) -> u8 {
             return 1;
         }
     };
+    // The memory report is optional: an older runner answers bad-request and
+    // the listing is printed without it.
+    let report = if args.memory {
+        match runner.call(&Request::Memory { detail_ids: None }).await {
+            Ok(v) => serde_json::from_value::<crate::wire::MemoryReport>(v).ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     if args.json {
+        let out = match (&report, args.memory) {
+            (Some(r), true) => serde_json::json!({ "rows": rows, "memory": r }),
+            _ => serde_json::Value::Array(rows.clone()),
+        };
         println!(
             "{}",
-            serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
+            serde_json::to_string(&out).unwrap_or_else(|_| "[]".into())
         );
         return 0;
     }
+    if args.memory {
+        println!("{}", render_host_line(report.as_ref()));
+    }
     for line in render_ls_rows(&rows) {
-        println!("{line}");
+        let id = line.split(' ').next().unwrap_or("");
+        match (&report, args.memory) {
+            (Some(r), true) => println!("{line} {}", memory_cell(r, id)),
+            (None, true) => println!("{line} mem=n/a"),
+            _ => println!("{line}"),
+        }
     }
     0
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{}M", bytes / (1024 * 1024))
+}
+
+/// The host line printed above `ls --memory`.
+fn render_host_line(report: Option<&crate::wire::MemoryReport>) -> String {
+    let Some(r) = report else {
+        return "host: memory report unavailable (runner too old, or unreadable)".to_string();
+    };
+    let psi = r
+        .host
+        .user_slice
+        .as_ref()
+        .map_or("n/a".to_string(), |p| format!("{:.2}", p.full_avg10));
+    let avail = r.host.mem_available_bytes.map_or("n/a".to_string(), mib);
+    let swap = r
+        .host
+        .swap_used_pct
+        .map_or("n/a".to_string(), |p| format!("{p:.0}%"));
+    format!("host: user.slice full avg10 {psi}  available {avail}  swap used {swap}")
+}
+
+/// The memory cell of one `ls --memory` row: the unit's current memory, or
+/// `mem=n/a` when its cgroup could not be read (never a guessed zero).
+fn memory_cell(r: &crate::wire::MemoryReport, id: &str) -> String {
+    match r.terms.iter().find(|t| t.id == id) {
+        Some(t) => match &t.facts {
+            Some(f) => format!("mem={}", mib(f.memory.current_bytes)),
+            None => "mem=n/a".to_string(),
+        },
+        None => "mem=-".to_string(),
+    }
 }
 
 /// One rendered `ls` row.
@@ -1497,7 +1727,15 @@ fn render_ls_row(row: &serde_json::Value, out: &mut Vec<String>) {
         .get("resume_sid")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("-");
-    out.push(format!("{id} {harness} {size} {state} {grid} {bound}"));
+    // The label is free text, so it stands last and only when there is one.
+    let label = row
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .map(|label| format!(" {label}"))
+        .unwrap_or_default();
+    out.push(format!(
+        "{id} {harness} {size} {state} {grid} {bound}{label}"
+    ));
 }
 
 fn render_ls_rows(rows: &[serde_json::Value]) -> Vec<String> {
@@ -1574,6 +1812,7 @@ pub async fn run_new(args: NewArgs) -> u8 {
             resume_sid: args.resume_sid.clone(),
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: cwd.to_string_lossy().into_owned(),
             cols: args.cols,
             rows: args.rows,
@@ -1643,10 +1882,124 @@ mod tests {
             ),
             "removed stale session abcd1234 (no holder answered)"
         );
-        assert_eq!(kill_error_exit(Some("not-found")), 4);
-        assert_eq!(kill_error_exit(Some("invalid-id")), 2);
-        assert_eq!(kill_error_exit(Some("bad-request")), 1);
-        assert_eq!(kill_error_exit(None), 1);
+        assert_eq!(runner_error_exit(Some("not-found")), 4);
+        assert_eq!(runner_error_exit(Some("invalid-id")), 2);
+        assert_eq!(runner_error_exit(Some("bad-request")), 1);
+        assert_eq!(runner_error_exit(None), 1);
+    }
+
+    /// `label` sends the text as it was typed (the runner cleans it), says
+    /// what the runner kept, and maps each refusal to its exit code; a bad
+    /// id is refused before anything is dialled.
+    #[tokio::test]
+    async fn label_sends_one_set_meta_and_maps_the_answer_to_an_exit_code() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let old = "bad request: unknown variant `set_meta`, expected one of `list`";
+        for (reply, want) in [
+            (
+                serde_json::json!({"status":"ok","data":{"label":"release","pinned":false}}),
+                0,
+            ),
+            (
+                serde_json::json!({"status":"err","code":"not-found","message":"no session"}),
+                4,
+            ),
+            (
+                serde_json::json!({"status":"err","code":"bad-request","message":old}),
+                1,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("r.sock");
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (st, _) = listener.accept().await.unwrap();
+                let (r, mut w) = st.into_split();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                let mut req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let mut reply = reply;
+                reply["v"] = serde_json::json!(1);
+                reply["id"] = req["id"].take();
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                req
+            });
+            let code = run_label(LabelArgs {
+                id: "abcd1234".to_string(),
+                label: " release ".to_string(),
+                runner_sock: Some(sock.display().to_string()),
+            })
+            .await;
+            assert_eq!(code, want);
+            let req = server.await.unwrap();
+            assert_eq!(req["op"], "set_meta");
+            assert_eq!(req["label"], " release ");
+            assert!(req.get("pinned").is_none(), "the pin is left alone: {req}");
+        }
+        for (id, want) in [("../x", 2), ("abcd1234", 3)] {
+            let code = run_label(LabelArgs {
+                id: id.to_string(),
+                label: String::new(),
+                runner_sock: Some("/nonexistent-kb-term-test/runner.sock".to_string()),
+            })
+            .await;
+            assert_eq!(code, want, "id {id:?}");
+        }
+    }
+
+    #[test]
+    fn label_reply_lines() {
+        use serde_json::json;
+        assert_eq!(
+            render_label_reply("abcd1234", &json!({"label": "two words", "pinned": true})),
+            "abcd1234 is labelled two words"
+        );
+        assert_eq!(
+            render_label_reply("abcd1234", &json!({"label": null, "pinned": true})),
+            "abcd1234 has no label"
+        );
+    }
+
+    /// `kb-term pause` maps onto the fixture's two request shapes, and a
+    /// guard refusal is exit 3.
+    #[test]
+    fn pause_requests_and_exit_codes() {
+        let args = |policy| PauseArgs {
+            id: "abcd1234".to_string(),
+            policy,
+            grace_secs: Some(20),
+            runner_sock: None,
+        };
+        let j = serde_json::to_value(pause_request(&args(false))).unwrap();
+        assert_eq!(j["reason"], "paused_manual");
+        assert_eq!(j["by"], "operator");
+        assert_eq!(j["guards"]["check_viewers"], false);
+        assert_eq!(j["guards"]["check_input"], false);
+        assert_eq!(j["guards"]["check_cpu"], true);
+        assert_eq!(j["guards"]["check_foreground"], true);
+        assert_eq!(j["guards"]["check_composer"], true);
+        let j = serde_json::to_value(pause_request(&args(true))).unwrap();
+        assert_eq!(j["reason"], "paused_memory");
+        assert_eq!(j["by"], "policy");
+        assert_eq!(j["guards"]["check_viewers"], true);
+        assert_eq!(j["guards"]["check_input"], true);
+        assert_eq!(pause_error_exit(Some("aborted:input")), 3);
+        assert_eq!(pause_error_exit(Some("aborted:busy")), 3);
+        assert_eq!(pause_error_exit(Some("invalid-id")), 2);
+        assert_eq!(pause_error_exit(Some("not-found")), 1);
+        assert_eq!(pause_error_exit(None), 1);
+    }
+
+    #[tokio::test]
+    async fn pause_rejects_a_bad_id_before_dialling() {
+        let code = run_pause(PauseArgs {
+            id: "../x".to_string(),
+            policy: false,
+            grace_secs: None,
+            runner_sock: Some("/nonexistent-kb-term-test/runner.sock".to_string()),
+        })
+        .await;
+        assert_eq!(code, 2);
     }
 
     /// A malformed id never reaches the runner: exit 2 with no socket
@@ -1829,7 +2182,8 @@ mod tests {
             serde_json::json!({
                 "id": "efgh5678", "harness": "claude", "cols": 80, "rows": 24,
                 "pane_dead": true, "stale": false, "grid_owner": foreign_local,
-                "resume_sid": null, "exit_code": 3
+                "resume_sid": null, "exit_code": 3,
+                "label": "two words", "pinned": true, "title": "a title"
             }),
             serde_json::json!({
                 "id": "ijkl9012", "harness": null, "cols": null, "rows": null,
@@ -1841,7 +2195,7 @@ mod tests {
             render_ls_rows(&rows),
             vec![
                 "abcd1234 omp 201x48 running self deadbeefcafe",
-                "efgh5678 claude 80x24 exited 3 other -",
+                "efgh5678 claude 80x24 exited 3 other - two words",
                 "ijkl9012 ? - stale none -",
             ]
         );
