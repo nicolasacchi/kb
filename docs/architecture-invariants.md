@@ -122,6 +122,13 @@ without re-indexing (#27/F3), so a table missing from the rekey tx would leave
 refs stranded under a dead id with nothing to regenerate them —
 `kb refs <new-id>` empty forever, rendered as doc-rot.
 
+**So is `reading_places`** (one row per person and document: place, furthest
+point, mark). It is user data, so `CascadeMode::KeepUserData` keeps it with
+`history` and `reading_sections`; a full delete and the orphan sweep remove it.
+Relocate rekeys it with `UPDATE OR REPLACE`, because its key is `(artifact_id,
+user)` and a row left at the new path by an earlier file must give way. Pins:
+`a_moved_document_keeps_its_place`, `cascade_cleanup_tables_are_pinned`.
+
 **So is `memory_commits` (V0038, CT-F1)** — the same three registries, keyed on
 its `artifact_id` column (the CAPTURE that recorded the claim), for the same
 reason: nothing fires on an omission and relocate never re-indexes, so a missed
@@ -510,16 +517,36 @@ enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not
 an identity tier and not an ACL: no header is read for identity, there is no
 `/api`, and the reader Host answers 403 on `/api`, `/capture` and `/metrics`
-(`middleware::host_guard`); every other path on it is the uniform empty 404. It is read-only except for ONE write, off by
-default: `POST /r/{token}/k/{kb}/d/{id}/comment` adds one comment for a token
-whose record carries the comments grant, in a corpus `[reader] comment_corpora`
-allows (three independent switches, one predicate `comments_granted`). The POST
-gate runs in order grant, `Origin`/`Sec-Fetch-Site`, form content type, the
-document resolving as for a GET, a 64 KiB body, then validation and a per-token
-hourly budget; the first four refuse with the uniform 404. A write is one
-append to the same review sidecar `kb comments` uses, under the same per-kb
-review lock (#6), with the same events, attributed to `<label>.<token-id>@reader` and
-tagged `reader-link`; private notes never reach a reader. `Cookie` is read for
+(`middleware::host_guard`); every other path on it is the uniform empty 404. It
+is read-only except for TWO grants, both off by default, each behind one
+predicate:
+
+- **Comments** (`comments_granted`: the token's record, `[reader]
+  comment_corpora`, and the corpus in the token's own list). The link reads
+  public comments, adds one on the document or on a section, replies to any
+  public one, and resolves or reopens its own. "Own" (`reader_comments::Me`) is
+  written through this link or by the user it reads as; a row by
+  `Author::Claude` is never own. It edits and deletes nothing. The gate runs in
+  order grant, `Origin`/`Sec-Fetch-Site`, form content type, the document
+  resolving as for a GET, a 64 KiB body, then validation, the caps and one
+  per-token hourly budget for comments and replies; the first four refuse with
+  the uniform 404. A write is one change to the same review sidecar `kb
+  comments` uses, under the same per-kb review lock (#6), with the same events,
+  attributed to `<label>.<token-id>@reader`; a comment is also tagged
+  `reader-link`. Private notes never reach a reader. Every agent-facing view
+  names a link comment AND a link reply as not the operator's and quotes its
+  text (`Comment::link_user`, `Reply::link_user`): a reply printed as plain
+  `you` would pass for the operator's decision.
+- **Reading state** (`reader_tokens::reading_granted`: the user in `[reader]
+  reading_users`, that user in the token's `reads_as`, and the corpus's
+  `reading_progress`). The link shows and changes ONE user's reading state (#19)
+  in the corpora it names. That user is a KEY into the reading state, not an
+  identity: nothing is authorised by it, no `Extension<Identity>` is made, and
+  the name is on no page. Without the grant nothing about reading is shown or
+  recorded, and Next is a plain link. A GET never moves the place, the
+  percentage or the mark; only the forms do. A HEAD records nothing.
+
+`Cookie` is read for
 a display preference (text size, article view) only. The gate is
 `routes::reader::serve` (constant-time
 compare over every record, expiry/revocation, per-token and per-IP limits,
@@ -527,7 +554,16 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. No page can frame the reader unless `[reader]
+sanitise) before they leave, and `kb_core::reader_pages::paginate` cuts the
+result into pages. A page is a copied piece of that sanitised body: the only
+markup added is a list's `start`, heading ids (`r-s<n>`, `r-h<n>`), the
+`<thead>` around a repeated header row, and `?p=` / `?h=` links; the route adds
+its own comment lines between blocks. Pages, forms and URLs name a section by
+number. `Section::live_id` and `live_path` can hold a value the `[outbound]`
+rules withhold, so they serve lookups and storage and never go into a page.
+Canaries 04 to 10 and 13 cover the boundary and the comments, 15 the operator's
+half of the reading grant, 16 the token's, 17 "resolves only its own".
+No page can frame the reader unless `[reader]
 frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
 the listed origins can, in a browser that reads `frame-ancestors`.
 `ReaderRuntime::finish` is the one place that applies it, to every answer of the
@@ -654,7 +690,8 @@ scrub CAN strip it on non-loopback (opt-in per kb via
 boundary.* `[outbound] strip_kb_prompt` governs only the operator-tier outbound
 scrub. `reader_html::strip_kb_prompt` drops `template[id="kb-prompt"]`
 regardless of that flag, and a failed strip is a refusal, not a pass-through
-(`RenderError::Strip`). The guest read runs it on the page, then `render_body`
+(`RenderError::Strip`). The reader's pages are cut from `render_document`, which
+strips it before anything else. The guest read runs it on the page, then `render_body`
 runs it again. `kb_core::guest::text::to_text` accepts only `render_body`
 output. `boundary_search` searches only `title` and `body`, so a term that
 exists only in a kb-prompt cannot be confirmed through `/g/v1/search` or the
@@ -1045,12 +1082,24 @@ row (idempotent for tab reloads); scroll updates UPDATE the latest open row's
 scroll fields. The `history.recorded` SSE fires ONLY on INSERTs (not bumps or
 scroll) so SPA subscribers don't refetch on every reload — the `is_new_visit`
 flag in `OpenResult` gates the emit; don't push that decision into the route
-handler. `history_list` sorts `(started_at DESC, id DESC)` for deterministic
+handler. One exception: a mark by hand on either surface and a page turn on the
+reader surface also send it, without an `id` (`history::tell_read`), because
+other open lists would otherwise not learn that the state moved. `history_list`
+sorts `(started_at DESC, id DESC)` for deterministic
 same-second order (tests rely on it).
 
-*IDEA2 (OL):* a WEB open (`source` omitted or `web`) resumes only a web-class row while a `cli` open still resumes the newest row of any source, so `kb read` (cli row, then the browser) can no longer hide the operator's real visit inside a cli-labelled row that since-visit measures from.
+*Reading places:* a visit can have `source = 'reader'` (a reader link that reads
+as the user, #4). Its scroll columns count WORDS, a web row's count pixels, so
+neither ever resumes the other. `mark = 'unread'`, or a move of the place on the
+reader surface, ends the web visit begun before it: the next web open is a new
+row at offset 0 (`OpenResult.place_moved`), or the old visit's scroll offset and
+cumulative counters would come back and undo it. A late beacon of that old visit
+moves the place only past the furthest point.
 
-*Guest (2026-12):* a guest read, search or drop writes ONLY the access log
+*IDEA2 (OL):* a WEB open (`source` omitted or `web`) resumes only a web-class row while a `cli` open still resumes the newest row of any source (without extending a person's visit), so `kb read` (cli row, then the browser) can no longer hide the operator's real visit inside a cli-labelled row that since-visit measures from.
+
+*Guest (2026-12):* unlike a reader link that reads as a user, a guest read,
+search or drop writes ONLY the access log
 (`kb-guest-access/1`); it never touches `history`, reading progress (#19) or
 any `read=` signal.
 
@@ -1387,8 +1436,9 @@ enrichment table** holds the parse-expensive metadata (`session_id`,
 `started_at`, `ended_at`, `message_count`, `first_user_prompt`,
 `source_relative`), populated by the indexer after each memory-session upsert.
 **Cross-kb fan-out at the HTTP layer** iterates `state.kbs` in BTreeMap order
-(like `/api/anchors`, `/api/memory/recall`); `memory_count` is a cheap lance
-`count_rows` scan excluding the transcript. **Touches scan**
+(like `/api/anchors`, `/api/memory/recall`); `memory_count` sums one lance count
+per corpus that holds documents, transcripts excluded, kept in memory per index
+generation. **Touches scan**
 (`extract_touched_ids` — substring scan matching 12-hex ids + source-relative
 paths) is cached in the daemon-wide `TouchesCache` LRU keyed `(kb, artifact_id,
 mtime_unix)` so the SPA atlas overlay can poll every render without rescanning.
@@ -2289,7 +2339,7 @@ tail has ONE more caller, the guest surface, in process through
 text, with paths and entropy scrubbed on top of the secrets floor and without
 reasoning, memory notes or kb's own output (full rules in #4). The route's gate,
 `/presence` and `/{id}/live` are unchanged.
-(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. After three killed workers an intent whose transcript still exists is given up only with a failed record. A spooled copy records the corpus it was captured for and is replayed into that one, never into the replayer's. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
@@ -2394,7 +2444,8 @@ in-process restart so every field applies. Four load-bearing shapes:
   `EventBus` sender clone (a reference cycle) — an in-process reload would leak
   them + spawn duplicate kb-embedder subprocesses. So every spawned task watches
   the `shutdown` watch (`tokio::select!`); `bring_up_kb` returns its
-  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact) before
+  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact, and
+  any task still running after the 5 s deadline, such as a backup) before
   dropping `KbHandles`. `shutdown_signal` completes on the watch too so a
   `PUT`/`/api/shutdown` drains promptly.
 - **Bind the listener BEFORE spawning per-kb tasks.** A failed rebind must return
@@ -2511,9 +2562,11 @@ lock-step, the same way #29's wikilink grammar is kept.
 
 `GET /docs` shares ONE `list_docs(u32::MAX)` scan + `edge_counts()` GROUP BY per
 `(kb, generation)` via a single-slot `KbContext.gallery_cache`
-(`Arc<Mutex<Option<GalleryCache>>>`). The generation is an `Arc<AtomicU64>`
-shared between `StorageActor` and every `StorageHandle`; the actor bumps it
-(`bump_generation`) inside `handle()` on **exactly** the mutations that change
+(`Arc<Mutex<Option<GalleryMemo>>>`: the newest `GalleryCache` plus the build
+lock). The generation is an `Arc<AtomicU64>` shared between `StorageActor` and
+every `StorageHandle`; the actor bumps it
+(`bump_generation`) inside `handle()`, or `store_docs()` for a document upsert,
+on **exactly** the mutations that change
 the non-atlas `list_docs` projection or the sqlite `edges` table — `UpsertDoc`,
 `DeleteDoc`, `DeleteByPath`, `RecordEdges`, `DropKbData` (the last bumps the
 instant lance is emptied, *before* the sqlite purge, so a torn drop can't strand
@@ -2524,9 +2577,17 @@ the set). `index_generation()` is a free atomic load; bump is `Release`, read
 `Acquire` (read-your-writes). The cache holds `Arc<Vec<DocRow>>` +
 `Arc<edge_counts>`; the handler filters/sorts over **borrowed refs** and clones
 only the ≤limit page. The `std::sync::Mutex` guard is **never held across
-`.await`**. A hit requires `stored.generation == index_generation()` (strict
-`==`) so a mid-scan bump only forces a future miss, never a stale serve.
-Atlas-projection requests bypass the cache.
+`.await`**. Requests that miss together wait on the memo's own tokio lock, held
+by the one that scans, then read the generation again and take its snapshot. A
+hit requires `stored.generation == index_generation()` (strict `==`) so a
+mid-scan bump only forces a future miss, never a stale serve.
+Atlas-projection requests bypass the cache. Two smaller facts are kept against
+the same generation inside `StorageHandle` itself, so a warm read sends the
+actor no message: `row_kinds()` (which row kinds a corpus holds) and
+`memory_counts_by_session()` (documents per origin session, transcripts not
+counted). The actor reads both on its own loop, together with the generation
+they hold for. `count_rows()` is kept the same way, under the generation read
+before the count was asked for.
 
 ### 16. Notes are Markdown artifacts, not a new entity
 
@@ -2609,12 +2670,24 @@ no added latency) further same-kind (Created/Modified) items into a batch
 capped at `INGEST_BATCH_MAX_DOCS = 32` total, prepares each (`prepare_doc`:
 read → parse → embed),
 and commits the group through ONE `upsert_docs` `merge_insert` per flush
-(`flush_prepared_batch`) — a flush fires early when the accumulated
-body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A failed
-batch commit falls back to per-doc `upsert_doc` retries, so one bad doc (e.g.
+(`flush_prepared_batch` → `commit_prepared_batch`) — a flush fires early when the
+accumulated body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A
+failed batch commit falls back to per-doc retries, so one bad doc (e.g.
 a wrong-dim embedding) can't sink the rest of the batch. A `Deleted` item ends
 the drain and runs AFTER the batch it was drained alongside — recv FIFO order
 is preserved, so a create-then-delete-same-path pair still deletes last.
+
+**A stop in the middle of a batch.** The daemon may stop, crash or restart its
+config at any point, and the commit above already stores the content hash that
+makes the next pass skip the file. So the batch first writes one row per document
+to `index_follow_ups` (sqlite, V0051), and a document's row is removed only when
+its links, code refs, session rows, recall rows, snapshots and anchors are
+written too. The next start runs the documents that still have a row, before it
+drains the channel, and copies their stored vectors instead of embedding again.
+A step that failed is queued again by the reconcile pass. After three failures on
+the same bytes the document ends as an open, quarantined error like any other
+failing file. The rules a change has to keep are in
+[crates/kb-core/CLAUDE.md](../crates/kb-core/CLAUDE.md) (#6).
 
 **A lost source root deletes nothing.** A Full cascade takes comments,
 attachments, reading history, pins and memory links along, and an unmounted disk
@@ -2734,13 +2807,14 @@ not an attachment.
 CASCADE` — it shares history's append-except-upsert lifecycle. Deletion truth
 (since the R2 systematic cascade, 2026-07): a TRUE artifact unlink runs
 `cascade_delete_doc` in `CascadeMode::Full`, which DOES delete the artifact's
-`history` + `reading_sections` rows (they are the two `keep_user_data_prunes:
+`history`, `reading_sections` and `reading_places` rows (they are the `keep_user_data_prunes:
 false` steps in `CASCADE_STEPS`); only an EXCLUSION-shaped delete — file still
 on disk but unmapped, `send_unmapped_delete` → `CascadeMode::KeepUserData` —
 preserves them (alongside the `.review` sidecar) so re-widening the extension
 map restores progress. `artifact_id` remains a denormalized query key, not a
 lifecycle key. Rows also vanish on visit purge (`history_purge` /
-`purge_kb_data` delete them explicitly, before the parent). The iframe runtime
+`purge_kb_data` delete them explicitly, before the parent; `reading_places` goes
+too). The iframe runtime
 (`runtime_js`) holds CUMULATIVE per-visit dwell / enters / active_ms and the
 server UPSERTs with `max()`, so a resent beacon or remount-restore can't
 double-count or regress — kept correct across the 30-min resume by
@@ -2758,7 +2832,42 @@ transcript; a reading is what the human scrolled. The classifier separates read 
 skim / unseen by dwell vs the section's expected reading time (words ÷ ~200 wpm),
 NOT raw scroll.
 
-*IDEA2 (OL):* since-visit and `read=changed` read WEB opens only (`history_web_visits`, `reading_last_web_open`; a visit, never a read); READ3 (2026-11-02, operator ruling) made web-only the rule everywhere: the reading rollup (`?read=` states, reading badges, desk `read_state`/`changed_since_read`, resurface, recall enrichment) derives from web opens only, so `kb cat`/`get`/`read` never mark anything opened or read (their history rows stay, append-only #8, and remain visible as agent activity); the section ids since-visit returns are `headings`-twin scroll targets, never joined with `reading_sections`.
+**One place per person and document (`reading_places`), shared by the web app
+and the reader surface.** `history` holds visits; this row outlives them. `pct`
+is the place and follows the person, also backwards; `max_pct` is the furthest
+point and only grows; both count words, so a pixel offset never decides a
+percentage. `mark` is `read`, `unread` or NULL. The rules:
+
+- **State and percentage come from ONE function, `reading::doc_state`**, for
+  every list of the web app and every page of the reader: the mark on the
+  document, then a reading-list override, then the furthest point (read at
+  `FULLY_READ_PCT`). The scroll depth over all visits stands in only while no
+  place exists. Never derive either from the newest visit: reopening a document
+  would put it back to 0%.
+- **The writers are three**: the reading beacon (`reading_place_from_visit` →
+  `place_after_visit`), a page turn on the reader (`reading_turn`, one
+  transaction, safe to repeat) and the mark (`reading_mark`: `PUT
+  …/artifacts/{id}/mark` and the reader's form; a reading-list override clears a
+  contrary one, #25). A page load must not move the
+  place: the web app moves it back only to a section after the first that was
+  really read in that visit. An open records a visit and moves nothing; a
+  document only opened is `in_progress` at 0%. `answers_seen_at` on the same row
+  is no reading: a row that holds only that counts as never opened.
+- **`unread` hides the place, it does not delete it** (`ReadingPlace::visible`),
+  so clearing the mark brings it back; a page turn, or a later web visit that
+  gets somewhere, clears it and starts over. A `read` mark survives rereading.
+- **Next is an explicit signal.** The section that ended on the page counts as
+  read however short the time was; one that goes on does not until its last page
+  is left. A page adds at most 15 minutes.
+- `reached_end` in the beacon makes the furthest point 100. Opening a one-screen
+  document does not: the frame waits for half the reading time (20 s at most).
+- **Retention does not prune it** (`[retention]` is about visits).
+- Two rules exist twice and must change together, or the surfaces disagree on a
+  percentage: how the words of a section are counted (`runtime_js` and
+  `reader_pages`), and how a visit becomes a percentage (`place_after_visit` and
+  `furthestPct` in `web/src/lib/reading.ts`).
+
+*IDEA2 (OL):* since-visit and `read=changed` read the person's OWN opens only, in the web app or on the reader surface, never `cli` (`history_web_visits`, `reading_last_web_open`; a visit, never a read); READ3 (2026-11-02, operator ruling) made that the rule everywhere: the reading rollup (`?read=` states, reading badges, desk `read_state`/`changed_since_read`, resurface, recall enrichment) derives from those opens and the place only, so `kb cat`/`get`/`read` never mark anything opened or read (their history rows stay, append-only #8, and remain visible as agent activity); the section ids since-visit returns are `headings`-twin scroll targets, never joined with `reading_sections`.
 
 ### 20. Iframe back-button = `location.replace`, not push
 
@@ -3177,10 +3286,14 @@ V0015, V0016 dropped the old table) are per-kb sqlite side-channel state
 with four load-bearing rules. **(a) Read state is DERIVED, never
 stored** beyond the manual `read_override`: every list response builds
 one `(DocSummary, reading::ReadingSummary)` per distinct artifact and
-runs `kb_core::lists::derive_read_state` per entry — override wins, then
+runs `kb_core::lists::derive_read_state` per entry — for a whole-artifact
+entry the mark on the document first, then the override, then
 section dwell (`Section{id}` joins `summary.sections` on the live DOM
-heading id, the invariant-#19 id space), then whole-artifact scroll/word
-completion (≥ `FULLY_READ_PCT`). Storing a computed state would rot the
+heading id, the invariant-#19 id space), then the artifact's own state
+(`reading::doc_state`, #19: the furthest point by words, ≥ `FULLY_READ_PCT`).
+Setting an override on a whole-artifact entry clears a contrary document mark in
+the same transaction, or the switch in the list would do nothing. Storing a
+computed state would rot the
 moment a visit lands. **(b) Entry anchors ARE `review::Anchor`** —
 serialized canonically via `lists::anchor_to_json` (the dedupe index
 compares anchor TEXT byte-wise; never hand-build the JSON) and
@@ -3242,8 +3355,8 @@ from a CDN at build — for offline builds set `ORT_LIB_PATH=<dir>`
 ### 27. Stored `Doc.path` is canonical; artifact IDs are source-relative
 
 The indexer's `prepare_doc` (formerly `index_file` — GC-B7 split it into
-`prepare_doc`/`finish_indexed_doc`, batch-committed via
-`flush_prepared_batch`→`upsert_docs`; behaviour unchanged) stores
+`prepare_doc`/`finish_indexed_doc`, batch-committed in between via
+`commit_prepared_batch`; behaviour unchanged) stores
 `paths::canonical_abs(path)` (canonicalise-or-fallback) and
 `reconcile` walks the **canonical** source root, so a symlinked source root —
 WSL/bind mounts — doesn't desync the canonical
@@ -3287,7 +3400,7 @@ rekey), renames source + `.review/<id>.json` (internal id rewritten) +
 write-lane message clones the lance row under the new id PRESERVING the
 embedding (chunks re-keyed, no re-embed), UPDATEs every id-keyed sqlite
 consumer in one transaction (edges both ends, sessions + children incl.
-`session_files.target_artifact_id`, history, reading_sections,
+`session_files.target_artifact_id`, history, reading_sections, reading_places,
 `list_entries` — positions/notes untouched, #25 — memory tables, snapshots,
 atlas points, `excluded_files.path`) and bumps the generation once (#15).
 The watcher race is guarded two-layer (in-memory `PendingMoves`, 10 s TTL,
@@ -3462,7 +3575,9 @@ same way HTML `<a href>` links always have. Load-bearing shapes:
   affordance, never an error.
 - **The edge hook parses from `raw_source`, gated on a literal `[[`.** The
   `EdgeRecordHook` (invariant kb-core #5) resolves a Markdown note's `[[…]]`
-  against `list_docs(u32::MAX)` and records `kind="link"` edges deduped with the
+  against `list_link_names()` (id, path, title of every document, in
+  `list_docs` order, listed once per flushed batch: all its rows are stored
+  before the first hook runs) and records `kind="link"` edges deduped with the
   HTML-link pass; `EnrichCtx.source_root` maps candidate abs paths to rel. Plain
   notes (no `[[`) pay nothing. Reverse lookups go through `backlinks_of(id)`.
 - **Resolution is index-time; danglers heal on the SOURCE's next index, not the
@@ -3545,7 +3660,12 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   "copied ✓" swap (`is-ok`/`is-fail`); the failure path surfaces via the F1
   toast. The six inspector sub-tabs and every other `data-kb-act` value are
   unchanged; OL-R2 only reordered the About stack (Explore from here → Passport
-  → one Reading line → collapsed Topics).
+  → one Reading line → collapsed Topics). **Mark as read / unread**
+  (`data-kb-act="mark-read"`, `x`) has its one home under that Reading line, not
+  in the ContextBar: it changes the state the line shows. `useReadMark` owns the
+  state and the key, for the focused pane. The frame forwards nine bare keys
+  (`FWD_KEYS` in `runtime_js`, `FORWARDED_KEYS` in `lib/artifactKeys.ts`, pinned
+  equal).
 - **The right dock is a SINGLE icon rail** (`.kb-pinsp__icons`), owned by
   `PreviewInspector` — now the persistent shell of the column. **v0.21 merged
   the two old tab rows into one**: the `[inspect|comments|versions]` text pills
@@ -3856,7 +3976,8 @@ kb-prompt `<template>` #5 is never in the shell); source-rel is used verbatim
 splice/escape is pure-function unit-pinned in `spa.rs` tests. **Slow is a miss
 too (v0.45 N12):** the permalink's storage reads (the single
 `get_by_source_path`, then the moves chain on a miss) are ONE future bounded by
-`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor is serial, so without it a
+`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor handles a lookup only between
+two writes, so without it a
 busy kb (bulk reindex, ingest) left the navigation with no response at all. On
 timeout the plain shell is served and a `warn` is logged. Trade-off: a MOVED
 artifact whose lookup times out gets the plain shell at the OLD url instead of
@@ -3955,8 +4076,8 @@ together, with goldens.
 | Middleware (auth, rate, scrub, origin) | `crates/kb-server/src/middleware.rs` |
 | Router stack order | `crates/kb-server/src/router.rs` |
 | Daemon state (KbHandles, KbContext) | `crates/kb-server/src/state.rs` |
-| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` |
-| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
+| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` (lance reads run on tasks, `start_read`; writes wait for them, `drain_reads`; sqlite reads are answered while documents are stored, `store_docs`) |
+| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryMemo`/`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
 | `/facets` aggregate memo (SC3) | `crates/kb-server/src/state.rs` (`FacetsCache` + `KbContext.facets_cache`) + `crates/kb-server/src/routes/facets.rs` (`facets_snapshot`, rebuilds via `routes::docs::gallery_snapshot` so both memos share one `list_docs` scan) — same generation-keyed discipline as the gallery memo (invariant #15) |
 | Lance schema + queries | `crates/kb-core/src/storage/lance.rs` |
 | sqlite migrations + edges | `crates/kb-core/src/storage/sqlite.rs` + `crates/kb-core/migrations/` |
@@ -3973,7 +4094,7 @@ together, with goldens.
 | Indexer pipeline + anchor lifecycle | `crates/kb-core/src/indexer.rs` |
 | Post-upsert enrichment hooks (session → memory-recall-ledger → memory-link → edge → code-refs → snapshot → list-anchor) | `crates/kb-core/src/enrich.rs` (`EnrichmentHook` + `EnrichCtx` + `default_hooks`) — ordered, best-effort; invoked by `indexer.rs::finish_indexed_doc` after the batched `upsert_docs` commit (GC-B7). See kb-core CLAUDE.md invariant #5 |
 | iframe injection (probe + annotator) | `crates/kb-core/src/iframe.rs` |
-| Reader links (token store, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` + `crates/kb-server/src/routes/boundary.rs` (the shared floor both Hosts call: `grant`, `visible`, `confine`, `snapshot`, `match_token`, `client_ip`) + `crates/kb-core/src/boundary_search.rs` |
+| Reader links (token store, grants, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-core/src/reader_pages.rs` (cuts the sanitised body into pages) + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` + `crates/kb-server/src/routes/boundary.rs` (the shared floor both Hosts call: `grant`, `visible`, `confine`, `snapshot`, `match_token`, `client_ip`) + `crates/kb-core/src/boundary_search.rs` |
 | Guest tier (`[guest]`: pure pieces, runtime, surface, operator API, CLI) | `crates/kb-core/src/guest/{mod,text,render,acts,access,drops}.rs` + `crates/kb-core/src/boundary_search.rs` + `crates/kb-core/src/invisible.rs` + `crates/kb-core/src/reader_tokens.rs` (`GUEST` family, `kbg_`, `kb-guest-token/1`) + `crates/kb-server/src/guest_runtime.rs` + `crates/kb-server/src/routes/{guest,guest_api,guest_gate}.rs` + `middleware::guest_boundary` + `crates/kb-cli/src/commands/guest.rs` (+ `guest_live.rs`); tests `crates/kb-server/tests/guest_{boundary,surface,api}.rs`; SPA `web/src/routes/guests.tsx` |
 | Config schema (kb.toml) | `crates/kb-core/src/config.rs` |
 | Fleet status sweep (daemons.toml fan-out) | `crates/kb-cli/src/commands/fleet.rs` (`kb fleet status`; identity/stats/open-errors per daemon) |
@@ -4031,7 +4152,7 @@ together, with goldens.
 | Live-follow — CLI | `crates/kb-cli/src/commands/session_read.rs` (`run_live`, `follow_raw_loop`, `follow_interpreted_loop`, `live_wire_json`, `live_not_found_hint`) — `kb sessions read --live [--follow]`, direct-disk, zero daemon |
 | Live-follow — SPA | `web/src/hooks/useLiveTail.ts` (ref-accumulated poll loop, NOT a TanStack entry) + `web/src/components/reader/LiveTailPanel.tsx` (the ticker) + `web/src/lib/sessionPresence.ts` (Tier-0/Tier-1 derivation) + `web/src/hooks/useSessions.ts::useSessionPresence` (30s poll, `["sessions","presence"]`) + follow-mode/handoff wiring in `web/src/components/reader/ArtifactPane.tsx` + the Follow chip in `web/src/components/reader/SessionContextCard.tsx` |
 | Notes / todo-lists | `crates/kb-core/src/notes.rs` (pure: paths/compose/split/toggle/append/counts + `NoteSummary`) + `parser.rs` (`task_done`/`task_total` counts) + additive `task_*` lance columns (`storage/{schema,lance}.rs` lance-schema-v17 migration + `list_notes` + `StorageMsg::ListNotes`) + `crates/kb-server/src/routes/notes.rs` (CRUD + `/toggle` + `/tasks` + `note.*` SSE) + `docs_query.rs::DocsQuery.exclude_categories` + `crates/kb-cli/src/commands/notes.rs` + SPA `web/src/{routes/notes.tsx,hooks/useNotes.ts,api/notes.ts,components/{NoteMarkdown,NoteEditor,NotesPanel}.tsx,styles/notes.css}` + native render in `routes/detail.tsx` + gallery rail in `routes/gallery.tsx`; e2e `tests/e2e/spa-notes.spec.ts` (semantics: invariant #16) |
-| Reading-progress | `crates/kb-core/src/reading.rs` (pure classify / summarize) + `crates/kb-core/migrations/V0014__reading_sections.sql` + `storage/sqlite.rs` (`reading_*`, `history_opens_in_window`, purge wiring) + `storage/actor.rs` (`Reading*` msgs — no `bump_generation`) + `[kb.*] reading_progress` (`config.rs` → `KbContext.reading_progress`) + capture **and** the back-button interceptor in `crates/kb-server/src/routes/artifact.rs::runtime_js` + `routes/history.rs` (`post_reading`, `get_reading`, seed-on-open `OpenResponse.reading`) + recall enrichment `routes/memory.rs` + session readings `routes/sessions.rs::readings` + `plugins/kb-memory/hooks/kb-recall.sh` + `crates/kb-cli/src/commands/reading.rs` + SPA `web/src/{api/reading.ts,hooks/useReading.ts,components/{TocSpy,PreviewInspector}.tsx,routes/{detail,sessions}.tsx}`; e2e `spa-backbutton.spec.ts` + `spa-reading-progress.spec.ts` (semantics: invariants #19, #20) |
+| Reading-progress | `crates/kb-core/src/reading.rs` (pure classify / summarize, the place rules, `doc_state`) + `crates/kb-core/migrations/V0014__reading_sections.sql` + the `reading_places` migration + `storage/sqlite.rs` (`reading_*`, `history_opens_in_window`, purge wiring) + `storage/actor.rs` (`Reading*` msgs — no `bump_generation`) + `[kb.*] reading_progress` (`config.rs` → `KbContext.reading_progress`) + capture **and** the back-button interceptor in `crates/kb-server/src/routes/artifact.rs::runtime_js` + `routes/history.rs` (`post_reading`, `get_reading`, seed-on-open `OpenResponse.reading`) + recall enrichment `routes/memory.rs` + session readings `routes/sessions.rs::readings` + `plugins/kb-memory/hooks/kb-recall.sh` + `crates/kb-cli/src/commands/reading.rs` + SPA `web/src/{api/reading.ts,hooks/useReading.ts,components/{TocSpy,PreviewInspector}.tsx,routes/{detail,sessions}.tsx}`; e2e `spa-backbutton.spec.ts` + `spa-reading-progress.spec.ts` (semantics: invariants #19, #20) |
 | Query DSL parser | `crates/kb-core/src/query.rs` (Pratt-style; Expr/Atom/Key; `parse`/`to_docs_query`/`from_docs_query`/`to_url_params`); docs route `?q=` in `crates/kb-server/src/routes/docs.rs` (response carries `ms` + `query_warnings`) |
 | Saved queries (localStorage only) | `web/src/hooks/useSavedQueries.ts` + popover in Header's `SavedQueriesButton`. Daemon-side sync (a migration + per-kb sqlite table) is still open. |
 | Memory pin + DecayPolicy | `crates/kb-core/src/memory.rs` (`DecayPolicy::{Strict,Balanced,Loose}::drop_threshold` + `rerank_with_policy` + `RecallHit.pinned`) + `crates/kb-core/migrations/V0006__pinned_memories.sql` + `crates/kb-server/src/routes/memory.rs` pin/unpin POST/DELETE + `/api/memory/policy` GET/PUT; SPA table in `web/src/routes/memory.tsx` |

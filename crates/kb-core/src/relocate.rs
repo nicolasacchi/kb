@@ -1233,6 +1233,86 @@ mod tests {
         let _ = row_id;
     }
 
+    /// [`index_file`] with the tags the indexer would have stored: `declared`,
+    /// or without any those of the folders.
+    async fn index_tagged(fx: &Fixture, rel: &str, declared: &[String]) -> String {
+        let (id, abs) = index_file(fx, rel, None).await;
+        let path = canonical_abs(&abs).to_string_lossy().to_string();
+        let mut doc = Doc::placeholder(id.clone(), path.clone());
+        doc.content_hash = Some("hashhashhash".into());
+        doc.tags_csv = if declared.is_empty() {
+            crate::parser::path_derived_tags(&path).join(",")
+        } else {
+            declared.join(",")
+        };
+        fx.ctx.storage.upsert_doc(doc).await.unwrap();
+        id
+    }
+
+    async fn tags_of(fx: &Fixture, id: &str) -> Vec<String> {
+        let doc = fx.ctx.storage.get_by_id(id.into()).await.unwrap();
+        doc.unwrap().tags
+    }
+
+    /// A document's folder names are its tags only while it declares none.
+    #[tokio::test]
+    async fn tags_taken_from_the_folders_follow_a_move_and_declared_ones_stay() {
+        let fx = setup().await;
+        let declared = vec!["alpha".to_string(), "old-name".to_string()];
+        let a_id = index_tagged(&fx, "old-name/a.html", &[]).await;
+        index_tagged(&fx, "old-name/b.html", &[]).await;
+        let c_old_id = index_tagged(&fx, "old-name/c.html", &[]).await;
+        let own = index_tagged(&fx, "old-name/own.html", &declared).await;
+        assert_eq!(tags_of(&fx, &a_id).await[0], "old-name");
+
+        // One file.
+        let a = relocate_doc(&fx.ctx, "old-name/a.html", "elsewhere/a.html")
+            .await
+            .unwrap();
+        let tags = tags_of(&fx, &a.new_id).await;
+        assert_eq!(tags[0], "elsewhere");
+        assert!(!tags.contains(&"old-name".to_string()), "{tags:?}");
+
+        // A move cut short after the rename, completed at the next start.
+        let c_id = ArtifactId::from_path("later/c.html").as_str().to_string();
+        fx.ctx
+            .storage
+            .moves_insert_intent(
+                c_old_id,
+                c_id.clone(),
+                "old-name/c.html".into(),
+                "later/c.html".into(),
+                unix_now(),
+            )
+            .await
+            .unwrap();
+        std::fs::create_dir_all(fx.source_root.join("later")).unwrap();
+        std::fs::rename(
+            fx.source_root.join("old-name/c.html"),
+            fx.source_root.join("later/c.html"),
+        )
+        .unwrap();
+        assert_eq!(replay_incomplete_moves(&fx.ctx).await.unwrap(), 1);
+        let tags = tags_of(&fx, &c_id).await;
+        assert_eq!(tags[0], "later");
+        assert!(!tags.contains(&"old-name".to_string()), "{tags:?}");
+
+        // The rest of the folder, renamed.
+        let items = relocate_folder(&fx.ctx, "old-name", "new-name")
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        for it in &items {
+            let tags = tags_of(&fx, &it.outcome.new_id).await;
+            if it.outcome.old_id == own {
+                assert_eq!(tags, declared);
+            } else {
+                assert_eq!(tags[0], "new-name");
+                assert!(!tags.contains(&"old-name".to_string()), "{tags:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn folder_batch_moves_nested_files() {
         let fx = setup().await;

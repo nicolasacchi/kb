@@ -67,14 +67,15 @@ is not supported — use WSL2.
 
 - **Reader links (opt-in, a second trust boundary).** `[reader]` lets ONE
   extra Host (for example `reader.example.com`) serve a sanitised view (read-only,
-  unless a token is granted comments) of an explicit allowlist of corpora to whoever holds a link token, with
+  unless a token is granted comments or one user's reading state) of an explicit
+  allowlist of corpora to whoever holds a link token, with
   no login and no `/api` access, for a browser that cannot run the SPA (an
   e-ink reader). The operator tier above is unchanged and the section is off
   by default; see [configuration.md](configuration.md#reader) for the keys and
   the deployment notes (what the edge must and must not do for that Host: no
   bearer injection, no SSO, no access log or a redacted one, https only, a
-  tight rate limit; when comments are enabled it must also forward `POST` bodies
-  up to 64 KiB).
+  tight rate limit; when a link may comment or read as a user it must also
+  forward `POST`, with bodies up to 64 KiB).
 
 - **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
   Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
@@ -1251,6 +1252,70 @@ binary's V49 …`, from the `refuse_if_volume_ahead` guard). To roll back:
 3. Start the older binary.
 
 Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0051 (unfinished index work)
+
+V0051 adds two small tables, `index_follow_ups` and `index_follow_ups_check`. It
+changes no existing row. The first table names the files the daemon has stored
+but not finished: their links, code references, session data or snapshots are
+still to be written. It is empty when nothing is being indexed. If the daemon
+stops in the middle of its work, the next start finishes those files and does
+not embed them again.
+
+The first start after the upgrade also looks once for files that an older version
+left half finished. The next reconcile pass finishes the ones it finds. It cannot
+recognise every case: a file whose work was cut off in the middle, and a session
+capture that was indexed before and then changed, can look complete. If links or
+session data are missing for such a file, run `kb reindex <kb>`. It writes all of
+it again and embeds nothing that did not change. The same command helps after a
+power cut, which can lose the newest entries of the table.
+
+A file that fails three times in a row is no longer tried. It shows up as an open
+error that starts with `follow-up:` and in the quarantine list. Fix the cause,
+then restore the file from quarantine or run `kb reindex <kb>`.
+
+Like every schema migration, V0051 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0051 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V51 on disk at <path> is NEWER than this
+binary's V50 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
+## Rolling back across V0052 (reading places)
+
+V0052 adds one table, `reading_places`: per person and document, where
+they are, how far they got and the read/unread mark they set by hand. The web
+app and reader links share it. It runs once per kb, on the first start of the
+new daemon, and fills the table from the web visits recorded so far, so
+percentages do not start again at zero. Opens by agents are left out. No other
+table changes. Expect a short extra delay before the daemon answers on a kb with
+a long reading history.
+
+The percentage in the lists changes its meaning with it: it is the furthest
+point over all visits, counted in words, and no longer the scroll depth of the
+newest visit. After the upgrade a document can therefore show a higher number
+than before.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db` (the
+`refuse_if_volume_ahead` guard names both epochs). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration. What was
+read and marked since the upgrade is lost with the restored file; comments and
+replies are not in `index.db`, but the same archive holds them as they were at
+the backup. Token records need no change: an older daemon ignores `reads_as` in
+a record and `reading_users` in the config, and such a link is then an ordinary
+one.
 
 ## Backup & restore (B1)
 

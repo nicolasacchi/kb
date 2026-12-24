@@ -608,7 +608,7 @@ pub struct Hit {
     /// Q-track — server-derived read-state (`unread|in_progress|read`) from
     /// the per-kb reading rollup; works in federated scope (where the
     /// SPA's single-kb `useReadingProgress` can't reach). `read_pct` is the
-    /// scroll completion 0..100 for the reading chip; `last_opened_unix` is
+    /// furthest point 0..100 for the reading chip; `last_opened_unix` is
     /// the most-recent open visit (backs the "opened …" chip + `sort=opened`).
     /// All three only populate when `detail=full` AND the artifact has been
     /// opened (or carries a list read-override), so the slim popup payload
@@ -995,7 +995,10 @@ pub async fn get(
     // search page a unified query+browse surface.
     if params.q.trim().is_empty() {
         let started = Instant::now();
-        let rows = ctx.storage.list_docs(u32::MAX).await.unwrap_or_default();
+        let rows = match crate::routes::docs::gallery_snapshot(ctx).await {
+            Ok((rows, _edge_counts)) => rows,
+            Err(_) => Arc::default(),
+        };
         let rollup = if needs_rollup {
             ctx.storage
                 .reading_rollup(user.clone())
@@ -1004,8 +1007,9 @@ pub async fn get(
         } else {
             std::collections::HashMap::new()
         };
-        let mut filtered: Vec<kb_core::storage::lance::DocSummary> = rows
-            .into_iter()
+        let mut filtered: Vec<&kb_core::storage::lance::DocSummary> = rows
+            .iter()
+            .map(|r| &r.doc)
             .filter(|r| filters.keep(r, &ctx.source_path))
             .filter(|r| list_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
             .filter(|r| read_window_ids.as_ref().is_none_or(|s| s.contains(&r.id)))
@@ -1042,7 +1046,7 @@ pub async fn get(
                     kb: None,
                     ..Default::default()
                 };
-                apply_rich(&mut hit, &r, rich);
+                apply_rich(&mut hit, r, rich);
                 apply_read(&mut hit, &r.id, &rollup, rich);
                 hit
             })
@@ -1544,12 +1548,14 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         struct BrowseArm {
             source_path: std::path::PathBuf,
             rollup: Option<std::collections::HashMap<String, kb_core::reading::ReadRollup>>,
-            rows: Vec<kb_core::storage::lance::DocSummary>,
+            /// The corpus's shared gallery rows, and which of them passed.
+            rows: Arc<Vec<kb_core::docs_query::DocRow>>,
+            kept: Vec<usize>,
             degraded: Option<crate::routes::context::DegradedLane>,
         }
         let filters = &filters;
         let mut futs: Vec<ArmFut<'_, BrowseArm>> = Vec::new();
-        for &(name, ctx, row_filter) in &corpora {
+        for &(name, ctx, _) in &corpora {
             let user = user.clone();
             futs.push(Box::pin(async move {
                 let work = async move {
@@ -1588,12 +1594,13 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     } else {
                         None
                     };
-                let listed = ctx.storage.list_docs_in(u32::MAX, row_filter).await;
-                let (rows, list_degraded) = match listed {
-                    Ok(docs) => {
-                        let mut rows = Vec::new();
-                        for r in docs {
-                            if !filters.keep(&r, &ctx.source_path) {
+                let listed = crate::routes::docs::gallery_snapshot(ctx).await;
+                let (rows, kept, list_degraded) = match listed {
+                    Ok((rows, _edge_counts)) => {
+                        let mut kept = Vec::new();
+                        for (i, row) in rows.iter().enumerate() {
+                            let r = &row.doc;
+                            if !filters.keep(r, &ctx.source_path) {
                                 continue;
                             }
                             if list_ids.as_ref().is_some_and(|s| !s.contains(&r.id)) {
@@ -1602,13 +1609,14 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                             if read_window_ids.as_ref().is_some_and(|s| !s.contains(&r.id)) {
                                 continue;
                             }
-                            rows.push(r);
+                            kept.push(i);
                         }
-                        (rows, None)
+                        (rows, kept, None)
                     }
                     Err(e) => {
                         tracing::warn!(kb = %name, error = %e, "federated search: list_docs failed; skipping corpus");
                         (
+                            Arc::default(),
                             Vec::new(),
                             Some(crate::routes::context::degraded_of(
                                 name.as_str(),
@@ -1624,6 +1632,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         source_path: ctx.source_path.clone(),
                         rollup,
                         rows,
+                        kept,
                         degraded: list_degraded,
                     },
                 )
@@ -1635,7 +1644,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                         BrowseArm {
                             source_path: ctx.source_path.clone(),
                             rollup: None,
-                            rows: Vec::new(),
+                            rows: Arc::default(),
+                            kept: Vec::new(),
                             degraded: Some(crate::routes::context::degraded_of(
                                 name.as_str(),
                                 "search",
@@ -1648,23 +1658,26 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         }
         // PF-R1 — the operator-configurable `[server] fanout_cap` (default
         // 8, byte-identical to the old hardcoded `super::FANOUT_CAP`).
-        let arms = super::buffered_join(futs, state.fanout_cap).await;
-        // Each row is paired with its OWNING kb right here, at fold time —
-        // no separate `id_to_kb` lookup map (and no first-wins collision
-        // when two corpora share an id) is needed downstream.
-        let mut merged: Vec<(String, kb_core::storage::lance::DocSummary)> = Vec::new();
+        let mut arms = super::buffered_join(futs, state.fanout_cap).await;
         let mut degraded = Vec::new();
-        for (name, arm) in arms {
-            let kb = name.to_string();
-            if let Some(d) = arm.degraded {
+        for (name, arm) in &mut arms {
+            let kb = name.as_str();
+            if let Some(d) = arm.degraded.take() {
                 degraded.push(d);
             }
-            src_paths.insert(kb.clone(), arm.source_path);
-            if let Some(r) = arm.rollup {
-                rollup.extend(r.into_iter().map(|(id, rr)| (hit_key(&kb, &id), rr)));
+            src_paths.insert(kb.to_string(), std::mem::take(&mut arm.source_path));
+            if let Some(r) = arm.rollup.take() {
+                rollup.extend(r.into_iter().map(|(id, rr)| (hit_key(kb, &id), rr)));
             }
-            for r in arm.rows {
-                merged.push((kb.clone(), r));
+        }
+        // Each row is paired with its OWNING kb right here, at fold time —
+        // no separate `id_to_kb` lookup map (and no first-wins collision
+        // when two corpora share an id) is needed downstream. The rows stay
+        // borrowed from the shared memos.
+        let mut merged: Vec<(&str, &kb_core::storage::lance::DocSummary)> = Vec::new();
+        for (name, arm) in &arms {
+            for &i in &arm.kept {
+                merged.push((name.as_str(), &arm.rows[i].doc));
             }
         }
         if !read_filter.is_empty() {
@@ -1697,10 +1710,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             .into_iter()
             .map(|(kb, r)| {
                 let source_relative = src_paths
-                    .get(&kb)
+                    .get(kb)
                     .map(|sp| kb_core::paths::doc_rel_path(&r.path, sp))
                     .unwrap_or_else(|| r.path.clone());
-                let key = hit_key(&kb, &r.id);
+                let key = hit_key(kb, &r.id);
                 let mut hit = Hit {
                     id: r.id.clone(),
                     title: r.title.clone(),
@@ -1710,10 +1723,10 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     kb_status: r.kb_status.clone(),
                     kb_severity: r.kb_severity.clone(),
                     score: None,
-                    kb: Some(kb),
+                    kb: Some(kb.to_string()),
                     ..Default::default()
                 };
-                apply_rich(&mut hit, &r, rich);
+                apply_rich(&mut hit, r, rich);
                 apply_read(&mut hit, &key, &rollup, rich);
                 hit
             })
