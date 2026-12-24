@@ -26,6 +26,7 @@ import {
   pauseLine,
   reachRows,
   revokeCommand,
+  sessionsReach,
 } from "../../lib/guestBoard";
 import { CopyLine } from "./CopyLine";
 
@@ -80,6 +81,7 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
   const held = useResumeHold(control.kind);
   const why = pausedLine(g, overview);
   const rows = reachRows(g, overview.blocked);
+  const sessions = sessionsReach(g, overview.sessions);
   const revoke = g.state === "revoked" ? null : revokeCommand(g.id);
   const s = g.stats24h;
   const capId = `kb-guests-cap-${g.id}`;
@@ -126,6 +128,15 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
             </ul>
           )}
           <p className="kb-guests__line">{g.drop ? "May file drops." : "May not file drops."}</p>
+          {sessions !== null && (
+            <p
+              className={`kb-guests__line ${sessions.tone === "warn" ? "kb-guests__warn" : "kb-guests__quiet"}`}
+              data-testid="guests-card-sessions"
+              data-tone={sessions.tone}
+            >
+              {sessions.text}
+            </p>
+          )}
           {g.pending_drops > 0 && (
             <p className="kb-guests__line" data-testid="guests-card-drops">
               {dropsWaitText(g.pending_drops)}

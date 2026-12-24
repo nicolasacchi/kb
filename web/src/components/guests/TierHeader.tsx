@@ -14,6 +14,7 @@ import {
   PAUSE_CAPTION,
   pauseLine,
   refusedNotice,
+  sessionsTierLine,
 } from "../../lib/guestBoard";
 
 /** Why Pause all is off when the record of pauses cannot be read. */
@@ -39,6 +40,7 @@ export function TierHeader({ overview, admitted, actions, now }: TierHeaderProps
   const disabled = actions.busy(key) || held || blockedByAdmission || offUnreadable;
   const err = actions.error(key);
   const refused = refusedNotice(overview.preauth, now);
+  const sessionsLine = sessionsTierLine(overview.sessions);
   return (
     <section className="kb-guests__tier" aria-label="Guest tier" data-testid="guests-tier">
       <div className="kb-guests__tier-top">
@@ -150,6 +152,12 @@ export function TierHeader({ overview, admitted, actions, now }: TierHeaderProps
           </dd>
           <dd data-testid="guests-drops-pending">{dropsWaitText(overview.pending_drops)}</dd>
         </div>
+        {sessionsLine !== null && (
+          <div>
+            <dt>Sessions</dt>
+            <dd data-testid="guests-sessions-tier">{sessionsLine}</dd>
+          </div>
+        )}
       </dl>
     </section>
   );

@@ -14,6 +14,7 @@ import type {
   GuestOverview,
   GuestPauseMark,
   GuestPromoteTarget,
+  GuestSessionsTier,
   GuestUnfinishedPromote,
 } from "../api/guest";
 import { displayName } from "../terminal/files/displayName";
@@ -232,6 +233,39 @@ export function issueCommand(ceiling: readonly string[]): string {
   return `kb guest issue --label <name> --kb ${plain ? ceiling.join(",") : "a,b"}`;
 }
 
+// ---- GSESSUI: the right to follow sessions in progress ----
+
+/** The projects the tier lists, cleaned; empty when the tier has the feature off, lists none, or the daemon is older. */
+export function sessionProjects(t: GuestSessionsTier | undefined): string[] {
+  if (t === undefined || !t.enabled || !Array.isArray(t.projects)) return [];
+  return t.projects.map((p) => cleanText(p));
+}
+
+export interface SessionsReach {
+  /** `warn` is the widest statement a key can carry; `quiet` is a right that reaches nothing. */
+  tone: "warn" | "quiet";
+  text: string;
+}
+
+/** The one line on a key's card about sessions, or null when the key does not have the right (or the daemon is older). */
+export function sessionsReach(g: Pick<GuestGrant, "sessions">, tier: GuestSessionsTier | undefined): SessionsReach | null {
+  if (g.sessions !== true) return null;
+  const names = sessionProjects(tier);
+  if (names.length === 0) return { tone: "quiet", text: "Allowed to follow sessions, but no project is listed." };
+  return { tone: "warn", text: `Your sessions in progress: ${names.join(", ")}. It reads the whole conversation.` };
+}
+
+/** The tier header's line, only while the tier lists at least one project. */
+export function sessionsTierLine(tier: GuestSessionsTier | undefined): string | null {
+  const names = sessionProjects(tier);
+  return names.length === 0 ? null : `Keys may be given your sessions in progress in: ${names.join(", ")}.`;
+}
+
+/** The setup hint under the issue command: the flag and the two halves of the sentence around it. */
+export const SESSIONS_FLAG = "--sessions";
+export const SESSIONS_HINT_BEFORE = "Add ";
+export const SESSIONS_HINT_AFTER = " to let the key follow your sessions in progress.";
+
 export type CardControlKind = "pause" | "resume" | "none";
 
 export interface CardControl {
@@ -269,7 +303,7 @@ export function refusedNotice(p: GuestOverview["preauth"], nowMs: number): strin
 
 // ---- the activity feed ----
 
-export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drop", "drops", "withdraw", "unknown"] as const;
+export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drop", "drops", "withdraw", "sessions", "session", "unknown"] as const;
 export const ACT_KINDS = [
   "paused",
   "resumed",
@@ -296,6 +330,8 @@ export const VERB_LABELS: Record<string, string> = {
   drop: "File a drop",
   drops: "List its drops",
   withdraw: "Withdraw a drop",
+  sessions: "List your sessions",
+  session: "Read a session",
   unknown: "Unknown call",
 };
 export const ACT_LABELS: Record<string, string> = {
@@ -328,17 +364,10 @@ export interface CallRun {
 }
 
 function sameRead(a: GuestAccessRow, b: GuestAccessRow): boolean {
-  return (
-    a.verb === "read" &&
-    b.verb === "read" &&
-    a.grant === b.grant &&
-    a.kb !== undefined &&
-    a.doc !== undefined &&
-    a.kb === b.kb &&
-    a.doc === b.doc &&
-    a.net === b.net &&
-    a.status === b.status
-  );
+  if (a.verb !== b.verb || (a.verb !== "read" && a.verb !== "session")) return false;
+  // A document read names its corpus too; a session read is named by its id alone.
+  const named = a.verb === "session" || (a.kb !== undefined && a.kb === b.kb);
+  return named && a.grant === b.grant && a.doc !== undefined && a.doc === b.doc && a.net === b.net && a.status === b.status;
 }
 
 /** Newest-first rows in, newest-first runs out: consecutive reads of one document by one key become one row with a count. */
@@ -368,6 +397,15 @@ export function callTarget(row: GuestAccessRow): string {
   if (row.kb === undefined) return "";
   const doc = row.rel ?? row.doc;
   return doc === undefined ? cleanText(row.kb) : `${cleanText(row.kb)}/${cleanText(doc)}`;
+}
+
+/** A session read's id as it is shown (first 8 characters, cleaned), and the app path of its page when the id is plain. */
+export function sessionRef(row: GuestAccessRow): { project: string; short: string; href: string | null } | null {
+  if (row.verb !== "session" || row.doc === undefined) return null;
+  const short = cleanText(Array.from(row.doc).slice(0, 8).join(""));
+  const project = row.rel === undefined ? "" : cleanText(row.rel);
+  const href = /^[A-Za-z0-9_-]{1,128}$/.test(row.doc) ? `/sessions/${row.doc}` : null;
+  return { project, short, href };
 }
 
 /**

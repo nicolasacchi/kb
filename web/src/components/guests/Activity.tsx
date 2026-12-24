@@ -5,6 +5,7 @@
 // control the reader taps, "Older" loads the next page by cursor.
 
 import { useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import type { GuestAccessRow, GuestActRow, GuestGrant } from "../../api/guest";
 import { useGuestFeed, type GuestFeedParams } from "../../hooks/useGuest";
 import { dayBucket, dayHeading, formatHistoryTime, relativeAge } from "../../lib/time";
@@ -22,6 +23,7 @@ import {
   labelResolver,
   newerCount,
   notKeptText,
+  sessionRef,
   statusText,
 } from "../../lib/guestBoard";
 import { GuestText } from "./GuestText";
@@ -73,6 +75,21 @@ function CallRowView({
         {row.q !== undefined ? <GuestText text={row.q} /> : <span className="kb-guests__quiet">{notKeptText(row.q_len, textIncluded)}</span>}
         {target !== "" && <> in {target}</>}
         {row.hits !== undefined && <>, {row.hits} {row.hits === 1 ? "hit" : "hits"}</>}
+      </>
+    );
+  } else if (row.verb === "session" && sessionRef(row) !== null) {
+    const ref = sessionRef(row);
+    const text = `${ref?.project ? `${ref.project} ` : ""}${ref?.short ?? ""}`;
+    what = (
+      <>
+        session{count > 1 && <> {count} times</>}{" "}
+        {ref?.href ? (
+          <Link to={ref.href} data-testid="guests-session-link">
+            {text}
+          </Link>
+        ) : (
+          text
+        )}
       </>
     );
   } else {

@@ -7,7 +7,15 @@ import { GUEST_OVERVIEW_POLL_MS, useGuest } from "../hooks/useGuest";
 import { useGuestActions } from "../hooks/useGuestActions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
-import { agoText, cleanText, issueCommand, keepOrder } from "../lib/guestBoard";
+import {
+  agoText,
+  cleanText,
+  issueCommand,
+  keepOrder,
+  SESSIONS_FLAG,
+  SESSIONS_HINT_AFTER,
+  SESSIONS_HINT_BEFORE,
+} from "../lib/guestBoard";
 import { Activity } from "../components/guests/Activity";
 import { DropsDecided } from "../components/guests/DropsDecided";
 import { DropsWaiting } from "../components/guests/DropsWaiting";
@@ -116,12 +124,21 @@ export default function GuestsRoute() {
               ))}
             </ul>
           ) : o.store.ok ? (
-            <StateCard
-              kind="empty"
-              title="No keys yet"
-              reason="A key is made on the command line and shown once. Do not paste it into a chat."
-              cli={issueCommand(o.ceiling)}
-            />
+            <>
+              <StateCard
+                kind="empty"
+                title="No keys yet"
+                reason="A key is made on the command line and shown once. Do not paste it into a chat."
+                cli={issueCommand(o.ceiling)}
+              />
+              {o.sessions?.enabled === true && (
+                <p className="kb-guests__caption" data-testid="guests-sessions-hint">
+                  {SESSIONS_HINT_BEFORE}
+                  <span className="kb-guests__mono">{SESSIONS_FLAG}</span>
+                  {SESSIONS_HINT_AFTER}
+                </p>
+              )}
+            </>
           ) : (
             <p className="kb-guests__quiet">The keys cannot be listed while the key store is unreadable.</p>
           )}

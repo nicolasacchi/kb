@@ -825,3 +825,85 @@ describe("the copy line says what happened", () => {
     }
   });
 });
+
+describe("GSESSUI: the right to follow sessions in progress", () => {
+  const withTier = { enabled: true, projects: ["alpha", "beta"] };
+  const card = async () => await screen.findByTestId("guests-card");
+
+  it("a key with the right shows the warning line under its corpora; without it, or from an older daemon, there is no line", async () => {
+    overviewBody = overviewOf({ sessions: withTier, grants: [grant({ sessions: true })] });
+    const first = mount();
+    const line = await within(await card()).findByTestId("guests-card-sessions");
+    expect(line.textContent).toBe("Your sessions in progress: alpha, beta. It reads the whole conversation.");
+    expect(line.className).toContain("kb-guests__warn");
+    first.unmount();
+
+    overviewBody = overviewOf({ sessions: withTier, grants: [grant({ sessions: false })] });
+    const second = mount();
+    await card();
+    expect(screen.queryByTestId("guests-card-sessions")).toBeNull();
+    second.unmount();
+
+    overviewBody = overviewOf();
+    mount();
+    await card();
+    expect(screen.queryByTestId("guests-card-sessions")).toBeNull();
+    expect(screen.queryByTestId("guests-sessions-tier")).toBeNull();
+  });
+
+  it("a key with the right while the tier lists no project says so in the quiet tone, not the warning one", async () => {
+    overviewBody = overviewOf({ sessions: { enabled: false, projects: [] }, grants: [grant({ sessions: true })] });
+    mount();
+    const line = await screen.findByTestId("guests-card-sessions");
+    expect(line.textContent).toBe("Allowed to follow sessions, but no project is listed.");
+    expect(line.className).toContain("kb-guests__quiet");
+    expect(line.className).not.toContain("kb-guests__warn");
+  });
+
+  it("the tier header names the projects only while the tier is on", async () => {
+    overviewBody = overviewOf({ sessions: withTier });
+    const first = mount();
+    expect((await screen.findByTestId("guests-sessions-tier")).textContent).toBe(
+      "Keys may be given your sessions in progress in: alpha, beta.",
+    );
+    first.unmount();
+    overviewBody = overviewOf({ sessions: { enabled: false, projects: [] } });
+    mount();
+    await screen.findByTestId("guests-tier");
+    expect(screen.queryByTestId("guests-sessions-tier")).toBeNull();
+  });
+
+  it("the setup hint sits under the issue command only while the tier is on", async () => {
+    overviewBody = overviewOf({ grants: [], sessions: withTier });
+    const first = mount();
+    expect((await screen.findByTestId("guests-sessions-hint")).textContent).toBe(
+      "Add --sessions to let the key follow your sessions in progress.",
+    );
+    expect(screen.getByText("kb guest issue --label <name> --kb docs,private")).toBeTruthy();
+    first.unmount();
+    overviewBody = overviewOf({ grants: [], sessions: { enabled: false, projects: [] } });
+    mount();
+    await screen.findByText("No keys yet");
+    expect(screen.queryByTestId("guests-sessions-hint")).toBeNull();
+  });
+
+  it("the feed offers both verbs, shows a session row as project and 8 characters linking to the session, and folds one session's reads", async () => {
+    logHandler = () =>
+      accessPage([
+        accessRow(9, { verb: "session", kb: undefined, doc: "0123456789abcdef", rel: "alpha" }),
+        accessRow(8, { verb: "session", kb: undefined, doc: "0123456789abcdef", rel: "alpha" }),
+        accessRow(7, { verb: "sessions", kb: undefined }),
+      ]);
+    mount();
+    const rows = await screen.findAllByTestId("guests-call");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].getAttribute("data-count")).toBe("2");
+    expect(rows[0].textContent).toContain("session 2 times alpha 01234567");
+    expect(rows[0].textContent).not.toContain("89abcdef");
+    const link = within(rows[0]).getByTestId("guests-session-link");
+    expect(link.getAttribute("href")).toBe("/sessions/0123456789abcdef");
+    const opts = Array.from(screen.getByTestId("guests-filter-verb").querySelectorAll("option")).map((o) => o.textContent);
+    expect(opts).toContain("List your sessions");
+    expect(opts).toContain("Read a session");
+  });
+});
