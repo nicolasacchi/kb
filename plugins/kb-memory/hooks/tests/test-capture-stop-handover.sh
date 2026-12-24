@@ -226,5 +226,80 @@ sweep
 sleep 0.5
 check "no fourth attempt" "3" "$(calls)"
 
+echo "== a turn end with nothing new captures nothing, and its intent is cleared =="
+# Every worker of this rig has ended (the rig's path is on its command line).
+workers_gone() { ! pgrep -f "$rig/hooks/kb-capture.sh" >/dev/null 2>&1; }
+turn() { # <desc> <captures so far>: one attended Stop, its worker, its intent
+  stop
+  wait_for "$1: the worker ends" workers_gone
+  check "$1" "$2" "$(calls)"
+  check "$1: no intent is left" "0" "$(intents)"
+}
+setup_rig unchanged
+turn "the first turn is captured" 1
+turn "an unchanged session is not captured again" 1
+# A worker killed after its capture landed, before it cleared the intent.
+(. "$rig/hooks/kb-hook-lib.sh"; hook_intent_put "$tr" sess-a "$rig")
+age_intents
+sweep
+wait_for "an intent the landed capture covers is cleared" intents_is 0
+wait_for "its worker ends" workers_gone
+check "without a capture" "1" "$(calls)"
+mkdir -p "$rig/sess-a/subagents"
+printf '{"a":1}\n' >"$rig/sess-a/subagents/agent-1.jsonl"
+turn "a new subagent file is captured although the transcript did not change" 2
+printf '{"a":2}\n' >>"$rig/sess-a/subagents/agent-1.jsonl"
+turn "so is one that grew" 3
+printf 'x' >>"$tr"
+turn "and a transcript that grew" 4
+printf '{"b":1}\n' >"$rig/elsewhere.jsonl"
+ln -s "$rig/elsewhere.jsonl" "$rig/sess-a/subagents/agent-2.jsonl"
+turn "a linked subagent file counts" 5
+printf '{"b":2}\n' >>"$rig/elsewhere.jsonl"
+turn "and so does growth behind the link" 6
+
+echo "== a capture that failed is no reason to skip the next one =="
+setup_rig failed-then-same
+export MOCK_KB_RC=1
+turn "the capture fails" 1
+spooled && ok "the spool holds the transcript" || bad "a failed capture was lost"
+unset MOCK_KB_RC
+turn "the same transcript is captured again" 2
+pub_is v1 && ok "and lands" || bad "the turn never reached the corpus"
+spooled && bad "the landed capture left a stale spool item" || ok "and its spool item is gone"
+# The same with the intent as the only memory of the turn: a transcript past one
+# segment never goes to the spool.
+setup_rig failed-then-same-big
+export MOCK_KB_RC=1 KB_CAPTURE_SEGMENT_BYTES=1
+stop
+wait_for "the capture failed" workers_gone
+check "the intent stays" "1" "$(intents)"
+unset MOCK_KB_RC
+age_intents
+sweep
+wait_for "the retry lands the unchanged transcript" pub_is v1
+wait_for "and only then is the intent cleared" intents_is 0
+
+echo "== the programs an attended Stop starts =="
+# shellcheck source=lib-exec-count.sh
+. "$SCRIPT_DIR/lib-exec-count.sh"
+setup_rig cost
+mkdir -p "$rig/locks" # made by the first capture of a host
+export EXEC_LOG="$rig/exec.log"
+exec_shims "$rig/ex"
+cp "$rig/bin/kb" "$rig/ex/kb"
+# The worker itself is not started here: only what the session waits for is
+# counted, plus the detaching program.
+printf '#!%s\nread -r _\necho setsid >>"$EXEC_LOG"\n' "$BASH" >"$rig/ex/setsid"
+: >"$EXEC_LOG"
+payload_for sess-a "$tr" | env PATH="$rig/ex" "$rig/hooks/kb-capture.sh"
+detached_logged() { grep -q '^setsid$' "$EXEC_LOG"; }
+wait_for "the worker was handed over" detached_logged
+check "one jq, the intent's key and its rename, then the worker" \
+  "bash jq mv realpath setsid sha256sum" "$(exec_names)"
+check "the intent is on disk" "1" "$(intents)"
+check "and holds what the worker needs" "sess-a|$tr|$rig|$rig/sessions|0" \
+  "$(jq -r '[.session_id, .transcript_path, .cwd, .sessions_dir, .tries] | join("|")' "$rig"/locks/*.intent)"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

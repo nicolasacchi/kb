@@ -66,6 +66,8 @@
 # =1 always hands over.
 #   --intent  (worker) leave when no intent is waiting: a later capture covered it.
 #   --sweep   only restart what an earlier worker left behind (kb-wake.sh).
+# A worker whose transcript and subagent files have not changed since a worker
+# landed them (capture_fingerprint) captures nothing and clears its intent.
 #
 # Set KB_SESSIONS_DIR to the [kb.sessions] source path. Unset → no-op.
 mode=stop
@@ -82,7 +84,9 @@ done
 
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 
-. "$(dirname "$0")/kb-hook-lib.sh" 2>/dev/null || {
+hook_dir="${0%/*}"
+[ "$hook_dir" != "$0" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || {
   # Standalone copy without the shared lib: no spool, no lock, unbounded kb calls.
   run_to() { shift; "$@"; }
   hook_spool_put() { return 1; }
@@ -116,25 +120,58 @@ else
   KB_HOOK_BUDGET_SECS="${KB_CAPTURE_BUDGET_SECS:-25}"
   kb_cap_secs=20
 fi
-hook_deadline_init
 
 # The segmented-capture engine (CAPSEG); without it (or without the lib it needs)
 # every call answers "not possible" and the CAPFIX behaviour stands.
 cap_claude_seg_run() { return 8; }
-if [ "$(type -t hook_capture_lock_dir)" = function ] && [ -f "$(dirname "$0")/kb-capture-claude-seg.sh" ]; then
-  . "$(dirname "$0")/kb-capture-claude-seg.sh" 2>/dev/null
+if [ "$(type -t hook_capture_lock_dir)" = function ] && [ -f "$hook_dir/kb-capture-claude-seg.sh" ]; then
+  . "$hook_dir/kb-capture-claude-seg.sh" 2>/dev/null
 fi
 
-input="$(cat)"
-tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
+# ONE jq, reading the hook's stdin itself: the three fields this script needs,
+# then the same three as the JSON a worker is handed, which is also a finished
+# capture intent (hook_intent_put). Joined by the ASCII unit separator, which a
+# JSON text never holds unescaped.
+# session_id and cwd are raw (un-sanitised) hint values for `kb sessions capture`
+# — it recovers the canonical session id from the transcript's own `sessionId`
+# itself (invariant #11) and only falls back to `--session-id` when that's
+# absent, so this need not be sanitised here.
+fields="$(jq -r '
+  def s: if . == null or . == false then "" else tostring | gsub("\u001f"; "") end;
+  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s),
+    ({session_id: (.session_id // "session"), transcript_path, cwd,
+      sessions_dir: ($ENV.KB_SESSIONS_DIR // ""), tries: 0} | tojson) ] | join("\u001f")' 2>/dev/null)" || true
+tpath="" raw_sid="" cwd="" input=""
+IFS=$'\x1f' read -r -d '' tpath raw_sid cwd input <<<"$fields" || true
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
 
-# Raw (un-sanitised) hint values for `kb sessions capture` — it recovers the
-# canonical session id from the transcript's own `sessionId` itself
-# (invariant #11) and only falls back to `--session-id` when that's absent,
-# so this need not be sanitised here.
-raw_sid="$(printf '%s' "$input" | jq -r '.session_id // "session"' 2>/dev/null)"
-cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
+# Hand the same payload to a detached, lock-waiting worker. rc 1 = no intent
+# could be written (the worker was still started, without that protection).
+handover() {
+  if hook_intent_put "$tpath" "$raw_sid" "$cwd" "$input"; then
+    hook_detach_run "$input" bash "$0" --worker --intent
+    return 0
+  fi
+  hook_detach_run "$input" bash "$0" --worker
+  return 1
+}
+
+# May this Stop return before the capture has landed? (STOP HAND-OVER above.)
+stop_may_detach() {
+  command -v kb >/dev/null 2>&1 || return 1
+  case "${KB_CAPTURE_STOP_DETACH:-}" in
+    0) return 1 ;;
+    1) return 0 ;;
+  esac
+  [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 1 ] && command -v setsid >/dev/null 2>&1
+}
+
+# First of all, because a person waits for it: the size check, the deadline and
+# everything below start programs the worker can start as well.
+if [ "$mode" = stop ] && stop_may_detach && hook_intent_put "$tpath" "$raw_sid" "$cwd" "$input"; then
+  hook_detach_run "$input" bash "$0" --worker --intent
+  exit 0
+fi
 
 # CAPFIX: a transcript over the engine's cap is REFUSED by `kb sessions capture`
 # (and by the spool); say so without calling kb or spooling.
@@ -152,6 +189,25 @@ if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
     exit 0
   fi
 fi
+
+hook_deadline_init
+
+# capture_fingerprint - what a capture of this session would read: the corpus it
+# writes to, the transcript (inode, size, mtime) and every file under
+# <session>/subagents (agent transcripts, workflow journals). A subagent can
+# finish after the last line of its parent, so the transcript alone would not
+# do. Links are followed, as the capture follows them: a link itself never
+# changes. rc 1 when anything cannot be read: then nothing is ever skipped.
+capture_fingerprint() {
+  local t s="" dir=.
+  case "$tpath" in */*) dir="${tpath%/*}" ;; esac
+  t="$(stat -L -c '%i %s %y' "$tpath" 2>/dev/null)" || return 1
+  if [ -d "$dir/$raw_sid/subagents" ]; then
+    s="$(find -L "$dir/$raw_sid/subagents" -type f -printf '%P %s %T@\n' 2>/dev/null)" || return 1
+    s="$(printf '%s\n' "$s" | LC_ALL=C sort)" || return 1
+  fi
+  printf '%s\n%s\n%s' "$KB_SESSIONS_DIR" "$t" "$s"
+}
 
 # The one capture, run under the per-transcript lock: the segmented chain when
 # the transcript calls for it (rc 10 = progress, more parts to land; rc 7 = an
@@ -177,46 +233,39 @@ capture_attempt() {
     >/dev/null 2>&1
 }
 
-# What runs under the lock: claim the intent BEFORE the transcript is read, then
-# capture. rc 11 = an --intent worker found none: a later capture covered it.
+# What runs under the lock: claim the intent BEFORE the transcript is looked at,
+# then capture. rc 11 = an --intent worker found none: a later capture covered it.
+#
+# A worker skips a transcript that is unchanged since a worker landed it. That
+# may clear the intent, because the fingerprint in <key>.landed is written only
+# when the capture landed, and was taken before that capture read anything: the
+# corpus holds at least what the intent stands for. A failed or partial capture
+# writes none. A mid-turn trigger (--nowait without an intent) has its own
+# interval and always captures; it only records what it landed.
 capture_locked() {
-  local crc
+  local crc base fp="" landed=""
   hook_intent_claim "$tpath" "$raw_sid" "$cwd" || { [ "$intent" = 1 ] && return 11; }
+  if [ "$mode" = worker ] && base="$(hook_intent_base "$tpath" 2>/dev/null)" && fp="$(capture_fingerprint)"; then
+    landed="$base.landed"
+    if { [ "$nowait" = 0 ] || [ "$intent" = 1 ]; } && [ -r "$landed" ] \
+      && [ "$(cat "$landed" 2>/dev/null)" = "$fp" ]; then
+      hook_intent_done "$tpath"
+      return 0
+    fi
+  fi
   capture_attempt
   crc=$?
   case "$crc" in
-    0 | 7) hook_intent_done "$tpath" ;;
+    0)
+      [ -z "$landed" ] || { printf '%s\n' "$fp" >"$landed"; } 2>/dev/null
+      hook_intent_done "$tpath"
+      ;;
+    7) hook_intent_done "$tpath" ;;
     # More parts to land: a new intent (progress resets the try count).
-    10) hook_intent_put "$tpath" "$raw_sid" "$cwd" && hook_intent_done "$tpath" ;;
+    10) hook_intent_put "$tpath" "$raw_sid" "$cwd" "$input" && hook_intent_done "$tpath" ;;
   esac
   return "$crc"
 }
-
-# Hand the same payload to a detached, lock-waiting worker. rc 1 = no intent
-# could be written (the worker was still started, without that protection).
-handover() {
-  if hook_intent_put "$tpath" "$raw_sid" "$cwd"; then
-    hook_detach_run "$input" bash "$0" --worker --intent
-    return 0
-  fi
-  hook_detach_run "$input" bash "$0" --worker
-  return 1
-}
-
-# May this Stop return before the capture has landed? (STOP HAND-OVER above.)
-stop_may_detach() {
-  command -v kb >/dev/null 2>&1 || return 1
-  case "${KB_CAPTURE_STOP_DETACH:-}" in
-    0) return 1 ;;
-    1) return 0 ;;
-  esac
-  [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 1 ] && command -v setsid >/dev/null 2>&1
-}
-
-if [ "$mode" = stop ] && stop_may_detach && hook_intent_put "$tpath" "$raw_sid" "$cwd"; then
-  hook_detach_run "$input" bash "$0" --worker --intent
-  exit 0
-fi
 
 rc=1
 lock_lost=0

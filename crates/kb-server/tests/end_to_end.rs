@@ -822,6 +822,48 @@ async fn turn_route_known_project_narrows_recall() {
     assert_eq!(all, vec!["memory-a", "memory-b"], "unscoped sees both");
     let scoped = kbs_of("/api/turn?q=zirconium&lanes=recall&project=memory-a".to_string()).await;
     assert_eq!(scoped, vec!["memory-a"], "known project must narrow recall");
+
+    // The turn-1 counts are the ones `kb context` gets for the same project:
+    // its memories only, and what is open on its slate.
+    let asked = client
+        .post(url(addr, "/api/slates/a/posts"))
+        .json(&serde_json::json!({
+            "kind": "ask",
+            "line": "which alloy is next?",
+            "prov": {"harness": "claude", "session_id": "sess-a"}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asked.status().as_u16(), 201);
+    let field_of = |path: &'static str, field: &'static str| {
+        let client = client.clone();
+        async move {
+            let v: serde_json::Value = client
+                .get(url(addr, path))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v[field].as_str().unwrap().to_string()
+        }
+    };
+    let pack = field_of(
+        "/api/context?q=zirconium&memory_project=memory-a&memory_visible_to=a,memory-a",
+        "scent",
+    )
+    .await;
+    let fleet = field_of("/api/context?q=zirconium", "scent").await;
+    assert_ne!(pack, fleet, "the fixture tells the two scopes apart");
+    assert!(pack.contains("1 slate item in play"), "{pack}");
+    let turn = field_of(
+        "/api/turn?q=zirconium&lanes=context&project=memory-a&visible_to=a,memory-a",
+        "text",
+    )
+    .await;
+    assert!(turn.contains(&format!(" — {pack}.\n")), "{pack}\n{turn}");
 }
 
 /// v044-F6 — `?counts=false` is the per-prompt pre-flight: config fields
@@ -10282,6 +10324,51 @@ async fn reindex_route_returns_success() {
         "reindex POST should succeed; got {}",
         resp.status()
     );
+}
+
+/// `kb reindex` is the only thing that removes the row of a file deleted
+/// unseen when the periodic pass is off. The corpus folder is missing at boot,
+/// so it has no live watch that could do it instead.
+#[tokio::test]
+async fn reindex_removes_the_row_of_a_file_deleted_unseen() {
+    let (tmp, mut cfg, paths) = fixture_corpus();
+    cfg.indexer.reconcile_secs = Some(0);
+    let corpus = tmp.path().join("corpus");
+    let later = tmp.path().join("later");
+    std::fs::rename(&corpus, &later).unwrap();
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    let client = reqwest::Client::new();
+    let reindex = |query: &str| {
+        client
+            .post(url(addr, &format!("/api/kb/smoke/reindex{query}")))
+            .send()
+    };
+
+    let refused = reindex("?accept_deletes=true").await.unwrap();
+    assert_eq!(refused.status(), 409, "there is no folder to compare with");
+
+    std::fs::rename(&later, &corpus).unwrap();
+    assert_eq!(reindex("").await.unwrap().status(), 202);
+    common::wait_docs_listed(addr, "smoke", CANON_REL.len()).await;
+
+    std::fs::remove_file(corpus.join(CANON_REL[0])).unwrap();
+    assert_eq!(reindex("").await.unwrap().status(), 202);
+    let docs = common::poll_until("the deleted file's row is gone", || async {
+        let resp = client
+            .get(url(addr, "/api/kb/smoke/docs?limit=200"))
+            .send()
+            .await
+            .ok()?;
+        let docs: Vec<serde_json::Value> = resp.json().await.ok()?;
+        (docs.len() < CANON_REL.len()).then_some(docs)
+    })
+    .await;
+    assert_eq!(docs.len(), CANON_REL.len() - 1);
+    assert!(docs
+        .iter()
+        .all(|d| !d["path"].as_str().unwrap().ends_with(CANON_REL[0])));
 }
 
 #[tokio::test]
