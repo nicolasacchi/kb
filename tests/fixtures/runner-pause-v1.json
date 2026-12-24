@@ -1,0 +1,313 @@
+{
+ "schema": "runner-pause-v1",
+ "note": "One line per runner.sock exchange the pause feature uses. `request` cases are exact request lines minus the envelope (the kb-term client adds {\"v\":1}; the daemon never does). Each side must (a) parse every request into its own Request type and serialize it back to the same JSON value, (b) parse every reply/row into its own typed struct and read the facts named in `expect`. Numbers are bytes/seconds. Error codes are the runner's `code` strings verbatim (colon, not dash, in aborted:*).",
+ "cases": [
+  {
+   "name": "ping_reply_new_runner",
+   "kind": "reply",
+   "op": "ping",
+   "json": {"status": "ok", "data": {"pong": true, "launch_renderers": ["classic", "fullscreen"], "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records"]}}
+  },
+  {
+   "name": "ping_reply_old_runner",
+   "kind": "reply",
+   "op": "ping",
+   "json": {"status": "ok", "data": {"pong": true, "launch_renderers": ["classic"]}},
+   "expect": {"capabilities": []}
+  },
+  {
+   "name": "memory_request",
+   "kind": "request",
+   "op": "memory",
+   "json": {"op": "memory"}
+  },
+  {
+   "name": "memory_request_with_detail",
+   "kind": "request",
+   "op": "memory",
+   "json": {"op": "memory", "detail_ids": ["abcd1234", "feed0002"]}
+  },
+  {
+   "name": "memory_reply",
+   "kind": "reply",
+   "op": "memory",
+   "json": {
+    "status": "ok",
+    "data": {
+     "at_unix": 1766500000,
+     "host": {
+      "user_slice": {"some_avg10": 12.5, "some_avg60": 8.25, "full_avg10": 3.25, "full_avg60": 1.5},
+      "system": {"some_avg10": 20.0, "some_avg60": 15.0, "full_avg10": 8.0, "full_avg60": 6.0},
+      "mem_total_bytes": 67108864000,
+      "mem_available_bytes": 6442450944,
+      "swap_total_bytes": 34359738368,
+      "swap_free_bytes": 15032385536,
+      "swap_used_pct": 56.25
+     },
+     "terms": [
+      {
+       "id": "abcd1234",
+       "harness": "claude",
+       "pause_auto": true,
+       "started_unix": 1766490000,
+       "facts": {
+        "memory": {"current_bytes": 2147483648, "anon_bytes": 1932735283, "file_bytes": 150000000, "shmem_bytes": 1048576, "swap_bytes": 0, "peak_bytes": 3221225472, "oom_kills": 0, "pids": 41},
+        "pressure_some_avg10": 0.0,
+        "pressure_full_avg10": 0.0,
+        "cpu_usage_usec": 123456789
+       },
+       "viewers": 0,
+       "pausing": false,
+       "tmux": {"last_input_unix": 1766497000, "pane_command": "claude", "panes": 1, "composer_empty": true}
+      },
+      {"id": "feed0002", "harness": "omp", "pause_auto": true, "facts": null, "viewers": 1, "pausing": false}
+     ]
+    }
+   },
+   "expect": {
+    "psi_full_avg10": 3.25,
+    "psi_some_avg10": 12.5,
+    "mem_total_bytes": 67108864000,
+    "mem_available_bytes": 6442450944,
+    "swap_pct": 56,
+    "term_abcd1234_anon_bytes": 1932735283,
+    "term_feed0002_anon_bytes": null
+   }
+  },
+  {
+   "name": "memory_reply_no_user_slice_psi",
+   "kind": "reply",
+   "op": "memory",
+   "json": {"status": "ok", "data": {"at_unix": 1766500000, "host": {"mem_available_bytes": 6442450944}, "terms": []}},
+   "expect": {"psi_full_avg10": null}
+  },
+  {
+   "name": "pause_request_policy",
+   "kind": "request",
+   "op": "pause",
+   "json": {
+    "op": "pause",
+    "id": "abcd1234",
+    "reason": "paused_memory",
+    "by": "policy",
+    "grace_secs": 20,
+    "guards": {"check_viewers": true, "check_input": true, "input_quiet_secs": 300, "check_cpu": true, "cpu_max_permille": 20, "sample_gap_secs": 5, "check_foreground": true, "check_composer": true},
+    "idle_secs": 2400,
+    "resume_sid": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab"
+   }
+  },
+  {
+   "name": "pause_request_manual",
+   "kind": "request",
+   "op": "pause",
+   "json": {
+    "op": "pause",
+    "id": "abcd1234",
+    "reason": "paused_manual",
+    "by": "operator",
+    "grace_secs": 20,
+    "guards": {"check_viewers": false, "check_input": false, "input_quiet_secs": 300, "check_cpu": true, "cpu_max_permille": 20, "sample_gap_secs": 5, "check_foreground": true, "check_composer": true},
+    "idle_secs": 12,
+    "resume_sid": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab"
+   }
+  },
+  {
+   "name": "pause_request_minimal",
+   "kind": "request",
+   "op": "pause",
+   "json": {"op": "pause", "id": "abcd1234", "reason": "paused_memory", "by": "policy"}
+  },
+  {
+   "name": "pause_reply_ok",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "ok", "data": {"state": "done", "exit_status": 0, "forced": false, "freed_bytes_est": 1932735283, "dirty_cwd": false}}
+  },
+  {
+   "name": "pause_reply_forced_unknowns",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "ok", "data": {"state": "done", "exit_status": null, "forced": true, "freed_bytes_est": null, "dirty_cwd": null}}
+  },
+  {
+   "name": "pause_err_aborted_input",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "err", "code": "aborted:input", "message": "input within the last 300 s"},
+   "expect": {"daemon_outcome": "aborted", "http": 409, "problem": "pause-aborted", "reason": "input"}
+  },
+  {
+   "name": "pause_err_aborted_viewer",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "err", "code": "aborted:viewer", "message": "a viewer is attached"},
+   "expect": {"daemon_outcome": "aborted", "http": 409, "problem": "pause-aborted", "reason": "viewer"}
+  },
+  {
+   "name": "pause_err_aborted_busy",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "err", "code": "aborted:busy", "message": "another operation holds this terminal"},
+   "expect": {"daemon_outcome": "aborted", "http": 409, "problem": "pause-aborted", "reason": "busy"}
+  },
+  {
+   "name": "pause_err_no_live_holder",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "err", "code": "not-found", "message": "no live holder for abcd1234"},
+   "expect": {"daemon_outcome": "not_pausable", "http": 409, "problem": "not-pausable", "reason": "already_ended"}
+  },
+  {
+   "name": "pause_err_old_runner",
+   "kind": "reply",
+   "op": "pause",
+   "json": {"status": "err", "code": "bad-request", "message": "bad request: unknown variant `pause`, expected one of `list`, `launch`"},
+   "expect": {"daemon_outcome": "runner_too_old", "http": 409, "problem": "runner-too-old"}
+  },
+  {
+   "name": "keys_err_pausing",
+   "kind": "reply",
+   "op": "keys",
+   "json": {"status": "err", "code": "pausing", "message": "abcd1234 is being paused"}
+  },
+  {
+   "name": "launch_resume_request",
+   "kind": "request",
+   "op": "launch",
+   "json": {"op": "launch", "harness": "claude", "argv": null, "resume_sid": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab", "cwd": "/work/proj", "cols": null, "rows": null, "env": null, "exit_keys": null, "id": "abcd1234"}
+  },
+  {
+   "name": "launch_fresh_request_has_no_id_key",
+   "kind": "request",
+   "op": "launch",
+   "json": {"op": "launch", "harness": "omp", "argv": null, "resume_sid": null, "cwd": "/work/proj", "cols": null, "rows": null, "env": null, "exit_keys": null}
+  },
+  {
+   "name": "launch_reply",
+   "kind": "reply",
+   "op": "launch",
+   "json": {"status": "ok", "data": {"id": "abcd1234", "pane_pid": 4242, "cols": 120, "rows": 40}}
+  },
+  {
+   "name": "launch_err_holder_answers",
+   "kind": "reply",
+   "op": "launch",
+   "json": {"status": "err", "code": "busy", "message": "a holder with id abcd1234 is still there"},
+   "expect": {"daemon_outcome": "already_running"}
+  },
+  {
+   "name": "list_live_row_with_memory",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "abcd1234", "harness": "claude", "cwd": "/work/proj", "started_unix": 1766490000, "resume_sid": null,
+    "pane_pid": 4242, "pane_dead": false, "exit_code": null, "cols": 120, "rows": 40, "bracket_paste_flag": true,
+    "grid_owner": null, "conf_version": 2, "anchor_pid": 4241, "stale": false,
+    "memory": {"current_bytes": 2147483648, "anon_bytes": 1932735283, "file_bytes": 150000000, "shmem_bytes": 1048576, "swap_bytes": 0, "peak_bytes": 3221225472, "oom_kills": 0, "pids": 41}
+   }
+  },
+  {
+   "name": "list_gone_row_paused",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "c0ffee01", "harness": "claude", "cwd": "/work/other", "started_unix": 1766480000, "resume_sid": null,
+    "pane_pid": null, "pane_dead": false, "exit_code": null, "cols": null, "rows": null, "bracket_paste_flag": false,
+    "grid_owner": null, "conf_version": 0, "anchor_pid": null, "stale": true,
+    "ended": {
+     "state": "done", "reason": "paused_memory", "by": "policy", "at_unix": 1766499000, "exit_status": 0, "forced": false,
+     "memory": {"peak_bytes": 3221225472, "current_bytes": 2147483648, "anon_bytes": 1932735283, "swap_bytes": 0},
+     "freed_bytes_est": 1932735283, "idle_secs": 2400, "dirty_cwd": false,
+     "resume_sid": "11111111-2222-4333-8444-555555555555"
+    }
+   },
+   "expect": {"is_live": false, "resume_sid": "11111111-2222-4333-8444-555555555555"}
+  },
+  {
+   "name": "list_gone_row_oom_kill",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "deadbeef", "harness": "omp", "cwd": "/work/proj", "started_unix": 1766470000, "resume_sid": "sid-9",
+    "pane_pid": null, "pane_dead": false, "exit_code": null, "cols": null, "rows": null, "bracket_paste_flag": false,
+    "grid_owner": null, "conf_version": 0, "anchor_pid": null, "stale": true,
+    "ended": {
+     "state": "done", "reason": "oom_kill", "by": "host", "at_unix": 1766498000, "result": "oom-kill",
+     "memory": {"peak_bytes": 13096959744}
+    }
+   },
+   "expect": {"is_live": false, "resume_sid": "sid-9"}
+  },
+  {
+   "name": "list_gone_row_signal_old_host_policy",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "5151beef", "harness": "claude", "cwd": "/work/proj", "started_unix": 1766470500, "resume_sid": null,
+    "pane_pid": null, "pane_dead": false, "exit_code": null, "cols": null, "rows": null, "bracket_paste_flag": false,
+    "grid_owner": null, "conf_version": 0, "anchor_pid": null, "stale": true,
+    "ended": {"state": "done", "reason": "signal", "by": "unknown", "at_unix": 1766498100, "result": "signal", "signal": "KILL"}
+   }
+  },
+  {
+   "name": "list_gone_row_nothing_recorded",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "00000f0f", "harness": null, "cwd": null, "started_unix": null, "resume_sid": null,
+    "pane_pid": null, "pane_dead": false, "exit_code": null, "cols": null, "rows": null, "bracket_paste_flag": false,
+    "grid_owner": null, "conf_version": 0, "anchor_pid": null, "stale": true,
+    "ended": {"state": "done", "reason": "unknown", "by": "unknown"}
+   }
+  },
+  {
+   "name": "list_unresponsive_row",
+   "kind": "row",
+   "op": "list",
+   "json": {
+    "id": "feed0003", "harness": null, "cwd": null, "started_unix": null, "resume_sid": null,
+    "pane_pid": null, "pane_dead": false, "exit_code": null, "cols": null, "rows": null, "bracket_paste_flag": false,
+    "grid_owner": null, "conf_version": 0, "anchor_pid": null, "stale": true, "unresponsive": true
+   },
+   "expect": {"offer_remove": false, "offer_resume": false}
+  },
+  {
+   "name": "ended_request",
+   "kind": "request",
+   "op": "ended",
+   "json": {"op": "ended"}
+  },
+  {
+   "name": "ended_reply",
+   "kind": "reply",
+   "op": "ended",
+   "json": {
+    "status": "ok",
+    "data": [
+     {
+      "id": "c0ffee01", "harness": "claude", "cwd": "/work/other", "started_unix": 1766480000, "resume_sid": null,
+      "ended": {
+       "state": "done", "reason": "paused_memory", "by": "policy", "at_unix": 1766499000, "exit_status": 0, "forced": false,
+       "memory": {"peak_bytes": 3221225472, "current_bytes": 2147483648, "anon_bytes": 1932735283, "swap_bytes": 0},
+       "freed_bytes_est": 1932735283, "idle_secs": 2400, "dirty_cwd": false,
+       "resume_sid": "11111111-2222-4333-8444-555555555555"
+      }
+     },
+     {
+      "id": "deadbeef", "harness": "omp", "cwd": "/work/proj", "started_unix": 1766470000, "resume_sid": "sid-9", "renderer": "fullscreen",
+      "ended": {"state": "done", "reason": "oom_kill", "by": "host", "at_unix": 1766498000, "result": "oom-kill", "memory": {"peak_bytes": 13096959744}}
+     },
+     {
+      "id": "70707070", "harness": "claude", "cwd": "/work/proj", "started_unix": 1766470700, "resume_sid": null,
+      "ended": {"state": "pausing", "reason": "paused_manual", "by": "operator", "at_unix": 1766499500, "idle_secs": 12, "resume_sid": "22222222-3333-4444-8555-666666666666"}
+     }
+    ]
+   },
+   "expect": {
+    "c0ffee01": {"reason": "paused_memory", "at_unix": 1766499000, "resume_sid": "11111111-2222-4333-8444-555555555555", "peak_bytes": 3221225472, "anon_bytes": 1932735283, "swap_bytes": 0},
+    "deadbeef": {"reason": "oom_kill", "by": "host", "resume_sid": "sid-9", "peak_bytes": 13096959744, "anon_bytes": null},
+    "70707070": {"state": "pausing", "note": "holder gone but record not final: the daemon treats it as in progress for 90 s after at_unix, then as a pause that did not finalise (forced unknown)"}
+   }
+  }
+ ]
+}
