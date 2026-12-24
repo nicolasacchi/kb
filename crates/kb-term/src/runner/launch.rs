@@ -43,6 +43,14 @@ pub const DEFAULT_EXIT_KEYS: [&str; 3] = ["C-c", "C-c", "C-d"];
 /// Maximum `resume_sid` byte length (validation `bad-request` above this).
 pub const MAX_RESUME_SID_LEN: usize = 256;
 
+/// `text` as a tmux format that expands to exactly `text`. tmux expands the
+/// start directory of a session as a format, and a format can do more than
+/// name a variable; a directory name is data. `##` alone is not enough: tmux
+/// leaves it doubled in front of a `[`.
+fn literal_format(text: &str) -> String {
+    text.replace('#', "#{l:##}")
+}
+
 /// Build the exact `new-session` argv for a launch. Pure (no IO) so the
 /// gate shape is pinned by a unit test.
 ///
@@ -71,7 +79,7 @@ pub fn gate_argv(
         "-y".to_string(),
         rows.to_string(),
         "-c".to_string(),
-        cwd.to_string_lossy().into_owned(),
+        literal_format(&cwd.to_string_lossy()),
     ];
     for (k, v) in env {
         out.push("-e".to_string());
@@ -1003,6 +1011,41 @@ mod tests {
                 "quo\"te",
             ]
         );
+    }
+
+    /// The start directory is the one argument tmux expands: every `#` in it
+    /// is written as text, and nothing else in the vector is changed.
+    #[test]
+    fn the_start_directory_reaches_tmux_as_text() {
+        let argv = |cwd: &str| {
+            gate_argv(
+                "/pinned/tmux",
+                Path::new("/run/s/abc12345.sock"),
+                "abc12345",
+                Path::new(cwd),
+                120,
+                40,
+                &BTreeMap::from([("FOO".to_string(), "#{x}".to_string())]),
+                &["/usr/bin/omp".to_string(), "a#b".to_string()],
+                "exec \"$@\"",
+            )
+        };
+        for (cwd, want) in [
+            ("/work/proj", "/work/proj"),
+            ("/work/c#", "/work/c#{l:##}"),
+            ("/work/#{pane_pid}", "/work/#{l:##}{pane_pid}"),
+            ("/work/#(id)", "/work/#{l:##}(id)"),
+            ("/work/##[x]", "/work/#{l:##}#{l:##}[x]"),
+        ] {
+            let got = argv(cwd);
+            let at = got.iter().position(|a| a == "-c").unwrap() + 1;
+            assert_eq!(got[at], want);
+            let mut rest = got;
+            rest.remove(at);
+            let mut plain = argv("/work/proj");
+            plain.remove(at);
+            assert_eq!(rest, plain, "{cwd}");
+        }
     }
 
     #[test]

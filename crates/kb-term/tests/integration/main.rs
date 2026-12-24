@@ -616,6 +616,40 @@ async fn term_int_list_data_parses_as_session_infos() {
     }
 }
 
+// A directory name is text to tmux, whatever it spells: the program starts IN
+// the directory, the listing names it, and a command written in the name does
+// not run. (The start directory is the sure sign of an expansion: tmux may
+// end a command it started before that command has done anything.)
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_a_directory_name_that_spells_a_tmux_format_is_text() {
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let ran = tr.dir.path().join("ran");
+    for name in [
+        format!("a#(: >{})", ran.display()),
+        "b#{pane_pid}".to_string(),
+        "c#S ##[red] #".to_string(),
+    ] {
+        let dir = tr.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let req = common::launch_req(vec!["/bin/cat".to_string()], cwd.clone());
+        let data = dispatch_ok(&tr, req).await;
+        let entry = discovery::list_sessions(&tr.runner)
+            .await
+            .into_iter()
+            .find(|e| data["id"] == e.id.as_str())
+            .expect("listed");
+        assert_eq!(entry.cwd.as_deref(), Some(cwd.as_str()));
+        let pane = std::fs::read_link(format!("/proc/{}/cwd", entry.pane_pid.unwrap())).unwrap();
+        assert_eq!(pane, dir.canonicalize().unwrap());
+    }
+    assert!(!ran.exists(), "the command in a directory name ran");
+}
+
 // The grid fix end to end, against the real pinned tmux: a live pane's
 // `#{pane_dead_status}` is EMPTY, and the list RPC must still report the
 // launch size (a whitespace split once collapsed the empty field and read
