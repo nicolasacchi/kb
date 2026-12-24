@@ -9,7 +9,7 @@
 //   * TRAVERSABLE. `?list=&entry=` already rides the reader URL and
 //     `components/lists/QueueBar.tsx` already owns prev/next/exit over it.
 //   * PROGRESS-BEARING. Read state is DERIVED per response (invariant
-//     #25) — override > section dwell > scroll completion — so there is
+//     #25) — override > section dwell > furthest point — so there is
 //     nothing left for a tour to record. There is deliberately NO tour
 //     progress store, NO completion percentage, NO "tour finished" state
 //     and NO streak: that is a non-goal boundary (README → Non-goals), not

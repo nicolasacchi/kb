@@ -735,19 +735,29 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
-kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments] [--tokens-dir DIR] [--json]
+kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments]
+   [--reads-as USER] [--tokens-dir DIR] [--json]
                                     mint a reader link (offline, edits the token
                                     directory); prints https://<host>/r/<token>/
                                     ONCE - only its SHA-256 is stored. --comments
-                                    also lets the holder read and add comments in
+                                    also lets the holder read and add comments
+                                    and replies in
                                     the corpora `[reader] comment_corpora` allows
-                                    (refused, exit 2, when none of the token's do)
-kb reader set ID --comments on|off [--tokens-dir DIR]
-                                    switch the comments grant of an issued token
+                                    (refused, exit 2, when none of the token's do).
+                                    --reads-as lets the holder see and change what
+                                    USER has read (refused, exit 2, when USER is
+                                    not in `[reader] reading_users`, or none of
+                                    the token's corpora has `reading_progress` on)
+kb reader set ID [--comments on|off] [--reads-as USER|off] [--tokens-dir DIR]
+                                    change the grants of an issued token
                                     without re-issuing (id or unique prefix; the
-                                    daemon applies it within ~5 seconds)
+                                    daemon applies it within ~5 seconds). Give at
+                                    least one; the other stays as it is. Refused
+                                    like issue when a grant would have no effect,
+                                    and for a revoked or expired token
 kb reader list [--json] [--tokens-dir DIR]
-                                    id, label, state, expiry, COMMENTS (write|-),
+                                    id, label, state, expiry, last used, COMMENTS
+                                    (write|-), READS AS (user|-),
                                     corpora; never a secret
 kb reader revoke ID [--tokens-dir DIR]
                                     revoke by id or unique prefix (idempotent);
@@ -2236,9 +2246,13 @@ kb timeline [--kb NAME] [--from D] [--to D]
                                     prints the resolved artifact ids. No
                                     streak, no goal, no --follow
 kb reading <id|path>                RP-track: reading-progress for an artifact —
-  [--kb N] [--json] [--lite]        how far it was read, per-section read vs
+  [--kb N] [--json] [--lite]        how far it was read ("N% reached": the
+                                    furthest point by words, in the web app or
+                                    through a reader link), per-section read vs
                                     skimmed vs unseen, where the reader stopped,
                                     and which sections held their attention.
+                                    `--json` adds `state` and the `mark` set by
+                                    hand.
                                     `--lite` = whole-page only; `--json` for
                                     Claude Code (consult before revising a doc).
 kb list {create,ls,show,add,rm,     RL-track (v0.18): reading lists — named,

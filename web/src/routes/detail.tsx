@@ -48,6 +48,7 @@ import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { useReadingProgress } from "../hooks/useReadingProgress";
 import { useReading } from "../hooks/useReading";
+import { useReadMark } from "../hooks/useReadMark";
 import { useLiveReading } from "../hooks/useLiveReading";
 import type { ReadingSummary } from "../api/reading";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -453,6 +454,12 @@ export default function Detail() {
   // dock only renders once `focusedDoc` is non-null, so there is no separate
   // nullable id to keep in sync.)
   const focusedDoc = focused2 ? pane2Doc : doc;
+  // Read or unread by hand: one state and one key, for the focused document.
+  const readMark = useReadMark(
+    focusedKb,
+    focusedDoc?.id ?? null,
+    focused2 ? null : liveProgress,
+  );
   const focusedReview = focused2 ? review2 : review;
   const focusedReviewActive = focused2 ? pane2ReviewActive : reviewActive;
   const focusedBridgeRef = focused2 ? bridge2Ref : bridgeRef;
@@ -1542,6 +1549,7 @@ export default function Detail() {
               doc={doc}
               progress={shownProgress}
               summary={shownSummary}
+              readMark={readMark}
               descendants={descendants}
               folderCwd={cwd}
               onFolderCwd={onFolderCwd}
@@ -1944,6 +1952,7 @@ export default function Detail() {
             doc={focusedDoc}
             progress={focused2 ? undefined : shownProgress}
             summary={focused2 ? null : shownSummary}
+            readMark={readMark}
             descendants={focused2 ? undefined : descendants}
             folderCwd={focused2 ? undefined : cwd}
             onFolderCwd={focused2 ? undefined : onFolderCwd}

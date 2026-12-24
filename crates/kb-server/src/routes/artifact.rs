@@ -223,6 +223,22 @@ fn probe_js(target_origin: &str) -> String {
 ///    `kb-probe` ready ping before posting, so DOMContentLoaded has
 ///    already fired by the time we land here.
 ///
+/// 3. Say when the end of the document was in view (`reached_end` in
+///    `kb:reading`, sticky). Scrolling to the end is enough. Where the reader
+///    did not scroll (a document of one screen, or the page as `resume` put
+///    it) the end being visible proves nothing, so half the reading time of
+///    the text must have passed first, at most 20 s, and the last heading
+///    must be visible: a slide deck shows one of many screens.
+///
+/// The words of a section are counted like `kb_core::reader_pages` does: the
+/// texts from its heading (included) to the next one, so that the website and
+/// the reader surface agree on a percentage.
+///
+/// `resume` on `kb:scroll-to-id` is the parent continuing at the stored
+/// place. It never moves a page the reader has already scrolled, does nothing
+/// for a section on the first half screen, and answers `kb:resumed` when the
+/// page did move.
+///
 /// `target_origin` mirrors `probe_js`: `'*'` in default-dev,
 /// `parent_origin` in production. Cross-origin enforcement also
 /// happens on the parent (origin allow-listing in detail.tsx).
@@ -302,7 +318,10 @@ fn runtime_js(target_origin: &str) -> String {
     if (hoverA) clearHover();
     rResume();
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function() {{ snapshot(); emitActive(); }}, 500);
+    timer = setTimeout(function() {{
+      snapshot(); emitActive();
+      if (!eDone && atEnd()) snapshotReading();
+    }}, 500);
   }}
   window.addEventListener('scroll', onScroll, {{ passive: true }});
   // The 500ms debounce above can leave the parent's last-known offset
@@ -354,12 +373,11 @@ fn runtime_js(target_origin: &str) -> String {
     var el = document.getElementById(id);
     if (!el) return 0;
     var stop = nextId ? document.getElementById(nextId) : null;
-    var words = 0, node = el.nextSibling, guard = 0;
-    while (node && node !== stop && guard < 4000) {{
-      guard++;
-      var t = (node.textContent || '').trim();
-      if (t) words += t.split(/\s+/).length;
-      node = node.nextSibling;
+    var words = 0, node, walk = document.createTreeWalker(document.body, 4);
+    walk.currentNode = el;
+    while ((node = walk.nextNode()) && !(stop && stop.contains(node))) {{
+      var t = node.data.trim();
+      if (t && !node.parentNode.closest('script,style,noscript')) words += t.split(/\s+/).length;
     }}
     return words;
   }}
@@ -379,6 +397,20 @@ fn runtime_js(target_origin: &str) -> String {
       }};
     }}
   }}
+  var eDone = false, eY = 0, eBase = 0, eWords = -1;   // see runtime_js (3.)
+  function atEnd() {{
+    var d = document.documentElement, b = document.body, h = window.innerHeight, y = window.scrollY;
+    if (eDone || !b || !h) return eDone;
+    if (y + h < Math.max(d.scrollHeight, b.scrollHeight) - 48) return false;
+    if (Math.abs(y - eY) < 2) {{
+      var n = toc.length && document.getElementById(toc[toc.length - 1].id);
+      var r = n && n.getBoundingClientRect();
+      if (r && (!r.height || r.top > h)) return false;
+      if (eWords < 0) eWords = (b.innerText || '').split(/\s+/).length;
+      if (rActiveMs - eBase < Math.min(1000 + eWords * 150, 20000)) return false;
+    }}
+    return (eDone = true);
+  }}
   function snapshotReading() {{
     rAccrue();                         // settle the current section before reporting
     var sections = [];
@@ -393,7 +425,7 @@ fn runtime_js(target_origin: &str) -> String {
     try {{
       window.parent.postMessage({{
         kind: 'kb:reading', sections: sections,
-        active_ms: Math.round(rActiveMs), last_section: rCur
+        active_ms: Math.round(rActiveMs), last_section: rCur, reached_end: atEnd()
       }}, SEND);
     }} catch (e) {{}}
   }}
@@ -417,7 +449,10 @@ fn runtime_js(target_origin: &str) -> String {
   }} else {{
     requestAnimationFrame(function() {{ buildToc(); emitActive(); }});
   }}
-  window.addEventListener('load', function() {{ buildToc(); emitActive(); }});
+  window.addEventListener('load', function() {{
+    buildToc(); emitActive();
+    if (!toc.length) rResume();        // no section starts the clock
+  }});
 
   // Listen for parent's scroll-to resume message. requestAnimationFrame
   // defers one frame so layout has settled before scrollTo (the iframe
@@ -426,8 +461,8 @@ fn runtime_js(target_origin: &str) -> String {
     const data = ev && ev.data;
     if (!data) return;
     if (data.kind === 'kb:scroll-to') {{
-      const y = Number(data.y) || 0;
-      if (y <= 0) return;
+      const y = Number(data.y);
+      if (!(y >= 0)) return;
       requestAnimationFrame(function() {{
         try {{ window.scrollTo({{ top: y }}); }} catch (e) {{ window.scrollTo(0, y); }}
       }});
@@ -439,6 +474,13 @@ fn runtime_js(target_origin: &str) -> String {
       const el = document.getElementById(id);
       if (!el) return;
       requestAnimationFrame(function() {{
+        if (data.resume) {{
+          if (window.scrollY > 1 || el.getBoundingClientRect().top < window.innerHeight / 2) return;
+          el.scrollIntoView({{ behavior: 'instant', block: 'start' }});
+          eY = window.scrollY; eBase = rActiveMs;
+          window.parent.postMessage({{ kind: 'kb:resumed', id: id }}, SEND);
+          return;
+        }}
         try {{
           el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
         }} catch (e) {{
@@ -635,7 +677,7 @@ fn runtime_js(target_origin: &str) -> String {
   // goes to the parent, which whitelists it and runs its own handler. Closed
   // list, passive, bubble phase, never preventDefault. Only `r` (the reading
   // toggle) is silenced by the author's opt-out.
-  var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u'];
+  var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u', 'x'];
   document.addEventListener('keydown', function(e) {{
     if (FWD_KEYS.indexOf(e.key) < 0) return;
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -2668,7 +2710,7 @@ mod tests {
     fn runtime_key_lane_forwards_a_closed_list_of_bare_reader_keys() {
         let lane = runtime_between("var FWD_KEYS", "function readReady");
         assert!(
-            lane.contains("var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u'];"),
+            lane.contains("var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u', 'x'];"),
             "{lane}"
         );
         for guard in [
@@ -2952,7 +2994,7 @@ mod tests {
             .filter(|l| !l.is_empty())
             .collect();
         assert_eq!(runtime_keys, spa_keys);
-        assert_eq!(runtime_keys.len(), 8);
+        assert_eq!(runtime_keys.len(), 9);
     }
 
     // --- IDEA6: the citation is the door ---------------------------------

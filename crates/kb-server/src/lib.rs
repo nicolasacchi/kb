@@ -2327,6 +2327,9 @@ async fn bring_up_kb(
         lance_options,
     )
     .await?;
+    storage
+        .set_records_reading(kb_section.reading_progress_enabled())
+        .await?;
 
     // v0.33 X2 — bring-up seed for `doc_first_seen`. When the table is empty
     // and the corpus already has lance rows (upgrade path), seed every id

@@ -45,6 +45,7 @@ use kb_core::docs_query::{
     SortKey,
 };
 use kb_core::paths::{doc_folder, doc_rel_path};
+use kb_core::reading::changed_since;
 use kb_core::storage::lance::RowFilter;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -720,8 +721,9 @@ pub async fn list(
     // per request when the facet is active; never cached (invariant #15).
     //
     // IDEA2 — `changed` is the one token that does NOT ride the legacy
-    // rollup: it is "web-opened AND modified since the newest web open"
-    // (`reading_last_web_open`, cli opens never count — #19). Each map is
+    // rollup: it is "opened by this person AND modified since their newest
+    // open" (`reading_last_web_open`: the website or the reader surface, cli
+    // opens never count — #19). Each map is
     // fetched only when a token that needs it was requested, and a row is
     // kept iff ANY requested token matches (OR across both families).
     let read_tokens = parse_read(params.read.as_deref());
@@ -752,7 +754,7 @@ pub async fn list(
             (!legacy_tokens.is_empty()
                 && read_token_matches(&r.doc.id, &full_rollup, &legacy_tokens))
                 || (want_changed
-                    && changed_token_matches(r.doc.mtime_unix, last_web.get(&r.doc.id).copied()))
+                    && changed_since(r.doc.mtime_unix, last_web.get(&r.doc.id).copied()))
         });
     }
 
@@ -1090,20 +1092,10 @@ fn read_token_matches(
             ReadToken::Unread => rr.state == ReadState::Unread,
             ReadToken::InProgress => rr.state == ReadState::InProgress,
             ReadToken::Read => rr.state == ReadState::Read,
-            // Not a rollup state: answered by `changed_token_matches`.
+            // Not a rollup state: answered by `changed_since`.
             ReadToken::Changed => false,
         }),
         None => tokens.contains(&ReadToken::NeverOpened),
-    }
-}
-
-/// IDEA2 — the `changed` token's verdict for one row: a web open exists AND
-/// the document's `mtime_unix` is strictly newer than that open's
-/// `started_at`. Pure; a row with no mtime or no web open never matches.
-fn changed_token_matches(mtime_unix: Option<i64>, last_web_open: Option<i64>) -> bool {
-    match (mtime_unix, last_web_open) {
-        (Some(m), Some(opened)) => m > opened,
-        _ => false,
     }
 }
 
@@ -1774,17 +1766,14 @@ mod tests {
         );
     }
 
-    // invariant:19 changed counts web opens only
+    // invariant:19 changed needs an open by the person
     #[test]
-    fn changed_token_requires_web_open_and_newer_mtime() {
-        assert!(changed_token_matches(Some(11), Some(10)));
-        assert!(
-            !changed_token_matches(Some(10), Some(10)),
-            "equal is unchanged"
-        );
-        assert!(!changed_token_matches(Some(9), Some(10)));
-        assert!(!changed_token_matches(Some(11), None), "never web-opened");
-        assert!(!changed_token_matches(None, Some(10)));
+    fn changed_token_requires_an_open_and_newer_mtime() {
+        assert!(changed_since(Some(11), Some(10)));
+        assert!(!changed_since(Some(10), Some(10)), "equal is unchanged");
+        assert!(!changed_since(Some(9), Some(10)));
+        assert!(!changed_since(Some(11), None), "never opened");
+        assert!(!changed_since(None, Some(10)));
         // The legacy matcher never answers for it.
         let rollup: HashMap<String, ReadRollup> = HashMap::new();
         assert!(!read_token_matches("a", &rollup, &[ReadToken::Changed]));

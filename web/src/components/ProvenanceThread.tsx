@@ -510,7 +510,7 @@ export default function ProvenanceThread({
               ) : (
                 <p className="kb-prov__readstate" data-testid="provenance-readstate">
                   {readPct > 0
-                    ? `read ${readPct}% by you${
+                    ? `read up to ${readPct}% by you${
                         hit.last_read_at
                           ? ` · last opened ${new Date(hit.last_read_at * 1000)
                               .toISOString()

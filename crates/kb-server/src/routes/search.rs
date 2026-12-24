@@ -608,7 +608,7 @@ pub struct Hit {
     /// Q-track — server-derived read-state (`unread|in_progress|read`) from
     /// the per-kb reading rollup; works in federated scope (where the
     /// SPA's single-kb `useReadingProgress` can't reach). `read_pct` is the
-    /// scroll completion 0..100 for the reading chip; `last_opened_unix` is
+    /// furthest point 0..100 for the reading chip; `last_opened_unix` is
     /// the most-recent open visit (backs the "opened …" chip + `sort=opened`).
     /// All three only populate when `detail=full` AND the artifact has been
     /// opened (or carries a list read-override), so the slim popup payload

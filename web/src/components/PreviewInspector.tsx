@@ -33,6 +33,7 @@ import LiftedFromPanel from "./LiftedFromPanel";
 import TagPill from "./TagPill";
 import Passport from "./inspector/Passport";
 import ReadingLine from "./inspector/ReadingLine";
+import type { ReadMarkControl } from "../hooks/useReadMark";
 import TopicsSection from "./inspector/TopicsSection";
 import MoveArtifactModal from "./MoveArtifactModal";
 import { artifactHref } from "../lib/artifactHref";
@@ -172,6 +173,7 @@ export default function PreviewInspector({
   doc,
   progress,
   summary,
+  readMark,
   descendants,
   folderCwd,
   onFolderCwd,
@@ -193,6 +195,8 @@ export default function PreviewInspector({
   // RP-track — the cross-visit reading summary (completion, read %, active
   // time, stop-point). Drives the "Read by you" block; hidden when absent.
   summary?: ReadingSummary | null;
+  /// The read state and its toggle (route-owned; also on `x`).
+  readMark?: ReadMarkControl | null;
   descendants?: FolderEntry[];
   // F2 — panel-local browse location + drill-down (owned by detail.tsx).
   // Defaults to the open doc's folder when omitted (back-compat).
@@ -993,7 +997,12 @@ export default function PreviewInspector({
             (TocSpy's floating rail is hidden at <=860px, SH.B2). */}
         <h4>Passport</h4>
         <Passport kb={kb} doc={doc} />
-        <ReadingLine readMin={readMin} progress={progress} summary={summary} />
+        <ReadingLine
+          readMin={readMin}
+          progress={progress}
+          summary={summary}
+          readMark={readMark}
+        />
         {!phoneSheet && (
           <TopicsSection
             items={tocItems}

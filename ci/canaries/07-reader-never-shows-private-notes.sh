@@ -6,6 +6,6 @@ CANARY_NEXTEST=(-p kb-server --test reader_surface -E 'test(private_notes_never_
 CANARY_MUST_FAIL=(private_notes_never_reach_the_reader)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-server/src/routes/reader_comments.rs \
-    '    let visible = file.visible(Visibility::Public);' \
-    '    let visible = file.visible(Visibility::All); // CANARY 07'
+    '        .visible(Visibility::Public)' \
+    '        .visible(Visibility::All) // CANARY 07'
 }
