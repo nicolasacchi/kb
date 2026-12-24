@@ -9,6 +9,7 @@ import { applyPrefs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
 import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { installClientErrorBeacon } from "./lib/clientErrorBeacon";
 import ShellCrashCard from "./components/ShellCrashCard";
 import { seedSafeModeFromUrl, recordRootCrash } from "./lib/safeMode";
 import {
@@ -84,6 +85,8 @@ seedSafeModeFromUrl();
 // BPH-A1: failures after boot are reported to the client error sink (the boot guard owns
 // the ones before it).
 installWindowErrorReporting();
+// BPH-B2: the same sink also posts each failure to the daemon (memory-only ring there).
+installClientErrorBeacon();
 
 // PHIN3: `?direct=1|0` is applied before the router can rewrite the query.
 seedPhoneDirectFromUrl();

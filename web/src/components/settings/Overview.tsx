@@ -5,6 +5,7 @@ import {
   type KbStats,
 } from "../../api/client";
 import { useMetrics } from "../../hooks/useMetrics";
+import ClientErrorsLine from "./ClientErrorsLine";
 
 // Overview tab. Fleet-level KPI tiles at the top from /api/stats
 // (doc + open-errors totals) and live signals from `metrics.tick`
@@ -101,6 +102,8 @@ export default function Overview() {
       </div>
 
       {error && <div className="settings__error">stats unreachable: {error}</div>}
+
+      <ClientErrorsLine />
 
       <section aria-label="kb cards">
         <h3 className="settings__h3">kbs on this daemon</h3>
