@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import type { ReporterDescription } from "@playwright/test";
+import { PORT_OFFSET } from "./ports";
 
 // v0.44 F1 -- KB_WITNESS_DIR (set in CI) adds Playwright's JSON report for
 // scripts/ci/witness.py; see tests/e2e/playwright.config.ts.
@@ -19,6 +20,9 @@ if (process.env.KB_WITNESS_DIR) {
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.ts/,
+  // Playwright deletes this directory when a run starts, so a second run beside
+  // the first needs its own.
+  outputDir: PORT_OFFSET ? `test-results-${PORT_OFFSET}` : "test-results",
   timeout: 60_000,
   fullyParallel: false, // single daemon per run
   workers: 1,

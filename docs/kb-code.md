@@ -2538,9 +2538,9 @@ omit the field).
 **Wire types (V76-R4a).** kb-code-server exports a curated set of HTTP
 wire structs through ts-rs (the same generator kb-server uses, not
 schemars) behind the `ts-export` cargo feature. `just gen-ts-code` writes
-committed files to `web-code/src/api/generated/`; the `code-drift` CI job
-regenerates and `git diff --exit-code`s that directory (its own job —
-never a step on the kb SPA `drift` job). A `#[serde(skip_serializing_if)]`
+committed files to `web-code/src/api/generated/`; the last step of the
+`code-test` CI job (`just gen-ts-code-check`) regenerates that directory and
+fails when it differs. A `#[serde(skip_serializing_if)]`
 field is `field?: T` on the TS side (`#[ts(optional)]`); readers that
 still see a `Vec` must guard with `?? []`. Never hand-write a type the
 generator already emits.

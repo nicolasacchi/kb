@@ -9,19 +9,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PORT } from "./helpers";
 
 /**
  * Starts the daemon for the duration of the test run and persists its
  * connection details on `globalThis.__KB_DAEMON__`. The daemon binds
- * 127.0.0.1:4737 (uncommon port to avoid clashes with a real daemon
- * bound to the topic-11 default 4000).
+ * 127.0.0.1:4737 plus KB_E2E_PORT_OFFSET (uncommon port to avoid clashes
+ * with a real daemon bound to the topic-11 default 4000).
  */
 declare global {
   // eslint-disable-next-line no-var
   var __KB_DAEMON__: { process: ChildProcess; port: number; tmpDir: string } | undefined;
 }
 
-const PORT = 4737;
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const CANON_DIR = resolve(REPO_ROOT, "corpus", "canon");
