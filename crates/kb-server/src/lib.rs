@@ -638,6 +638,11 @@ pub async fn serve_with_paths(
     // operator (the hook that asked died with the old process), eagerly, so
     // no card outlives it. One-shot; inert unless `[dispatch] enabled`.
     tasks.push(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
+    // OMPATTEST — after a boot, bind the sessions the runner attests to
+    // their terminals (a session that waits for the operator never beats).
+    // Inert unless `[terminal]` is enabled; watches the shutdown signal and
+    // is joined in `teardown_tasks` (#13).
+    tasks.push(terminal::rebind::spawn_boot_sweep(handles.clone()));
     // GHOST1 — the guest surface's token-store diff (5 s) and access-log
     // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
     // on the shutdown watch and are joined in `teardown_tasks` (#13).
