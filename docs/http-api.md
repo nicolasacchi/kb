@@ -2371,7 +2371,17 @@ GET    /api/terms                           Relay the runner's session
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
                                             rows, never verified, never
-                                            persisted.
+                                            persisted. A row whose size
+                                            the web owns carries
+                                            `grid_browser {id, here}`
+                                            when the browser that took
+                                            it named itself
+                                            (`X-Kb-Browser`: 8..32 of
+                                            a-z0-9, on `/ticket` and
+                                            `/take-size`): compare the
+                                            id with your own; `here`
+                                            is false 60 s after its
+                                            last socket closed.
                                             Each row is the generated
                                             `TermItem` (the runner's
                                             facts, plus `session_id`,

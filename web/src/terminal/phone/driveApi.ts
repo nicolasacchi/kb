@@ -17,6 +17,7 @@
 import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
+import { BROWSER_HEADER, browserId } from "../browserId";
 import { composerOf } from "../composeHere";
 import { inLine, keysInLine, type Overtakes } from "../inputLine";
 import { DriveError } from "./driveError";
@@ -45,13 +46,20 @@ export function url(termId: string, op: string): string {
   return `${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/${op}`;
 }
 
-async function postJson<T>(termId: string, op: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+async function postJson<T>(
+  termId: string,
+  op: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  extra?: Record<string, string>,
+): Promise<T> {
   const res = await fetch(url(termId, op), {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+      ...extra,
     },
     body: JSON.stringify(body),
     signal,
@@ -134,7 +142,8 @@ export interface GridData {
 
 /** `POST …/take-size`: the explicit "Fit to phone". 409 `grid-owned` carries the owner in `detail`. */
 export async function takeSize(d: Drive, cols: number, rows: number): Promise<GridData> {
-  return postJson<GridData>(d.termId, "take-size", withViewer({ cols, rows }, d.viewer));
+  const body = withViewer({ cols, rows }, d.viewer);
+  return postJson<GridData>(d.termId, "take-size", body, undefined, { [BROWSER_HEADER]: browserId() });
 }
 
 /**

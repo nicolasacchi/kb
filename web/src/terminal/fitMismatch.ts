@@ -49,9 +49,16 @@ export const MISMATCH_WHY: Record<FitMismatch, string> = {
   cropped: "the grid is larger than this window",
 };
 
+/** The reason when the size is one that another browser chose and still has open (`gridOwner.ts`). */
+export const ELSEWHERE_WHY = "another browser that is open chose this size";
+
+export function mismatchWhy(m: FitMismatch, elsewhere: boolean): string {
+  return elsewhere ? ELSEWHERE_WHY : MISMATCH_WHY[m];
+}
+
 /** The same reason as a sentence of its own (a menu row's hint, an accessible description). */
-export function mismatchSentence(m: FitMismatch): string {
-  const why = MISMATCH_WHY[m];
+export function mismatchSentence(m: FitMismatch, elsewhere = false): string {
+  const why = mismatchWhy(m, elsewhere);
   return why.charAt(0).toUpperCase() + why.slice(1);
 }
 

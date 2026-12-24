@@ -64,6 +64,7 @@ use super::gate::{
     caller_class_verdict, check_origin, disabled, Problem, ERR_TERMINAL_CONFLICT,
     ERR_TERMINAL_ORIGIN_REFUSED,
 };
+use super::grid_browser::watch_leaving;
 use super::runner_client::{StreamError, StreamItem, StreamResume, TermStream, UnixRunner};
 use super::ticket::consume_ticket;
 use super::wire::StreamProfile;
@@ -380,6 +381,7 @@ pub(crate) async fn upgrade(
         Some(g) => g,
         None => return socket_cap(),
     };
+    let browser = state.terminals.tickets.browser(&q.ticket);
     if !consume_ticket(&state, &q.ticket, &id, &identity.user) {
         return ticket_forbidden();
     }
@@ -453,6 +455,9 @@ pub(crate) async fn upgrade(
     let upgraded = ws
         .max_message_size(256 * 1024)
         .on_upgrade(move |socket| async move {
+            let here = browser
+                .as_deref()
+                .map(|b| state.terminals.grid_browsers.join(&id2, b));
             run_relay(
                 socket,
                 upstream,
@@ -465,6 +470,10 @@ pub(crate) async fn upgrade(
             .await;
             tracing::info!(term = %id2, "terminal ws closed");
             drop(guard);
+            drop(here);
+            if let Some(browser) = browser {
+                watch_leaving(&state, id2, browser);
+            }
         });
     tracing::info!(term = %id, "terminal ws upgraded");
     upgraded
