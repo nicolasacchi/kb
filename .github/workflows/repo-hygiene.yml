@@ -25,12 +25,6 @@ on:
     types: [opened, synchronize, reopened, edited]
 # No `concurrency:`: a superseded push must still report, because a leak in it is already public.
 
-# A new push to a pull request cancels the run of its previous commit. A run on
-# main is never cancelled while it runs.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 # Least privilege: nothing by default; every job below declares its own grants
 # (v0.44 F1, review A12.f7).
 permissions: {}
