@@ -173,7 +173,7 @@ pub(super) fn decide_capture(obs: &[Observed], now: i64, lag_secs: i64) -> Vec<H
                     .with_fix(if m.reason == "over_cap" {
                         "a Claude transcript over the cap is normally captured in segments: check that `kb` is on the hook's PATH and recent enough for `kb sessions segment-plan --harness claude`, or that KB_CAPTURE_CLAUDE_SEGMENTS is not 0; otherwise start a fresh session (or compact it). The engine refuses a transcript over the cap by design, the cap is not raised"
                     } else {
-                        "run `kb sessions capture --replay-spool` once kb is healthy; the failed transcript is parked in the private spool"
+                        "run `kb sessions capture --replay-spool` once kb is healthy; the failed transcript is parked in the private spool. A transcript past one segment is not parked: it is captured again only if the session has another turn"
                     }),
                 );
             }

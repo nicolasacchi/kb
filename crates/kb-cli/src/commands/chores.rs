@@ -20,7 +20,7 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,7 +35,7 @@ const DISTILL_PAGE: usize = 50;
 /// Time all the daemon reads get together under `--line`. The hook gives the
 /// call 3 s and kills it there, which would lose the line AND leave the day
 /// unstamped, so every session start would pay again: a lane that is not done
-/// by then is named in the line as not checked instead.
+/// by then is named in the line as not checked instead, like one that failed.
 const LINE_BUDGET: Duration = Duration::from_millis(2_400);
 /// Per-request timeout of the full `kb chores`.
 const FULL_REQUEST_SECS: u64 = 10;
@@ -84,8 +84,9 @@ pub struct ChoreInputs {
     /// `(cli_sha, daemon_sha)` when both stamps are known and name different
     /// commits (lane readable, no skew = `Some(None)`).
     pub cli_skew: Option<Option<(String, String)>>,
-    /// Lanes cut off by [`LINE_BUDGET`] (`--line` only).
-    pub late: Vec<&'static str>,
+    /// Lanes that ran out of [`LINE_BUDGET`] or failed, sorted; not the ones
+    /// that are off by configuration.
+    pub unchecked: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,10 +229,10 @@ pub fn line_due(due: &[Chore], skew_shown: bool) -> Vec<Chore> {
 }
 
 /// The `--line` form: counts only, one line, nothing when nothing is due.
-/// Lanes that were `late` are named, so a slow daemon neither hides a chore nor
-/// makes the next session start wait for the same answer again.
-pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
-    if due.is_empty() && late.is_empty() {
+/// `unchecked` lanes are named, so a slow or failing daemon neither hides a chore
+/// nor makes the next session start wait for the same answer again.
+pub fn count_line(due: &[Chore], unchecked: &[&str]) -> Option<String> {
+    if due.is_empty() && unchecked.is_empty() {
         return None;
     }
     let mut line = format!("kb chores: {} due", due.len());
@@ -239,8 +240,8 @@ pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
         let ids: Vec<&str> = due.iter().map(|c| c.id).collect();
         line.push_str(&format!(" ({})", ids.join(", ")));
     }
-    if !late.is_empty() {
-        line.push_str(&format!("; not checked in time: {}", late.join(", ")));
+    if !unchecked.is_empty() {
+        line.push_str(&format!("; not checked: {}", unchecked.join(", ")));
     }
     line.push_str(" — run `kb chores`");
     Some(line)
@@ -287,39 +288,50 @@ pub fn count_stale_markers(dir: &Path, days: u64, now: std::time::SystemTime) ->
     )
 }
 
-async fn get_json(client: &reqwest::Client, url: &str) -> Option<Value> {
-    client
-        .get(url)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()
+async fn get_json(client: &reqwest::Client, url: &str) -> reqwest::Result<Value> {
+    let answer = client.get(url).send().await?;
+    answer.error_for_status()?.json().await
 }
 
-/// The deadline of one [`gather`] (none for the full form) and the lanes that
-/// missed it.
+/// The daemon refused the request, which it will do every day: an older daemon
+/// without the route, a missing permission. Not a 408 or a 429: those pass.
+fn refused(e: &reqwest::Error) -> bool {
+    e.status()
+        .is_some_and(|s| s.is_client_error() && !matches!(s.as_u16(), 408 | 429))
+}
+
+/// The deadline of one [`gather`] (none for the full form) and what became of
+/// its lanes.
 struct Lanes {
     deadline: Option<Instant>,
-    late: RefCell<Vec<&'static str>>,
+    /// The lanes that missed the deadline or failed.
+    unchecked: RefCell<Vec<&'static str>>,
+    /// Some lane got an answer, whatever it was, or ran out of time: the daemon
+    /// is still there.
+    alive: Cell<bool>,
 }
 
 impl Lanes {
-    /// One lane's read: `None` when it fails or misses the deadline.
-    async fn read<T>(&self, id: &'static str, read: impl Future<Output = Option<T>>) -> Option<T> {
-        let Some(deadline) = self.deadline else {
-            return read.await;
+    /// One lane's read (`Ok(None)` = an answer of an unexpected shape): `None`
+    /// when it fails, is refused or misses the deadline.
+    async fn read<T>(
+        &self,
+        id: &'static str,
+        read: impl Future<Output = reqwest::Result<Option<T>>>,
+    ) -> Option<T> {
+        let answer = match self.deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, read).await.ok(),
+            None => Some(read.await),
         };
-        match tokio::time::timeout_at(deadline, read).await {
-            Ok(v) => v,
-            Err(_) => {
-                self.late.borrow_mut().push(id);
-                None
-            }
+        if !matches!(&answer, Some(Err(e)) if e.status().is_none()) {
+            self.alive.set(true);
         }
+        match answer {
+            Some(Ok(Some(v))) => return Some(v),
+            Some(Err(e)) if refused(&e) => {}
+            _ => self.unchecked.borrow_mut().push(id),
+        }
+        None
     }
 }
 
@@ -336,7 +348,8 @@ async fn gather(
 ) -> Result<ChoreInputs> {
     let lanes = Lanes {
         deadline: line.then(|| Instant::now() + LINE_BUDGET),
-        late: RefCell::default(),
+        unchecked: RefCell::default(),
+        alive: Cell::default(),
     };
     let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
         anyhow!(
@@ -354,15 +367,16 @@ async fn gather(
             &format!("{base}/api/sessions?undistilled=1&limit={DISTILL_PAGE}"),
         )
         .await
-        .and_then(|v| v["sessions"].as_array().map(Vec::len))
+        .map(|v| v["sessions"].as_array().map(Vec::len))
     });
 
     let slate = lanes.read("slate", async {
         get_json(&client, &format!("{base}/api/slates"))
             .await
-            .and_then(|v| v.as_array().cloned())
-            .map(|rows| {
-                rows.iter()
+            .map(|v| {
+                let row = v
+                    .as_array()?
+                    .iter()
                     .find(|r| r["slug"].as_str() == Some(slug.as_str()))
                     .map(|r| SlateFacts {
                         slug: slug.clone(),
@@ -370,35 +384,49 @@ async fn gather(
                             + r["counts"]["idea"].as_u64().unwrap_or(0),
                         generation_posts: r["generation_posts"].as_u64().unwrap_or(0),
                         hand_unack: r["counts"]["hand_unack"].as_u64().unwrap_or(0),
-                    })
+                    });
+                Some(row)
             })
     });
 
-    let resurface_items = lanes.read("resurface", async {
-        let kb = http::resolve_default_kb(None, daemon, bearer).await.ok()?;
-        get_json(
-            &client,
-            &format!(
-                "{base}/api/kb/{}/resurface?limit=50",
-                http::encode_path_segment(&kb)
-            ),
-        )
-        .await
-        .and_then(|v| v["items"].as_array().map(Vec::len))
-    });
+    let resurface_items = async {
+        let kb = lanes.read("resurface", async {
+            match http::resolve_default_kb(None, daemon, bearer).await {
+                Ok(kb) => Ok(Some(Some(kb))),
+                // No single kb to ask is configuration, not a failed read.
+                Err(e) => e.downcast::<reqwest::Error>().map_or(Ok(Some(None)), Err),
+            }
+        });
+        let kb = kb.await??;
+        let url = format!(
+            "{base}/api/kb/{}/resurface?limit=50",
+            http::encode_path_segment(&kb)
+        );
+        lanes
+            .read("resurface", async {
+                get_json(&client, &url)
+                    .await
+                    .map(|v| v["items"].as_array().map(Vec::len))
+            })
+            .await
+    };
 
     // `GET /api/notes` lists the whole fleet's notes: far too heavy for the
     // SessionStart hook's 3 s cap. The one-line form skips this lane (the
     // weekly-note chore is then simply not evaluated there); the full
     // `kb chores` still reads it.
-    let weekly_note_age_days = lanes.read("weekly-note", async {
+    let weekly_note_age_days = async {
         if line {
             return None;
         }
-        get_json(&client, &format!("{base}/api/notes"))
+        lanes
+            .read("weekly-note", async {
+                get_json(&client, &format!("{base}/api/notes"))
+                    .await
+                    .map(|v| Some(weekly_note_age_days(&v, now_unix)))
+            })
             .await
-            .map(|v| weekly_note_age_days(&v, now_unix))
-    });
+    };
 
     let cli_skew = lanes.read("cli-skew", async {
         get_json(&client, &format!("{base}/api/identity"))
@@ -406,9 +434,9 @@ async fn gather(
             .map(|v| {
                 let (describe, sha) = super::version::stamp();
                 if super::version::stamp_missing(describe, sha) {
-                    return None;
+                    return Some(None);
                 }
-                v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
+                Some(v["build_sha"].as_str().and_then(|d| skew_between(sha, d)))
             })
     });
 
@@ -423,12 +451,18 @@ async fn gather(
         .read("memory-triage", async {
             get_json(&client, &format!("{base}/api/memory/triage"))
                 .await
-                .and_then(|v| v["items"].as_array().map(Vec::len))
+                .map(|v| v["items"].as_array().map(Vec::len))
         })
         .await;
+    if line && !lanes.alive.get() {
+        // It went away after it was detected: as silent as one that was down.
+        return Err(anyhow!("the daemon stopped answering"));
+    }
 
     let stale_markers =
         cache.and_then(|d| count_stale_markers(d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
+    let mut unchecked = lanes.unchecked.take();
+    unchecked.sort_unstable();
     Ok(ChoreInputs {
         undistilled,
         slate,
@@ -437,7 +471,7 @@ async fn gather(
         stale_markers,
         weekly_note_age_days,
         cli_skew,
-        late: lanes.late.take(),
+        unchecked,
     })
 }
 
@@ -484,25 +518,25 @@ fn write_stamp(path: Option<&Path>, text: &str) {
 #[derive(Debug, PartialEq, Eq)]
 enum LineAnswer {
     Say(String),
-    /// Nothing is due in what was read, but a lane ran out of time. Said, and
-    /// asked again after [`NOTHING_DUE_SECS`]: it must not hide that lane's
-    /// chore for the rest of the day.
-    SayLate(String),
+    /// Nothing is due in what was read, but a lane ran out of time or failed.
+    /// Said, and asked again after [`NOTHING_DUE_SECS`]: it must not hide that
+    /// lane's chore for the rest of the day.
+    SayUnchecked(String),
     /// Every queue was read and none is due.
     NothingDue,
-    /// Nothing to say, but not known to be nothing: a queue that could not be
-    /// read, or a build skew the hook just reported itself.
+    /// Nothing to say, but not known to be nothing: a queue the daemon refuses
+    /// to give, or a build skew the hook just reported itself.
     Unknown,
 }
 
-/// Pure. A lane that ran out of time is always named, so such an answer is
-/// never taken for "nothing is due".
+/// Pure. A lane that ran out of time or failed is always named, so such an
+/// answer is never taken for "nothing is due".
 fn line_answer(inputs: &ChoreInputs, skew_shown: bool) -> LineAnswer {
     let due = decide(inputs);
     let shown = line_due(&due, skew_shown);
-    if let Some(text) = count_line(&shown, &inputs.late) {
+    if let Some(text) = count_line(&shown, &inputs.unchecked) {
         return if shown.is_empty() {
-            LineAnswer::SayLate(text)
+            LineAnswer::SayUnchecked(text)
         } else {
             LineAnswer::Say(text)
         };
@@ -549,7 +583,7 @@ async fn line_text(
             write_stamp(day_stamp.as_deref(), &today);
             Some(text)
         }
-        LineAnswer::SayLate(text) => {
+        LineAnswer::SayUnchecked(text) => {
             keep_quiet();
             Some(text)
         }
@@ -634,7 +668,7 @@ mod tests {
             slate: Some(None),
             weekly_note_age_days: Some(Some(WEEKLY_NOTE_DUE_DAYS - 1)),
             cli_skew: Some(None),
-            late: Vec::new(),
+            unchecked: Vec::new(),
         };
         assert!(decide(&i).is_empty());
     }
@@ -766,11 +800,11 @@ mod tests {
         );
         assert_eq!(
             count_line(&due[..1], &["memory-triage"]).unwrap(),
-            "kb chores: 1 due (distill); not checked in time: memory-triage — run `kb chores`"
+            "kb chores: 1 due (distill); not checked: memory-triage — run `kb chores`"
         );
         assert_eq!(
             count_line(&[], &["memory-triage"]).unwrap(),
-            "kb chores: 0 due; not checked in time: memory-triage — run `kb chores`"
+            "kb chores: 0 due; not checked: memory-triage — run `kb chores`"
         );
     }
 
@@ -831,25 +865,25 @@ mod tests {
         };
         assert_eq!(line_answer(&skewed, true), LineAnswer::Unknown);
         assert!(matches!(line_answer(&skewed, false), LineAnswer::Say(_)));
-        // A lane that ran out of time is said, even when it is none of the queues.
-        let late = ChoreInputs {
-            late: vec!["resurface"],
+        // A lane that was not checked is said, even when it is none of the queues.
+        let unchecked = ChoreInputs {
+            unchecked: vec!["resurface"],
             ..nothing()
         };
         assert_eq!(
-            line_answer(&late, false),
-            LineAnswer::SayLate(
-                "kb chores: 0 due; not checked in time: resurface — run `kb chores`".into()
+            line_answer(&unchecked, false),
+            LineAnswer::SayUnchecked(
+                "kb chores: 0 due; not checked: resurface — run `kb chores`".into()
             )
         );
         // With a chore due the line has done its work for the day.
-        let due_and_late = ChoreInputs {
+        let due_and_unchecked = ChoreInputs {
             undistilled: Some(9),
-            late: vec!["resurface"],
+            unchecked: vec!["resurface"],
             ..nothing()
         };
         assert!(matches!(
-            line_answer(&due_and_late, false),
+            line_answer(&due_and_unchecked, false),
             LineAnswer::Say(_)
         ));
     }

@@ -862,7 +862,7 @@ async fn only_a_verified_omp_session_is_ever_watched() {
 
 /// The body of a guest's `GET path`, status line included.
 async fn guest_get(addr: std::net::SocketAddr, path: &str, key: &str) -> String {
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: guest.example.com\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
     );

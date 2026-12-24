@@ -157,6 +157,14 @@ registering anywhere `kb-memory` is already installed. Design:
   pushes each item through the normal scrubbed capture path and deletes it;
   `kb doctor --hooks` (check `outbox`) counts what is waiting. Test:
   `tests/test-capture-spool.sh`.
+  **An item keeps its corpus.** The spool is shared by every project of the
+  host, so the `.meta` records the `KB_SESSIONS_DIR` of the failed capture
+  (`sessions_dir`) and the replay lands the item there. `--out` (the hooks pass
+  their own `KB_SESSIONS_DIR`) is only for items that record none: those of an
+  older hook, or a path with a line break or bytes that are not UTF-8. A recorded directory that is gone is
+  created again, as a live capture does, and may then be one no daemon watches.
+  One that cannot be written keeps the item in the spool and counts as failed;
+  the item never moves to another corpus.
   **Large spools drain in the background.** The hook's own replay is a
   synchronous slice (`KB_SPOOL_SYNC_SECS`, default 10, still inside the hook
   budget). If that slice times out - a transcript of tens of MB does not land in
@@ -190,10 +198,16 @@ registering anywhere `kb-memory` is already installed. Design:
     landed capture of any session on this host, or the next session start
     (`kb-wake.sh`, `kb-capture.sh --sweep`), restarts the oldest one left behind,
     and that worker continues with the next. `kb doctor --hooks` (check
-    `capture-intent`) names any older than 15 minutes.
+    `capture-intent`) names any left untouched for more than 15 minutes. After
+    three killed workers the next one does not try again: it records a failed
+    capture and spools the transcript, like any failed capture, and leaves the
+    other intents to the next landed capture or session start. Doctor shows that
+    record (`capture-failed-*`) while the transcript is less than a day old. An
+    intent whose transcript is gone, or that cannot be read, is dropped without a
+    record.
   - **Failed capture.** The raw transcript goes to the spool as before and the
     intent is removed. A transcript too big for the spool (past one segment)
-    keeps its intent instead, for three attempts in all.
+    keeps its intent instead, for three attempts in all, failed or killed.
   - **Still synchronous:** headless runs (`claude -p`, an SDK), a Claude Code
     that does not set the variable, a host without `setsid`, no `kb`, or an
     intent that cannot be written. A headless run often ends together with its
@@ -210,7 +224,7 @@ registering anywhere `kb-memory` is already installed. Design:
   write), then on success it drops that session's older spool item and replays
   any other pending items. On failure, or with no `kb`, the UNSCRUBBED
   translation is parked in the same private spool as above (the `.meta` records
-  `session_id`, `stamp`, `harness`) and lands scrubbed on the next success or
+  `session_id`, `stamp`, `harness`, `sessions_dir`) and lands scrubbed on the next success or
   `--replay-spool`, the filename still carrying the session's true start time.
   A `kb` too old to know `--stamp` is retried once without it. omp's translated
   subagent sidecars ride the spool too (`<spool>/<session-id>/subagents/`, where

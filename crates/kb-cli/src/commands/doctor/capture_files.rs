@@ -8,7 +8,8 @@
 //!   item is never touched.
 //! - `capture-intent`: a turn end handed to the detached capture worker that no
 //!   capture has covered yet (`<capture-locks>/<key>.intent*`). The hooks retry
-//!   those themselves, so the row is read-only.
+//!   those themselves, so the row is read-only. An intent they give up while its
+//!   transcript still exists becomes a failed capture: `capture.rs` reports it.
 //!
 //! Directory listings and `stat` only: no file is opened.
 
@@ -120,7 +121,7 @@ pub(super) fn intent_check(locks: Option<&Path>, now: i64) -> HookCheck {
     if left.is_empty() {
         return HookCheck::pass(
             ID,
-            "every turn end handed to the capture worker was captured",
+            "no capture intent has been left untouched for more than 15 minutes",
         );
     }
     let oldest = left.iter().map(|f| f.age_secs).max().unwrap_or(0);
@@ -210,7 +211,11 @@ mod tests {
             "k3.intent.tmp.9",
             "k4.cap.lock",
         ]);
-        assert_eq!(intent_check(Some(d.path()), now).status, CheckStatus::Pass);
+        let c = intent_check(Some(d.path()), now);
+        assert_eq!(c.status, CheckStatus::Pass);
+        // Only the files' age is known here, not that every turn was captured.
+        assert!(c.detail.contains("15 minutes"), "{}", c.detail);
+        assert!(!c.detail.contains("captured"), "{}", c.detail);
         let c = intent_check(Some(d.path()), now + INTENT_MIN_AGE_SECS + 5);
         assert_eq!(c.status, CheckStatus::Warn);
         assert!(c.detail.starts_with("2 session(s)"), "{}", c.detail);
