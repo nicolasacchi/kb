@@ -116,6 +116,18 @@ const MAX_OPEN_READS: usize = READ_STARVATION_BOUND as usize;
 /// `id` feeds the R2 orphan sweep — instead of the full `list_docs` slim scan.
 pub type ReconcileRow = (String, String, Option<i64>);
 
+/// F3a — one document to rekey, with its `moves` intent row.
+#[derive(Debug, Clone)]
+pub struct DocMove {
+    pub moves_row_id: i64,
+    pub old_id: String,
+    pub new_id: String,
+    pub old_rel: String,
+    pub new_rel: String,
+    /// Canonical absolute path stored on the lance row.
+    pub new_path: String,
+}
+
 /// One dedup-cache warm-up row: `(id, content_hash, stored mtime_unix)`.
 /// The indexer's startup cache pre-population pulls this once; the stored
 /// mtime (nullable — rows may predate the column) is what lets the dedup
@@ -281,7 +293,7 @@ pub enum StorageMsg {
         reply: oneshot::Sender<Result<CascadeDbOutcome>>,
     },
     /// F3a — write a moves INTENT row (`completed_at` NULL) before the FS
-    /// rename. Returns the row id for the subsequent [`StorageMsg::RelocateDoc`].
+    /// rename. Returns the row id for the subsequent [`StorageMsg::RelocateDocs`].
     MovesInsertIntent {
         old_id: String,
         new_id: String,
@@ -291,19 +303,14 @@ pub enum StorageMsg {
         reply: oneshot::Sender<Result<i64>>,
     },
     /// F3a — actor-atomic lance id rekey, sqlite rekey, moves.completed_at,
-    /// and one generation bump. The FS rename and review/attachments rekey
-    /// run outside the actor (under `review_lock`) before this message is sent.
-    /// Reply carries the DISTINCT list_ids whose entries were rekeyed.
-    RelocateDoc {
-        old_id: String,
-        new_id: String,
-        /// Canonical absolute path stored on the lance row.
-        new_path: String,
-        old_rel: String,
-        new_rel: String,
-        moves_row_id: i64,
+    /// and one generation bump, for one move or a batch. The FS rename and
+    /// review/attachments rekey run outside the actor (under `review_lock`)
+    /// before this message is sent. The reply has one entry per move: the
+    /// DISTINCT list_ids whose entries were rekeyed.
+    RelocateDocs {
+        moves: Vec<DocMove>,
         completed_at: i64,
-        reply: oneshot::Sender<Result<Vec<String>>>,
+        reply: oneshot::Sender<Result<Vec<Result<Vec<String>>>>>,
     },
     /// F3a — chain-aware redirect lookup (old_id or old_rel → newest new).
     MovesLookup {
@@ -1957,7 +1964,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
 ///
 /// Not here, though they read lance too: `RowKinds` and `MemoryCounts`, which
 /// pair the rows with the index generation and so need the loop to stand still,
-/// and every message that also touches sqlite or may write (`RelocateDoc`,
+/// and every message that also touches sqlite or may write (`RelocateDocs`,
 /// `DropKbData`, `SweepOrphans`, `EnsureFtsIndex`).
 fn is_lance_read(msg: &StorageMsg) -> bool {
     #[cfg(test)]
@@ -2505,7 +2512,7 @@ impl CorpusFacts {
             | StorageMsg::SessionsBackfillTree { .. }
             | StorageMsg::SessionsBackfillProjectKey { .. }
             | StorageMsg::CascadeDeleteDoc { .. }
-            | StorageMsg::RelocateDoc { .. }
+            | StorageMsg::RelocateDocs { .. }
             | StorageMsg::SweepOrphans { .. }
             | StorageMsg::DropKbData { .. } => {
                 self.session_epoch.fetch_add(1, Ordering::Release);
@@ -3126,7 +3133,7 @@ impl StorageActor {
                 | StorageMsg::DeleteDoc { .. }
                 | StorageMsg::DeleteByPath { .. }
                 | StorageMsg::CascadeDeleteDoc { .. }
-                | StorageMsg::RelocateDoc { .. }
+                | StorageMsg::RelocateDocs { .. }
                 | StorageMsg::UpsertChunks { .. }
                 | StorageMsg::UpdateAtlas { .. }
                 | StorageMsg::TouchMtimes { .. }
@@ -3372,108 +3379,137 @@ impl StorageActor {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// F3a — lance copy (preserve embedding) + chunk rekey + delete old id
-    /// (which cascades leftover old chunks) + sqlite rekey tx + one bump.
+    /// F3a — lance copy (preserve embedding) + chunk rekey + delete old ids
+    /// (which cascades leftover old chunks) + one sqlite rekey tx per move +
+    /// one bump. A batch costs as many lance commits as a single move, so a
+    /// renamed folder does not leave a fragment per document. No move's new id
+    /// may be another one's old id.
+    ///
     /// Idempotent for startup replay: if `new_id` already exists with the
     /// **same** `content_hash` as `old_id`, the lance copy is skipped; a
     /// stale orphan under `new_id` with a different hash is overwritten so
     /// the moved doc's content/embedding is not lost. If `old_id` is already
     /// gone the delete is a no-op.
     ///
-    /// Returns the DISTINCT list_ids rekeyed by the sqlite cascade.
-    #[allow(clippy::too_many_arguments)]
-    async fn handle_relocate_doc(
+    /// Returns, per move, the DISTINCT list_ids rekeyed by the sqlite cascade.
+    async fn handle_relocate_docs(
         &mut self,
-        old_id: &str,
-        new_id: &str,
-        new_path: &str,
-        old_rel: &str,
-        new_rel: &str,
-        moves_row_id: i64,
+        moves: &[DocMove],
         completed_at: i64,
-    ) -> Result<Vec<String>> {
-        // 1. Lance: ensure the new-id row carries the old row's content +
+    ) -> Result<Vec<Result<Vec<String>>>> {
+        // 1. Lance: ensure each new-id row carries the old row's content +
         // embedding (skip only when new already matches by content_hash).
-        let old_full = self.storage.get_full_doc(old_id).await?;
-        let new_full = self.storage.get_full_doc(new_id).await?;
-        let hashes_equal = match (&old_full, &new_full) {
-            (Some(o), Some(n)) => o.content_hash.is_some() && o.content_hash == n.content_hash,
-            _ => false,
-        };
-        let need_copy = old_full.is_some() && (new_full.is_none() || !hashes_equal);
-        if need_copy {
-            if let Some(mut doc) = old_full {
-                // Re-key chunks BEFORE deleting the old doc (delete_by_id
-                // cascades chunks for the deleted id only). Always replace
-                // chunks under new_id (even when empty) so a stale orphan's
-                // chunks cannot linger after an overwrite.
-                let old_chunks = self.storage.list_chunks_for_doc(old_id).await?;
-                // Tags the document does not declare come from its folders
-                // (`path_derived_tags`), and the moved file is not indexed
-                // again while its bytes are the same. So they follow here, or
-                // the old folder's name would stay as a tag.
-                let derived = |path: &str| crate::parser::path_derived_tags(path).join(",");
-                if doc.tags_csv == derived(&doc.path) {
-                    doc.tags_csv = derived(new_path);
+        let old_ids: Vec<String> = moves.iter().map(|m| m.old_id.clone()).collect();
+        let new_ids: Vec<String> = moves.iter().map(|m| m.new_id.clone()).collect();
+        let mut old_docs: HashMap<String, Doc> = self
+            .storage
+            .get_full_docs(&old_ids)
+            .await?
+            .into_iter()
+            .map(|d| (d.id.clone(), d))
+            .collect();
+        let new_hashes: HashMap<String, Option<String>> = self
+            .storage
+            .get_full_docs(&new_ids)
+            .await?
+            .into_iter()
+            .map(|d| (d.id, d.content_hash))
+            .collect();
+        let mut old_chunks: HashMap<String, Vec<ChunkDoc>> = HashMap::new();
+        for c in self.storage.list_chunks_for_docs(&old_ids).await? {
+            old_chunks.entry(c.doc_id.clone()).or_default().push(c);
+        }
+        let stored_old: Vec<String> = old_docs.keys().cloned().collect();
+
+        let mut docs: Vec<Doc> = Vec::with_capacity(moves.len());
+        // Moves whose new id gets the old chunks. For a copied doc they always
+        // replace what is there (even with nothing), so a stale orphan's chunks
+        // cannot linger after an overwrite.
+        let mut rekey: Vec<&DocMove> = Vec::with_capacity(moves.len());
+        // new_id present with matching hash (replay): only chunks that were
+        // not migrated yet.
+        let mut replayed: Vec<&DocMove> = Vec::new();
+        // Tags the document does not declare come from its folders
+        // (`path_derived_tags`), and the moved file is not indexed again while
+        // its bytes are the same. So they follow here, or the old folder's name
+        // would stay as a tag.
+        let derived = |path: &str| crate::parser::path_derived_tags(path).join(",");
+        for m in moves {
+            let new_hash = new_hashes.get(&m.new_id);
+            match old_docs.remove(&m.old_id) {
+                Some(mut doc)
+                    if doc.content_hash.is_none() || new_hash != Some(&doc.content_hash) =>
+                {
+                    if doc.tags_csv == derived(&doc.path) {
+                        doc.tags_csv = derived(&m.new_path);
+                    }
+                    doc.id = m.new_id.clone();
+                    doc.path = m.new_path.clone();
+                    docs.push(doc);
+                    rekey.push(m);
                 }
-                doc.id = new_id.to_string();
-                doc.path = new_path.to_string();
-                self.storage.upsert_docs(&[doc]).await?;
-                let rekeyed: Vec<ChunkDoc> = old_chunks
+                _ if new_hash.is_some() && old_chunks.contains_key(&m.old_id) => replayed.push(m),
+                // Old already gone and new missing: sqlite rekey + complete
+                // still run (partial crash after FS rename, before lance copy).
+                _ => {}
+            }
+        }
+        if !replayed.is_empty() {
+            let ids: Vec<String> = replayed.iter().map(|m| m.new_id.clone()).collect();
+            let migrated: std::collections::HashSet<String> = self
+                .storage
+                .list_chunks_for_docs(&ids)
+                .await?
+                .into_iter()
+                .map(|c| c.doc_id)
+                .collect();
+            rekey.extend(
+                replayed
                     .into_iter()
-                    .map(|c| ChunkDoc {
-                        chunk_id: format!("{new_id}#{}", c.chunk_idx),
-                        doc_id: new_id.to_string(),
-                        chunk_idx: c.chunk_idx,
-                        text: c.text,
-                        embedding: c.embedding,
-                    })
-                    .collect();
-                self.storage.upsert_chunks(new_id, &rekeyed).await?;
-            }
-        } else if new_full.is_some() {
-            // new_id present with matching hash (replay). Still try to rekey
-            // any leftover old chunks that weren't migrated.
-            let old_chunks = self.storage.list_chunks_for_doc(old_id).await?;
-            if !old_chunks.is_empty() {
-                let new_chunks = self.storage.list_chunks_for_doc(new_id).await?;
-                if new_chunks.is_empty() {
-                    let rekeyed: Vec<ChunkDoc> = old_chunks
-                        .into_iter()
-                        .map(|c| ChunkDoc {
-                            chunk_id: format!("{new_id}#{}", c.chunk_idx),
-                            doc_id: new_id.to_string(),
-                            chunk_idx: c.chunk_idx,
-                            text: c.text,
-                            embedding: c.embedding,
-                        })
-                        .collect();
-                    self.storage.upsert_chunks(new_id, &rekeyed).await?;
-                }
+                    .filter(|m| !migrated.contains(&m.new_id)),
+            );
+        }
+        self.storage.upsert_docs(&docs).await?;
+        // Re-key chunks BEFORE deleting the old docs (the delete cascades
+        // chunks for the deleted ids only).
+        let mut chunks: Vec<ChunkDoc> = Vec::new();
+        for m in &rekey {
+            for c in old_chunks.remove(&m.old_id).unwrap_or_default() {
+                chunks.push(ChunkDoc {
+                    chunk_id: format!("{}#{}", m.new_id, c.chunk_idx),
+                    doc_id: m.new_id.clone(),
+                    chunk_idx: c.chunk_idx,
+                    text: c.text,
+                    embedding: c.embedding,
+                });
             }
         }
-        // else: old already gone and new missing — sqlite rekey + complete
-        // still run (partial crash after FS rename, before lance copy).
+        let chunk_ids: Vec<String> = rekey.iter().map(|m| m.new_id.clone()).collect();
+        self.storage
+            .upsert_chunks_for_docs(&chunk_ids, &chunks)
+            .await?;
 
-        // 2. Drop the old lance row (cascades any remaining old-id chunks).
-        // delete_by_id is safe when the row is already gone.
-        if self.storage.get_by_id(old_id).await?.is_some() {
-            self.storage.delete_by_id(old_id).await?;
-        }
+        // 2. Drop the old lance rows (cascades any remaining old-id chunks).
+        self.storage.delete_by_ids(&stored_old).await?;
 
-        // 3. Sqlite rekey + moves.completed_at in ONE transaction.
-        let list_ids = self.db.cascade_relocate_doc(
-            old_id,
-            new_id,
-            old_rel,
-            new_rel,
-            moves_row_id,
-            completed_at,
-        )?;
+        // 3. Sqlite rekey + moves.completed_at in ONE transaction per move.
+        let results = moves
+            .iter()
+            .map(|m| {
+                self.db.cascade_relocate_doc(
+                    &m.old_id,
+                    &m.new_id,
+                    &m.old_rel,
+                    &m.new_rel,
+                    m.moves_row_id,
+                    completed_at,
+                )
+            })
+            .collect();
 
         // 4. One generation bump for the row-set mutation (invariant #15).
         self.bump_generation();
-        Ok(list_ids)
+        Ok(results)
     }
 
     async fn handle(&mut self, msg: StorageMsg) {
@@ -3711,27 +3747,12 @@ impl StorageActor {
                     .moves_insert_intent(&old_id, &new_id, &old_rel, &new_rel, moved_at);
                 let _ = reply.send(res);
             }
-            StorageMsg::RelocateDoc {
-                old_id,
-                new_id,
-                new_path,
-                old_rel,
-                new_rel,
-                moves_row_id,
+            StorageMsg::RelocateDocs {
+                moves,
                 completed_at,
                 reply,
             } => {
-                let res = self
-                    .handle_relocate_doc(
-                        &old_id,
-                        &new_id,
-                        &new_path,
-                        &old_rel,
-                        &new_rel,
-                        moves_row_id,
-                        completed_at,
-                    )
-                    .await;
+                let res = self.handle_relocate_docs(&moves, completed_at).await;
                 // A move that failed half way may have changed rows already. A
                 // needless bump only discards a valid cache.
                 if res.is_err() {
@@ -3771,13 +3792,17 @@ impl StorageActor {
                 // folder. A document indexed or moved since then is missing
                 // from its set, so its history, pins and recall rows would go
                 // as orphans. Read the ids here, where nothing can change
-                // between the read and the delete. No ids, no sweep.
-                let res = match self.storage.list_ids().await {
-                    Ok(current) => {
+                // between the read and the delete. A move that failed after the
+                // index step left its sqlite rows under the old id, for the
+                // startup replay to finish. No ids, no sweep.
+                let current = self.storage.list_ids().await;
+                let res = match (current, self.db.moves_list_incomplete()) {
+                    (Ok(current), Ok(unfinished)) => {
                         keep_ids.extend(current);
+                        keep_ids.extend(unfinished.into_iter().map(|m| m.old_id));
                         self.db.sweep_orphans(&keep_ids)
                     }
-                    Err(e) => Err(e),
+                    (Err(e), _) | (_, Err(e)) => Err(e),
                 };
                 // Removing orphaned edges / corkboard rows changes what
                 // `edge_counts` + the gallery "anchored" projection return, so
@@ -5246,26 +5271,16 @@ impl StorageHandle {
         .await
     }
 
-    /// F3a — actor-atomic lance + sqlite rekey for one relocate.
-    /// Returns DISTINCT list_ids whose entries were rekeyed.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn relocate_doc_storage(
+    /// F3a — actor-atomic lance + sqlite rekey for one relocate or a batch in
+    /// which no new id is another move's old id. Returns one result per move:
+    /// the DISTINCT list_ids whose entries were rekeyed.
+    pub async fn relocate_docs_storage(
         &self,
-        old_id: String,
-        new_id: String,
-        new_path: String,
-        old_rel: String,
-        new_rel: String,
-        moves_row_id: i64,
+        moves: Vec<DocMove>,
         completed_at: i64,
-    ) -> Result<Vec<String>> {
-        self.send_and_await(|reply| StorageMsg::RelocateDoc {
-            old_id,
-            new_id,
-            new_path,
-            old_rel,
-            new_rel,
-            moves_row_id,
+    ) -> Result<Vec<Result<Vec<String>>>> {
+        self.send_and_await(|reply| StorageMsg::RelocateDocs {
+            moves,
             completed_at,
             reply,
         })
@@ -7887,18 +7902,19 @@ mod tests {
             .execute_batch("DROP TABLE pinned_memories")
             .unwrap();
 
+        let mv = DocMove {
+            moves_row_id: 1,
+            old_id: "old".into(),
+            new_id: "new".into(),
+            new_path: "/tmp/new.html".into(),
+            old_rel: "old.html".into(),
+            new_rel: "new.html".into(),
+        };
         let moved = h
-            .relocate_doc_storage(
-                "old".into(),
-                "new".into(),
-                "/tmp/new.html".into(),
-                "old.html".into(),
-                "new.html".into(),
-                1,
-                1_700_000_000,
-            )
-            .await;
-        assert!(moved.is_err());
+            .relocate_docs_storage(vec![mv], 1_700_000_000)
+            .await
+            .unwrap();
+        assert!(moved[0].is_err());
         assert!(h.get_by_id("new".into()).await.unwrap().is_some());
         assert!(h.index_generation() > before);
     }

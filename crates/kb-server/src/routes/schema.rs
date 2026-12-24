@@ -308,7 +308,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             json!({"type": kind, "payload": ["artifact_id", "kb", "path", "hash", "mtime", "change_kind"]})
         }
         "artifact.removed" => {
-            json!({"type": kind, "payload": ["artifact_id", "kb", "path"]})
+            // `moved_to` (source-relative) only when the document moved.
+            json!({"type": kind, "payload": ["artifact_id", "kb", "path", "moved_to?"]})
         }
         // v0.24 X3 — `path` is source-relative (the exclusion store's key);
         // `artifact_id` the deterministic id that path derives to.

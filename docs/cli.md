@@ -399,7 +399,12 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     301 via the moves log). Target resolves like
                                     kb find (id, source-rel path, unique
                                     filename). POST .../docs/{id}/move,
-                                    .../folders/rename.
+                                    .../folders/rename. A plain mv or git mv
+                                    keeps everything too: the daemon follows it
+                                    when it sees the rename or finds the same
+                                    content under one new path. kb mv does not
+                                    depend on that, and it refuses a target that
+                                    exists or has comments
 kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)

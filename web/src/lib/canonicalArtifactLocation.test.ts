@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canonicalArtifactLocation } from "./canonicalArtifactLocation";
+import { canonicalArtifactLocation, movedArtifactLocation } from "./canonicalArtifactLocation";
 
 describe("canonicalArtifactLocation", () => {
   it("returns null when the URL already names the live path", () => {
@@ -20,5 +20,18 @@ describe("canonicalArtifactLocation", () => {
   });
   it("tolerates a leading slash / backslashes in the requested rel", () => {
     expect(canonicalArtifactLocation("kb", "/a\\b.html", "a/b.html", "", "")).toBeNull();
+  });
+});
+
+describe("movedArtifactLocation", () => {
+  const removed = { kb: "kb", artifact_id: "0123456789ab", path: "/corpus/old.html" };
+  it("follows a renamed document, preserving query and hash", () => {
+    const event = { ...removed, moved_to: "sub/new name.html" };
+    expect(movedArtifactLocation("kb", "old.html", event, "?view=folio", "#s1")).toBe(
+      "/a/kb/sub/new%20name.html?view=folio#s1",
+    );
+  });
+  it("returns null for a deleted document", () => {
+    expect(movedArtifactLocation("kb", "old.html", removed, "?view=folio", "")).toBeNull();
   });
 });

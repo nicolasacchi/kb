@@ -2648,10 +2648,9 @@ subscribers are unchanged. Consequences:
 - **A directory event stands for the files in it.** A new directory is watched
   only after it appeared, and a moved one is reported by a single event, so the
   watcher walks it once and sends each file through the live-event gates
-  (`watcher::send_new_dirs`). The rows of a directory that is removed, moved out
-  or renamed go with the next reconcile pass. For a rename that is on purpose:
-  a delete takes the comments along, and until then renaming back keeps them
-  (`folder_rename_and_back_keeps_the_review_sidecar`).
+  (`watcher::send_new_dirs`). The rows of a renamed directory move along first
+  (#27, manual renames); those of one that is removed or moved out go with the
+  next reconcile pass.
 - **Overflow rescans pause.** A rescan opens the whole corpus, which can
   overflow the event queue again. Rescans of one corpus never overlap, and each
   is followed by a pause of 5 minutes (`watcher::rescan_loop`).
@@ -2713,6 +2712,10 @@ the root (`indexer::lost_root`), and only then sends deletes:
   the missing files' rows with the Full cascade. An emptied corpus keeps its
   rows until its files are back or the operator does this. A missing root is
   never released: recreate the folder first.
+- **A moved file is not missing.** A vanished row whose content is found in
+  exactly one new file is neither deleted nor counted (`follow::drop_followed`);
+  the indexer carries it over (#27). A new file that gets its row while the pass
+  runs does not count as a document that still has its file.
 - `KeepUserData` is not used for held rows: it still drops pins, memory links
   and session rows, and the whole corpus would be embedded again. A de-mapped or
   excluded file that is still on disk leaves the index as usual.
@@ -3375,11 +3378,10 @@ left from before is refused by every handler that edits, replaces or removes its
 file (`boundary::confine_source`). Symlinked source *files* stay unsupported;
 keep corpora on real paths.
 
-*Relocate amendment (F3, 2026-07-30):* ids stay path-derived — and the ONLY
-sanctioned way to change an artifact's path is the **relocate engine**
-(`kb_core::relocate`, `kb mv`, `POST …/docs/{id}/move`, `…/folders/rename`).
-A raw filesystem move is still a watcher-detected delete+create that
-cascades user data away; relocate instead writes a durable `moves` intent
+*Relocate amendment (F3, 2026-07-30):* ids stay path-derived — and every
+change of an artifact's path goes through the **relocate engine**
+(`kb_core::relocate`, `kb mv`, `POST …/docs/{id}/move`, `…/folders/rename`;
+for a rename made outside kb see below). It writes a durable `moves` intent
 row FIRST (V0032, `completed_at` stamped inside the same sqlite tx as the
 rekey), renames source + `.review/<id>.json` (internal id rewritten) +
 `.attachments/<id>/` under the per-kb `review_lock` (#6), then ONE actor
@@ -3398,6 +3400,94 @@ chain: SPA shell `/a/{kb}/{old_rel}` → 301 (query preserved), `/lookup`
 returns the live doc as Exact, `/docs/{old_id}` → 301. Known accepted
 costs: atlas historical coords strand until the next rebuild. (FU1 wired
 the shared indexer DedupCache into relocate — rekey on move, no re-embed.)
+
+*Manual renames (`kb_core::follow`).* A file renamed or moved with `mv`, a file
+manager, `git mv` or a checkout is already at its new path, so the indexer task
+runs the second half of the engine for it (`relocate::finish_moves`): the same
+`moves` row, sidecar rename, storage rekey, events and redirects. It does so in
+queue order, before the new path is indexed and before the old one is deleted.
+
+- **Evidence.** Either the watcher saw both ends (`WatchKind::Moved`, one unit
+  per flush, files and whole folders; an edit in the same step is fine), or the
+  content shows it (`follow::unseen_moves`): a document's file is gone, exactly
+  one file without a document has the same bytes, and no other document has
+  them. Blank files never match. Two candidates mean no move.
+- **The name wins.** If the old path is occupied when the rename is reported,
+  nothing moves: that is an editor's backup rename or its save through a
+  temporary file. The exception is another document that moved there
+  (`mv b c; mv a b`, a renumbering). It counts if the new path has the stored
+  content and the old path has a document of the same flush or the stored
+  content of another one, because a long chain spans several flushes. A file
+  created at the old path after the report (`Rename::left`) is a new document.
+- **Comments of two documents are never mixed.** A target with comments or
+  attachments of its own keeps them, as `kb mv` refuses it. The renamed
+  document's row leaves the index with the KeepUserData cascade: its comments
+  and attachments stay on disk under the old id. A target that is not indexed
+  (unmapped, skipped, excluded) is treated the same, so renaming back brings the
+  comments back. In a renumbering (another document took the old path) a target
+  document whose file is gone is deleted instead, comments included: otherwise
+  one refusal would shift the comments of the whole chain.
+- **Renamed twice.** If the new path is gone again when the indexer gets to a
+  rename, the document waits under its old path for the event that tells where
+  the file went, or for the next reconcile pass (`MoveFollower::moved_on`).
+- **A late comment follows too.** One that is written to the old id after the
+  rename, by an open page or an agent, goes to the new id, unless the old id has
+  a comment file of its own (`comments::current_id`).
+- **A delete waits for the move.** A reconcile pass that is about to delete waits
+  for twice the watcher's debounce first, so it cannot overtake a rename. The
+  delete of a document with comments runs one second after its flush or pass at
+  the earliest, because a checkout removes the old files before it writes the
+  new ones (`follow::REAPPEAR_GRACE`).
+- **Cost.** Documents are rekeyed up to 100 or 8 MB per storage message
+  (`StorageMsg::RelocateDocs`), and the dedup cache moves along, so the new
+  paths are read and hashed but not embedded. The search by content walks the
+  corpus once or twice per flush or pass, and only if a document lost its file or
+  a new file has the content of a stored one.
+- **A move that failed half way** is finished by the startup replay. Until then
+  the orphan sweep keeps the state under the old id. The replay gives up if a new
+  document has taken the old id.
+- **An open page** follows: `artifact.removed` carries `moved_to`.
+- **Not followed:**
+  - Two names swapped: each name keeps its state, which then belongs to the
+    other content. The daemon logs a warning with both names.
+  - A move with an edit that no watcher saw, and a move to another corpus. The
+    same goes for a rename followed at once by an edit that replaces the file
+    (`mv a.html b.html && sed -i … b.html`): the watcher reports no pair for it.
+    Agents use `kb mv`.
+  - A copy that was indexed before the original was deleted.
+  - A downward renumbering done slowly, one indexed step at a time, if the first
+    document had comments: the comments shift by one.
+  - A renumbering that a reconcile pass walks before the watcher reports it (a
+    window of half a second): the comments shift by one.
+  - An edited file renamed while more than 1,024 changes are queued: a reconcile
+    pass can delete it first.
+  - A comment sent from the open page of a deleted document: it can land on an
+    older document that once had that name.
+  - Text being typed when the page follows a rename: the draft stays in local
+    storage under the old id, and the new page does not show it.
+  - The second pane: it stays on the old id.
+  - The other query parameters of the page after a move from its dialog: only
+    `view` is sure to survive.
+
+Regressions: `file_renamed_by_hand_takes_everything_along`,
+`folder_renamed_by_hand_takes_everything_along`,
+`file_moved_while_the_daemon_is_stopped_is_recognized`,
+`moved_corpus_is_followed_and_not_held`, `two_candidates_are_not_a_move`,
+`backup_rename_leaves_everything_with_the_name`,
+`rename_over_a_commented_document_mixes_nothing`,
+`rotated_names_keep_the_comments_with_their_content`,
+`renumbering_over_two_flushes_keeps_the_comments_with_their_content`,
+`renumbering_downwards_replaces_the_deleted_first_document`,
+`renumbering_never_deletes_the_comments_of_a_file_that_exists`,
+`a_second_delete_leaves_comments_that_were_kept`,
+`renamed_twice_under_a_backlog_takes_everything_along`,
+`renamed_and_deleted_under_a_backlog_leaves_nothing`,
+`swapped_names_move_nothing_and_lose_nothing`,
+`new_file_at_the_old_name_does_not_get_the_comments`,
+`delete_right_after_a_rename_removes_everything`,
+`pass_does_not_overtake_a_rename_the_watcher_still_holds`,
+`comment_written_to_the_old_id_lands_on_the_renamed_document`,
+`excluded_document_at_an_old_name_keeps_its_own_comments`.
 
 ### 28. Federated read handlers fan out concurrently in submission order
 
