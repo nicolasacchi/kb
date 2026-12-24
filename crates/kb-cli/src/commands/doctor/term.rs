@@ -168,7 +168,7 @@ pub(super) async fn probe_harness(
 
 // ------------------------------------------------------------ file helpers
 
-fn is_executable(p: &Path) -> bool {
+pub(super) fn is_executable(p: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -301,7 +301,7 @@ fn tee_token(cmd: &str) -> Option<TeeRef<'_>> {
 /// Expands a leading `~`, `~/`, `$HOME` or `${HOME}` against `home` (no other
 /// variable is ever expanded). `None` when the result is not a plain absolute
 /// path: relative, or still carrying `$`, a backtick or a glob character.
-fn resolve_tee_path(raw: &str, home: &Path) -> Option<PathBuf> {
+pub(super) fn resolve_home_path(raw: &str, home: &Path) -> Option<PathBuf> {
     let rest = if raw == "~" {
         Some("")
     } else {
@@ -361,7 +361,7 @@ pub(super) fn claude_row(env: &StatusLaneEnv) -> (HookCheck, bool) {
             true,
         );
     };
-    let Some(tee) = resolve_tee_path(tee_ref.raw, home) else {
+    let Some(tee) = resolve_home_path(tee_ref.raw, home) else {
         return (
             HookCheck::skip(ID, "tee path not a plain path; not checked"),
             true,
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(t.raw, "/x/kb-status-tee.sh");
         assert!(tee_token("echo hi").is_none());
         let home = Path::new("/h");
-        let r = |s| resolve_tee_path(s, home);
+        let r = |s| resolve_home_path(s, home);
         assert_eq!(
             r("~/a/kb-status-tee.sh"),
             Some(PathBuf::from("/h/a/kb-status-tee.sh"))

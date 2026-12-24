@@ -1168,7 +1168,46 @@ fn kb_code_plugin_enabled(settings: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
-fn decide_kb_code_why_hook(raw: Option<&str>, plugin_enabled: Option<bool>) -> HookCheck {
+/// The program of a hook command: its first word, without quotes.
+fn hook_program(cmd: &str) -> String {
+    let mut word = String::new();
+    let mut quote = None;
+    for c in cmd.trim_start().chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => break,
+            _ => word.push(c),
+        }
+    }
+    word
+}
+
+/// The hook wired by hand (plugins/kb-code/README.md): a `PreToolUse` command
+/// in `settings.json` whose PROGRAM is a `kb-code-why.sh` that is there and
+/// may be executed. A command that only names the file is not one.
+fn kb_code_why_hook_wired(settings: &serde_json::Value, home: &Path) -> bool {
+    settings
+        .pointer("/hooks/PreToolUse")
+        .and_then(|groups| groups.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|group| group.get("hooks")?.as_array())
+        .flatten()
+        .filter_map(|hook| {
+            let program = hook_program(hook.get("command")?.as_str()?);
+            term::resolve_home_path(&program, home)
+        })
+        .any(|p| p.file_name().is_some_and(|n| n == "kb-code-why.sh") && term::is_executable(&p))
+}
+
+/// `plugin_enabled` is `None` when settings.json could not be read; `wired`
+/// is [`kb_code_why_hook_wired`].
+fn decide_kb_code_why_hook(
+    raw: Option<&str>,
+    plugin_enabled: Option<bool>,
+    wired: bool,
+) -> HookCheck {
     if why_hook_disabled(raw) {
         return HookCheck::warn(
             "kb-code-why-hook",
@@ -1184,10 +1223,16 @@ fn decide_kb_code_why_hook(raw: Option<&str>, plugin_enabled: Option<bool>) -> H
             "kb-code-why-hook",
             "kill switch not set in this process's env; kb-code is enabled in ~/.claude/settings.json",
         ),
+        Some(false) if wired => HookCheck::pass(
+            "kb-code-why-hook",
+            "kill switch not set in this process's env; the hook is wired by hand in \
+             ~/.claude/settings.json (PreToolUse)",
+        ),
         Some(false) => HookCheck::warn(
             "kb-code-why-hook",
-            "kill switch not set, but kb-code isn't in ~/.claude/settings.json's \
-             enabledPlugins (global config only — a project-level settings.json could still enable it)",
+            "kill switch not set, but ~/.claude/settings.json neither has kb-code in \
+             enabledPlugins nor runs an executable kb-code-why.sh from a PreToolUse hook \
+             (global config only — a project-level settings.json could still enable it)",
         )
         .with_fix("enable the kb-code plugin (`/plugin`) or wire hooks.json manually per plugins/kb-code/README.md"),
         None => HookCheck::skip(
@@ -1201,11 +1246,18 @@ fn decide_kb_code_why_hook(raw: Option<&str>, plugin_enabled: Option<bool>) -> H
 
 fn kb_code_why_hook_check() -> HookCheck {
     let raw = std::env::var("KB_CODE_WHY_HOOK").ok();
-    let plugin_enabled = claude_settings_path()
+    let settings = claude_settings_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .map(|v| kb_code_plugin_enabled(&v));
-    decide_kb_code_why_hook(raw.as_deref(), plugin_enabled)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let wired = settings
+        .as_ref()
+        .zip(std::env::var_os("HOME"))
+        .is_some_and(|(v, home)| kb_code_why_hook_wired(v, Path::new(&home)));
+    decide_kb_code_why_hook(
+        raw.as_deref(),
+        settings.as_ref().map(kb_code_plugin_enabled),
+        wired,
+    )
 }
 
 // ============================================ h) slate marker GC (D30, v0.42)
@@ -1537,8 +1589,10 @@ fn daemon_base_is_loopback(base: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-fn resolve_kb_paths() -> Option<kb_core::paths::KbPaths> {
-    let cfg_path = crate::commands::resolve_config_path(None).ok()?;
+/// The state dir of the daemon this command was asked about: its name comes
+/// from the `--config` file when one is given, else from the default one.
+fn resolve_kb_paths(config: Option<&PathBuf>) -> Option<kb_core::paths::KbPaths> {
+    let cfg_path = crate::commands::resolve_config_path(config).ok()?;
     let cfg = crate::commands::load_config_or_default(&cfg_path).ok()?;
     let name = cfg.daemon.name.unwrap_or_else(|| "default".to_string());
     kb_core::paths::KbPaths::new(name).ok()
@@ -1665,7 +1719,7 @@ fn read_harness_census(
     Ok(merged)
 }
 
-fn recall_outcomes_check(kbs: &[KbLite], base: &str) -> HookCheck {
+fn recall_outcomes_check(kbs: &[KbLite], base: &str, config: Option<&PathBuf>) -> HookCheck {
     if !daemon_base_is_loopback(base) {
         return HookCheck::skip(
             "recall-outcomes",
@@ -1675,7 +1729,7 @@ fn recall_outcomes_check(kbs: &[KbLite], base: &str) -> HookCheck {
             ),
         );
     }
-    let Some(paths) = resolve_kb_paths() else {
+    let Some(paths) = resolve_kb_paths(config) else {
         return HookCheck::warn(
             "recall-outcomes",
             "daemon is up but the state dir could not be resolved — sessions census unread",
@@ -2002,8 +2056,13 @@ async fn count_code_refs(
     code_refs_via_http(client, base, &kb.name).await
 }
 
-async fn doclens_consumer_check(client: &reqwest::Client, base: &str, kbs: &[KbLite]) -> HookCheck {
-    let paths = resolve_kb_paths();
+async fn doclens_consumer_check(
+    client: &reqwest::Client,
+    base: &str,
+    kbs: &[KbLite],
+    config: Option<&PathBuf>,
+) -> HookCheck {
+    let paths = resolve_kb_paths(config);
     let mut rows = Vec::with_capacity(kbs.len());
     for kb in kbs {
         let code_refs = count_code_refs(client, base, kb, paths.as_ref()).await;
@@ -2296,7 +2355,7 @@ fn backup_age_checks(
     daemon: &Result<DaemonStamp, String>,
     base: &str,
 ) -> Vec<HookCheck> {
-    let Some(paths) = resolve_kb_paths() else {
+    let Some(paths) = resolve_kb_paths(config) else {
         return vec![HookCheck::skip(
             "backup-age",
             "could not resolve the state dir — not checking <state>/exports/",
@@ -2750,7 +2809,7 @@ pub async fn hooks(
     // Recall census. Skip, do not fail, when the daemon is down — a down
     // daemon is not evidence that a harness recorded no markers.
     match &kbs {
-        Ok(list) => checks.push(recall_outcomes_check(list, &base)),
+        Ok(list) => checks.push(recall_outcomes_check(list, &base, config)),
         Err(_) => checks.push(HookCheck::skip(
             "recall-outcomes",
             "kb daemon unreachable — not reading the sessions census",
@@ -2769,7 +2828,7 @@ pub async fn hooks(
     // Unwired doclens consumer. Names corpora with code_refs and a null
     // code_url. Extraction is not gated. Skip when the daemon is down.
     match &kbs {
-        Ok(list) => checks.push(doclens_consumer_check(&client, &base, list).await),
+        Ok(list) => checks.push(doclens_consumer_check(&client, &base, list, config).await),
         Err(_) => checks.push(HookCheck::skip(
             "doclens-consumer",
             "kb daemon unreachable — cannot tell whether code_refs exist",
@@ -3572,25 +3631,25 @@ mod tests {
 
     #[test]
     fn decide_kb_code_why_hook_warns_when_kill_switch_set() {
-        let c = decide_kb_code_why_hook(Some("off"), Some(true));
+        let c = decide_kb_code_why_hook(Some("off"), Some(true), true);
         assert_eq!(c.status, CheckStatus::Warn);
     }
 
     #[test]
     fn decide_kb_code_why_hook_pass_when_enabled() {
-        let c = decide_kb_code_why_hook(None, Some(true));
+        let c = decide_kb_code_why_hook(None, Some(true), false);
         assert_eq!(c.status, CheckStatus::Pass);
     }
 
     #[test]
     fn decide_kb_code_why_hook_warns_when_plugin_disabled() {
-        let c = decide_kb_code_why_hook(None, Some(false));
+        let c = decide_kb_code_why_hook(None, Some(false), false);
         assert_eq!(c.status, CheckStatus::Warn);
     }
 
     #[test]
     fn decide_kb_code_why_hook_skips_when_undetectable() {
-        let c = decide_kb_code_why_hook(None, None);
+        let c = decide_kb_code_why_hook(None, None, false);
         assert_eq!(c.status, CheckStatus::Skip);
     }
 
@@ -3603,6 +3662,51 @@ mod tests {
         assert!(!kb_code_plugin_enabled(&v2));
         let v3 = serde_json::json!({"enabledPlugins": {}});
         assert!(!kb_code_plugin_enabled(&v3));
+    }
+
+    /// The manual install of plugins/kb-code/README.md counts; a command that
+    /// only mentions the script, or names one that cannot run, does not.
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_wired_why_hook_counts_when_its_program_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("my home");
+        let dir = home.join(".claude/hooks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, mode: u32| {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p.display().to_string()
+        };
+        let abs = script("kb-code-why.sh", 0o755);
+        script("my-kb-code-why.sh", 0o755);
+        let wired_as = |event: &str, cmd: &str| {
+            let v = serde_json::json!({"hooks": {event: [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]},
+                {"matcher": "Edit|Write", "hooks": [
+                    {"type": "command", "command": cmd, "timeout": 8}
+                ]},
+            ]}});
+            kb_code_why_hook_wired(&v, &home)
+        };
+        let wired = |cmd: &str| wired_as("PreToolUse", cmd);
+        assert!(wired("~/.claude/hooks/kb-code-why.sh"));
+        assert!(wired("~/.claude/hooks/kb-code-why.sh --flag"));
+        assert!(wired("\"$HOME\"/.claude/hooks/kb-code-why.sh"));
+        assert!(wired(&format!("\"{abs}\"")));
+
+        assert!(!wired("echo ~/.claude/hooks/kb-code-why.sh"));
+        assert!(!wired("~/.claude/hooks/my-kb-code-why.sh"));
+        assert!(!wired("~/.claude/elsewhere/kb-code-why.sh"));
+        assert!(!wired_as("PostToolUse", "~/.claude/hooks/kb-code-why.sh"));
+        assert!(!kb_code_why_hook_wired(&serde_json::json!({}), &home));
+        script("kb-code-why.sh", 0o644);
+        assert!(!wired("~/.claude/hooks/kb-code-why.sh"), "not executable");
+
+        let c = decide_kb_code_why_hook(None, Some(false), true);
+        assert_eq!(c.status, CheckStatus::Pass, "{}", c.detail);
     }
 
     // --- render/json ------------------------------------------------------

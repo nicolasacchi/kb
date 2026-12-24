@@ -77,8 +77,11 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     CAPFIX: one WARN per recently active
                                     session whose capture was refused (over
                                     the 48 MiB cap) or failed, and one when
-                                    its last ok capture lags the transcript
-                                    by more than `KB_DOCTOR_CAPTURE_LAG_SECS`
+                                    its last ok capture is older than its
+                                    last turn (the last user or assistant
+                                    line; what the harness appends later does
+                                    not count) by more than
+                                    `KB_DOCTOR_CAPTURE_LAG_SECS`
                                     (default 1800), read from the hook's
                                     host-local markers; a `capture-duration`
                                     line reports the last capture's time for
@@ -101,7 +104,11 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     half was not verified) rather than
                                     silently assuming none is expected.
                                     `backup-age` reads THIS host's
-                                    `<state>/exports`, so it first checks
+                                    `<state>/exports` (the state dir of the
+                                    daemon named in the config: for a daemon
+                                    with its own kb.toml pass --config, as
+                                    `recall-outcomes` needs too), so it
+                                    first checks
                                     that the daemon it reached uses that
                                     state dir: the daemon's
                                     `state_instance` marker on
