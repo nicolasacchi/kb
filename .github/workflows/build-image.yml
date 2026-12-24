@@ -47,6 +47,20 @@ on:
     # hotfix-<sha12>). `release/**` is deliberately NOT imaged here: a point
     # release is built by release.yml from its tag.
     branches: [main, 'hotfix/**']
+  # BPH-A5: promote-by-tree.yml calls this workflow for a main commit whose
+  # tree already passed ci on its PR. The inputs are ignored on workflow_run.
+  workflow_call:
+    inputs:
+      sha:
+        description: "Commit to image (the pushed main sha)"
+        type: string
+        required: false
+        default: ""
+      promoted_from:
+        description: "Label text 'tree-equivalence from PR #N run R'; empty = normal path"
+        type: string
+        required: false
+        default: ""
 
 # BPH-A3: ONLY a green push run joins a shared queue group (one per branch:
 # build-image-main, build-image-hotfix/<slug>). Every other ci completion
@@ -58,7 +72,7 @@ on:
 # every green would grow without bound; the single slot keeps "newest green
 # wins". Every value is a github-context expression (allowed at this level).
 concurrency:
-  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') && format('build-image-{0}', github.event.workflow_run.head_branch) || format('build-image-noop-{0}', github.run_id) }}
+  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') && format('build-image-{0}', github.event.workflow_run.head_branch) || (github.event_name == 'push' && format('build-image-{0}', github.ref_name)) || format('build-image-noop-{0}', github.run_id) }}
   # NEVER cancel an in-flight build — that's the entire reason this
   # workflow was split out (see header). cancel-in-progress:false gives
   # QUEUE semantics: if a second main push completes ci.yml while a build
@@ -134,10 +148,20 @@ jobs:
     if: >-
       github.repository == 'nicolasacchi/kb'
       && github.event_name != 'pull_request'
-      && github.event.workflow_run.event == 'push'
-      && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'hotfix/'))
-      && github.event.workflow_run.head_repository.full_name == github.repository
-      && github.event.workflow_run.conclusion == 'success'
+      && (
+        (github.event.workflow_run.event == 'push'
+         && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'hotfix/'))
+         && github.event.workflow_run.head_repository.full_name == github.repository
+         && github.event.workflow_run.conclusion == 'success')
+        ||
+        (github.event_name == 'push'
+         && github.ref == 'refs/heads/main'
+         && inputs.promoted_from != ''
+         && inputs.sha == github.sha)
+      )
+    # BPH-A5: the second branch is the tree-equivalence promotion, reachable
+    # only through promote-by-tree.yml (a push-to-main workflow_call); the
+    # sha must be the pushed commit itself.
     runs-on: ubuntu-latest
     # Hosted jobs use an ephemeral docker-container builder and start cold.
     # A cold leg still compiles the release graph at CARGO_BUILD_JOBS=2 and,
@@ -159,7 +183,7 @@ jobs:
           # job starting). The only correct commit is
           # `github.event.workflow_run.head_sha`: the exact sha the
           # upstream ci.yml run graded. Never substitute GITHUB_SHA here.
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha || github.event.workflow_run.head_sha }}
           # describe (below) needs tags and ancestry. Depth 1 would fall
           # back to a raw sha. This ref is still the graded commit.
           fetch-depth: 0
@@ -233,8 +257,8 @@ jobs:
         id: img
         env:
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch || 'main' }}
         run: |
           set -euo pipefail
           # BPH-A3: tag prefix by branch. main -> main-<sha12>; a hotfix/**
@@ -275,7 +299,23 @@ jobs:
       # build is many GB against the repository's 10 GB Actions-cache cap,
       # which ci.yml's rust-cache entries already live inside — buying warm
       # image builds by evicting every PR's compile cache is the wrong trade.
+      - name: Skip if this image is already published
+        # BPH-A5: a promoted main-<sha12> exists before main's own ci finishes;
+        # the later green-push build of the same sha must not rebuild or
+        # retag it (the promoted one carries the provenance label).
+        id: exists
+        env:
+          REF: ${{ steps.img.outputs.image }}${{ matrix.suffix }}:${{ steps.img.outputs.tagp }}-${{ steps.img.outputs.sha }}
+        run: |
+          if docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "$REF already published; not rebuilding" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build + push ${{ matrix.label }}
+        if: steps.exists.outputs.present != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -286,9 +326,12 @@ jobs:
           build-args: |
             KB_GIT_SHA=${{ steps.img.outputs.sha }}
             KB_BUILD_VERSION=${{ steps.img.outputs.version }}
+          # BPH-A5: a promoted image says so, in a label a deploy can read.
+          labels: ${{ inputs.promoted_from != '' && format('io.kb.promoted-from={0}', inputs.promoted_from) || '' }}
           tags: ${{ steps.img.outputs.image }}${{ matrix.suffix }}:${{ steps.img.outputs.tagp }}-${{ steps.img.outputs.sha }}
 
       - name: Report what was published
+        if: steps.exists.outputs.present != 'true'
         env:
           IMAGE: ${{ steps.img.outputs.image }}
           SUFFIX: ${{ matrix.suffix }}
