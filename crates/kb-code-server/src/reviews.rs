@@ -1591,20 +1591,69 @@ pub(crate) fn report_risk_score_numeric(report_json: Option<&str>) -> Option<f64
 
 /// When a PR-bound review has no stored `pr_meta`, surface a typed
 /// `pr_meta_unavailable_reason` so the Room header can say why. Computed
-/// at read time from current credentials — never persisted.
-fn attach_live_pr_meta_reason(body: &mut serde_json::Value, has_credentials: bool) {
-    let pr_bound = body.get("pr_number").map(|v| !v.is_null()).unwrap_or(false);
-    let meta_missing = body.get("pr_meta").map(|v| v.is_null()).unwrap_or(true);
-    if pr_bound && meta_missing {
-        let reason = if has_credentials {
-            crate::github::PrMetaUnavailable::not_found(
-                "PR metadata was not stored at bind time (GitHub returned 404 or the fetch failed)",
-            )
-        } else {
-            crate::github::PrMetaUnavailable::no_credentials()
-        };
-        if let Ok(v) = serde_json::to_value(reason) {
-            body["pr_meta_unavailable_reason"] = v;
+/// at read time — never persisted.
+///
+/// Asking for the credentials can start `gh`, so it happens only when one of
+/// `rows` needs the text.
+async fn attach_live_pr_meta_reasons(
+    state: &SharedState,
+    repo: &crate::config::RepoEntry,
+    rows: &mut [serde_json::Value],
+    gh: crate::review_store::GhCli,
+) {
+    let needs_reason = |row: &serde_json::Value| {
+        let pr_bound = row.get("pr_number").map(|v| !v.is_null()).unwrap_or(false);
+        let meta_missing = row.get("pr_meta").map(|v| v.is_null()).unwrap_or(true);
+        pr_bound && meta_missing
+    };
+    if !rows.iter().any(needs_reason) {
+        return;
+    }
+    let reason = if forge_credentials_for_display(state, repo, gh).await {
+        crate::github::PrMetaUnavailable::not_found(
+            "PR metadata was not stored at bind time (GitHub returned 404 or the fetch failed)",
+        )
+    } else {
+        crate::github::PrMetaUnavailable::no_credentials()
+    };
+    let Ok(reason) = serde_json::to_value(reason) else {
+        return;
+    };
+    for row in rows.iter_mut().filter(|r| needs_reason(r)) {
+        row["pr_meta_unavailable_reason"] = reason.clone();
+    }
+}
+
+/// Would [`forge_ctx`] find a credential for `repo`? The answer of a store is
+/// reused for a few minutes ([`crate::review_store::ReviewStores::forge_answer`]),
+/// so this is for a text on the screen ONLY: whoever reads the forge takes
+/// [`forge_ctx`], which resolves the credential and checks its account (D12)
+/// on every call.
+async fn forge_credentials_for_display(
+    state: &SharedState,
+    repo: &crate::config::RepoEntry,
+    gh: crate::review_store::GhCli,
+) -> bool {
+    let client = ambient(state).with_cli_token(None);
+    match look_up_forge_store(state, repo).await {
+        // `forge_ctx` fails closed here: a client bound to nothing.
+        Err(_) => false,
+        Ok(None) => client.has_credentials(),
+        Ok(Some((handle, row))) => {
+            let stores = &state.review_stores;
+            if let Some(yes) = row
+                .as_ref()
+                .and_then(|r| stores.forge_answer(r, &repo.name))
+            {
+                return yes;
+            }
+            let (client, _) =
+                github_with_gh_cli_warned(state, client, &handle, &repo.name, gh).await;
+            let yes = client.has_credentials();
+            if let Some(r) = &row {
+                stores.keep_forge_answer(r, &repo.name, yes);
+            }
+            yes
         }
     }
 }
@@ -2292,23 +2341,23 @@ pub(crate) async fn forge_ctx(
     .await
 }
 
-pub(crate) async fn forge_ctx_with_gh(
+/// The ready store that answers for a repo, with its row; `Ok(None)` when
+/// none does, `Err` when that could not be told (see [`classify_store_lookup`]).
+type ForgeStoreLookup = Result<
+    Option<(
+        crate::review_store::StoreHandle,
+        Option<crate::store::ReviewStoreRow>,
+    )>,
+    String,
+>;
+
+async fn look_up_forge_store(
     state: &SharedState,
     repo: &crate::config::RepoEntry,
-    gh_token: Option<String>,
-    gh: crate::review_store::GhCli,
-) -> ForgeCtx {
-    let client = ambient(state).with_cli_token(gh_token);
+) -> ForgeStoreLookup {
     let st = state.clone();
     let name = repo.name.clone();
-    type Looked = Result<
-        Option<(
-            crate::review_store::StoreHandle,
-            Option<crate::store::ReviewStoreRow>,
-        )>,
-        String,
-    >;
-    let looked = crate::review_jobs::spawn_blocking_tracked(move || -> Looked {
+    crate::review_jobs::spawn_blocking_tracked(move || -> ForgeStoreLookup {
         let Some(handle) =
             classify_store_lookup(st.review_stores.handle_for_repo(&st.store, &name))?
         else {
@@ -2321,8 +2370,17 @@ pub(crate) async fn forge_ctx_with_gh(
         Ok(Some((handle, row)))
     })
     .await
-    .unwrap_or_else(|e| Err(format!("store lookup task failed: {e}")));
-    match looked {
+    .unwrap_or_else(|e| Err(format!("store lookup task failed: {e}")))
+}
+
+pub(crate) async fn forge_ctx_with_gh(
+    state: &SharedState,
+    repo: &crate::config::RepoEntry,
+    gh_token: Option<String>,
+    gh: crate::review_store::GhCli,
+) -> ForgeCtx {
+    let client = ambient(state).with_cli_token(gh_token);
+    match look_up_forge_store(state, repo).await {
         Err(detail) => ForgeCtx::failed_closed(&client, detail),
         Ok(Some((handle, row))) => {
             forge_ctx_for_store(state, client, &handle, row, &repo.name, gh).await
@@ -3966,6 +4024,20 @@ pub async fn list_reviews(
     State(state): State<SharedState>,
     Query(params): Query<ListReviewsParams>,
 ) -> Result<impl IntoResponse, ApiError> {
+    list_reviews_with_gh(
+        state,
+        params,
+        crate::review_store::GhCli::from_process_env(),
+    )
+    .await
+}
+
+/// [`list_reviews`] with an explicit `gh`.
+pub(crate) async fn list_reviews_with_gh(
+    state: SharedState,
+    params: ListReviewsParams,
+    gh: crate::review_store::GhCli,
+) -> Result<impl IntoResponse, ApiError> {
     let (repo, repo_id) = find_repo(&state, &params.repo)?;
     if let Some(s) = params.state.as_deref() {
         if s != "open" && s != "closed" {
@@ -3981,7 +4053,6 @@ pub async fn list_reviews(
     // (store batch fan-out + per-review git diff + CPU-only aggregation)
     // is now ONE blocking-pool trip, down from one initial fetch plus up
     // to three more PER REVIEW.
-    let has_creds = forge_ctx(&state, repo, None).await.client.has_credentials();
     let mut out = state
         .store
         .run_blocking(move |store| -> Result<_, ApiError> {
@@ -3989,9 +4060,7 @@ pub async fn list_reviews(
             compose_review_list_rows(store, &root, repo_id, rows)
         })
         .await?;
-    for row in &mut out {
-        attach_live_pr_meta_reason(row, has_creds);
-    }
+    attach_live_pr_meta_reasons(&state, repo, &mut out, gh).await;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
@@ -4005,6 +4074,15 @@ pub async fn list_reviews(
 pub async fn get_review(
     State(state): State<SharedState>,
     AxumPath(id): AxumPath<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    get_review_with_gh(state, id, crate::review_store::GhCli::from_process_env()).await
+}
+
+/// [`get_review`] with an explicit `gh`.
+pub(crate) async fn get_review_with_gh(
+    state: SharedState,
+    id: i64,
+    gh: crate::review_store::GhCli,
 ) -> Result<impl IntoResponse, ApiError> {
     let (review, repo, _) = require_review(&state, id).await?;
     let pss = state
@@ -4092,10 +4170,7 @@ pub async fn get_review(
         "verdict_scope_changed": verdict_scope_changed_val,
     });
     merge_pr_binding_and_report_fields(&mut body, &binding, &report);
-    attach_live_pr_meta_reason(
-        &mut body,
-        forge_ctx(&state, repo, None).await.client.has_credentials(),
-    );
+    attach_live_pr_meta_reasons(&state, repo, std::slice::from_mut(&mut body), gh).await;
     // RS-U6 — additive `base{…}` + `warnings[]` (README §12). Legacy rows
     // are classified on read, never rewritten.
     let latest_mb = patchsets
