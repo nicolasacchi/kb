@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PORT } from "./helpers";
@@ -73,16 +73,38 @@ async function openCaptureSheet(page: Page): Promise<void> {
 }
 
 test.describe("quick capture (U6)", () => {
+  test.beforeAll(async () => {
+    // The structure snapshots of phone2-desktop-dom.spec.ts, which runs later
+    // on the same corpus, count this document. Title Case like every other
+    // fixture: the server sorts titles by byte, spa-views.spec.ts by locale.
+    const form = new FormData();
+    form.append(
+      "files",
+      new Blob(["# Capture Warmup\n\nThe first capture of the run.\n"], {
+        type: "text/markdown",
+      }),
+      "capture-warmup.md",
+    );
+    const resp = await fetch(`${BASE}/api/kb/canon/capture`, {
+      method: "POST",
+      body: form,
+    });
+    expect(resp.ok, `capture failed: ${resp.status}`).toBe(true);
+    const body = (await resp.json()) as { items: { id: string }[] };
+    // The watcher reports a file in a folder that did not exist before, too.
+    // Well below the 60 s after which a reconcile pass would find it.
+    await expect
+      .poll(
+        async () =>
+          (await fetch(`${BASE}/api/kb/canon/artifact/${body.items[0]?.id}`))
+            .status,
+        { message: "the capture was not indexed", timeout: 20_000 },
+      )
+      .toBe(200);
+  });
   test("capturing a markdown file toasts success and indexes into the canon gallery with the capture category + provenance tag", async ({
     page,
   }) => {
-    // This capture must create the folder: the watcher then has to find a file
-    // that was written before the folder was watched. A retry would otherwise
-    // find the folder of the first attempt.
-    const corpus = process.env.KB_E2E_CORPUS;
-    expect(corpus, "KB_E2E_CORPUS must be exported by global-setup.ts").toBeTruthy();
-    rmSync(join(corpus as string, "capture"), { recursive: true, force: true });
-
     const stamp = Date.now();
     const title = `Capture E2E Markdown ${stamp}`;
     const fixture = join(FIXTURE_DIR, `capture-md-${stamp}.md`);
