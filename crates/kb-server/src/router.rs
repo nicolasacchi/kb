@@ -559,6 +559,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-launches", post(terminal::launches::add))
         .route("/term-launches/{id}", patch(terminal::launches::patch))
         .route("/term-launches/{id}", delete(terminal::launches::delete))
+        // The devices that get push messages (same tier, same gate).
+        .route("/term-push", get(terminal::push::list))
+        .route("/term-push", post(terminal::push::add))
+        .route("/term-push/{id}", delete(terminal::push::delete))
+        .route("/term-push/{id}/test", post(terminal::push::test))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
         // runs in each handler). A static path wins over the bare
         // `/terms/{id}`, so `commands` is never read as a terminal id.

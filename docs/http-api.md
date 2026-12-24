@@ -2371,20 +2371,44 @@ GET    /api/terms                           Relay the runner's session
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
                                             rows, never verified, never
-                                            persisted. A row also
-                                            carries `label` (string or
-                                            `null`), `pinned` (bool)
-                                            and `title` (string or
-                                            `null`: the title the
-                                            program set on its own
-                                            terminal, cleaned, at most
-                                            120 characters, `null` when
-                                            there is none or it is the
+                                            persisted.
+                                            Each row is the generated
+                                            `TermItem` (the runner's
+                                            facts, plus `session_id`,
+                                            `state`, `blocked`,
+                                            `session_hint`, always
+                                            present). Every runner fact
+                                            is nullable: a stale holder
+                                            (socket on disk, nothing
+                                            answering) is `{id,
+                                            stale:true}` with every
+                                            fact `null`, and a client
+                                            must show it as ended, never
+                                            invent a value. `harness` and
+                                            `renderer` are plain strings
+                                            (a newer runner may report
+                                            one this daemon does not
+                                            know). A row that does not
+                                            parse is left out and
+                                            counted in `dropped_rows`
+                                            (omitted when 0). The shared
+                                            goldens are
+                                            `tests/fixtures/terms-list-v1.json`.
+                                            A row also carries `label`
+                                            (string or `null`), `pinned`
+                                            (bool) and `title` (string or
+                                            `null`: the title the program
+                                            set on its own terminal,
+                                            cleaned, at most 120
+                                            characters, `null` when there
+                                            is none or it is the
                                             machine's host name). All
                                             three keys are ABSENT when
-                                            they are not known: an
-                                            older runner, or a stale
-                                            row.
+                                            they are not known: an older
+                                            runner, or a stale row. They
+                                            pass through as the runner
+                                            sends them and are not part
+                                            of the generated `TermItem`.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
@@ -5245,6 +5269,33 @@ DELETE /api/term-launches/{id}              remove one, answer the list;
                                             500 `launches-corrupt` (`launches-io`
                                             when it cannot be read or written)
                                             on every route [terminal]
+GET    /api/term-push                       {public_key, devices:[{id, name,
+                                            finished, created_unix}]}: what a
+                                            browser subscribes with (made at the
+                                            first call) and the devices that get
+                                            push messages. A device's address and
+                                            keys never leave the daemon. Kept in
+                                            one 0600 file (`kb-term-push/1`),
+                                            not packed by backup [terminal]
+POST   /api/term-push                       {name, endpoint, p256dh, auth,
+                                            finished}: register this browser's
+                                            `PushSubscription`, 200 {id}. The
+                                            same endpoint keeps its id, so this
+                                            also changes `finished` (messages at
+                                            the end of a turn too). The endpoint
+                                            must be the https address of a push
+                                            service: 400 `bad-push-device`; the
+                                            21st is 409 `push-devices-full`
+                                            [terminal]
+DELETE /api/term-push/{id}                  forget a device: 204, 404
+                                            `push-device-not-found` [terminal]
+POST   /api/term-push/{id}/test             send it a test message now:
+                                            {outcome: accepted | gone | refused |
+                                            unreachable, status?}. `gone` also
+                                            forgets the device. An unknown schema
+                                            is 500 `push-corrupt`, a failed read
+                                            or write 500 `push-io`, on every
+                                            route [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:

@@ -8,16 +8,16 @@ import {
   getFullscreenHarnesses,
   getTermsLimit,
   mintTicket,
-  normalizeTermRow,
+  decodeTermRow,
   patchTerm,
   readTermScreen,
-  type TermRow,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
   TermsApiError,
   wsUrl,
 } from "./terms";
 import { setDaemonBase } from "./base";
+import { loadTermsGoldens } from "../test/hostileWire";
 
 interface Call {
   url: string;
@@ -118,7 +118,7 @@ describe("terms API", () => {
   it("listTerms GETs /api/terms and unwraps the {terms} envelope", async () => {
     const calls = mockFetch(() => jsonResponse(200, { terms: [{ id: "t1" }] }));
     const rows = await listTerms();
-    expect(rows).toEqual([{ id: "t1" }]);
+    expect(rows.map((r) => r.id)).toEqual(["t1"]);
     expect(calls[0].url).toBe("/api/terms");
     expect(calls[0].init?.method).toBeUndefined();
   });
@@ -140,29 +140,74 @@ describe("terms API", () => {
     }
   });
 
-  it("a stale row's null runner facts are filled in; a live row comes back unchanged", async () => {
-    // Byte-for-byte the stale golden in crates/kb-server/src/terminal/wire.rs.
-    const stale = JSON.parse(
-      `{"id":"deadbeef","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}`,
-    ) as TermRow;
-    const filled = normalizeTermRow(stale);
-    expect(filled).toMatchObject({ harness: "", cwd: "", started_unix: 0, pane_pid: 0, cols: 0, rows: 0, stale: true });
-    // The nullable facts stay null, and the input is not mutated.
-    expect(filled.resume_sid).toBeNull();
-    expect(filled.exit_code).toBeNull();
-    expect(stale.cwd).toBeNull();
-    const live = { id: "t1", harness: "omp", cwd: "/work/p", started_unix: 5, pane_pid: 9, cols: 80, rows: 24 } as TermRow;
-    expect(normalizeTermRow(live)).toBe(live);
+  it("a stale row keeps its null runner facts (no fake values); a live row decodes as sent", async () => {
+    // The stale golden is shared with the Rust wire tests (tests/fixtures/terms-list-v1.json).
+    const goldens = loadTermsGoldens();
+    const stale = goldens.find((g) => g.name === "stale")!.row;
+    const live = goldens.find((g) => g.name === "live")!.row;
+    const decodedStale = decodeTermRow(stale)!;
+    expect(decodedStale).toEqual(stale);
+    expect(decodedStale.cwd).toBeNull();
+    expect(decodedStale.harness).toBeNull();
+    expect(decodedStale.started_unix).toBeNull();
+    expect(decodedStale.stale).toBe(true);
+    expect(decodeTermRow(live)).toEqual(live);
 
-    mockFetch(() => jsonResponse(200, { terms: [stale, { id: "t2" }] }));
+    mockFetch(() => jsonResponse(200, { terms: [stale, live] }));
     const rows = await listTerms();
-    expect(rows[0].cwd).toBe("");
-    expect(rows[1]).toEqual({ id: "t2" });
+    expect(rows).toHaveLength(2);
+    expect(rows[0].cwd).toBeNull();
+    expect(rows[1].cwd).toBe("/work/proj");
+  });
+
+  it("an unknown harness is kept as a string; an unknown renderer or state reads as absent", () => {
+    const g = loadTermsGoldens().find((x) => x.name === "unknown_harness")!.row;
+    const row = decodeTermRow({ ...g, state: "napping" })!;
+    expect(row.harness).toBe("hermes");
+    expect(row.renderer).toBeUndefined();
+    expect(row.state).toBeNull();
+    expect(decodeTermRow({ ...g, renderer: "fullscreen" })!.renderer).toBe("fullscreen");
+  });
+
+  it("label, pin and title pass through as sent, and stay absent when the runner did not send them", () => {
+    const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
+    const known = decodeTermRow({ ...live, label: "build box", pinned: true, title: "tests" })!;
+    expect([known.label, known.pinned, known.title]).toEqual(["build box", true, "tests"]);
+    const unset = decodeTermRow({ ...live, label: null, pinned: false, title: null })!;
+    expect([unset.label, unset.pinned, unset.title]).toEqual([null, false, null]);
+    const absent = decodeTermRow(live)!;
+    expect("label" in absent || "pinned" in absent || "title" in absent).toBe(false);
+    const wrong = decodeTermRow({ ...live, label: 7, pinned: "yes", title: {} })!;
+    expect("label" in wrong || "pinned" in wrong || "title" in wrong).toBe(false);
+  });
+
+  it("one unreadable row is dropped and counted, its siblings kept and a warning said once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const live = loadTermsGoldens().find((x) => x.name === "live")!.row;
+    mockFetch(() =>
+      jsonResponse(200, { terms: [live, { harness: "omp" }, null, "x", { id: 5 }], dropped_rows: 2 }),
+    );
+    const env = await listTermsEnvelope();
+    expect(env.terms.map((t) => t.id)).toEqual(["abcd1234"]);
+    expect(env.dropped).toBe(6);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await listTermsEnvelope();
+    expect(warn).toHaveBeenCalledTimes(1);
+    mockFetch(() => jsonResponse(200, { terms: [live] }));
+    expect((await listTermsEnvelope()).dropped).toBe(0);
+    warn.mockRestore();
+  });
+
+  it("a body without a terms array is an empty list, not a throw", async () => {
+    mockFetch(() => jsonResponse(200, {}));
+    expect((await listTermsEnvelope()).terms).toEqual([]);
+    mockFetch(() => jsonResponse(200, { terms: "oops" }));
+    expect((await listTermsEnvelope()).terms).toEqual([]);
   });
 
   it("listTerms still returns the array and publishes the limit", async () => {
     mockFetch(() => jsonResponse(200, { terms: [{ id: "t1" }], max_terms: 4, live_count: 1 }));
-    expect(await listTerms()).toEqual([{ id: "t1" }]);
+    expect((await listTerms()).map((r) => r.id)).toEqual(["t1"]);
     expect(getTermsLimit()).toEqual({ max: 4, live: 1 });
     mockFetch(() => jsonResponse(200, { terms: [] }));
     await listTerms();

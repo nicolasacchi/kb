@@ -24,6 +24,7 @@ import Cmdk from "./components/Cmdk";
 import CaptureSheet from "./components/CaptureSheet";
 import Toasts from "./components/Toasts";
 import NotifyHost from "./terminal/notify/NotifyHost";
+import PushHost from "./terminal/push/PushHost";
 import { PulseHost } from "./terminal/pulse/PulseHost";
 import { SeenMarks } from "./terminal/review/SeenMarks";
 import { PeekHost } from "./terminal/peek";
@@ -607,6 +608,11 @@ export default function App() {
       {!safe && (
         <HostBoundary label="seen-marks">
           <SeenMarks />
+        </HostBoundary>
+      )}
+      {!safe && (
+        <HostBoundary label="push">
+          <PushHost />
         </HostBoundary>
       )}
       {/* TERMUI: the in-memory live-status history behind the rail charts, and the one

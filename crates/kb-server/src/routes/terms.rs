@@ -110,42 +110,89 @@ fn not_found(detail: impl Into<String>) -> Response<Body> {
     ))
 }
 
-/// The `{"terms": ...}` list envelope (typed, no `json!`).
-/// One runner `list` item as a compile-checked struct: `id` and `pane_pid`
-/// are typed; every other runner field is preserved verbatim through the
-/// `extra` flatten so a newer runner's fields stay additive-readable. The
-/// additive enrichment fields (`session_id`, `state`, `blocked`) are real
-/// fields — never `obj.insert` on an opaque value — and always serialize
-/// (`None` as `null`, `blocked` as `bool`), never skipped.
+// The `{"terms": ...}` list envelope (typed, no `json!`).
+//
+// One runner `list` item as a compile-checked struct, and the SPA's generated
+// row type (`TermItem.ts`). EVERY fact the runner reports is named here and
+// typed as the runner sends it: a stale holder (socket on disk, nothing
+// answering) arrives as `{id, stale: true}` with every fact an explicit
+// `null`, so each runner fact is an `Option`. `harness` and `renderer` stay
+// plain strings on this path (not the closed `Harness`/`Renderer` enums): a
+// newer runner may report a value this daemon does not know yet, and a row
+// that fails to deserialize is dropped (see `parse_term_items_counted`), so a
+// closed enum here would make that terminal vanish from the list. Fields
+// this struct does not name still pass through `extra`, which is not part
+// of the generated type. The enrichment fields (`session_id`, `state`,
+// `blocked`, `session_hint`) are real fields, never `obj.insert` on an opaque
+// value, and always serialize (`None` as `null`, `blocked` as `bool`).
+// (Plain comments, not doc comments: ts-rs would copy a doc comment into the
+// generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TermItem {
     pub(crate) id: String,
-    pane_pid: Option<i64>,
-    #[serde(flatten)]
-    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
-    session_id: Option<String>,
+    pub(crate) harness: Option<String>,
     #[serde(default)]
-    state: Option<LiveState>,
+    pub(crate) cwd: Option<String>,
     #[serde(default)]
-    blocked: bool,
+    pub(crate) started_unix: Option<i64>,
+    #[serde(default)]
+    pub(crate) resume_sid: Option<String>,
+    #[serde(default)]
+    pub(crate) pane_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) cols: Option<i64>,
+    #[serde(default)]
+    pub(crate) rows: Option<i64>,
+    #[serde(default)]
+    pub(crate) bracket_paste_flag: bool,
+    #[serde(default)]
+    pub(crate) pane_dead: bool,
+    #[serde(default)]
+    pub(crate) exit_code: Option<i64>,
+    #[serde(default)]
+    pub(crate) grid_owner: Option<String>,
+    #[serde(default)]
+    pub(crate) conf_version: i64,
+    #[serde(default)]
+    pub(crate) anchor_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) stale: bool,
+    // FSR2 — present (as "fullscreen") only for a full-screen Claude terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) renderer: Option<String>,
+    #[serde(default)]
+    pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) state: Option<LiveState>,
+    #[serde(default)]
+    pub(crate) blocked: bool,
     // CONVBIND — a derived folder-match guess on an UNBOUND row; always
     // serialized (`null` when absent), computed per request, never stored,
     // never read by any gate.
     #[serde(default)]
-    session_hint: Option<SessionHint>,
+    pub(crate) session_hint: Option<SessionHint>,
+    // A newer runner's fields stay additive-readable on the wire but are
+    // not part of the generated type.
+    #[serde(flatten)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// CONVBIND — the label on a guessed session link.
+// CONVBIND — the label on a guessed session link.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum HintVia {
     Cwd,
 }
 
-/// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionHint {
+pub(crate) struct SessionHint {
     session_id: String,
     via: HintVia,
 }
@@ -154,13 +201,17 @@ struct SessionHint {
 /// array and the `{"terms": array}` envelope. `None` means the shape is
 /// neither (malformed): the caller must not replace the directory nor
 /// enrich. A valid array — including an empty one — is `Some`; a record
-/// without an `id` is dropped but its siblings are kept.
-pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
-    fn from_values(items: &[serde_json::Value]) -> Vec<TermItem> {
-        items
+/// that does not parse (no `id`, a fact of the wrong type) is dropped but
+/// its siblings are kept. The second value counts those dropped records, so
+/// a caller can say that rows went missing instead of dropping them silently.
+pub(crate) fn parse_term_items_counted(data: &serde_json::Value) -> Option<(Vec<TermItem>, usize)> {
+    fn from_values(items: &[serde_json::Value]) -> (Vec<TermItem>, usize) {
+        let parsed: Vec<TermItem> = items
             .iter()
             .filter_map(|item| serde_json::from_value(item.clone()).ok())
-            .collect()
+            .collect();
+        let dropped = items.len() - parsed.len();
+        (parsed, dropped)
     }
     if let Some(items) = data.as_array() {
         return Some(from_values(items));
@@ -169,6 +220,12 @@ pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>
         return Some(from_values(items));
     }
     None
+}
+
+/// [`parse_term_items_counted`] without the dropped count, for the callers
+/// that only need the rows.
+pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
+    parse_term_items_counted(data).map(|(items, _)| items)
 }
 
 /// Serialize typed items back into the envelope shape `data` had (bare
@@ -184,7 +241,14 @@ fn serialize_items(items: &[TermItem], envelope: &serde_json::Value) -> serde_js
 }
 #[derive(Debug, Serialize)]
 struct TermsList {
+    // The rows (`TermItem`, see its comment), in the runner's own envelope
+    // shape; a malformed runner reply is relayed verbatim, which is why this
+    // stays an untyped value (counted by the wire ratchet).
     terms: serde_json::Value,
+    // How many runner rows did not parse and were left out. Absent when none
+    // were; the SPA says so instead of showing a shorter list silently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_rows: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -581,13 +645,12 @@ fn hint_wanted(items: &[TermItem]) -> Vec<(usize, String, String, String, Option
         .iter()
         .enumerate()
         .filter(|(_, i)| i.session_id.is_none())
-        .filter(|(_, i)| i.extra.get("pane_dead").and_then(|v| v.as_bool()) != Some(true))
-        .filter(|(_, i)| i.extra.get("stale").and_then(|v| v.as_bool()) != Some(true))
+        .filter(|(_, i)| !i.pane_dead)
+        .filter(|(_, i)| !i.stale)
         .filter_map(|(n, i)| {
-            let harness = i.extra.get("harness")?.as_str()?.to_string();
-            let cwd = i.extra.get("cwd")?.as_str()?.to_string();
-            let started = i.extra.get("started_unix").and_then(|v| v.as_i64());
-            Some((n, i.id.clone(), harness, cwd, started))
+            let harness = i.harness.clone()?;
+            let cwd = i.cwd.clone()?;
+            Some((n, i.id.clone(), harness, cwd, i.started_unix))
         })
         .collect()
 }
@@ -734,8 +797,13 @@ pub async fn list(
             // verbatim — never a directory wipe, never an enrichment pass.
             let cap = state.config.read().await.terminal.max_terms();
             let mut facts: Option<(u64, u64)> = None;
-            let terms = match parse_term_items(&data) {
-                Some(mut items) => {
+            let mut dropped_rows: Option<u64> = None;
+            let terms = match parse_term_items_counted(&data) {
+                Some((mut items, dropped)) => {
+                    if dropped > 0 {
+                        tracing::warn!(dropped, "runner list rows did not parse and were left out");
+                        dropped_rows = Some(dropped as u64);
+                    }
                     facts = Some(cap_facts(&items, cap));
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
@@ -748,6 +816,7 @@ pub async fn list(
             no_store(
                 axum::Json(TermsList {
                     terms,
+                    dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
                     renderers,
@@ -2659,6 +2728,65 @@ mod tests {
         let wrapped = serialize_items(&items, &serde_json::json!({"terms": []}));
         assert!(wrapped.get("terms").is_some(), "{wrapped}");
         assert_eq!(wrapped["terms"][0]["id"], "abc123");
+    }
+
+    fn fixture_rows() -> Vec<(String, serde_json::Value)> {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(doc["schema"], "terms-list-v1");
+        doc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["name"].as_str().unwrap().to_string(), e["row"].clone()))
+            .collect()
+    }
+
+    /// The shared goldens (read by the SPA's vitest too) round-trip through
+    /// the typed row unchanged: a live row, a stale row (every fact an
+    /// explicit null), a dead pane, and a harness/renderer this build does
+    /// not know. Only the last carries a field the struct does not name.
+    #[test]
+    fn shared_goldens_round_trip_through_the_typed_row() {
+        for (name, row) in fixture_rows() {
+            let item: TermItem = serde_json::from_value(row.clone())
+                .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
+            assert_eq!(serde_json::to_value(&item).unwrap(), row, "{name}");
+            let named_by_the_struct = name != "unknown_harness";
+            assert_eq!(
+                item.extra.is_empty(),
+                named_by_the_struct,
+                "{name}: {:?}",
+                item.extra
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_harness_or_renderer_does_not_make_a_terminal_vanish() {
+        let rows: Vec<serde_json::Value> = fixture_rows().into_iter().map(|(_, r)| r).collect();
+        let (items, dropped) = parse_term_items_counted(&serde_json::json!(rows)).unwrap();
+        assert_eq!((items.len(), dropped), (4, 0));
+        let unknown = items.iter().find(|i| i.id == "feed0002").unwrap();
+        assert_eq!(unknown.harness.as_deref(), Some("hermes"));
+        assert_eq!(unknown.renderer.as_deref(), Some("wide"));
+    }
+
+    #[test]
+    fn rows_that_do_not_parse_are_counted_not_silently_lost() {
+        let data = serde_json::json!({"terms": [
+            {"id": "a1"},
+            {"harness": "omp"},
+            {"id": "b2", "cols": "wide"},
+            {"id": "c3", "pane_pid": null},
+        ]});
+        let (items, dropped) = parse_term_items_counted(&data).unwrap();
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "c3"]);
+        assert_eq!(dropped, 2);
+        assert!(parse_term_items_counted(&serde_json::json!({"oops": 1})).is_none());
     }
 
     #[test]
