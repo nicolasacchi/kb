@@ -238,7 +238,7 @@ pub async fn ingest_route(
     let now = chrono::Utc::now().timestamp();
 
     let out =
-        tokio::task::spawn_blocking(move || {
+        crate::exec::spawn_blocking(move || {
             // One working-tree read per DISTINCT path, reused by every fact on
             // it. `read_repo_file` is the containment + secret floor.
             let mut files: BTreeMap<String, Option<(String, Option<String>)>> = BTreeMap::new();

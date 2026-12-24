@@ -933,6 +933,12 @@ chooses the image, nothing here deploys anything.
   lockfile; on push runs and other PRs a finding is a warning plus a job
   summary line (`scripts/ci/advisory-mode.sh`). Licenses, bans and sources stay
   blocking everywhere. The required check names are unchanged.
+  Nobody reads a warning in a job log, so `.github/workflows/advisories.yml`
+  runs the same two checks against `main` once a day (and on demand) and keeps
+  ONE issue, "Security advisories on main" (label `advisory`): opened or
+  refreshed while findings exist, closed with a comment once the checks are
+  clean. The run succeeds whenever it reported; it fails only when a tool could
+  not run, and then leaves the issue untouched.
 - **What can I deploy now?** `scripts/deploy-candidates.sh --deployed <sha>
   [--needs <fix-sha>]` is read-only: for every first-parent commit of
   `origin/main` newer than the deployed one it shows whether `main-<sha12>`
@@ -1837,6 +1843,16 @@ closes every open terminal WebSocket with code 1012; the terminal itself keeps
 running and a viewing panel reconnects with a fresh ticket, so a panel in a
 browser does drop and re-attach. Restarting a `kb-term@*` holder unit does end
 its session.
+
+A holder that is killed or fails leaves an exit record under the runtime
+directory (`/run/kb-term/s/<id>/exit.json`, written by the per-instance
+`kb-term-ended@<id>.service` failure handler through `kb-term record-exit`),
+and every terminal leaves a `launch.json` at start. They live on tmpfs and are
+removed with the terminal's directory. The runner's `ended` and `memory` ops
+read them and the holder cgroups; `kb-term ls --memory` and four `kb-term
+doctor` rows show what a host can report. No unit reaps on exit and none sets
+`ManagedOOMPreference=avoid`: whether and how a memory policy acts is a
+separate, default-off setting of the daemon, not of these units.
 
 ## Hardening checklist
 

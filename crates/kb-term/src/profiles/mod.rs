@@ -8,10 +8,11 @@
 pub mod env;
 pub mod table;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::wire::Renderer;
+use crate::wire::{Harness, Renderer};
 
 /// Pinned copy of `kb_core::sessions::HARNESSES` (same order).
 pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "grok", "omp"];
@@ -19,6 +20,32 @@ pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "grok", "omp"];
 /// The approved private omp overlay (never touch the user's global
 /// config): image/recapture pins only.
 pub const OMP_OVERLAY: &str = include_str!("../../share/omp/overlay.yml");
+
+/// What a full-screen omp gets on top of the pins, under the same `tui:`.
+///
+/// * `screen`: omp draws on the alternate screen and scrolls its own
+///   transcript (omp 19.3; an older one does not know the key and starts as
+///   usual).
+/// * `fullscreenMouse`: a web viewer sends the wheel and a finger's drag as
+///   mouse reports. Without them the browser's terminal turns a wheel into
+///   arrow keys, which walk through omp's old prompts.
+/// * `exitTranscript`: omp writes the transcript to the normal screen when it
+///   ends, so the ended terminal still has something to read.
+///
+/// The last two are omp's defaults, set here because the operator's own
+/// settings may say otherwise.
+const OMP_FULLSCREEN_KEYS: &str =
+    "  screen: fullscreen\n  fullscreenMouse: true\n  exitTranscript: true\n";
+
+/// The overlay for one omp launch: the pins alone (classic), or with the
+/// full-screen keys. One file, so `PI_CONFIG_FILES` is the same either way.
+fn omp_overlay(fullscreen: bool) -> Cow<'static, str> {
+    if !fullscreen {
+        return Cow::Borrowed(OMP_OVERLAY);
+    }
+    let section = format!("tui:\n{OMP_FULLSCREEN_KEYS}");
+    Cow::Owned(OMP_OVERLAY.replacen("tui:\n", &section, 1))
+}
 
 /// One step of a harness exit sequence (sent before the cgroup kill,
 /// which is the backstop that never depends on these). `WaitMs` is
@@ -72,9 +99,10 @@ pub struct PlanRequest<'a> {
     /// `kb sessions handoff <id> --to <harness> --transplant --launch
     /// --cwd <cwd>` instead of the harness binary.
     pub handoff_from: Option<&'a str>,
-    /// Claude renderer (`None` and `Some(Classic)` are the same plan).
-    /// `Some(Fullscreen)` is valid for `claude` only and never with
-    /// `handoff_from`; anything else is `RendererUnsupported`.
+    /// The harness's renderer (`None` and `Some(Classic)` are the same
+    /// plan). `Some(Fullscreen)` is valid for `claude` without
+    /// `handoff_from` and for `omp`; anything else is
+    /// `RendererUnsupported`.
     pub renderer: Option<Renderer>,
     /// Absolute, no control chars.
     pub cwd: &'a str,
@@ -119,8 +147,8 @@ pub enum PlanError {
     HandoffUnsupported,
     /// `handoff_from` and `resume_sid` were both set.
     HandoffWithResume,
-    /// A `fullscreen` renderer was requested for a harness other than
-    /// `claude`, or together with `handoff_from` (handoff stays classic).
+    /// A `fullscreen` renderer was requested for a harness that has none,
+    /// or for a handoff into `claude` (which stays classic).
     RendererUnsupported,
 }
 
@@ -144,7 +172,7 @@ impl std::fmt::Display for PlanError {
             PlanError::RendererUnsupported => {
                 write!(
                     f,
-                    "renderer fullscreen requires harness claude and no handoff_from"
+                    "renderer fullscreen requires harness omp, or claude and no handoff_from"
                 )
             }
         }
@@ -168,6 +196,20 @@ pub(crate) fn is_plain_token(s: &str) -> bool {
 /// the drift test and by `plan()` itself.
 pub fn resume_tail(harness: &str, sid: &str, cwd: Option<&str>) -> Result<Vec<String>, PlanError> {
     table::resume_tail(harness, sid, cwd)
+}
+
+/// Whether the memory policy may pause `harness` on its own (BPH-S1): the
+/// harness table's `pause_auto`. Unknown harnesses are never automatic.
+pub fn pause_auto(harness: &str) -> bool {
+    table::row(harness).is_some_and(|r| r.pause_auto)
+}
+
+/// Whether a session can be resumed through `harness` with `sid` (BPH-S1):
+/// the harness has a resume tail and `sid` is a plain token (the only shape
+/// the resume argv accepts). A pause records the sid, and the daemon offers
+/// Resume only when this holds, so a pause never strands a session.
+pub fn resume_supported(harness: &str, sid: &str) -> bool {
+    table::resume_tail(harness, sid, None).is_ok()
 }
 
 /// Build the launch plan. Only the omp overlay touches the filesystem
@@ -203,7 +245,8 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
         }
     }
     let fullscreen = req.renderer == Some(Renderer::Fullscreen);
-    if fullscreen && (req.harness != "claude" || req.handoff_from.is_some()) {
+    let fits = |h: Harness| Renderer::fullscreen_fits(h, req.handoff_from.is_some());
+    if fullscreen && !Harness::parse(req.harness).is_some_and(fits) {
         return Err(PlanError::RendererUnsupported);
     }
     if let Some(ulid) = req.job_ulid {
@@ -220,7 +263,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     // user's global omp config).
     let overlay_path = if req.harness == "omp" {
         let path = req.run_dir.join("omp-overlay.yml");
-        write_overlay(req.run_dir, &path)?;
+        write_overlay(req.run_dir, &path, &omp_overlay(fullscreen))?;
         Some(path)
     } else {
         None
@@ -260,7 +303,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     }
     out_env.insert("KB_TERM_ID".to_string(), req.term_id.to_string());
     let mut unset_after_login = env::unset_after_login(req.base_env);
-    if fullscreen {
+    if fullscreen && req.harness == "claude" {
         // The pane env is built from scratch (allowlist), so the only way
         // the classic switch can reach a fullscreen pane is the tmux
         // server's own environment: unset it in the wrapper prelude.
@@ -304,10 +347,10 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     })
 }
 
-/// Write the embedded omp overlay under `dir` with mode 0600. IO
+/// Write the omp overlay `content` under `dir` with mode 0600. IO
 /// failures (readonly run dir, full tmpfs) are `PlanError::Io` — host
 /// state, not a bad client request.
-fn write_overlay(dir: &Path, path: &Path) -> Result<(), PlanError> {
+fn write_overlay(dir: &Path, path: &Path, content: &str) -> Result<(), PlanError> {
     use std::io::Write;
     let io = |e: std::io::Error| PlanError::Io(e.to_string());
     std::fs::create_dir_all(dir).map_err(io)?;
@@ -318,7 +361,7 @@ fn write_overlay(dir: &Path, path: &Path) -> Result<(), PlanError> {
         .mode(0o600)
         .open(path)
         .map_err(io)?;
-    file.write_all(OMP_OVERLAY.as_bytes()).map_err(io)?;
+    file.write_all(content.as_bytes()).map_err(io)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
     Ok(())
 }
@@ -465,5 +508,30 @@ mod handoff_tests {
         // Exactly 128 bytes is still fine.
         let max = "s".repeat(128);
         assert!(plan(&request("omp", dir.path(), &env, Some(max.as_str()))).is_ok());
+    }
+
+    /// BPH-S1: only claude and omp, the harnesses that report their
+    /// in-flight background work, may be paused automatically; every
+    /// harness in the closed set still has a row (manual pause works
+    /// everywhere).
+    #[test]
+    fn only_claude_and_omp_are_automatic_pause_capable() {
+        for h in HARNESSES {
+            assert_eq!(pause_auto(h), h == "claude" || h == "omp", "{h}");
+        }
+        assert!(!pause_auto("kimi"), "an unknown harness is never automatic");
+    }
+
+    #[test]
+    fn resume_is_supported_for_plain_tokens_only() {
+        for h in HARNESSES {
+            assert!(
+                resume_supported(h, "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab"),
+                "{h}"
+            );
+            assert!(!resume_supported(h, "a;rm -rf"), "{h}");
+            assert!(!resume_supported(h, ""), "{h}");
+        }
+        assert!(!resume_supported("kimi", "sid-1"));
     }
 }

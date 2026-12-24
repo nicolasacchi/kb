@@ -126,9 +126,10 @@ pub struct ValidatedLaunch {
     /// Source session id of a cross-harness handoff (validated plain
     /// token; `claude`/`omp` only; exclusive with `resume_sid`).
     pub handoff_from: Option<String>,
-    /// Claude renderer. `None` is classic; `Some(Fullscreen)` is claude only
-    /// and never with `handoff_from` (validated). `classic` is normalised
-    /// to `None`, so a classic launch is indistinguishable from an old one.
+    /// The harness's renderer. `None` is classic; `Some(Fullscreen)` is for
+    /// claude and omp, and for claude never with `handoff_from` (validated).
+    /// `classic` is normalised to `None`, so a classic launch is
+    /// indistinguishable from an old one.
     pub renderer: Option<Renderer>,
     /// Working directory.
     pub cwd: std::path::PathBuf,
@@ -167,6 +168,7 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         resume_sid,
         handoff_from,
         renderer,
+        id,
         cwd,
         cols,
         rows,
@@ -231,6 +233,19 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
             ));
         }
     }
+    // A caller-chosen id (BPH-S1) is for RESUMING a paused or ended terminal
+    // under the id it had: it must be a valid id and rides only with a
+    // resume sid. Whether it is free is decided under the per-id lock.
+    if let Some(id) = id {
+        if !valid_id(id) {
+            return Err(RunnerError::InvalidId);
+        }
+        if resume_sid.is_none() {
+            return Err(RunnerError::BadRequest(
+                "a launch id is only accepted with a resume_sid".to_string(),
+            ));
+        }
+    }
     // `handoff_from` becomes a fixed-position argv token of `kb sessions
     // handoff`: plain token only, handoff targets only, never combined
     // with a resume, and the runner always builds the argv itself.
@@ -257,20 +272,21 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         }
     }
     // The renderer is a closed enum (the wire type refuses anything else at
-    // parse time); `fullscreen` is Claude only and handoff stays classic.
+    // parse time); `fullscreen` is for Claude and omp, and a handoff into
+    // Claude stays classic.
     // `classic` normalises to `None` so `@kb_renderer` is never written for
     // it and the listing is identical to a launch from an older caller.
     let renderer = match renderer {
         None | Some(Renderer::Classic) => None,
         Some(Renderer::Fullscreen) => {
-            if !matches!(harness, Harness::Claude) {
+            if !Renderer::fullscreen_fits(*harness, false) {
                 return Err(RunnerError::BadRequest(
-                    "renderer fullscreen requires harness claude".to_string(),
+                    "renderer fullscreen requires harness claude or omp".to_string(),
                 ));
             }
-            if handoff_from.is_some() {
+            if !Renderer::fullscreen_fits(*harness, handoff_from.is_some()) {
                 return Err(RunnerError::BadRequest(
-                    "renderer fullscreen does not combine with handoff_from".to_string(),
+                    "renderer fullscreen excludes a handoff into claude".to_string(),
                 ));
             }
             Some(Renderer::Fullscreen)
@@ -362,11 +378,50 @@ pub async fn launch_session<S: Supervisor>(
     runner: &Runner<S>,
     spec: ValidatedLaunch,
 ) -> Result<LaunchOutcome, RunnerError> {
+    launch_session_as(runner, spec, None).await
+}
+
+/// What a reused id's directory held before the launch, so a failed resume
+/// can put the records back (the terminal stays an honest ended row).
+struct PriorRecords {
+    launch: Option<Vec<u8>>,
+    exit: Option<Vec<u8>>,
+}
+
+/// [`launch_session`] with an optional caller-chosen id (BPH-S1). `Some(id)`
+/// resumes a paused or ended terminal under the id it had. It is accepted
+/// only when NO holder with that id answers: a live or silent holder is
+/// refused (`busy`) without being touched, and a leftover socket of a dead
+/// one is cleared. The old launch and exit records are removed (the terminal
+/// is live again) and restored if the launch fails. `None` mints a fresh id.
+pub async fn launch_session_as<S: Supervisor>(
+    runner: &Runner<S>,
+    spec: ValidatedLaunch,
+    reuse: Option<String>,
+) -> Result<LaunchOutcome, RunnerError> {
     let sessions_dir = runner.sessions_dir();
-    let id = generate_id(&sessions_dir)?;
+    let id = match &reuse {
+        None => generate_id(&sessions_dir)?,
+        Some(id) => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            if spec.resume_sid.is_none() {
+                return Err(RunnerError::BadRequest(
+                    "a launch id is only accepted with a resume_sid".to_string(),
+                ));
+            }
+            id.clone()
+        }
+    };
     // The per-id lock: launch and kill of one id never interleave.
     let _lock = runner.id_lock(&id).await;
     let lock = _lock.lock().await;
+    let prior = if reuse.is_some() {
+        Some(claim_reused_id(runner, &id).await?)
+    } else {
+        None
+    };
     match launch_locked(runner, &id, &spec).await {
         Ok(outcome) => {
             drop(lock);
@@ -383,7 +438,77 @@ pub async fn launch_session<S: Supervisor>(
             let ctx = teardown_stop_ctx(runner, &id).await;
             let _ = runner.supervisor.stop(&id, ctx).await;
             remove_session_files(runner, &id).await;
+            if let Some(prior) = prior {
+                restore_prior_records(runner, &id, prior);
+            }
             Err(e)
+        }
+    }
+}
+
+/// Make a reused id free (the id lock is held): refuse when a holder answers
+/// or may be alive, clear a dead holder's leftover socket and failed unit,
+/// and take the old records out of the way, remembering them.
+async fn claim_reused_id<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+) -> Result<PriorRecords, RunnerError> {
+    let sock = runner.holder_socket(id);
+    if std::fs::symlink_metadata(&sock).is_ok() {
+        let probe = runner
+            .tmux
+            .run(
+                &sock,
+                &["list-sessions"],
+                Some(crate::runner::kill::PROBE_TIMEOUT),
+            )
+            .await;
+        match probe {
+            Ok(o) if o.ok => {
+                return Err(RunnerError::Busy(format!(
+                    "a holder with id {id} is alive; nothing was changed"
+                )));
+            }
+            Ok(o) if crate::runner::kill::is_no_server_answer(&o.stderr) => {
+                // A dead holder's leftover inode: clear it.
+                let _ = std::fs::remove_file(&sock);
+            }
+            // No answer in time or an unknown error: it may be alive.
+            _ => {
+                return Err(RunnerError::Busy(format!(
+                    "the holder with id {id} does not answer; nothing was changed"
+                )));
+            }
+        }
+    }
+    // A failed unit of the same name must not block the start.
+    runner.supervisor.forget(id).await;
+    let dir = runner.sessions_dir().join(id);
+    let prior = PriorRecords {
+        launch: std::fs::read(dir.join(crate::runner::records::LAUNCH_FILE)).ok(),
+        exit: std::fs::read(dir.join(crate::runner::records::EXIT_FILE)).ok(),
+    };
+    let _ = std::fs::remove_file(dir.join(crate::runner::records::EXIT_FILE));
+    Ok(prior)
+}
+
+/// Put a reused id's old records back after a failed launch.
+fn restore_prior_records<S: Supervisor>(runner: &Runner<S>, id: &str, prior: PriorRecords) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = runner.sessions_dir().join(id);
+    if prior.launch.is_none() && prior.exit.is_none() {
+        return;
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    for (name, bytes) in [
+        (crate::runner::records::LAUNCH_FILE, prior.launch),
+        (crate::runner::records::EXIT_FILE, prior.exit),
+    ] {
+        if let Some(bytes) = bytes {
+            let _ = std::fs::write(dir.join(name), bytes);
         }
     }
 }
@@ -484,6 +609,9 @@ async fn launch_locked<S: Supervisor>(
         started,
     )
     .await?;
+    // The launch record (BPH-S1): what this terminal was, kept on tmpfs so a
+    // dead terminal can still say so. Best effort: a launch never fails on it.
+    write_launch_record(runner, id, spec, started);
     // The pane already exists (the gate holds the harness); name its pid
     // in the tap-timeout error so diagnostics can confirm the teardown.
     let pane_pid_early: u32 = read_pane_pid(runner, &sock).await.unwrap_or_default();
@@ -530,6 +658,26 @@ async fn launch_locked<S: Supervisor>(
         cols: spec.cols,
         rows: spec.rows,
     })
+}
+
+/// Write `s/<id>/launch.json` (`kb-term-launch/1`), best effort.
+fn write_launch_record<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    spec: &ValidatedLaunch,
+    started: u64,
+) {
+    let rec = crate::runner::records::LaunchRecord {
+        schema: crate::runner::records::LAUNCH_SCHEMA.to_string(),
+        harness: spec.harness.clone(),
+        cwd: spec.cwd.to_string_lossy().into_owned(),
+        started_unix: i64::try_from(started).unwrap_or(0),
+        resume_sid: spec.resume_sid.clone(),
+        renderer: spec.renderer.map(|r| r.as_str().to_string()),
+    };
+    if let Err(e) = crate::runner::records::write_launch(&runner.sessions_dir().join(id), &rec) {
+        tracing::warn!(id, error = %e, "could not write the launch record");
+    }
 }
 
 /// Read `#{pane_pid}` once.
@@ -1106,6 +1254,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1191,6 +1340,7 @@ mod tests {
             resume_sid: None,
             handoff_from: Some(sid.to_string()),
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1327,6 +1477,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: dir.path().to_string_lossy().into_owned(),
             cols: None,
             rows: None,
@@ -1369,6 +1520,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1393,6 +1545,7 @@ mod tests {
             resume_sid: None,
             handoff_from: handoff.map(str::to_string),
             renderer,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: None,
             rows: None,
@@ -1423,19 +1576,36 @@ mod tests {
         );
     }
 
-    /// FSR2: the runner re-validates the renderer: fullscreen is claude
-    /// only and never with a handoff (bad-request, before any tmux call).
+    /// FSR2: the runner re-validates the renderer: fullscreen is for claude
+    /// and omp, and never with a handoff into claude (bad-request, before
+    /// any tmux call).
     #[test]
-    fn validate_rejects_fullscreen_for_non_claude_and_handoff() {
+    fn validate_takes_fullscreen_for_claude_and_omp_only() {
         let cfg = cfg();
-        let mut other = claude_launch(Some(Renderer::Fullscreen), None);
-        if let Request::Launch { harness, .. } = &mut other {
-            *harness = Harness::Omp;
+        let with = |to: Harness, handoff: Option<&str>| {
+            let mut req = claude_launch(Some(Renderer::Fullscreen), handoff);
+            if let Request::Launch { harness, .. } = &mut req {
+                *harness = to;
+            }
+            validate_launch(&req, &cfg)
+        };
+        for other in [Harness::Codex, Harness::Opencode, Harness::Grok] {
+            assert!(
+                matches!(with(other, None), Err(RunnerError::BadRequest(_))),
+                "{other:?}"
+            );
         }
-        assert!(matches!(
-            validate_launch(&other, &cfg),
-            Err(RunnerError::BadRequest(_))
-        ));
+        // omp keeps the choice, started by itself or by a handoff, and it is
+        // recorded for the listing.
+        for handoff in [None, Some("sid-1")] {
+            let spec = with(Harness::Omp, handoff).unwrap();
+            assert_eq!(spec.renderer, Some(Renderer::Fullscreen));
+            let opts = user_option_pairs(&spec, &[], None, 7).unwrap();
+            assert!(
+                opts.contains(&("@kb_renderer", "fullscreen".to_string())),
+                "{opts:?}"
+            );
+        }
         assert!(matches!(
             validate_launch(
                 &claude_launch(Some(Renderer::Fullscreen), Some("sid-1")),
@@ -1470,6 +1640,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1505,6 +1676,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1532,6 +1704,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/tmp".to_string(),
             cols: Some(120),
             rows: Some(40),
@@ -1778,5 +1951,163 @@ mod tests {
                 "key {bad_key}"
             );
         }
+    }
+
+    fn resume_launch(id: Option<&str>, cwd: &str, sid: Option<&str>) -> Request {
+        Request::Launch {
+            harness: Harness::Claude,
+            argv: None,
+            resume_sid: sid.map(str::to_string),
+            handoff_from: None,
+            renderer: None,
+            id: id.map(str::to_string),
+            cwd: cwd.to_string(),
+            cols: None,
+            rows: None,
+            env: None,
+            exit_keys: None,
+        }
+    }
+
+    /// Write a fake tmux that answers `list-sessions` with `list_script` and
+    /// fails `new-session`.
+    fn id_reuse_runner(
+        dir: &Path,
+        list_script: &str,
+    ) -> crate::runner::Runner<crate::runner::supervisor::fake::FakeSupervisor> {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake_tmux.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                 *list-sessions*) {list_script} ;;\n\
+                 *new-session*) echo boom >&2; exit 1 ;;\n\
+                 esac\n\
+                 exit 0\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run_dir = dir.join("run");
+        std::fs::create_dir_all(run_dir.join("s")).unwrap();
+        let cfg = RunnerConfig::test_config(
+            run_dir,
+            script.to_string_lossy().into_owned(),
+            PathBuf::from("/dev/null"),
+        );
+        crate::runner::Runner::with_supervisor(
+            cfg,
+            crate::runner::supervisor::fake::FakeSupervisor::new(),
+        )
+    }
+
+    #[test]
+    fn a_launch_id_needs_a_resume_sid_and_a_valid_id() {
+        let cfg = cfg();
+        for (id, sid) in [
+            (Some("abcd1234"), None),
+            (Some("../etc"), Some("sid-1")),
+            (Some("ABCD1234"), Some("sid-1")),
+        ] {
+            let err = validate_launch(&resume_launch(id, "/tmp", sid), &cfg).unwrap_err();
+            assert!(
+                matches!(err.code(), "bad-request" | "invalid-id"),
+                "{id:?}/{sid:?}: {}",
+                err.code()
+            );
+        }
+        assert!(validate_launch(
+            &resume_launch(Some("abcd1234"), "/tmp", Some("sid-1")),
+            &cfg
+        )
+        .is_ok());
+        assert!(validate_launch(&resume_launch(None, "/tmp", None), &cfg).is_ok());
+    }
+
+    /// A holder that answers is never touched, and the old records stay.
+    #[tokio::test]
+    async fn a_reused_id_with_a_live_holder_is_busy_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = id_reuse_runner(dir.path(), "exit 0");
+        let sdir = runner.sessions_dir();
+        std::fs::write(sdir.join("abcd1234.sock"), b"").unwrap();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        std::fs::write(sdir.join("abcd1234").join("exit.json"), b"{}").unwrap();
+        let req = resume_launch(
+            Some("abcd1234"),
+            dir.path().to_str().unwrap(),
+            Some("sid-1"),
+        );
+        let spec = validate_launch(&req, &runner.cfg).unwrap();
+        let err = launch_session_as(&runner, spec, Some("abcd1234".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "busy");
+        assert!(sdir.join("abcd1234.sock").exists());
+        assert!(sdir.join("abcd1234").join("exit.json").exists());
+        assert!(
+            runner.supervisor.calls.lock().unwrap().is_empty(),
+            "nothing was forgotten or stopped"
+        );
+    }
+
+    /// A holder that does not answer in time may be alive: refused as busy.
+    #[tokio::test]
+    async fn a_reused_id_with_an_unknown_answer_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = id_reuse_runner(dir.path(), "echo 'something odd' >&2; exit 1");
+        let sdir = runner.sessions_dir();
+        std::fs::write(sdir.join("abcd1234.sock"), b"").unwrap();
+        let req = resume_launch(
+            Some("abcd1234"),
+            dir.path().to_str().unwrap(),
+            Some("sid-1"),
+        );
+        let spec = validate_launch(&req, &runner.cfg).unwrap();
+        let err = launch_session_as(&runner, spec, Some("abcd1234".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "busy");
+        assert!(sdir.join("abcd1234.sock").exists());
+    }
+
+    /// A dead holder's leftover socket is cleared, the failed unit forgotten;
+    /// when the launch itself then fails the old records come back, so the
+    /// terminal stays an honest ended row.
+    #[tokio::test]
+    async fn a_failed_reuse_restores_the_prior_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = id_reuse_runner(dir.path(), "echo 'no server running on /x' >&2; exit 1");
+        let sdir = runner.sessions_dir();
+        std::fs::write(sdir.join("abcd1234.sock"), b"").unwrap();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        std::fs::write(sdir.join("abcd1234").join("exit.json"), b"EXIT").unwrap();
+        std::fs::write(sdir.join("abcd1234").join("launch.json"), b"LAUNCH").unwrap();
+        let req = resume_launch(
+            Some("abcd1234"),
+            dir.path().to_str().unwrap(),
+            Some("sid-1"),
+        );
+        let spec = validate_launch(&req, &runner.cfg).unwrap();
+        let err = launch_session_as(&runner, spec, Some("abcd1234".to_string())).await;
+        assert!(err.is_err(), "new-session fails");
+        assert!(!sdir.join("abcd1234.sock").exists(), "leftover cleared");
+        assert!(runner
+            .supervisor
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, id)| *m == "forget" && id == "abcd1234"));
+        assert_eq!(
+            std::fs::read(sdir.join("abcd1234").join("exit.json")).unwrap(),
+            b"EXIT"
+        );
+        assert_eq!(
+            std::fs::read(sdir.join("abcd1234").join("launch.json")).unwrap(),
+            b"LAUNCH"
+        );
     }
 }

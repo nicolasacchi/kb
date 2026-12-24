@@ -13,6 +13,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/anchors/stale` | `routes::anchors::list_stale` |
 | GET | `/api/artifacts/{kb}/{artifact_id}/sessions` | `routes::sessions::artifact_sessions` |
 | GET | `/api/changes` | `routes::changes::get` |
+| GET | `/api/client-errors` | `routes::client_errors::get` |
+| POST | `/api/client-errors` | `routes::client_errors::post` |
 | GET | `/api/config` | `routes::config::get` |
 | PUT | `/api/config` | `routes::config::put` |
 | GET | `/api/context` | `routes::context::get` |
@@ -247,6 +249,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/threads` | `routes::sessions::threads` |
 | POST | `/api/sessions/threads/save` | `routes::sessions::save_thread` |
 | GET | `/api/sessions/work` | `routes::sessions::work` |
+| POST | `/api/sessions/writing` | `terminal::conv_tail_words::report` |
 | GET | `/api/sessions/{session_id}` | `routes::sessions::get` |
 | GET | `/api/sessions/{session_id}/brief` | `routes::session_brief::brief` |
 | GET | `/api/sessions/{session_id}/card` | `routes::session_card::card` |
@@ -331,4 +334,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_321 routes._
+_324 routes._

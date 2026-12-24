@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Request } from "@playwright/test";
+import { test, expect, type Page, type Request } from "./test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -164,7 +164,10 @@ async function normalised(page: Page): Promise<string> {
     const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null) ||
       e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip") ||
       // BPH-A1: index.html's static crash card (hidden unless the app died) is boot chrome, not a view.
-      e.id === "kb-crash";
+      e.id === "kb-crash" ||
+      // BPH-B2: Settings' browser-errors line shows whatever earlier specs left in the daemon's ring
+      // (a <div> when empty, a <details> list otherwise), so its very tag is volatile: leave it out.
+      e.matches('[data-testid="client-errors"]');
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];

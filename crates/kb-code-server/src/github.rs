@@ -82,6 +82,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::config::GithubSection;
+use crate::exec;
 use crate::git::user_git;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -116,7 +117,7 @@ pub const MAX_REVIEW_SUBMISSIONS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GithubError {
-    #[error("failed to spawn git: {0}")]
+    #[error("could not run git: {0}")]
     Spawn(std::io::Error),
     #[error("git remote get-url origin failed: {0}")]
     NoOrigin(String),
@@ -283,35 +284,28 @@ pub(crate) fn run_git_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> std::result::Result<Vec<u8>, BoundedGitError> {
-    let mut cmd = user_git(repo_root, args);
-    if let Some((k, v)) = alternates {
-        cmd.env(k, v);
-    }
-    cmd.env("SSH_ASKPASS_REQUIRE", "never");
+    let mut cmd = user_git(repo_root, args)
+        .envs(alternates)
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .time(timeout);
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && !ssh_command_configured(repo_root) {
-        cmd.env(
+        cmd = cmd.env(
             "GIT_SSH_COMMAND",
             "ssh -o BatchMode=yes -o ConnectTimeout=10",
         );
     }
-    let spec = crate::review_store::RunSpec {
-        timeout,
-        stdout_cap: 1 << 20,
-        stderr_cap: 64 << 10,
-        stdin: None,
-    };
-    let cap = crate::review_store::run_bounded(&mut cmd, &spec).map_err(BoundedGitError::Spawn)?;
-    if cap.timed_out {
-        return Err(BoundedGitError::Timeout(timeout));
+    // Every caller reports a deadline in words of its own.
+    let out = exec::told(|| cmd.output()).map_err(|e| match exec::Stopped::of(&e) {
+        Some(stopped) if stopped.timed_out() => BoundedGitError::Timeout(timeout),
+        _ => BoundedGitError::Spawn(e),
+    })?;
+    if !out.status.success() {
+        return Err(BoundedGitError::Failed {
+            status: out.status.code().unwrap_or(-1),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
     }
-    match cap.status {
-        Some(st) if st.success() => Ok(cap.stdout),
-        Some(st) => Err(BoundedGitError::Failed {
-            status: st.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&cap.stderr).trim().to_string(),
-        }),
-        None => Err(BoundedGitError::Timeout(timeout)),
-    }
+    Ok(out.stdout)
 }
 
 fn ssh_command_configured(repo_root: &Path) -> bool {

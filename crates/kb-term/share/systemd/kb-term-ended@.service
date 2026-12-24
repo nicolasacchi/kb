@@ -1,0 +1,8 @@
+[Unit]
+Description=kb-term exit record for %i
+# Started by OnFailure= of kb-term@%i.service. It only writes one small file
+# under the runtime directory; it never reaps, resumes or restarts anything.
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/kb-term record-exit --run-dir /run/kb-term --id %i

@@ -50,6 +50,18 @@ export interface TerminalPanelProps {
   onSwapSides?: () => void;
   /** PHUI-TERM, phone only: extra rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
+  /** Phone only: the More sheet's rows about which view the terminal has and how agents open. */
+  viewItems?: readonly MoreItem[];
+  /**
+   * The terminal's conversation, shown alone in its place (`convfirst/`). Absent: it has none (no verified session,
+   * or a harness without a view).
+   */
+  conversation?: {
+    /** Leave the terminal for it, once it has something to show. The terminal stays open, as any other one that is left. */
+    show: () => void;
+    /** The Conversation icon goes there, instead of opening the view over the terminal. */
+    first: boolean;
+  };
   /**
    * BHEAD: text pasted ONCE into the terminal when it first reaches live, via the
    * paste path and without Enter (one trailing newline is stripped). Never

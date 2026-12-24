@@ -15,6 +15,7 @@
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { bindNetworkKicks } from "./networkKicks";
+import { opensAsConversation } from "./openAs";
 import { premintTicket } from "./ticketStash";
 
 export type EngineKind = "desktop" | "phone";
@@ -290,8 +291,12 @@ export function clearPool(): void {
   changed();
 }
 
-/** The reader is about to open this terminal (press, Enter, a key): wake a sleeping engine, else pre-mint a ticket. */
+/**
+ * The reader is about to open this terminal (press, Enter, a key): wake a sleeping engine, else pre-mint a
+ * ticket. Nothing for one that opens as its conversation: it is not connected before the reader asks for it.
+ */
 export function prepareTerminal(termId: string): void {
+  if (opensAsConversation(termId)) return;
   const e = pool.get(termId);
   if (e === undefined || !e.engine.everLive()) {
     premintTicket(termId);

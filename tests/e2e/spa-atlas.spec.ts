@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE, PORT } from "./helpers";
 
 // v0.3 Atlas spec — exercises the full E4 + E5 pipeline:

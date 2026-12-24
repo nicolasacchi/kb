@@ -31,7 +31,11 @@ kb daemon doctor [--endpoint URL]   green/yellow/red health report
                                     token in its environment; and
                                     decode-skips, a yellow warning for rows
                                     the storage layer dropped from results:
-                                    try `kb reindex`)
+                                    try `kb reindex`; and browser: `browser
+                                    errors since boot: N (latest HH:MM
+                                    label)` from `GET /api/client-errors`,
+                                    yellow when N > 0, skipped on a daemon
+                                    that has no such route)
 kb daemon log-level [FILTER]        read (no arg) or set the daemon's FILE
    [--endpoint URL] [--json]        log filter (the ndjson layer) live —
                                     no restart, stderr/RUST_LOG untouched.
@@ -212,7 +216,8 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `status-*`, `distill-nudged-*`,
+                                    `status-*`, `save-*`,
+                                    `distill-nudged-*`,
                                     `distill-scan-*`, `waked-*`), and
                                     `--fix` removes them.
                                     `capture-spool-tmp`: temporary raw
@@ -227,6 +232,12 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     its transcript exists becomes a failed
                                     capture (`capture-failed-*`, shown while
                                     the transcript is less than a day old).
+                                    `unsaved-<id>`: a session whose agent no
+                                    longer saves it to its own file, since
+                                    when, and whether kb keeps a copy (omp:
+                                    yes; Claude Code: no, listed for a day).
+                                    The fix line names the command that
+                                    brings it back.
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
@@ -1203,8 +1214,8 @@ kb sessions commit-map [--since UNIX] [--offset] [--limit]
                                     Flat bulk commit↔session feed, offset-paginated
 kb sessions by-job <ulid>              W4/R8 — the grokclaude job join: every Claude Code session whose transcript invoked this job. Scopes: driver (invoked) or child (job's own capture)
 kb sessions by-commit <sha> [--json]   W0.6 — the sha→session reverse lookup (>= 7 hex chars)
-kb sessions recover <id> [--chain] [--out FILE]
-                                    v0.46 — the decoded transcript JSONL (`GET /{id}/raw`); `--chain` concatenates every part of a segmented session in order (continuation parts drop only their own adapter-meta header line)
+kb sessions recover <id> [--chain | --saved-copy] [--out FILE]
+                                    v0.46 — the decoded transcript JSONL (`GET /{id}/raw`); `--chain` concatenates every part of a segmented session in order (continuation parts drop only their own adapter-meta header line). `--saved-copy` writes the copy kb keeps on this machine of a session omp stopped saving to its own file, in omp's own format: quit that omp, then `omp --resume FILE` opens it with everything in it. It needs no daemon and never writes over an existing file (`kb doctor --hooks` lists the sessions; "When omp stops saving a session" in the hooks README says what happened)
 kb sessions read <id> [--json] [--live] [--follow]
                                     [--full|--tail N] [--turn A..B] [--grep PAT]
                                     Interpreted terminal transcript reader (header + turns + footer). Also [--context N] [--raw] [--width N] [--no-color]. `--live`/`--follow` read the harness's transcript file directly (`[sessions] live_transcripts_dir`), no daemon needed; `--follow` polls it every 750 ms and implies `--live`; exit 2 when the session is not live

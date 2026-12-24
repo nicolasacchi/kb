@@ -645,7 +645,7 @@ pub async fn agent_queue_route(
             ctxs.insert(i.repo.clone(), ctx);
         }
     }
-    let rows = tokio::task::spawn_blocking(move || {
+    let rows = crate::exec::spawn_blocking(move || {
         for i in inputs.iter_mut().filter(|i| !i.patchsets.is_empty()) {
             if let Some(ctx) = ctxs.get(&i.repo) {
                 attach_authored(ctx, i);

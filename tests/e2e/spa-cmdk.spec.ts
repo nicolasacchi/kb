@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE, PORT } from "./helpers";
 
 test.describe("Cmd+K search", () => {

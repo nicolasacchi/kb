@@ -17,6 +17,7 @@ pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
 pub mod conv_tail_cache;
+pub mod conv_tail_words;
 pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
@@ -94,6 +95,10 @@ pub struct TerminalState {
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
     pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
+    /// LIVEWORDS — what the omp session of a terminal somebody looks at is
+    /// writing now, scrubbed. In memory only (LF-7), bounded, short-lived; see
+    /// [`conv_tail_words`].
+    pub(crate) words: conv_tail_words::WordsBook,
     /// DRAFTQ — last operator input per terminal, stamped by the WebSocket
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].

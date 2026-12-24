@@ -7,6 +7,7 @@ import TerminalPrefsSection from "./TerminalPrefsSection";
 import { getPhoneDirectPref, getPhoneSuggestOff, resetPhoneDirectPrefForTest, resetPhoneSuggestForTest } from "./phoneDirectPref";
 import { PALETTE_CHORDS, resetPaletteChordForTest } from "../commands/palette/paletteChord";
 import { getContextLimit } from "../notify/contextFull";
+import { resetOpenAsForTest } from "../openAs";
 import { byId, maybeById, mount, type Mounted } from "./driveTestkit";
 
 let m: Mounted | null = null;
@@ -65,6 +66,22 @@ describe("the context notice", () => {
       expect(sel.value).toBe(v);
       expect(String(getContextLimit())).toBe(v);
     }
+  });
+});
+
+describe("Open agents as", () => {
+  it("offers Terminal, the default, and Conversation, and keeps the choice in this browser", () => {
+    resetOpenAsForTest();
+    m = mount(<TerminalPrefsSection />);
+    const sel = byId(m.host, "settings-open-as") as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.textContent)).toEqual(["Terminal", "Conversation"]);
+    expect(sel.value).toBe("terminal");
+    act(() => {
+      sel.value = "conversation";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(window.localStorage.getItem("kb.term.openAs")).toBe("conversation");
+    expect(sel.value).toBe("conversation");
   });
 });
 
