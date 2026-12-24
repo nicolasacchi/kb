@@ -286,10 +286,25 @@ pub struct ReviewStores {
     /// uuid → (taken at, stats): `store show` never walks a store more
     /// than once per [`STATS_TTL`].
     stats_cache: parking_lot::Mutex<HashMap<String, (std::time::Instant, seed::StoreStats)>>,
+    /// (store id, repo name) → the last [`ForgeAnswer`]. See
+    /// [`ReviewStores::forge_answer`] for the one thing it may be used for.
+    forge_answers: parking_lot::Mutex<HashMap<(i64, String), ForgeAnswer>>,
 }
 
 /// How long a store's disk walk is reused by `store show`.
 pub const STATS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long [`ReviewStores::forge_answer`] reuses a yes/no.
+const FORGE_ANSWER_TTL: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Did a credential for the forge answer, and for which binding of the store
+/// was it asked. Never the credential itself.
+struct ForgeAnswer {
+    asked: std::time::Instant,
+    base_url: Option<String>,
+    cred_account: Option<String>,
+    yes: bool,
+}
 
 /// Is `s` a kb-minted v4 uuid (lower-case hex, 8-4-4-4-12, version 4)?
 /// Checked before a DB-held uuid becomes a path or a config value.
@@ -566,6 +581,7 @@ impl ReviewStores {
             registrations: Default::default(),
             git_version: std::sync::OnceLock::new(),
             stats_cache: Default::default(),
+            forge_answers: Default::default(),
         }
     }
 
@@ -641,6 +657,34 @@ impl ReviewStores {
             .lock()
             .insert(uuid.to_string(), (std::time::Instant::now(), s.clone()));
         s
+    }
+
+    /// "Does this store have a forge credential", as answered less than
+    /// [`FORGE_ANSWER_TTL`] ago for the binding `row` has NOW. For the reason
+    /// TEXT of a review without PR metadata and nothing else: a fetch or a
+    /// forge call resolves its credential fresh every time, because the D12
+    /// account check happens in that resolution.
+    pub(crate) fn forge_answer(&self, row: &ReviewStoreRow, repo_name: &str) -> Option<bool> {
+        let answers = self.forge_answers.lock();
+        let a = answers.get(&(row.id, repo_name.to_string()))?;
+        (a.asked.elapsed() < FORGE_ANSWER_TTL
+            && a.base_url == row.base_url
+            && a.cred_account == row.cred_account)
+            .then_some(a.yes)
+    }
+
+    /// Keep `yes` for [`Self::forge_answer`]. `row` is the row read BEFORE
+    /// asking, so an answer that raced a changed binding is never reused.
+    pub(crate) fn keep_forge_answer(&self, row: &ReviewStoreRow, repo_name: &str, yes: bool) {
+        self.forge_answers.lock().insert(
+            (row.id, repo_name.to_string()),
+            ForgeAnswer {
+                asked: std::time::Instant::now(),
+                base_url: row.base_url.clone(),
+                cred_account: row.cred_account.clone(),
+                yes,
+            },
+        );
     }
 
     /// Store ids this process is seeding right now (boot must not reset
@@ -1441,7 +1485,10 @@ impl ReviewStores {
             .settings
             .fetch_credential_config(repo_name, row.cred_account.as_deref());
         let gh = GhCli::from_process_env();
-        let res = resolve_fetch_credential(&cfg, &url, &LiveProbes { gh: &gh, git })?;
+        let res = resolve_fetch_credential(&cfg, &url, &LiveProbes { gh: &gh, git });
+        // A newer answer than the kept one, whichever way it went.
+        self.forge_answers.lock().retain(|(id, _), _| *id != row.id);
+        let res = res?;
         let mut reason = res.reason.clone();
         if let FetchCredential::GhCli(g) = &res.credential {
             if g.broader_than_needed() {
@@ -2201,6 +2248,76 @@ mod tests {
             api.into_response().status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    /// The kept yes/no answers for its own store, repo and binding, for a
+    /// limited time, and is dropped when the store's credential is resolved
+    /// again (`credentials test`, `store sync`, a base fetch), also when that
+    /// resolution fails.
+    #[test]
+    fn a_kept_forge_answer_ends_with_its_binding_its_time_or_a_new_resolution() {
+        let td = tempfile::tempdir().unwrap();
+        // `deploy-key` is refused without starting a program.
+        let mut review = ReviewSection::default();
+        review.repos.push(crate::config::ReviewRepoEntry {
+            name: "a".into(),
+            credential: Some("deploy-key".into()),
+            ..Default::default()
+        });
+        let repos = [RepoEntry {
+            name: "a".into(),
+            path: td.path().join("work"),
+            projects: Vec::new(),
+        }];
+        let rs = ReviewStores::new(
+            &review,
+            td.path(),
+            &repos,
+            &HashMap::from([("a".into(), 1)]),
+        );
+        let store = crate::store::Store::open(&td.path().join("index.db")).unwrap();
+        let row = ReviewStoreRow {
+            id: 1,
+            uuid: "u".into(),
+            store_key: "github.com/acme/widgets".into(),
+            git_dir: "/nonexistent".into(),
+            base_url: Some("https://github.com/acme/widgets.git".into()),
+            base_url_source: None,
+            forge_kind: Some("github".into()),
+            forge_host: None,
+            forge_slug: None,
+            forge_verified: "verified".into(),
+            cred_kind: "gh-cli".into(),
+            cred_reason: None,
+            cred_account: Some("alice".into()),
+            key_fingerprint: None,
+            key_read_only: None,
+            state: "ready".into(),
+            state_json: None,
+            created_at: 0,
+        };
+        assert_eq!(rs.forge_answer(&row, "a"), None);
+        rs.keep_forge_answer(&row, "a", true);
+        assert_eq!(rs.forge_answer(&row, "a"), Some(true));
+        assert_eq!(rs.forge_answer(&row, "b"), None, "another member");
+
+        let mut other = row.clone();
+        other.cred_account = Some("bob".into());
+        assert_eq!(rs.forge_answer(&other, "a"), None, "another account");
+        other = row.clone();
+        other.base_url = Some("https://github.com/acme/other.git".into());
+        assert_eq!(rs.forge_answer(&other, "a"), None, "another project");
+
+        let refused = rs.resolve_credential(&store, &row, "a").unwrap_err();
+        assert!(refused.to_string().contains("deploy-key"), "{refused}");
+        assert_eq!(rs.forge_answer(&row, "a"), None, "resolved again");
+
+        rs.keep_forge_answer(&row, "a", false);
+        assert_eq!(rs.forge_answer(&row, "a"), Some(false));
+        for a in rs.forge_answers.lock().values_mut() {
+            a.asked = a.asked.checked_sub(FORGE_ANSWER_TTL).unwrap();
+        }
+        assert_eq!(rs.forge_answer(&row, "a"), None, "too old");
     }
 
     /// D12 — one member's entry drives a store-wide credential, and it is

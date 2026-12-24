@@ -2332,7 +2332,12 @@ table was NOT adopted; these are envelope.rs's".
 
 A `review list` that times out on a large repository is usually a first read: the
 daemon runs one git process per review whose diff it has not read since it
-started, and keeps the result in memory. Repeat the command.
+started, and keeps the result in memory. Repeat the command. A list with a
+review whose PR metadata is missing also asks `gh` whether it holds a
+credential, to say why (`pr_meta_unavailable_reason`). That yes or no is reused
+for 3 minutes, or until the store's credential or base URL changes; after a `gh
+auth login` run `kb-code credentials test` to have it asked again. It is used for
+this text only: every fetch and every forge call resolves its credential anew.
 
 A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
 these: the rest of the output is dropped and the verb keeps its own code. A
