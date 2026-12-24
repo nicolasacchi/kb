@@ -579,15 +579,15 @@ mod tests {
         // s-held already holds tA; the runner now says it is in tB.
         state
             .live_registry
-            .bind_attested("tA000001", 11, "s-held", "omp", None, now)
+            .bind_attested("ta000001", 11, "s-held", "omp", None, now)
             .unwrap();
         let before = told(&state).len();
         let entries = vec![
-            attested("tB000002", 12, "omp", "s-held"),
+            attested("tb000002", 12, "omp", "s-held"),
             // s-thief claims the terminal s-held holds.
-            attested("tA000001", 11, "omp", "s-thief"),
-            attested("tC000003", 13, "codex", "s-codex"),
-            attested("tD000004", 14, "omp", "../etc"),
+            attested("ta000001", 11, "omp", "s-thief"),
+            attested("tc000003", 13, "codex", "s-codex"),
+            attested("td000004", 14, "omp", "../etc"),
         ];
         assert_eq!(bind_entries(&state, &entries, now + 1), 0);
         assert_eq!(
@@ -595,18 +595,18 @@ mod tests {
                 .live_registry
                 .term_for_session("s-held", now + 1)
                 .as_deref(),
-            Some("tA000001")
+            Some("ta000001")
         );
         assert!(!state.live_registry.known_session_ids().contains("s-thief"));
         assert!(!state.live_registry.known_session_ids().contains("s-codex"));
         assert_eq!(told(&state).len(), before, "nothing was announced");
 
         // An ended session stays ended.
-        let _ended = state.live_registry.end_for_term("tA000001", now + 2);
+        let _ended = state.live_registry.end_for_term("ta000001", now + 2);
         assert_eq!(
             bind_entries(
                 &state,
-                &[attested("tE000005", 15, "omp", "s-held")],
+                &[attested("te000005", 15, "omp", "s-held")],
                 now + 3
             ),
             0
