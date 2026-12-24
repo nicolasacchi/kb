@@ -879,6 +879,56 @@ test(
 );
 TS
 
+# The first prompt runs the wake and the recall beside each other. The wake
+# reads the whole slate, so recall is told not to seed it again.
+mkdir -p "$TMPROOT/seed-hooks"
+cp "$TMPROOT/hooks/"*.sh "$TMPROOT/seed-hooks/"
+for h in kb-recall.sh kb-wake.sh; do
+  cat >"$TMPROOT/seed-hooks/$h" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null 2>&1
+printf '%s seed=%s sid=%s\n' "$(basename "$0")" "${KB_SLATE_SEED-unset}" "${KB_SESSION_ID-unset}" >>"$KB_SEED_LOG"
+exit 0
+STUB
+done
+export KB_SEED_LOG="$TMPROOT/seed.log"
+: >"$KB_SEED_LOG"
+cat >"$TMPROOT/omp-slate-seed.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const M: any = await import(process.env.KB_OMP_TS!);
+const LOG = process.env.KB_SEED_LOG!;
+const CWD = process.env.KB_TEST_CWD!;
+
+test("only the first prompt's recall gets KB_SLATE_SEED=0; the next one may seed", async () => {
+  delete process.env.KB_SLATE_SEED;
+  const handlers = new Map<string, any>();
+  M.default({ on: (e: string, h: any) => handlers.set(e, h) });
+  const ctx: any = {
+    cwd: CWD,
+    sessionManager: { getSessionId: () => "omp-seed-1", getCwd: () => CWD, getSessionFile: () => "" },
+  };
+  // The handler waits for both scripts, so their lines are there when it returns.
+  const prompt = async () => {
+    writeFileSync(LOG, "");
+    await handlers.get("before_agent_start")({ prompt: "x" }, ctx);
+    return readFileSync(LOG, "utf8").split("\n").filter(Boolean).sort();
+  };
+  try {
+    // The rest of the environment still reaches the script (the session id).
+    expect(await prompt()).toEqual([
+      "kb-recall.sh seed=0 sid=omp-seed-1",
+      "kb-wake.sh seed=unset sid=omp-seed-1",
+    ]);
+    expect(await prompt()).toEqual(["kb-recall.sh seed=unset sid=omp-seed-1"]);
+    expect(process.env.KB_SLATE_SEED).toBeUndefined();
+  } finally {
+    await handlers.get("session_shutdown")({}, ctx);
+  }
+});
+TS
+
 # Every tool, driven with values that look like options. A separate fake for
 # both CLIs prints its arguments one per line; `kb-code repos` answers the
 # extension's own probe.
@@ -1057,6 +1107,14 @@ else
   sed -n '1,80p' "$TMPROOT/bun.log"
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun.log" | sed 's/^/        /'
+
+if KB_HOOKS_DIR="$TMPROOT/seed-hooks" run_bun_test "$TMPROOT/omp-slate-seed.test.ts" "$TMPROOT/bun-seed.log"; then
+  ok "bun test: the first prompt's recall does not seed the slate the wake reads"
+else
+  bad "bun test (slate seed) failed"
+  sed -n '1,80p' "$TMPROOT/bun-seed.log"
+fi
+grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun-seed.log" | sed 's/^/        /'
 
 # HOME gets its own ~/.local/bin/kb here: whichBin prefers it, and the backend
 # test needs a fake that logs its arguments and answers with JSON.

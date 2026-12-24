@@ -51,7 +51,9 @@
 #   KB_PERM_WAIT_SECS        hard deadline of the whole wait (default 120,
 #                             clamped to 5..300). hooks.json gives this hook
 #                             130 s; raise both together.
-#   KB_PERM_POLL_SECS        seconds between polls (default 1, clamped 1..5).
+#   KB_PERM_POLL_SECS        seconds between polls (default 1, clamped 1..5) for
+#                             the first 15 seconds, then every 3 seconds (or this
+#                             value when it is longer).
 #
 # Every JSON body is built by jq from stdin; no argument is ever placed on a
 # command line or evaluated. There is no eval anywhere in this file. The token
@@ -122,17 +124,20 @@ export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 
-start="$(date +%s)" || exit 0
+start="${EPOCHSECONDS:-}"
+[ -n "$start" ] || start="$(date +%s)" || exit 0
 [[ "$start" =~ ^[0-9]+$ ]] || exit 0
 deadline=$((start + wait_secs))
 parent="$PPID"
 
-# remaining seconds before the deadline (0 when past)
+# remaining: sets LEFT to the seconds before the deadline (0 when past)
+LEFT=0
 remaining() {
-  local now
-  now="$(date +%s)" || { echo 0; return; }
-  [[ "$now" =~ ^[0-9]+$ ]] || { echo 0; return; }
-  if [ "$now" -ge "$deadline" ]; then echo 0; else echo $((deadline - now)); fi
+  local now="${EPOCHSECONDS:-}"
+  LEFT=0
+  [ -n "$now" ] || now="$(date +%s)" || return 0
+  [[ "$now" =~ ^[0-9]+$ ]] || return 0
+  [ "$now" -ge "$deadline" ] || LEFT=$((deadline - now))
 }
 
 # call <method> <url> [stdin-body-flag]: sets CODE and RESP. A transport
@@ -143,12 +148,12 @@ RESP=""
 PAYLOAD="$body"
 FINAL=0
 call() {
-  local method="$1" url="$2" withbody="${3:-}" left maxt out
+  local method="$1" url="$2" withbody="${3:-}" maxt out
   maxt=3
   if [ "$FINAL" != 1 ]; then
-    left="$(remaining)"
-    [ "$left" -gt 0 ] || { CODE=""; RESP=""; return 1; }
-    [ "$left" -ge "$maxt" ] || maxt="$left"
+    remaining
+    [ "$LEFT" -gt 0 ] || { CODE=""; RESP=""; return 1; }
+    [ "$LEFT" -ge "$maxt" ] || maxt="$LEFT"
   fi
   local -a args=(-s --max-time "$maxt" --connect-timeout 1 -w '\n%{http_code}' -X "$method")
   if [ -n "$withbody" ]; then
@@ -176,18 +181,24 @@ emit_deny() {
   jq -nc --arg m "$1" '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:({behavior:"deny"} + (if $m == "" then {} else {message:$m} end))}}'
 }
 
-# answer_of <reply>: print the decision when the reply is allow or deny.
-# Returns 0 when something was printed.
+# answer_of <reply>: sets STATE to the reply's state ('' for anything but the
+# four words the daemon sends) and prints the decision when it is allow or
+# deny. Returns 0 when something was printed.
+STATE=""
 answer_of() {
-  local st msg
-  st="$(printf '%s' "$1" | jq -r '.state // empty' 2>/dev/null)" || st=""
-  case "$st" in
+  local reply msg=""
+  # Line 1 = the state, the rest = the message.
+  reply="$(printf '%s' "$1" | jq -r '
+    (.state | if . == "pending" or . == "allow" or . == "deny" or . == "gone" then . else "" end),
+    (.message // "" | tostring)' 2>/dev/null)" || reply=""
+  STATE="${reply%%$'\n'*}"
+  case "$STATE" in
     allow)
       emit_allow
       return 0
       ;;
     deny)
-      msg="$(printf '%s' "$1" | jq -r '.message // empty' 2>/dev/null)" || msg=""
+      [ "$reply" = "$STATE" ] || msg="${reply#*$'\n'}"
       emit_deny "$msg"
       return 0
       ;;
@@ -221,7 +232,8 @@ while :; do
     giveup
     exit 0
   fi
-  if [ "$(remaining)" -le 0 ]; then
+  remaining
+  if [ "$LEFT" -le 0 ]; then
     giveup
     exit 0
   fi
@@ -230,8 +242,7 @@ while :; do
     exit 0
   fi
   if answer_of "$RESP"; then exit 0; fi
-  state="$(printf '%s' "$RESP" | jq -r '.state // empty' 2>/dev/null)" || state=""
-  case "$state" in
+  case "$STATE" in
     pending) ;;
     gone) exit 0 ;;
     *)
@@ -239,10 +250,16 @@ while :; do
       exit 0
       ;;
   esac
-  left="$(remaining)"
-  if [ "$left" -le 0 ]; then
+  remaining
+  if [ "$LEFT" -le 0 ]; then
     giveup
     exit 0
   fi
-  if [ "$left" -lt "$poll_secs" ]; then sleep "$left"; else sleep "$poll_secs"; fi
+  pause="$poll_secs"
+  [ $((wait_secs - LEFT)) -lt 15 ] || [ "$pause" -ge 3 ] || pause=3
+  [ "$LEFT" -ge "$pause" ] || pause="$LEFT"
+  # In the background, so that a signal is answered at once and not after the
+  # pause. Its output is closed: the harness reads this hook's until it ends.
+  sleep "$pause" </dev/null >/dev/null &
+  wait "$!"
 done

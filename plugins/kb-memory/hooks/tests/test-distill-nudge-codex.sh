@@ -89,6 +89,29 @@ else
   bad "marker caps the nudge at once per session (got: $out3)"
 fi
 
+# A commit appended after a scan still nudges; a remember seen in an earlier
+# scan still silences a later commit.
+for case in fire suppress; do
+  R="$TMPROOT/$case/growing.jsonl"
+  C="$TMPROOT/cache-grow-$case"
+  if [ "$case" = fire ]; then
+    head -2 "$TMPROOT/fire/rollout.jsonl" >"$R"
+    rest="$(tail -n +3 "$TMPROOT/fire/rollout.jsonl")"
+  else
+    { head -2 "$TMPROOT/suppress/rollout.jsonl"; tail -n 2 "$TMPROOT/suppress/rollout.jsonl"; } >"$R"
+    rest="$(sed -n '3,4p' "$TMPROOT/suppress/rollout.jsonl")"
+  fi
+  first="$(run_nudge "$R" "$C")"
+  printf '%s\n' "$rest" >>"$R"
+  second="$(run_nudge "$R" "$C")"
+  if [ "$case" = fire ]; then
+    [ -z "$first" ] && printf '%s' "$second" | grep -q '"systemMessage"' \
+      && ok "a commit appended after a scan fires" || bad "appended commit (first: $first second: $second)"
+  else
+    [ -z "$first$second" ] && ok "a remember seen earlier silences a later commit" || bad "earlier remember (first: $first second: $second)"
+  fi
+done
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

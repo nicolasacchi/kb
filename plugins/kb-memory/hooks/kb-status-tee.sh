@@ -12,7 +12,12 @@
 #   3. then forks ONE detached background job that derives the status object
 #      (model, context %, cost, git branch) and hands it to
 #      `kb-beat.sh <harness> status`, which owns the floor/dedupe marker and the
-#      curl. Nothing in step 3 can delay, alter or fail the visible line.
+#      curl. Nothing in step 3 can delay, alter or fail the visible line. A
+#      status line is redrawn far more often than it changes, so the job stops
+#      after its first jq when a beat was sent within the floor, or when these
+#      same values were already looked at within it (a second marker,
+#      status-checked-<session>). A changed value is held back only by the floor
+#      since the last beat.
 #
 # No wrapped command: prints nothing, exits 0. KB_BEAT=0, KB_BEAT_STATUS=0, no
 # KB_SESSIONS_DIR, no jq/curl, or a daemon that is down: a silent pure
@@ -53,43 +58,62 @@ command -v jq >/dev/null 2>&1 || exit "$rc"
 command -v curl >/dev/null 2>&1 || exit "$rc"
 [ -n "$input" ] || exit "$rc"
 
-_tee_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _tee_dir=""
-[ -n "$_tee_dir" ] && [ -x "$_tee_dir/kb-beat.sh" ] || exit "$rc"
+_tee_dir="${BASH_SOURCE[0]%/*}"
+[ "$_tee_dir" != "${BASH_SOURCE[0]}" ] || _tee_dir=.
+[ -x "$_tee_dir/kb-beat.sh" ] || exit "$rc"
 
 (
   # Fail open on every step: this job may never touch the caller's stdio.
   if [ -r "$_tee_dir/kb-hook-lib.sh" ]; then . "$_tee_dir/kb-hook-lib.sh" 2>/dev/null || true; fi
-  derived="$(printf '%s' "$input" | jq -c '
+  # Three outputs: the derived object, the session id, the cwd (last: only it
+  # could hold a newline). Rounded as the beat rounds, so that a change too
+  # small to be sent does not count as one.
+  content=1
+  [ "${KB_BEAT_CONTENT:-}" != "0" ] || content=0
+  lines="$(printf '%s' "$input" | jq -r --argjson content "$content" '
     def num: if type == "number" then . else null end;
-    def pct: num | if . != null and . >= 0 and . <= 100 then . else null end;
-    def usd: num | if . != null and . >= 0 then . else null end;
+    def pct: num | if . != null and . >= 0 and . <= 100 then round else null end;
+    def usd: num | if . != null and . >= 0 then ((. * 100 | round) / 100) else null end;
     def str: if type == "string" and . != "" then . else null end;
     def get(f): try f catch null;
     { session_id: get(.session_id | str),
-      title: get(.session_name | str),
+      title: (if $content == 1 then get(.session_name | str) else null end),
       cwd: get((.workspace.current_dir // .cwd) | str),
       status: ({ model: get((.model | if type == "object" then (.display_name // .id) else . end) | str),
                  context_pct: get(.context_window.used_percentage | pct),
                  cost_usd: get(.cost.total_cost_usd | usd) }
                | with_entries(select(.value != null))) }
-    | select(.session_id != null)' 2>/dev/null)" || exit 0
-  [ -n "$derived" ] || exit 0
-  sid="$(printf '%s' "$derived" | jq -r '.session_id' 2>/dev/null)"
-  cwd="$(printf '%s' "$derived" | jq -r '.cwd // empty' 2>/dev/null)"
+    | select(.session_id != null)
+    | tojson, .session_id, (.cwd // "")' 2>/dev/null)" || exit 0
+  [ -n "$lines" ] || exit 0
+  derived="${lines%%$'\n'*}"
+  rest="${lines#*$'\n'}"
+  sid="${rest%%$'\n'*}"
+  cwd=""
+  [ "$rest" = "$sid" ] || cwd="${rest#*$'\n'}"
 
   # Cheap pre-gate: a send inside the floor is held anyway (kb-beat.sh decides
   # for real), so skip the git + jq work while the marker is fresh.
   min="${KB_STATUS_MIN_INTERVAL_SECS:-5}"
   case "$min" in '' | *[!0-9]*) min=5 ;; esac
   if command -v hook_sid_key >/dev/null 2>&1; then
-    f="${XDG_CACHE_HOME:-$HOME/.cache}/kb/status-$(hook_sid_key "$sid")"
-    last_ts=""
-    [ -r "$f" ] && { IFS= read -r last_ts <"$f"; } 2>/dev/null
-    now="${KB_STATUS_NOW:-$(date +%s 2>/dev/null)}"
-    case "$last_ts:$now" in
-      *[!0-9:]* | :* | *:) ;;
-      *) [ $((now - last_ts)) -ge "$min" ] || exit 0 ;;
-    esac
+    now="${KB_STATUS_NOW:-${EPOCHSECONDS:-$(date +%s 2>/dev/null)}}"
+    within_floor() { # <epoch> - exit 0 when it is less than the floor ago
+      case "$1:$now" in *[!0-9:]* | :* | *:) return 1 ;; esac
+      [ $((now - $1)) -ge 0 ] && [ $((now - $1)) -lt "$min" ]
+    }
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
+    key="$(hook_sid_key "$sid")"
+    sent_at=""
+    [ -r "$cache/status-$key" ] && { IFS= read -r sent_at <"$cache/status-$key"; }
+    if within_floor "$sent_at"; then exit 0; fi
+    checked_at=""
+    checked=""
+    [ -r "$cache/status-checked-$key" ] \
+      && { IFS= read -r checked_at; IFS= read -r checked; } <"$cache/status-checked-$key"
+    if [ "$checked" = "$derived" ] && within_floor "$checked_at"; then exit 0; fi
+    [ -d "$cache" ] || mkdir -p "$cache"
+    printf '%s\n%s\n' "$now" "$derived" >"$cache/status-checked-$key"
   fi
 
   branch=""

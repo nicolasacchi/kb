@@ -12,9 +12,11 @@
 //!
 //! `--line` prints a single counts-only line (nothing when nothing is due)
 //! and prints it at most once per UTC day, so a SessionStart hook can call it
-//! without becoming noise. The day stamp is read BEFORE anything is asked of
-//! the daemon, so a line already shown today costs no request at all. `kb-wake.sh` (SessionStart) calls it; a daemon that
-//! is down or a CLI without the verb stays silent there.
+//! without becoming noise. Both answers are remembered under the cache dir
+//! (a shown line: for the day; nothing due: for an hour) and read BEFORE
+//! anything is asked of the daemon, so most session starts send no request at
+//! all. `kb-wake.sh` (SessionStart) calls it; a daemon that is down or a CLI
+//! without the verb stays silent there.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -244,6 +246,21 @@ pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
     Some(line)
 }
 
+/// How long a "nothing is due" answer of `--line` stands. Short, because a
+/// chore can become due at any time and must still show the same day.
+pub const NOTHING_DUE_SECS: i64 = 3_600;
+
+/// Does `stamp` (unix seconds, a line end, the directory it was asked from)
+/// still say that nothing is due here? The directory counts because the slate
+/// chores belong to the project one stands in.
+pub fn still_nothing_due(stamp: Option<&str>, cwd: &str, now_unix: i64) -> bool {
+    let Some((at, dir)) = stamp.and_then(|s| s.split_once('\n')) else {
+        return false;
+    };
+    let age = at.parse().ok().and_then(|at| now_unix.checked_sub(at));
+    dir == cwd && age.is_some_and(|age| (0..NOTHING_DUE_SECS).contains(&age))
+}
+
 /// Rate limit for `--line`: emit unless the last emission was today (UTC).
 pub fn should_emit(last_day: Option<&str>, today: &str) -> bool {
     last_day.map(str::trim) != Some(today)
@@ -313,6 +330,7 @@ async fn gather(
     daemon: Option<&str>,
     bearer: Option<&str>,
     cwd: &Path,
+    cache: Option<&Path>,
     line: bool,
 ) -> Result<ChoreInputs> {
     let lanes = Lanes {
@@ -408,8 +426,8 @@ async fn gather(
         })
         .await;
 
-    let stale_markers = cache_dir()
-        .and_then(|d| count_stale_markers(&d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
+    let stale_markers =
+        cache.and_then(|d| count_stale_markers(d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
     Ok(ChoreInputs {
         undistilled,
         slate,
@@ -448,45 +466,103 @@ fn unavailable(i: &ChoreInputs) -> Vec<&'static str> {
     v
 }
 
+fn read_stamp(path: Option<&Path>) -> Option<String> {
+    std::fs::read_to_string(path?).ok()
+}
+
+fn write_stamp(path: Option<&Path>, text: &str) {
+    if let Some(path) = path {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// What `--line` makes of the lanes it read.
+#[derive(Debug, PartialEq, Eq)]
+enum LineAnswer {
+    Say(String),
+    /// Every queue was read and none is due.
+    NothingDue,
+    /// Nothing to say, but not known to be nothing: a queue that could not be
+    /// read, or a build skew the hook just reported itself.
+    Unknown,
+}
+
+/// Pure. A lane that ran out of time is always named, so such an answer is
+/// never taken for "nothing is due".
+fn line_answer(inputs: &ChoreInputs, skew_shown: bool) -> LineAnswer {
+    let due = decide(inputs);
+    if let Some(text) = count_line(&line_due(&due, skew_shown), &inputs.late) {
+        return LineAnswer::Say(text);
+    }
+    let queues_read =
+        inputs.undistilled.is_some() && inputs.triage_items.is_some() && inputs.slate.is_some();
+    if due.is_empty() && queues_read {
+        LineAnswer::NothingDue
+    } else {
+        LineAnswer::Unknown
+    }
+}
+
+/// The `--line` answer, `None` for silence. It runs in every session start,
+/// so the stamps come first: only when neither holds is the daemon asked.
+async fn line_text(
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    cwd: &Path,
+    cache: Option<&Path>,
+    now: chrono::DateTime<chrono::Utc>,
+    skew_shown: bool,
+) -> Option<String> {
+    let day_stamp = cache.map(|d| d.join("chores-line-day"));
+    let quiet_stamp = cache.map(|d| d.join("chores-line-quiet"));
+    let today = now.format("%Y-%m-%d").to_string();
+    if !should_emit(read_stamp(day_stamp.as_deref()).as_deref(), &today) {
+        return None;
+    }
+    let here = cwd.to_string_lossy();
+    let quiet = read_stamp(quiet_stamp.as_deref());
+    if still_nothing_due(quiet.as_deref(), &here, now.timestamp()) {
+        return None;
+    }
+    // An unreachable daemon must stay silent, not print an error into the
+    // session.
+    let inputs = gather(daemon, bearer, cwd, cache, true).await.ok()?;
+    match line_answer(&inputs, skew_shown) {
+        LineAnswer::Say(text) => {
+            write_stamp(day_stamp.as_deref(), &today);
+            Some(text)
+        }
+        LineAnswer::NothingDue => {
+            let stamp = format!("{}\n{here}", now.timestamp());
+            write_stamp(quiet_stamp.as_deref(), &stamp);
+            None
+        }
+        LineAnswer::Unknown => None,
+    }
+}
+
 pub async fn run(
     json_out: bool,
     line: bool,
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
-    let day_marker = cache_dir().map(|d| d.join("chores-line-day"));
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    if line {
-        let last = day_marker
-            .as_ref()
-            .and_then(|m| std::fs::read_to_string(m).ok());
-        if !should_emit(last.as_deref(), &today) {
-            return Ok(());
-        }
-    }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let inputs = match gather(daemon, bearer, &cwd, line).await {
-        Ok(i) => i,
-        // `--line` runs from a session-start hook: an unreachable daemon
-        // must stay silent, not print an error into the session.
-        Err(_) if line => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let due = decide(&inputs);
+    let cache = cache_dir();
     if line {
         let skew_shown = std::env::var("KB_SKEW_SHOWN").as_deref() == Ok("1");
-        let Some(text) = count_line(&line_due(&due, skew_shown), &inputs.late) else {
-            return Ok(());
-        };
-        if let Some(m) = &day_marker {
-            if let Some(parent) = m.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(m, &today);
+        let now = chrono::Utc::now();
+        let text = line_text(daemon, bearer, &cwd, cache.as_deref(), now, skew_shown).await;
+        if let Some(text) = text {
+            println!("{text}");
         }
-        println!("{text}");
         return Ok(());
     }
+    let inputs = gather(daemon, bearer, &cwd, cache.as_deref(), false).await?;
+    let due = decide(&inputs);
     if json_out {
         let rows: Vec<Value> = due
             .iter()
@@ -687,6 +763,68 @@ mod tests {
         assert!(should_emit(Some("2026-10-02"), "2026-10-03"));
         assert!(!should_emit(Some("2026-10-03"), "2026-10-03"));
         assert!(!should_emit(Some("2026-10-03\n"), "2026-10-03"));
+    }
+
+    #[test]
+    fn a_nothing_due_answer_stands_for_an_hour_in_one_directory() {
+        let now = 1_700_000_000;
+        let stamp = format!("{now}\n/p/a");
+        assert!(still_nothing_due(Some(&stamp), "/p/a", now));
+        assert!(still_nothing_due(Some(&stamp), "/p/a", now + 3_599));
+        assert!(!still_nothing_due(Some(&stamp), "/p/a", now + 3_600));
+        assert!(!still_nothing_due(Some(&stamp), "/p/b", now));
+        // A clock that went back must not make the answer last longer.
+        assert!(!still_nothing_due(Some(&stamp), "/p/a", now - 1));
+        for bad in ["", "1700000000", "x\n/p/a", "-9223372036854775808\n/p/a"] {
+            assert!(!still_nothing_due(Some(bad), "/p/a", now), "{bad:?}");
+        }
+        assert!(!still_nothing_due(None, "/p/a", now));
+    }
+
+    #[test]
+    fn only_a_known_nothing_is_remembered_as_nothing_due() {
+        let nothing = || ChoreInputs {
+            undistilled: Some(0),
+            triage_items: Some(0),
+            slate: Some(None),
+            ..ChoreInputs::default()
+        };
+        assert_eq!(line_answer(&nothing(), false), LineAnswer::NothingDue);
+        // A queue that could not be read.
+        for unread in [
+            ChoreInputs {
+                undistilled: None,
+                ..nothing()
+            },
+            ChoreInputs {
+                triage_items: None,
+                ..nothing()
+            },
+            ChoreInputs {
+                slate: None,
+                ..nothing()
+            },
+        ] {
+            assert_eq!(line_answer(&unread, false), LineAnswer::Unknown);
+        }
+        // A skew the hook reported itself is still there.
+        let skewed = ChoreInputs {
+            cli_skew: Some(skew_between("abc1234", "def5678")),
+            ..nothing()
+        };
+        assert_eq!(line_answer(&skewed, true), LineAnswer::Unknown);
+        assert!(matches!(line_answer(&skewed, false), LineAnswer::Say(_)));
+        // A lane that ran out of time is said, even when it is none of the queues.
+        let late = ChoreInputs {
+            late: vec!["resurface"],
+            ..nothing()
+        };
+        assert_eq!(
+            line_answer(&late, false),
+            LineAnswer::Say(
+                "kb chores: 0 due; not checked in time: resurface — run `kb chores`".into()
+            )
+        );
     }
 
     #[test]

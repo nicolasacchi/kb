@@ -822,6 +822,48 @@ async fn turn_route_known_project_narrows_recall() {
     assert_eq!(all, vec!["memory-a", "memory-b"], "unscoped sees both");
     let scoped = kbs_of("/api/turn?q=zirconium&lanes=recall&project=memory-a".to_string()).await;
     assert_eq!(scoped, vec!["memory-a"], "known project must narrow recall");
+
+    // The turn-1 counts are the ones `kb context` gets for the same project:
+    // its memories only, and what is open on its slate.
+    let asked = client
+        .post(url(addr, "/api/slates/a/posts"))
+        .json(&serde_json::json!({
+            "kind": "ask",
+            "line": "which alloy is next?",
+            "prov": {"harness": "claude", "session_id": "sess-a"}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asked.status().as_u16(), 201);
+    let field_of = |path: &'static str, field: &'static str| {
+        let client = client.clone();
+        async move {
+            let v: serde_json::Value = client
+                .get(url(addr, path))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v[field].as_str().unwrap().to_string()
+        }
+    };
+    let pack = field_of(
+        "/api/context?q=zirconium&memory_project=memory-a&memory_visible_to=a,memory-a",
+        "scent",
+    )
+    .await;
+    let fleet = field_of("/api/context?q=zirconium", "scent").await;
+    assert_ne!(pack, fleet, "the fixture tells the two scopes apart");
+    assert!(pack.contains("1 slate item in play"), "{pack}");
+    let turn = field_of(
+        "/api/turn?q=zirconium&lanes=context&project=memory-a&visible_to=a,memory-a",
+        "text",
+    )
+    .await;
+    assert!(turn.contains(&format!(" — {pack}.\n")), "{pack}\n{turn}");
 }
 
 /// v044-F6 — `?counts=false` is the per-prompt pre-flight: config fields

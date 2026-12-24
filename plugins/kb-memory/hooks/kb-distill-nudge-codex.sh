@@ -6,8 +6,9 @@
 # kb-capture-codex.sh's header for the verified rollout -> Claude-shape
 # mapping this reuses (MI-W0.3, codex nudge parity).
 #
-# Deterministic and LLM-free: two greps over the rollout file named by
-# .transcript_path, no daemon round-trip. A codex tool-call line
+# Deterministic and LLM-free: a grep over what was appended to the rollout file
+# named by .transcript_path since the last Stop (kb-hook-lib.sh hook_scan_new),
+# no daemon round-trip. A codex tool-call line
 # (`function_call`, name exec_command/shell/local_shell) encodes its shell
 # command as an escaped-JSON string nested inside "arguments" — rather
 # than replicate that nesting in a regex, this greps for the tool-call
@@ -40,28 +41,36 @@
 command -v kb >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
-# Call only after the commit-without-remember check. Slate stdout is
-# discarded so it cannot corrupt the systemMessage. Never blocks.
-. "$(dirname "$0")/kb-hook-lib.sh" 2>/dev/null || {
+# Shared helpers (hook_sid_key, hook_marker_seen, hook_scan_new).
+hook_dir="${0%/*}"
+[ "$hook_dir" != "$0" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || {
   # No shared lib => no unified session key: fail open (nothing to do).
   exit 0
 }
 
-input="$(cat)"
-tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
+tpath="$(jq -r '.transcript_path // empty' 2>/dev/null)"
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
 
-meta="$(head -1 "$tpath" 2>/dev/null | jq -c 'select(.type == "session_meta") | .payload' 2>/dev/null)"
-sid="$(jq -r '.id // empty' <<<"$meta" 2>/dev/null)"
+meta=""
+IFS= read -r meta 2>/dev/null <"$tpath" || true
+sid="$(jq -r 'select(.type == "session_meta") | .payload.id // empty' <<<"$meta" 2>/dev/null)"
 [ -n "$sid" ] || exit 0
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 marker="$marker_dir/distill-nudged-codex-$(hook_sid_key "$sid")"
 hook_marker_seen "$marker_dir/distill-nudged-codex-" "$sid" && exit 0
 
-grep -E '"name":"(exec_command|shell|local_shell)"' "$tpath" 2>/dev/null \
-  | grep -qE 'git commit' || exit 0
-grep -qE 'remembered [0-9a-f]{12}' "$tpath" 2>/dev/null && exit 0
+# New lines only: the first remember or the first commit settles the session.
+scan="$marker_dir/distill-scan-codex-$(hook_sid_key "$sid")"
+lines="$(hook_scan_new "$scan" "$tpath")" || exit 0
+[ -n "$lines" ] || exit 0
+if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
+  hook_scan_done "$scan"
+  exit 0
+fi
+LC_ALL=C grep -aE '"name":"(exec_command|shell|local_shell)"' <<<"$lines" 2>/dev/null \
+  | LC_ALL=C grep -qaF 'git commit' || exit 0
 
 mkdir -p "$marker_dir" 2>/dev/null && : >"$marker" 2>/dev/null
 jq -n --arg sid "$sid" '{systemMessage:

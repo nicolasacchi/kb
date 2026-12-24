@@ -47,7 +47,9 @@ different event. No fallback event was needed.
 **Caps + dedupe**: at most 3 injections per Claude Code session; a given
 `(repo, path)` pair is injected at most once per session — both tracked in
 `~/.cache/kb-code/why-hook-seen-<session_id>` (one line per injection; its
-line count IS the counter).
+line count IS the counter). A file whose answer was not good enough to inject
+is noted in `why-hook-miss-<session_id>` and not asked about again in that
+session; a failed request is not noted.
 
 **Fails open everywhere**: missing `jq`/`curl`, kb-code daemon unreachable,
 malformed JSON, no repo match, `fuzzy`/`none` confidence, cap hit, dedupe

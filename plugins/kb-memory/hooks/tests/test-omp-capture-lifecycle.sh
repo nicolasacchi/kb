@@ -6,7 +6,8 @@
 # process group as a backstop. An aborted session_stop (omp's 30 s budget) only stops the
 # handler WAITING: the capture keeps running detached and lands (operator
 # ruling), still bounded by the timeout - and run()'s plain behaviour for every other
-# hook is unchanged.
+# hook is unchanged. Neither a turn end nor a compaction waits for the capture;
+# session_shutdown does, and an omp that exits first still leaves one.
 #
 # The extension is driven WITHOUT omp (the fake `pi` of test-omp-slate.sh); the
 # capture script is a stub that records its pids. Every pid this test sees is
@@ -51,7 +52,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$TMPROOT/hooks" "$TMPROOT/repo"
+mkdir -p "$TMPROOT/hooks" "$TMPROOT/repo" "$TMPROOT/bin"
+# The compaction handler reads the slate through `kb`.
+cat >"$TMPROOT/bin/kb" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" = "slate open" ] || exit 1
+printf '%s\n' '{"text":"NOW synthetic slate line\n","head_seq":3}'
+STUB
+chmod +x "$TMPROOT/bin/kb"
 for h in kb-recall.sh kb-wake.sh kb-beat.sh kb-beat-throttle.sh kb-distill-nudge-omp.sh; do
   printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\nexit 0\n' >"$TMPROOT/hooks/$h"
   chmod +x "$TMPROOT/hooks/$h"
@@ -96,9 +104,12 @@ const SID = "omp-capture-lifecycle-sid";
 const FILE = `${ROOT}/session.jsonl`;
 writeFileSync(FILE, "{}\n");
 
+delete process.env.KB_CAPTURE_STOP_DETACH;
+// A person at the session; `{ ...ctx, hasUI: false }` is a headless one.
 const ctx: any = {
   cwd: process.env.KB_TEST_CWD,
-  hasUI: false,
+  hasUI: true,
+  ui: { notify: () => {}, setStatus: () => {} },
   sessionManager: { getSessionId: () => SID, getCwd: () => process.env.KB_TEST_CWD, getSessionFile: () => FILE },
 };
 
@@ -200,6 +211,7 @@ wait $!
 echo landed >"$STUB_DIR/landed"
 `);
   process.env.KB_CAPTURE_TIMEOUT_MS = "120000";
+  process.env.KB_CAPTURE_STOP_DETACH = "0"; // the mode in which a turn end waits
   const handlers = makePi();
   const ac = new AbortController();
   let returned = false;
@@ -207,8 +219,10 @@ echo landed >"$STUB_DIR/landed"
   expect(await until(() => s.rd("script.pid") !== "", 4_000)).toBe(true);
   const script = Number(s.rd("script.pid"));
   await sleep(200);
+  expect(returned).toBe(false);
   ac.abort();
   await p;
+  delete process.env.KB_CAPTURE_STOP_DETACH;
   expect(returned).toBe(true); // the handler stopped waiting ...
   expect(alive(script)).toBe(true); // ... the capture was NOT cancelled ...
   expect(s.rd("got-term")).toBe("");
@@ -230,6 +244,7 @@ echo $! >"$STUB_DIR/grandchild.pid"
 trap 'echo term >"$STUB_DIR/got-term"; kill "$(cat "$STUB_DIR/grandchild.pid")" 2>/dev/null; exit 0' TERM
 wait
 `);
+  process.env.KB_CAPTURE_STOP_DETACH = "0";
   const handlers = makePi();
   const ac = new AbortController();
   const p = handlers.get("session_stop")({ signal: ac.signal, session_file: FILE }, ctx);
@@ -238,6 +253,7 @@ wait
   const grand = Number(s.rd("grandchild.pid"));
   ac.abort();
   await p;
+  delete process.env.KB_CAPTURE_STOP_DETACH;
   await sleep(300);
   expect(alive(script)).toBe(true); // abort alone does not stop it
   expect(s.rd("got-term")).toBe("");
@@ -258,10 +274,113 @@ test("a capture that finishes normally is left alone", async () => {
   expect(Date.now() - t0).toBeLessThan(3_000);
   expect(existsSync(`${dir}/done.pid`)).toBe(true);
 });
+
+// A capture that runs until the test lets it go (or gives up after 10 s), and
+// that a second request leaves alone, as the real adapter's lock does.
+function heldCapture(name: string) {
+  const s = stub(name);
+  writeFileSync(`${ROOT}/hooks/kb-capture-omp.sh`, `#!/usr/bin/env bash
+cat >/dev/null
+if ! mkdir "$STUB_DIR/lock" 2>/dev/null; then echo x >>"$STUB_DIR/coalesced"; exit 0; fi
+echo $$ >"$STUB_DIR/script.pid"
+for ((i = 0; i < 200; i++)); do
+  [ -e "$STUB_DIR/go" ] && { echo landed >"$STUB_DIR/landed"; exit 0; }
+  sleep 0.05
+done
+`);
+  process.env.KB_CAPTURE_TIMEOUT_MS = "120000";
+  return { ...s, go: () => writeFileSync(`${s.dir}/go`, "") };
+}
+
+test("a turn end does not wait for the capture; session_shutdown waits for the one still running", async () => {
+  const s = heldCapture("stop-free");
+  const handlers = makePi();
+  // Returning at all is the point: the stub holds until `go`.
+  await handlers.get("session_stop")({ session_file: FILE }, ctx);
+  expect(s.rd("landed")).toBe("");
+  expect(await until(() => s.rd("script.pid") !== "", 4_000)).toBe(true);
+  let left = false;
+  const p = handlers.get("session_shutdown")({}, ctx).then(() => { left = true; });
+  // Its own capture returned at once (one is running) ...
+  expect(await until(() => s.rd("coalesced") === "x", 4_000)).toBe(true);
+  await sleep(200);
+  expect(left).toBe(false); // ... and that is not the end of the wait
+  s.go();
+  await p;
+  expect(s.rd("landed")).toBe("landed");
+});
+
+test("a compaction returns its context while the capture is still running, and the capture lands", async () => {
+  const s = heldCapture("compact-free");
+  const handlers = makePi();
+  const out = await handlers.get("session.compacting")({}, ctx);
+  expect(out.context).toContain("NOW synthetic slate line");
+  expect(s.rd("landed")).toBe("");
+  s.go();
+  expect(await until(() => s.rd("landed") === "landed", 4_000)).toBe(true);
+});
+
+// A headless omp can be a container's main process: its exit kills the capture.
+for (const [name, detach, hasUI] of [["headless", undefined, false], ["setting", "0", true]] as const) {
+  test(`a turn end waits for the capture (${name})`, async () => {
+    const s = heldCapture(`stop-sync-${name}`);
+    if (detach !== undefined) process.env.KB_CAPTURE_STOP_DETACH = detach;
+    try {
+      const handlers = makePi();
+      let returned = false;
+      const p = handlers.get("session_stop")({ session_file: FILE }, { ...ctx, hasUI }).then(() => { returned = true; });
+      expect(await until(() => s.rd("script.pid") !== "", 4_000)).toBe(true);
+      await sleep(200);
+      expect(returned).toBe(false);
+      s.go();
+      await p;
+      expect(s.rd("landed")).toBe("landed");
+    } finally {
+      delete process.env.KB_CAPTURE_STOP_DETACH;
+    }
+  });
+}
+
+test("KB_CAPTURE_STOP_DETACH=1 does not wait even when headless", async () => {
+  const s = heldCapture("stop-forced");
+  process.env.KB_CAPTURE_STOP_DETACH = "1";
+  try {
+    // Returning at all is the point: the stub holds until `go`.
+    await makePi().get("session_stop")({ session_file: FILE }, { ...ctx, hasUI: false });
+    expect(s.rd("landed")).toBe("");
+    s.go();
+    expect(await until(() => s.rd("landed") === "landed", 4_000)).toBe(true);
+  } finally {
+    delete process.env.KB_CAPTURE_STOP_DETACH;
+  }
+});
+
+test("a process that exits right after a turn still leaves a capture", async () => {
+  const s = heldCapture("exit-after-turn");
+  // The host leaves while the capture runs, as omp does when the 2 s of
+  // session_shutdown are over.
+  writeFileSync(`${ROOT}/host.ts`, `
+const M: any = await import(process.env.KB_OMP_TS!);
+const handlers = new Map<string, any>();
+M.default({ on: (e: string, h: any) => handlers.set(e, h) });
+const cwd = process.env.KB_TEST_CWD!;
+const file = process.env.TMPROOT + "/session.jsonl";
+const ctx = { cwd, hasUI: true, ui: { notify: () => {} }, sessionManager: { getSessionId: () => "omp-exit-sid", getCwd: () => cwd, getSessionFile: () => file } };
+await handlers.get("session_stop")({ session_file: file }, ctx);
+await Promise.race([handlers.get("session_shutdown")({}, ctx), new Promise((r) => setTimeout(r, 100))]);
+process.exit(7);
+export {};
+`);
+  const host = Bun.spawn([process.execPath, "run", `${ROOT}/host.ts`], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
+  expect(await host.exited).toBe(7);
+  expect(s.rd("landed")).toBe(""); // it had not finished when its host left
+  s.go();
+  expect(await until(() => s.rd("landed") === "landed", 4_000)).toBe(true);
+});
 TS
 
-if ( cd "$TMPROOT" && HOME="$TMPROOT" KB_OMP_TS="$OMP_TS" bun test "$TMPROOT/capture-lifecycle.test.ts" ) >"$TMPROOT/bun.log" 2>&1; then
-  ok "bun test: owned spawn, TERM-then-group-KILL on timeout, abort = stop waiting (capture lands, still bounded), normal completion untouched"
+if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" bun test "$TMPROOT/capture-lifecycle.test.ts" ) >"$TMPROOT/bun.log" 2>&1; then
+  ok "bun test: owned spawn, TERM-then-group-KILL on timeout, abort = stop waiting (capture lands, still bounded), turn end and compaction do not wait, shutdown does"
 else
   bad "bun test failed"
   sed -n '1,80p' "$TMPROOT/bun.log"

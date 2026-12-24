@@ -499,61 +499,138 @@ pub struct ResolvedCommit {
 /// Record Separator before the free-form (possibly multi-line) trailers
 /// block — neither appears in a subject/author/trailer line, so the split is
 /// unambiguous even when a trailer value is empty.
-const RESOLVE_FMT: &str = "--format=%H%x1f%s%x1f%an <%ae>%x1f%P%x1e%(trailers:only,unfold)";
+const COMMIT_FIELDS: &str = "%H%x1f%s%x1f%an <%ae>%x1f%P%x1e%(trailers:only,unfold)";
+
+/// Read one [`COMMIT_FIELDS`] record. `None` when it is not one (`git show`
+/// also prints trees and blobs, which ignore the format).
+fn parse_commit(record: &str, root: &str) -> Option<ResolvedCommit> {
+    let (head, trailers) = record.split_once('\u{1e}').unwrap_or((record, ""));
+    let mut f = head.split('\u{1f}');
+    let (sha_full, subject, author, parents) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    Some(ResolvedCommit {
+        resolved: true,
+        sha_full: Some(sha_full.to_string()),
+        repo_root: Some(root.to_string()),
+        subject: (!subject.is_empty()).then(|| subject.to_string()),
+        author: (!author.is_empty()).then(|| author.to_string()),
+        parents: Some(parents.split_whitespace().count() as u32),
+        trailers: trailers
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+    })
+}
 
 /// Resolve one detected commit sha via `git -C <cwd's repo root> show -s
-/// <sha>` — ONE process per sha. `sha` need not be full (`git show` resolves
-/// any unambiguous prefix); rejected outright when it isn't a plausible hex
-/// token (`is_hex_sha`), so a caller can't smuggle a revision expression or a
-/// `git` option through the transcript-detected string.
+/// <sha>`. `sha` need not be full (`git show` resolves any unambiguous
+/// prefix); rejected outright when it isn't a plausible hex token
+/// (`is_hex_sha`), so a caller can't smuggle a revision expression or a `git`
+/// option through the transcript-detected string. For several shas of one
+/// repo use [`resolve_commits`].
 pub async fn resolve_commit(cwd: &Path, sha: &str) -> ResolvedCommit {
     if !is_hex_sha(sha) {
         return ResolvedCommit::default();
     }
-    let Some(root) = find_git_root(cwd) else {
-        return ResolvedCommit::default();
-    };
-    let root_str = root.to_string_lossy().to_string();
-    let not_found = ResolvedCommit {
-        repo_root: Some(root_str.clone()),
-        ..Default::default()
-    };
-    let mut cmd = git_command(&root, "show");
-    cmd.args(["-s", RESOLVE_FMT]).arg(sha);
-    let output = match git_output(cmd).await {
-        Ok(o) if o.status.success() => o,
+    match find_git_root(cwd) {
+        Some(root) => resolve_at(&root, sha).await,
+        None => ResolvedCommit::default(),
+    }
+}
+
+/// [`resolve_commit`] for a validated `sha` in a known repo root.
+async fn resolve_at(root: &Path, sha: &str) -> ResolvedCommit {
+    let repo = root.to_string_lossy();
+    let mut cmd = git_command(root, "show");
+    cmd.args(["-s", &format!("--format={COMMIT_FIELDS}"), sha, "--"]);
+    let resolved = match git_output(cmd).await {
+        Ok(o) if o.status.success() => parse_commit(&String::from_utf8_lossy(&o.stdout), &repo),
         // Non-zero: sha unresolvable (rebased away, ambiguous, never existed).
-        Ok(_) => return not_found,
+        Ok(_) => None,
         Err(e) => {
             tracing::debug!(error = %e, sha, "git show spawn failed; treating as unresolved");
-            return not_found;
+            None
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut halves = stdout.splitn(2, '\u{1e}');
-    let head = halves.next().unwrap_or_default();
-    let trailers_block = halves.next().unwrap_or_default();
-    let mut f = head.split('\u{1f}');
-    let (Some(sha_full), Some(subject), Some(author), Some(parents_raw)) =
-        (f.next(), f.next(), f.next(), f.next())
-    else {
-        return not_found;
-    };
-    let trailers: Vec<String> = trailers_block
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
-    ResolvedCommit {
-        resolved: true,
-        sha_full: Some(sha_full.to_string()),
-        repo_root: Some(root_str),
-        subject: (!subject.is_empty()).then(|| subject.to_string()),
-        author: (!author.is_empty()).then(|| author.to_string()),
-        parents: Some(parents_raw.split_whitespace().count() as u32),
-        trailers,
+    resolved.unwrap_or_else(|| ResolvedCommit {
+        repo_root: Some(repo.to_string()),
+        ..Default::default()
+    })
+}
+
+/// [`resolve_commit`] for many shas of one repo, with the same answers in the
+/// same order. ONE `git show -s` covers every sha it can; a sha that call did
+/// not answer for (missing, not a commit, or the whole call failed) is asked
+/// for on its own.
+pub async fn resolve_commits(cwd: &Path, shas: &[&str]) -> Vec<ResolvedCommit> {
+    let mut wanted: Vec<&str> = shas.iter().copied().filter(|s| is_hex_sha(s)).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut found = std::collections::HashMap::with_capacity(wanted.len());
+    if !wanted.is_empty() {
+        if let Some(root) = find_git_root(cwd) {
+            let records = if wanted.len() > 1 {
+                show_commits(&root, &wanted).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for sha in wanted {
+                let commit = match record_for(&records, sha) {
+                    Some(r) => r.clone(),
+                    None => resolve_at(&root, sha).await,
+                };
+                found.insert(sha, commit);
+            }
+        }
     }
+    shas.iter()
+        .map(|sha| found.get(sha).cloned().unwrap_or_default())
+        .collect()
+}
+
+/// The records of one `git show -s` over `shas` (validated hex). Git prints a
+/// commit once however often it is named and leaves out a name it does not
+/// know. `None` when git failed or printed anything but whole records.
+async fn show_commits(root: &Path, shas: &[&str]) -> Option<Vec<ResolvedCommit>> {
+    let mut cmd = git_command(root, "show");
+    cmd.args(["-s", "--ignore-missing"])
+        .arg(format!("--format=%x1d{COMMIT_FIELDS}%x1d"))
+        .args(shas)
+        .arg("--");
+    let output = git_output(cmd).await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let repo = root.to_string_lossy();
+    // Group Separators come in pairs around each record, with only line ends
+    // outside them. A tree, a tag or a message that holds the separator breaks
+    // that shape, and then no record is trusted.
+    let mut parts = stdout.split('\u{1d}');
+    let mut records = Vec::with_capacity(shas.len());
+    loop {
+        if !parts.next()?.trim().is_empty() {
+            return None;
+        }
+        let Some(record) = parts.next() else {
+            return Some(records);
+        };
+        records.push(parse_commit(record, &repo)?);
+    }
+}
+
+/// The record `sha` (full or abbreviated) names; `None` when there is none or
+/// when two different ones claim it.
+fn record_for<'a>(records: &'a [ResolvedCommit], sha: &str) -> Option<&'a ResolvedCommit> {
+    let prefix = sha.to_ascii_lowercase();
+    let mut hits = records.iter().filter(|r| {
+        r.sha_full
+            .as_deref()
+            .is_some_and(|full| full.starts_with(&prefix))
+    });
+    let first = hits.next()?;
+    hits.all(|r| r == first).then_some(first)
 }
 
 /// MI-W4.6 — one file a commit touched, plus a best-effort "has anything
@@ -1325,6 +1402,106 @@ git update-ref HEAD "$sha"
         // as anything but a rejected argument.
         let resolved = resolve_commit(&root, "HEAD; rm -rf /").await;
         assert_eq!(resolved, ResolvedCommit::default());
+    }
+
+    // --- resolve_commits ----------------------------------------------------
+
+    #[tokio::test]
+    async fn resolve_commits_equals_one_call_per_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-q"]);
+        let mut heads = Vec::new();
+        for (i, message) in [
+            "first",
+            "feat: second\n\nKb-Session: abc-123-def\nReviewed-by: A <a@kb>",
+            "odd \u{1d} subject",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(root.join("a.txt"), i.to_string()).unwrap();
+            run_git(&root, &["add", "a.txt"]);
+            run_git(&root, &["commit", "-q", "-m", message]);
+            heads.push(git_head(&root).await.unwrap().1);
+        }
+        let tree = git_line(&root, "rev-parse", &["HEAD^{tree}"])
+            .await
+            .unwrap();
+        let (first, second, odd) = (heads[0].as_str(), heads[1].as_str(), heads[2].as_str());
+        let upper = first.to_ascii_uppercase();
+        let missing = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+        let plain = [
+            second,
+            &first[..8],
+            second,
+            missing,
+            &second[..12],
+            "deadbeef",
+            "HEAD; rm -rf /",
+            "--output=x",
+            "",
+            &upper,
+            first,
+        ];
+        let with = |extra| {
+            let mut shas = plain.to_vec();
+            shas.push(extra);
+            shas
+        };
+        for (what, shas) in [
+            ("plain", plain.to_vec()),
+            ("a tree in the list", with(tree.as_str())),
+            ("a separator in a message", with(odd)),
+            ("one sha", vec![second]),
+            ("one missing sha", vec![missing]),
+            ("nothing", vec![]),
+        ] {
+            let batch = resolve_commits(&root, &shas).await;
+            let mut single = Vec::new();
+            for sha in &shas {
+                single.push(resolve_commit(&root, sha).await);
+            }
+            assert_eq!(batch, single, "{what}");
+        }
+
+        let batch = resolve_commits(&root, &plain).await;
+        let known: Vec<usize> = (0..plain.len()).filter(|&i| batch[i].resolved).collect();
+        assert_eq!(known, [0, 1, 2, 4, 9, 10]);
+        assert_eq!(batch[0].trailers.len(), 2);
+
+        // No repository: every answer is the empty one, as for a single sha.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_commits(empty.path(), &[first, second]).await,
+            vec![ResolvedCommit::default(); 2]
+        );
+    }
+
+    /// The point of the batch: one git call answers for every known commit,
+    /// also when some names are unknown, so the per-sha path stays the
+    /// exception.
+    #[tokio::test]
+    async fn one_show_call_answers_for_every_known_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-q"]);
+        let mut heads = Vec::new();
+        for text in ["one", "two"] {
+            std::fs::write(root.join("a.txt"), text).unwrap();
+            run_git(&root, &["add", "a.txt"]);
+            run_git(&root, &["commit", "-q", "-m", text]);
+            heads.push(git_head(&root).await.unwrap().1);
+        }
+        let missing = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+        let names = [heads[0].as_str(), missing, "deadbeef", &heads[1][..8]];
+        let records = show_commits(&root, &names).await.unwrap();
+        let subjects: Vec<_> = records
+            .iter()
+            .filter_map(|r| r.subject.as_deref())
+            .collect();
+        assert_eq!(subjects, ["one", "two"]);
     }
 
     // --- commit_touched_files (MI-W4.6) -------------------------------------

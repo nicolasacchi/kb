@@ -576,6 +576,234 @@ for poison in '{"type":"message","id":"p1","parentId":null,"message":"str"}' '[1
 done
 
 # ---------------------------------------------------------------------------
+# 6d. The sidecar translation cache of an ordinary (unsegmented) capture: a
+#     finished subagent is translated once. The kb stand-in keeps the staged
+#     sidecars, so what a capture was handed can be compared byte for byte.
+SCREC="$TMPROOT/screc"
+mkdir -p "$TMPROOT/screcbin"
+cat >"$TMPROOT/screcbin/kb" <<'KB'
+#!/usr/bin/env bash
+if [ "${1:-}" = "sessions" ] && [ "${2:-}" = "capture" ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--transcript" ]; then
+      rm -rf "$SCREC"; mkdir -p "$SCREC"
+      cp "$(dirname "$a")"/*/subagents/*.jsonl "$SCREC/" 2>/dev/null
+    fi
+    prev="$a"
+  done
+fi
+exec bash "$FAKE_CAPTURE_KB" "$@"
+KB
+chmod +x "$TMPROOT/screcbin/kb"
+export SCREC
+OLD_PATH="$PATH"
+export PATH="$TMPROOT/screcbin:$PATH"
+
+lock_base() { ( . "$HOOKS_DIR/kb-hook-lib.sh"; printf '%s/%s' "$KB_CAPTURE_LOCKS" "$(hook_capture_key "$1")" ); }
+# <session> <sid>: a new session with two finished subagents
+sc_session() {
+  mk_session "$1" "$2" "cache"
+  mkdir -p "${1%.jsonl}"
+  cp "$FIX/omp-subagent.jsonl" "${1%.jsonl}/Alpha.jsonl"
+  sed 's/investigate the widget module/check the other module/' "$FIX/omp-subagent.jsonl" >"${1%.jsonl}/Web UI.jsonl"
+}
+sub_msg() { # <sidecar> <id> <text>
+  printf '{"type":"message","id":"%s","parentId":"s4","timestamp":"2026-08-24T11:06:00.000Z","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' "$2" "$3" >>"$1"
+}
+# <session>: what kb was handed equals a direct translation of every sidecar
+sc_exact() {
+  local d="${1%.jsonl}"
+  cmp -s "$SCREC/agent-Alpha.jsonl" <(sc_direct "$d/Alpha.jsonl") \
+    && cmp -s "$SCREC/agent-Web-UI.jsonl" <(sc_direct "$d/Web UI.jsonl")
+}
+sc_direct() {
+  "$REAL_JQ" -R -c 'fromjson? // empty' "$1" | "$REAL_JQ" -c -s --arg file "$1" "$SC_PROG"
+}
+SC_PROG="$(eval "$(sed -n "/^TRANSLATE='/,/^'\$/p" "$CAPTURE")"; printf '%s' "$TRANSLATE")"
+
+SC="$TMPROOT/sc.jsonl"; SIDC="ac000000-0000-0000-0000-000000000001"
+SCA="${SC%.jsonl}/Alpha.jsonl"; SCW="${SC%.jsonl}/Web UI.jsonl"
+sc_session "$SC" "$SIDC"
+SCBASE="$(lock_base "$SC")"
+: >"$SHIM_LOG"
+hook_fg "$SC" "$SIDC"
+if [ "$(starts "$SCA") $(starts "$SCW")" = "1 1" ] && sc_exact "$SC" \
+  && [ "$(ls "$SCBASE.sc" | wc -l)" = 2 ] && [ "$(stat -c %a "$SCBASE.sc")" = 700 ]; then
+  ok "the first capture translates each subagent once and keeps the result in a private cache"
+else
+  bad "first capture: starts=$(starts "$SCA")/$(starts "$SCW") cache=$(ls -la "$SCBASE.sc" 2>&1 | tr '\n' ' ')"
+fi
+append_marker "$SC" "SC-TURN-2"
+hook_fg "$SC" "$SIDC"
+if [ "$(starts "$SC")" = 2 ] && [ "$(starts "$SCA") $(starts "$SCW")" = "1 1" ] && sc_exact "$SC" \
+  && grep -q SC-TURN-2 "$(html_of "$SIDC")"; then
+  ok "the next turn translates no finished subagent again, and kb gets the same bytes as from a direct translation"
+else
+  bad "second capture: parent=$(starts "$SC") subagents=$(starts "$SCA")/$(starts "$SCW")"
+fi
+hook_fg "$SC" "$SIDC"
+if [ "$(grep -c '^start' "$SHIM_LOG")" = 4 ]; then
+  ok "a stop with no change translates nothing at all"
+else
+  bad "an unchanged stop translated something ($(grep -c '^start' "$SHIM_LOG") runs, want 4)"
+fi
+sub_msg "$SCA" sx1 "ALPHA-GREW"
+hook_fg "$SC" "$SIDC"
+if [ "$(starts "$SCA") $(starts "$SCW")" = "2 1" ] && sc_exact "$SC" \
+  && grep -q ALPHA-GREW "$SCREC/agent-Alpha.jsonl" && [ "$(ls "$SCBASE.sc" | wc -l)" = 2 ]; then
+  ok "a subagent file that grew is translated again, alone, and replaces its old entry"
+else
+  bad "grown sidecar: starts=$(starts "$SCA")/$(starts "$SCW") cache=$(ls "$SCBASE.sc" | tr '\n' ' ')"
+fi
+
+# The job id is written into the first translated line, so it is part of the key.
+append_marker "$SC" "SC-JOB"
+KB_JOB_ULID=01JOBAAA hook_fg "$SC" "$SIDC"
+if [ "$(starts "$SCA") $(starts "$SCW")" = "3 2" ] && grep -q '"job_ulid":"01JOBAAA"' "$SCREC/agent-Alpha.jsonl"; then
+  ok "a different job id does not get the cached translation of another one"
+else
+  bad "job id: starts=$(starts "$SCA")/$(starts "$SCW")"
+fi
+
+# A new translator version drops every old entry.
+mkdir -p "$TMPROOT/newver"
+cp "$HOOKS_DIR/kb-hook-lib.sh" "$TMPROOT/newver/"
+sed 's#^CAP_VERSION="\(.*\)"$#CAP_VERSION="\1-next"#' "$CAPTURE" >"$TMPROOT/newver/kb-capture-omp.sh"
+append_marker "$SC" "SC-WARM"
+hook_fg "$SC" "$SIDC" # back to no job id
+a_before="$(starts "$SCA")"; w_before="$(starts "$SCW")"; ls "$SCBASE.sc" >"$TMPROOT/sc.before"
+hook_input "$SC" "$SIDC" | bash "$TMPROOT/newver/kb-capture-omp.sh" >/dev/null 2>&1
+if [ "$(starts "$SCA") $(starts "$SCW")" = "$((a_before + 1)) $((w_before + 1))" ] \
+  && [ "$(ls "$SCBASE.sc" | wc -l)" = 2 ] && ! ls "$SCBASE.sc" | grep -qxFf "$TMPROOT/sc.before"; then
+  ok "a new translator version translates every subagent again and drops the old entries"
+else
+  bad "version change: $a_before/$w_before -> $(starts "$SCA")/$(starts "$SCW"), cache=$(ls "$SCBASE.sc" | tr '\n' ' ')"
+fi
+
+# Two captures at once: the cache holds whole translations only.
+SC2="$TMPROOT/sc2.jsonl"; SIDC2="ac000000-0000-0000-0000-000000000002"
+sc_session "$SC2" "$SIDC2"
+SC2BASE="$(lock_base "$SC2")"
+: >"$SHIM_LOG"
+export SHIM_SLEEP=0.3
+hook_bg "$SC2" "$SIDC2"; C1=$LAST_PID
+if wait_for 10 log_has_start "$SC2"; then
+  append_marker "$SC2" "SC2-MID"
+  hook_bg "$SC2" "$SIDC2"; C2=$LAST_PID
+  bash "$CAPTURE" "$SC2" >/dev/null 2>&1 &
+  C3=$!; STARTED_PIDS+=("$C3")
+  wait "$C1" "$C2" "$C3"
+else
+  bad "the cached capture never started"
+fi
+unset SHIM_SLEEP
+if [ "$(max_concurrency)" = 1 ] && sc_exact "$SC2" \
+  && [ "$(starts "${SC2%.jsonl}/Alpha.jsonl") $(starts "${SC2%.jsonl}/Web UI.jsonl")" = "1 1" ] \
+  && cmp -s <(cat "$SC2BASE.sc"/Alpha.*.jsonl) <(sc_direct "${SC2%.jsonl}/Alpha.jsonl") \
+  && [ "$(ls "$SC2BASE.sc" | wc -l)" = 2 ] && grep -q SC2-MID "$(html_of "$SIDC2")"; then
+  ok "overlapping captures share one whole cache entry per subagent, with no temp file left"
+else
+  bad "overlapping captures: conc=$(max_concurrency) starts=$(starts "${SC2%.jsonl}/Alpha.jsonl") cache=$(ls "$SC2BASE.sc" 2>&1 | tr '\n' ' ')"
+fi
+
+# A failure that says nothing about the file (exit 2: a full disk) must not
+# hide the subagent for good; a data error (exit 5) is remembered.
+SC3="$TMPROOT/sc3.jsonl"; SIDC3="ac000000-0000-0000-0000-000000000003"
+sc_session "$SC3" "$SIDC3"
+SHIM_TRANSLATE_RC=2 hook_fg "$SC3" "$SIDC3"
+append_marker "$SC3" "SC3-NEXT"
+hook_fg "$SC3" "$SIDC3"
+if sc_exact "$SC3"; then
+  ok "a passing failure is not remembered: the next capture has the subagent"
+else
+  bad "a passing failure hid the subagent: $(ls "$SCREC" "$(lock_base "$SC3").sc" 2>&1 | tr '\n' ' ')"
+fi
+printf '%s\n' '{"type":"message","id":"p1","parentId":null,"message":"str"}' >"${SC3%.jsonl}/Poison.jsonl"
+hook_fg "$SC3" "$SIDC3"
+append_marker "$SC3" "SC3-AGAIN"
+: >"$SHIM_LOG"
+hook_fg "$SC3" "$SIDC3"
+if [ "$(starts "$SC3")" = 1 ] && [ "$(starts "${SC3%.jsonl}/Poison.jsonl")" = 0 ] && sc_exact "$SC3"; then
+  ok "a subagent that cannot be translated is not tried again while its file is unchanged"
+else
+  bad "untranslatable subagent: parent=$(starts "$SC3") tries=$(starts "${SC3%.jsonl}/Poison.jsonl")"
+fi
+
+# No usable cache: exactly the former behaviour, nothing is lost.
+SC4="$TMPROOT/sc4.jsonl"; SIDC4="ac000000-0000-0000-0000-000000000004"
+sc_session "$SC4" "$SIDC4"
+SC4BASE="$(lock_base "$SC4")"
+: >"$SC4BASE.sc" # a file where the cache directory belongs
+hook_fg "$SC4" "$SIDC4"
+if sc_exact "$SC4" && [ -n "$(html_of "$SIDC4")" ]; then
+  ok "a cache that cannot be opened loses no subagent"
+else
+  bad "unusable cache: kb got $(ls "$SCREC" 2>&1 | tr '\n' ' ')"
+fi
+rm -f "$SC4BASE.sc"
+mkdir -p "$TMPROOT/nolock"
+cp "$CAPTURE" "$TMPROOT/nolock/"
+{ cat "$HOOKS_DIR/kb-hook-lib.sh"; printf '\nhook_capture_lock_dir() { return 1; }\n'; } >"$TMPROOT/nolock/kb-hook-lib.sh"
+: >"$SHIM_LOG"
+for _ in 1 2; do hook_input "$SC4" "$SIDC4" | bash "$TMPROOT/nolock/kb-capture-omp.sh" >/dev/null 2>&1; done
+if [ "$(starts "${SC4%.jsonl}/Alpha.jsonl")" = 2 ] && sc_exact "$SC4" && [ ! -e "$SC4BASE.sc" ]; then
+  ok "without a lock dir every subagent is translated each time and no cache is written"
+else
+  bad "no lock dir: starts=$(starts "${SC4%.jsonl}/Alpha.jsonl") cache=$(ls -d "$SC4BASE.sc" 2>&1)"
+fi
+
+# Unused caches go after 14 days. Everything that must stay is as old as what
+# must go, except the one that is just younger than the limit.
+SC5="$TMPROOT/sc5.jsonl"; SIDC5="ac000000-0000-0000-0000-000000000005"
+sc_session "$SC5" "$SIDC5"
+hook_fg "$SC5" "$SIDC5"
+SC5BASE="$(lock_base "$SC5")"
+L="$KB_CAPTURE_LOCKS"
+pk() { printf '%s/%024d' "$L" "$1"; } # <n>: the lock base of a made-up session
+OUTSIDE="$TMPROOT/outside"
+for d in "$(pk 1).sc" "$(pk 2).sc" "$(pk 3).sc" "$(pk 4).sc.gone.77" "$L/notakey.sc" "$(pk 6).parts" "$OUTSIDE"; do
+  mkdir -p "$d"; echo x >"$d/Alpha.1.jsonl"
+done
+echo x >"$(pk 1).sc.tsv"
+ln -s "$OUTSIDE" "$(pk 5).sc"
+touch -d '15 days ago' "$(pk 1).sc" "$(pk 1).sc.tsv" "$(pk 3).sc" "$(pk 4).sc.gone.77" "$L/notakey.sc" "$(pk 6).parts" "$OUTSIDE" "$SC5BASE.sc"
+touch -h -d '15 days ago' "$(pk 5).sc"
+touch -d '13 days ago' "$(pk 2).sc"
+exec 7>"$(pk 3).lock"; flock -n 7 # session 3 is being captured right now
+append_marker "$SC5" "SC5-NOTHING-NEW"
+: >"$SHIM_LOG"
+hook_fg "$SC5" "$SIDC5"
+if [ "$(starts "$SC5")" = 1 ] && [ "$(starts "${SC5%.jsonl}/Alpha.jsonl")" = 0 ] \
+  && [ -d "$(pk 1).sc" ] && [ -n "$(find "$SC5BASE.sc" -maxdepth 0 -mmin -60)" ]; then
+  ok "a capture that finds everything cached marks its cache as used and does not search for old ones"
+else
+  bad "cached pass: starts=$(starts "${SC5%.jsonl}/Alpha.jsonl") old cache: $(ls -d "$(pk 1).sc" 2>&1)"
+fi
+touch -d '15 days ago' "$SC5BASE.sc"
+sub_msg "${SC5%.jsonl}/Alpha.jsonl" sx1 "SC5-GREW"
+hook_fg "$SC5" "$SIDC5"
+exec 7>&-
+if [ ! -e "$(pk 1).sc" ] && [ ! -e "$(pk 4).sc.gone.77" ] && [ -z "$(ls -d "$L"/*.gone.* 2>/dev/null)" ]; then
+  ok "a cache unused for more than 14 days is removed, and so is one a killed run had set aside"
+else
+  bad "old caches survived: $(ls -d "$L"/*.sc* | tr '\n' ' ')"
+fi
+if [ -f "$(pk 2).sc/Alpha.1.jsonl" ] && [ -f "$(pk 3).sc/Alpha.1.jsonl" ] && sc_exact "$SC5" \
+  && [ "$(ls "$SC5BASE.sc" | wc -l)" = 2 ] && [ "$(starts "${SC5%.jsonl}/Web UI.jsonl")" = 0 ]; then
+  ok "a fresh cache, one whose session is being captured, and the running session's own stay"
+else
+  bad "a cache in use was removed: $(ls -d "$L"/*.sc | tr '\n' ' ')"
+fi
+if [ -f "$OUTSIDE/Alpha.1.jsonl" ] && [ -L "$(pk 5).sc" ] && [ -f "$L/notakey.sc/Alpha.1.jsonl" ] \
+  && [ -f "$(pk 6).parts/Alpha.1.jsonl" ] && [ -f "$(pk 1).sc.tsv" ]; then
+  ok "nothing else is touched: no link target outside, no other name, no other state of the lock dir"
+else
+  bad "the pruning removed something that is not a cache"
+fi
+export PATH="$OLD_PATH"
+
+# ---------------------------------------------------------------------------
 # 7. Translator: the linear leaf-chain walk is byte-identical to the former
 #    quadratic reduce and does not blow up with chain length.
 eval "$(sed -n "/^TRANSLATE='/,/^'\$/p" "$CAPTURE")"

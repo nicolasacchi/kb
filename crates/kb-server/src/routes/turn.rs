@@ -15,7 +15,10 @@
 //! auto scope does (`scope=all` + both fields on `RecallParams`); the CLI
 //! derives them from its cwd with no network call and this route checks the
 //! project against its own `[kb.*]` config (a sync map lookup, no storage
-//! fan-out). An unknown project fails open to unscoped recall. `lanes=`
+//! fan-out). An unknown project fails open to unscoped recall. The same pair
+//! goes to the context pack as `memory_project` / `memory_visible_to`, as
+//! `kb context` sends it: without it the scent would count the memories of
+//! every project and never name the caller's own slate. `lanes=`
 //! (csv of `recall`, `context`) skips lanes the caller does not want.
 //!
 //! The `slate` lane (`lanes=slate`, or implied by `slate=<slug>` when
@@ -243,6 +246,12 @@ pub async fn get(
         params.project.as_deref(),
         params.visible_to.as_deref(),
     );
+    // The pack takes the pair by value too; nothing to copy without that lane.
+    let (memory_project, memory_visible_to) = if want_context {
+        (project.clone(), visible_to.clone())
+    } else {
+        (None, None)
+    };
     let cwd = params.cwd.as_deref().and_then(non_empty);
     let session = params.session.as_deref().and_then(non_empty);
     let deadline = deadline_at(params.deadline_ms);
@@ -300,6 +309,8 @@ pub async fn get(
             q: q.clone(),
             cwd,
             session: session.clone(),
+            memory_project,
+            memory_visible_to,
             deadline_ms: remaining_ms(deadline),
             ..ContextParams::default()
         };
@@ -829,7 +840,19 @@ mod lanes_tests {
 
 #[cfg(test)]
 mod hook_parity_tests {
-    use super::{compose_text, RecallResult, RECALL_DATA_NOTICE, TITLE_CAP};
+    use super::{compose_text, scent_line, RecallResult, RECALL_DATA_NOTICE, TITLE_CAP};
+
+    /// `test-recall-turn.sh` pins the hook's own turn-1 line to the same file.
+    #[test]
+    fn the_turn_one_line_is_the_one_the_hook_writes() {
+        let golden = include_str!(
+            "../../../../plugins/kb-memory/hooks/tests/fixtures/recall-scent-line.txt"
+        );
+        assert_eq!(
+            scent_line("2 prior sessions · 1 slate item in play"),
+            golden.trim_end_matches('\n')
+        );
+    }
 
     fn hit(
         kb: &str,

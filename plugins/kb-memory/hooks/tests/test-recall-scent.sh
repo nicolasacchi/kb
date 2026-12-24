@@ -21,6 +21,8 @@ set -u
 # SG-Q3: these cases test rendering/lanes, not the trivial-prompt skip (their
 # prompts are deliberately short); test-recall-dedup.sh covers the skip.
 export KB_RECALL_SKIP_TRIVIAL=0
+# `kb context` itself; test-recall-turn.sh covers the one `kb turn` call.
+export KB_TURN=0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOKS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

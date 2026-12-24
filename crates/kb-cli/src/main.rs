@@ -764,10 +764,10 @@ enum Cmd {
         json: bool,
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
-        /// `beat-heartbeat-*`, `beat-tool-*` and `waked-*`. Also remove the
-        /// temporary raw transcripts a killed capture left in the private
-        /// capture spool more than one hour ago. Every other `--hooks` check
-        /// stays read-only.
+        /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `distill-nudged-*`,
+        /// `distill-scan-*` and `waked-*`. Also remove the temporary raw
+        /// transcripts a killed capture left in the private capture spool more
+        /// than one hour ago. Every other `--hooks` check stays read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
@@ -2690,7 +2690,7 @@ enum NotesAction {
 enum SessionsAction {
     /// Build a session capture artifact from a transcript file — the Rust
     /// engine `kb-capture.sh` shells out to. Resolves each detected
-    /// git commit sha (one `git show -s` per sha) against the session's
+    /// git commit sha (one `git show -s` for all of them) against the session's
     /// recorded cwd before writing, something the bash heredoc fallback
     /// can't do. Filesystem-only: never talks to the daemon (the watcher
     /// indexes the written file like any other artifact). Distinct from the

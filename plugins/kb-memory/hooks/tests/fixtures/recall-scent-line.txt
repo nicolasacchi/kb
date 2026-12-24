@@ -1,0 +1,2 @@
+kb has prior context for this task — 2 prior sessions · 1 slate item in play.
+Counts only (nothing episodic is auto-injected). Run `kb context "<your task>"` to pull the pack: prior-session pointers, open comments on matching artifacts, and the code paths those artifacts cite.

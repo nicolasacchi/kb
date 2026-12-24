@@ -124,6 +124,51 @@ else
   bad "marker caps the nudge at once per session (got: $out2)"
 fi
 
+# --- a Stop reads only what was appended since the last one -----------------
+line_text='{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}'
+line_commit='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tuN","name":"Bash","input":{"command":"git commit -m later"}}]}}'
+line_remembered='{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tuR","content":[{"type":"text","text":"remembered abc123def456  (/kb/memory/x.html)"}]}]}}'
+mkdir -p "$TMPROOT/inc/sess-inc/subagents"
+T="$TMPROOT/inc/transcript.jsonl"
+
+printf '%s\n' "$line_text" >"$T"
+suppressed "first Stop, no commit yet -> silent" "$T" "sess-inc"
+printf '%s\n' "$line_commit" >>"$T"
+fires      "a commit appended after a scan -> fires" "$T" "sess-inc"
+suppressed "and once only" "$T" "sess-inc"
+
+printf '%s\n' "$line_text" >"$T"
+suppressed "before the subagent starts -> silent" "$T" "sess-inc-sub"
+mkdir -p "$TMPROOT/inc/sess-inc-sub/subagents"
+printf '%s\n' "$line_commit" >"$TMPROOT/inc/sess-inc-sub/subagents/agent1.jsonl"
+fires      "a commit in a subagent file that appeared after a scan -> fires" "$T" "sess-inc-sub"
+
+# A scan that ends inside a line must not lose what is split across it.
+printf '%s\n%s' "$line_text" "${line_commit%ommit -m later*}" >"$T"
+suppressed "a half-written commit line -> silent" "$T" "sess-inc-half"
+printf '%s\n' "ommit -m later${line_commit##*ommit -m later}" >>"$T"
+fires      "its second half arrives -> fires" "$T" "sess-inc-half"
+
+# A remember settles the session, also for a commit that comes later.
+printf '%s\n%s\n' "$line_commit" "$line_remembered" >"$T"
+suppressed "commit and remember -> silent" "$T" "sess-inc-done"
+printf '%s\n' "$line_commit" >>"$T"
+suppressed "another commit after the remember -> still silent" "$T" "sess-inc-done"
+
+# A rewritten, shorter transcript is read again from the start.
+{ for _ in 1 2 3 4 5; do printf '%s\n' "$line_text"; done; } >"$T"
+suppressed "five lines, no commit -> silent" "$T" "sess-inc-short"
+printf '%s\n' "$line_commit" >"$T"
+fires      "a shorter transcript with a commit -> fires" "$T" "sess-inc-short"
+
+# The saving itself: bytes already read are not read again. The commit here is
+# swapped into the old part, where only a second full read would find it.
+pad="$(printf '%*s' $(( ${#line_commit} - ${#line_text} )) '')"
+printf '%s\n' "$line_text$pad" >"$T"
+suppressed "old part without a commit -> silent" "$T" "sess-inc-read"
+printf '%s\n%s\n' "$line_commit" "$line_text" >"$T"
+suppressed "bytes read before are not read again" "$T" "sess-inc-read"
+
 # SLATE2: a firing nudge posts nothing to the slate (the ask lane holds
 # questions only) — the fake `kb` must never have been called with `slate`.
 if grep -q '^slate' "$KB_CALL_SPY" 2>/dev/null; then

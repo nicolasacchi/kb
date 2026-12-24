@@ -4,8 +4,10 @@
 # (the episodic→semantic bridge). 9 of the 12 July-2026 kb sessions matched
 # exactly that pattern — real work, zero curated facts.
 #
-# Deterministic and LLM-free: two greps on the local transcript JSONL (plus
-# any Task-tool subagent sidecars, MI-W0.3) — no daemon round-trip, so it
+# Deterministic and LLM-free: a grep over what was appended to the local
+# transcript JSONL since the last Stop (kb-hook-lib.sh hook_scan_new, state in
+# distill-scan-<session>), plus
+# any Task-tool subagent sidecars (MI-W0.3) — no daemon round-trip, so it
 # fires on the very first Stop and with the daemon down. Matches the Bash
 # tool's serialized input (`"command":"…git commit`), not prose mentions. A
 # marker file caps the nudge at once per session. Every failure path exits
@@ -44,36 +46,45 @@
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 command -v kb >/dev/null 2>&1 || exit 0
 
-# Shared helpers (hook_sid_key, hook_marker_seen).
-. "$(dirname "$0")/kb-hook-lib.sh" 2>/dev/null || {
+# Shared helpers (hook_sid_key, hook_marker_seen, hook_scan_new).
+hook_dir="${0%/*}"
+[ "$hook_dir" != "$0" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || {
   # No shared lib => no unified session key: fail open (nothing to do).
   exit 0
 }
 
-input="$(cat)"
-tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
-sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
+# ONE jq, reading the hook's stdin itself. The third field only ends the second.
+fields="$(jq -r '[.transcript_path, .session_id, ""] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)" || true
+IFS=$'\x1f' read -r -d '' tpath sid _ <<<"$fields" || true
 [ -n "$tpath" ] && [ -f "$tpath" ] && [ -n "$sid" ] || exit 0
 
 marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
 marker="$marker_dir/distill-nudged-$(hook_sid_key "$sid")"
 hook_marker_seen "$marker_dir/distill-nudged-" "$sid" && exit 0
 
-# Parent transcript + any subagent sidecars (find-guarded — a literal
-# unexpanded glob must never reach grep as a bogus filename when there are
-# no sidecars).
+# Parent transcript + any subagent sidecars (the -f test drops the literal
+# pattern a glob leaves behind when there are none).
 files=("$tpath")
-sidecar_dir="$(dirname "$tpath")/$sid/subagents"
-if [ -d "$sidecar_dir" ]; then
-  while IFS= read -r -d '' f; do
-    files+=("$f")
-  done < <(find "$sidecar_dir" -maxdepth 1 -type f -name '*.jsonl' -print0 2>/dev/null)
-fi
+tdir=.
+case "$tpath" in */*) tdir="${tpath%/*}" ;; esac
+for f in "$tdir/$sid/subagents"/*.jsonl; do
+  [ -f "$f" ] && files+=("$f")
+done
 
+# Only new lines are read. That is enough: a session is settled by the first
+# successful remember (hook_scan_done) or by the first commit without one (the
+# marker), so nothing found earlier is ever still open.
+scan="$marker_dir/distill-scan-$(hook_sid_key "$sid")"
+lines="$(hook_scan_new "$scan" "${files[@]}")" || exit 0
+[ -n "$lines" ] || exit 0
+if LC_ALL=C grep -qaE 'remembered [0-9a-f]{12}' <<<"$lines"; then
+  hook_scan_done "$scan"
+  exit 0
+fi
 # The `([^"\\]|\\.)*` prefix walks escaped quotes/backslashes inside the JSON
 # string, so `echo "x" && git commit …` still matches.
-grep -qE '"command":"([^"\\]|\\.)*git commit' "${files[@]}" 2>/dev/null || exit 0
-grep -qE 'remembered [0-9a-f]{12}' "${files[@]}" 2>/dev/null && exit 0
+LC_ALL=C grep -qaE '"command":"([^"\\]|\\.)*git commit' <<<"$lines" || exit 0
 
 mkdir -p "$marker_dir" 2>/dev/null && : >"$marker" 2>/dev/null
 # Shared ledger relay. Marker above already caps this at once per session;
