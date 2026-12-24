@@ -1,8 +1,9 @@
 # Ceilings for scripts/check-wire-ratchet.sh. They may only go DOWN.
 hand_exports = 546
 json_sites = 198
-# 272, not 268: GuestSessionsTier (web/src/api/guest.ts, #764), TailAnswer (convTail.ts, #743),
-# TermPrefsPatch and TermPrompt (terms.ts, #762/#766) landed on main while BPH-A2 was open.
-kb_hand_exports = 272
+# 273, not 268: GuestSessionsTier (web/src/api/guest.ts, #764), TailAnswer (convTail.ts, #743),
+# TermPrefsPatch and TermPrompt (terms.ts, #762/#766) and MetricsRouteTiming (client.ts, #751)
+# landed on main while BPH-A2 was open.
+kb_hand_exports = 273
 kb_json_sites = 25
 kb_opaque_bodies = 4
