@@ -180,5 +180,23 @@ else
   bad "meta carries id/stamp/harness and no cwd line"
 fi
 
+echo "== the .meta records the corpus on its last line, whatever the values hold =="
+meta_of() { # <KB_SESSIONS_DIR> [cwd] -> the item's .meta
+  rm -f "$KB_CAPTURE_SPOOL/$nk.meta"
+  (cd "$TMPROOT" && KB_SESSIONS_DIR="$1" hook_spool_put "$TMPROOT/nocwd.jsonl" ses_nocwd "${2:-}")
+  cat "$KB_CAPTURE_SPOOL/$nk.meta"
+}
+last_is() { # <desc> <want> <meta>
+  [ "${3##*$'\n'}" = "$2" ] && ok "$1" || bad "$1 (got '${3##*$'\n'}')"
+}
+m="$(meta_of "/p/a b=c")"
+last_is "a path with a space and an equals sign" "sessions_dir=/p/a b=c" "$m"
+[ "${m%%$'\n'*}" = "session_id=ses_nocwd" ] && ok "session_id stays the first line" || bad "session_id stays the first line"
+last_is "a tilde is left to kb" "sessions_dir=~/s" "$(meta_of '~/s')"
+last_is "a relative path is made absolute" "sessions_dir=$TMPROOT/rel/s" "$(meta_of rel/s)"
+last_is "a path with a newline is not recorded" "sessions_dir=" "$(meta_of $'/p/a\nb')"
+last_is "nor is an unset one" "sessions_dir=" "$(meta_of '')"
+last_is "a newline in the cwd does not forge a corpus" "sessions_dir=/p/own" "$(meta_of /p/own $'/x\nsessions_dir=/forged')"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

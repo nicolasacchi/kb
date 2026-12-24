@@ -81,6 +81,15 @@ if grep -rq "$GH" "$KB_SESSIONS_DIR" 2>/dev/null; then bad "replay: no raw secre
 grep -rq '\[redacted:' "$KB_SESSIONS_DIR" 2>/dev/null && ok "replay: redaction marker present" || bad "replay: redaction marker present"
 [ -f "$KB_CAPTURE_SPOOL/$SID.jsonl" ] && bad "replay: spool item deleted" || ok "replay: spool item deleted"
 
+echo "== an item lands in the corpus of its own project =="
+rm -rf "$KB_SESSIONS_DIR" "$KB_CAPTURE_SPOOL"; mkdir -p "$KB_SESSIONS_DIR" "$TMPROOT/sessions-b"
+hook "$TMPROOT/failbin:$PATH"
+printf '%s' "{\"session_id\":\"sess-other-0002\",\"transcript_path\":\"$OTHER\",\"cwd\":\"$TMPROOT\"}" \
+  | KB_SESSIONS_DIR="$TMPROOT/sessions-b" PATH="$REAL_PATH" bash "$HOOKS_DIR/kb-capture.sh" >/dev/null 2>&1
+captures() { (cd "$1" && printf '%s ' session-*.html | sed 's/session-[0-9TZ]*-//g'); }
+[ "$(captures "$KB_SESSIONS_DIR")" = "$SID.html " ] && ok "the failed capture landed in its own corpus" || bad "the failed capture landed in its own corpus ($(captures "$KB_SESSIONS_DIR"))"
+[ "$(captures "$TMPROOT/sessions-b")" = "sess-other-0002.html " ] && ok "and not in the one of the next capture" || bad "and not in the one of the next capture ($(captures "$TMPROOT/sessions-b"))"
+
 echo "== explicit --replay-spool =="
 rm -rf "$KB_SESSIONS_DIR" "$KB_CAPTURE_SPOOL"; mkdir -p "$KB_SESSIONS_DIR"
 hook "$TMPROOT/failbin:$PATH"

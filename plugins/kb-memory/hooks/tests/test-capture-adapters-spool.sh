@@ -118,7 +118,8 @@ for a in $ADAPTERS; do
     && [ "$(stat -c %a "$SP" 2>/dev/null)" = 700 ] && [ "$(stat -c %a "$item" 2>/dev/null)" = 600 ] \
     && head -1 "$item" | jq -e --arg h "$a" '.type == "adapter-meta" and .harness == $h' >/dev/null 2>&1 \
     && grep -qx "session_id=$SID" "${item%.jsonl}.meta" \
-    && grep -qx "stamp=$STAMP" "${item%.jsonl}.meta"; then
+    && grep -qx "stamp=$STAMP" "${item%.jsonl}.meta" \
+    && grep -qxF "sessions_dir=$D" "${item%.jsonl}.meta"; then
     ok "${a}_failed_capture_spools_translated_jsonl_not_corpus"
   else
     bad "${a}_failed_capture_spools_translated_jsonl_not_corpus (corpus files: $(n_files "$D"), item: ${item:-none}, meta: $(cat "${item%.jsonl}.meta" 2>/dev/null | tr '\n' ' '))"

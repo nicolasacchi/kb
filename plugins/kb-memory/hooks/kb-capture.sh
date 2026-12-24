@@ -253,6 +253,12 @@ capture_locked() {
       return 0
     fi
   fi
+  # A sweep's worker (--nowait --intent) gives up an intent whose every worker
+  # was killed: rc 1 is recorded and spooled below. A turn's own capture always
+  # tries.
+  if [ "$nowait$intent" = 11 ] && [ "${hook_intent_tries:-0}" -gt "$HOOK_INTENT_MAX_TRIES" ]; then
+    return 1
+  fi
   capture_attempt
   crc=$?
   case "$crc" in

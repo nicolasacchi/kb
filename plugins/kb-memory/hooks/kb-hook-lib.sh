@@ -489,11 +489,23 @@ HOOK_CAPTURE_CAP_BYTES=50331648
 # hook_spool_put <transcript> <raw-session-id> [cwd] [stamp] [harness]
 # `stamp` (compact UTC, the session's true start time) and `harness` ride the
 # .meta so a replayed capture keeps its start-time filename (v0.45 N4); the
-# replay ignores keys it does not know. Dir 0700, files 0600, one item per
-# session (latest snapshot wins, as the corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
+# replay ignores keys it does not know. KB_SESSIONS_DIR rides it too, as
+# `sessions_dir`, so the item lands in its own corpus and not in the one of
+# whoever replays it. That line is always written, and last, because the replay
+# takes the last one: a newline in another value cannot forge it. Empty = no
+# corpus known (unset, or a path with a line break): the replay's --out.
+# `session_id` stays the first line (hook_spool_count_group reads it there).
+# Dir 0700, files 0600, one item per session (latest snapshot wins, as the
+# corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
 # non-zero when nothing was spooled; never writes anywhere but the spool.
 hook_spool_put() {
   local tpath="$1" raw_sid="$2" cwd="${3:-}" stamp="${4:-}" harness="${5:-}" dir key tmp size
+  local sdir="${KB_SESSIONS_DIR:-}"
+  case "$sdir" in
+    *[$'\n\r']*) sdir="" ;;
+    '' | /* | '~' | '~/'*) ;;
+    *) sdir="$PWD/$sdir" ;;
+  esac
   dir="$(hook_spool_dir)" || return 1
   size="$(stat -c %s "$tpath" 2>/dev/null || wc -c <"$tpath" 2>/dev/null)"
   if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
@@ -511,7 +523,7 @@ hook_spool_put() {
       [ -n "$cwd" ] && printf 'cwd=%s\n' "$cwd"
       [ -n "$stamp" ] && printf 'stamp=%s\n' "$stamp"
       [ -n "$harness" ] && printf 'harness=%s\n' "$harness"
-      true
+      printf 'sessions_dir=%s\n' "$sdir"
     } >"$dir/$key.meta" || { rm -f "$tmp"; exit 1; }
     mv -f "$tmp" "$dir/$key.jsonl"
   )
@@ -972,6 +984,8 @@ hook_capture_lock_run() {
 #     spool. A worker that was killed leaves its claimed file behind.
 #   * hook_intent_sweep restarts what was left behind, from the next landed
 #     capture of any session on this host and from the next session start.
+#   * After HOOK_INTENT_MAX_TRIES killed workers the next one does not capture:
+#     it records a failed capture and spools the transcript, like any failure.
 HOOK_INTENT_MAX_TRIES=3
 
 hook_intent_base() { # <transcript>
@@ -1010,9 +1024,11 @@ hook_intent_put() {
 # hook_intent_claim <transcript> <raw-session-id> <cwd> - call it holding the
 # capture lock, before reading the transcript. rc 1 = nothing to claim. A file
 # another pid claimed belongs to a worker that died or already failed: whoever
-# holds the lock now captures for it too.
+# holds the lock now captures for it too. Sets hook_intent_tries: which try of
+# the claimed intent this is (0 = nothing claimed).
 hook_intent_claim() {
   local base run f n found=1
+  hook_intent_tries=0
   base="$(hook_intent_base "$1")" || return 1
   run="$base.intent-run.$$"
   for f in "$base".intent-run.* "$base.intent"; do
@@ -1023,7 +1039,8 @@ hook_intent_claim() {
   [ "$found" = 0 ] || return 1
   n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
   case "$n" in '' | *[!0-9]*) n=0 ;; esac
-  _hook_intent_write "$run" "$(_hook_intent_json "$1" "$2" "$3" "$((n + 1))")"
+  hook_intent_tries=$((n + 1))
+  _hook_intent_write "$run" "$(_hook_intent_json "$1" "$2" "$3" "$hook_intent_tries")"
   return 0
 }
 
@@ -1063,8 +1080,10 @@ hook_intent_forget() {
 # detached worker that sweeps again when it has landed: one at a time, never a
 # burst. "Left behind" = older than the time an intent's own worker may still be
 # waiting for the lock; taking one too early is harmless (the lock and the claim
-# decide). Files of a gone transcript, unreadable ones and ones that used up
-# their tries (their worker was killed each time) are dropped.
+# decide). Files of a gone transcript and unreadable ones are dropped. One that
+# used up its tries is restarted too: its worker gives it up under the lock, with
+# a failed record (kb-capture.sh capture_locked), so a last try that is still
+# running keeps its file.
 hook_intent_sweep() {
   local script="$1" dir f m n t now min best="" best_m=0
   dir="$(hook_capture_lock_dir 2>/dev/null)" || return 0
@@ -1079,9 +1098,7 @@ hook_intent_sweep() {
     m="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)" || continue
     [ $((now - m)) -ge "$min" ] || continue
     t="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
-    n="$(jq -r '.tries // 0' "$f" 2>/dev/null)"
-    case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
-    if [ -z "$t" ] || [ ! -f "$t" ] || [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ]; then
+    if [ -z "$t" ] || [ ! -f "$t" ]; then
       rm -f "$f" 2>/dev/null
       continue
     fi
