@@ -10,6 +10,7 @@ import { toast } from "../../lib/toast";
 import { displayName } from "./displayName";
 import { DriveError } from "../phone/driveApi";
 import { fileRefusal, uploadFile, uploadMessage, type UploadTransport } from "./filesApi";
+import { invalidateNow } from "../../api/eventRefresh";
 import { KEPT_KEY } from "./keptApi";
 import { addRecent } from "./recentStore";
 import * as Q from "./uploadQueue";
@@ -80,8 +81,8 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
         const wasCancelled = entry(termId).state.items.find((i) => i.id === item.id)?.status === "cancelled";
         set(termId, wasCancelled ? Q.landed(entry(termId).state, item.id, res) : Q.succeed(entry(termId).state, item.id, res));
         addRecent(termId, res);
-        void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
-        if (res.kb.status === "stored") void qc.invalidateQueries({ queryKey: KEPT_KEY });
+        invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
+        if (res.kb.status === "stored") invalidateNow(qc, { queryKey: KEPT_KEY });
       } catch (err) {
         const cur = entry(termId).state.items.find((i) => i.id === item.id);
         if (cur?.status === "cancelled" || (err instanceof DOMException && err.name === "AbortError")) {

@@ -140,7 +140,7 @@ footer { margin-top: 3rem; border-top: 1px solid var(--rule); padding-top: 1rem;
 <div class="idea">
 <h3 id="i1-unified-episodic-plane">I1 &mdash; One episodic plane: <code>kb why</code> answers across harnesses</h3>
 <p><strong>Shipped today.</strong> With codex captures in the sessions corpus, <code>kb why &lt;file&gt;</code> reconstructs provenance regardless of which harness did the work. Claude, about to refactor <code>renderer.ts</code>, learns codex wrote it, from which prompt, through which 49 commits &mdash; before touching it. The inverse holds once codex is taught to call kb (I3): codex sees Claude&rsquo;s decisions and commit trail for the file it&rsquo;s editing.</p>
-<p class="facts">Evidence: <code>kb why renderer.ts</code> against the scratch daemon returned the codex simcity session with prompt + commits. Effort: zero &mdash; backfill + hook registration only. Risk: none; R0 keeps transcripts out of default search/recall.</p>
+<p class="facts">Evidence: <code>kb why renderer.ts</code> against the scratch daemon returned the codex session with prompt + commits. Effort: zero &mdash; backfill + hook registration only. Risk: none; R0 keeps transcripts out of default search/recall.</p>
 </div>
 
 <div class="idea">
@@ -187,7 +187,7 @@ footer { margin-top: 3rem; border-top: 1px solid var(--rule); padding-top: 1rem;
 
 <div class="idea">
 <h3 id="i9-cross-harness-stats">I9 &mdash; Comparative harness telemetry from the funnel</h3>
-<p>Sessions rows already carry <code>message_count</code>, <code>tool_calls</code>, <code>error_count</code>, <code>token_total</code>, <code>model</code>, and commit counts per session; with <code>kb-harness</code> attribution the existing per-project rollups become comparative: commits-per-session, errors-per-kilotoken, decision density by harness on the same repo. Not a benchmark arms race (recorded non-goal) &mdash; an operator&rsquo;s own telemetry over their own work, answering &ldquo;which tool do I actually ship with?&rdquo; with provenance instead of vibes. The simcity data point is already spicy: 393&nbsp;M input tokens, 180 errors, 49 commits in one codex session.</p>
+<p>Sessions rows already carry <code>message_count</code>, <code>tool_calls</code>, <code>error_count</code>, <code>token_total</code>, <code>model</code>, and commit counts per session; with <code>kb-harness</code> attribution the existing per-project rollups become comparative: commits-per-session, errors-per-kilotoken, decision density by harness on the same repo. Not a benchmark arms race (recorded non-goal) &mdash; an operator&rsquo;s own telemetry over their own work, answering &ldquo;which tool do I actually ship with?&rdquo; with provenance instead of vibes. The first data point is already spicy: 393&nbsp;M input tokens, 180 errors, 49 commits in one codex session.</p>
 <p class="facts">Evidence: effort line in <code>kb sessions show</code> (verified on codex capture). Effort: needs harness attribution in the sessions row first (I10); then it&rsquo;s a query, maybe a <code>kb sessions stats --by harness</code> flag. Guardrail: stays descriptive; no leaderboard scoring in the daemon.</p>
 </div>
 

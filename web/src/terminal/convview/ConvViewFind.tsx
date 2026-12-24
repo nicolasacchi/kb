@@ -27,7 +27,7 @@ export interface ConvViewFindProps {
   sid: string | undefined;
   /** Set the highlight the list renders (query and the active hit). */
   onHighlight(h: ConvHighlight): void;
-  /** Scroll a turn into view; false when it is not loaded yet. */
+  /** Scroll a turn into view and keep its active mark there; false when it is not loaded yet. */
   jumpTo(turnId: string): boolean;
   /**
    * PHUICONV: the phone's find is a real icon button that opens the same field over the toolbar, with a
@@ -48,8 +48,6 @@ type LiveMatch = ConvMatch & { live: true };
 const SCAN_DEBOUNCE_MS = 250;
 const SETTLE_MS = 50;
 const SETTLE_TRIES = 12;
-const MARK_SCROLL_MS = 80;
-const MARK_SCROLL_TRIES = 6;
 const GAP_LEAD_TURNS = 5;
 const NOT_SHOWN = "Turn not shown in this view";
 
@@ -73,29 +71,6 @@ function leaveFind(from: HTMLElement | null, phone: boolean): void {
   const list = from?.closest("[data-kb-convview]")?.querySelector<HTMLElement>('[data-testid="convview-scroll"]') ?? null;
   const target = phone ? (typingInput(from?.closest('[data-testid="kb-terminal"]') ?? null) ?? list) : list;
   target?.focus({ preventScroll: true });
-}
-
-/** Bring the active mark near the top of the list's own scroller. True when it was there already, or as near as the list goes. */
-function scrollToActiveMark(from: HTMLElement | null): boolean {
-  const view = from?.closest("[data-kb-convview]");
-  const sc = view?.querySelector<HTMLElement>('[data-testid="convview-scroll"]');
-  const mark = sc?.querySelector<HTMLElement>('mark[data-active="true"]');
-  if (!sc || !mark) return false;
-  const by = mark.getBoundingClientRect().top - sc.getBoundingClientRect().top - sc.clientHeight / 4;
-  if (Math.abs(by) < 1) return true;
-  const before = sc.scrollTop;
-  sc.scrollTop += by;
-  return sc.scrollTop === before;
-}
-
-/**
- * Put the active mark in its place after a jump, and again until it is found there: the list lands a jump by
- * estimated row heights and measures the rows a frame or two later, which moves them under the mark.
- */
-export function placeActiveMark(from: () => HTMLElement | null, tries = MARK_SCROLL_TRIES): void {
-  window.setTimeout(() => {
-    if (!scrollToActiveMark(from()) && tries > 1) placeActiveMark(from, tries - 1);
-  }, MARK_SCROLL_MS);
 }
 
 function FindBody(props: ConvViewFindProps): ReactElement {
@@ -233,7 +208,6 @@ function FindBody(props: ConvViewFindProps): ReactElement {
         return;
       }
       setPanelOpen(false);
-      placeActiveMark(() => rootRef.current);
     },
     [setNote],
   );

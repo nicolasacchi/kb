@@ -46,6 +46,20 @@ pub fn bind_runner_socket(path: &Path) -> std::io::Result<UnixListener> {
         }
         let _ = std::fs::remove_file(path);
     }
+    bind_private(path, &umask_lock())
+}
+
+/// The umask belongs to the whole process: without the lock, two binds at
+/// once can each restore the other's 077 and leave it in force for good.
+fn umask_lock() -> std::sync::MutexGuard<'static, ()> {
+    static UMASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    UMASK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn bind_private(
+    path: &Path,
+    _held: &std::sync::MutexGuard<'_, ()>,
+) -> std::io::Result<UnixListener> {
     let old_umask = unsafe { libc::umask(RUNNER_UMASK) };
     let result = UnixListener::bind(path);
     unsafe {
@@ -650,8 +664,12 @@ mod tests {
         let root = dir.path().to_path_buf();
         let sock = root.join("runner").join("runner.sock");
         let _ = std::fs::create_dir_all(sock.parent().unwrap());
-        // Bind then drop the listener WITHOUT unlinking: a dead socket file.
-        drop(bind_runner_socket(&sock).unwrap());
+        // Bind then drop WITHOUT unlinking: a dead socket file. Never put in
+        // the listening state: a child another test forks at this moment holds
+        // a copy of the descriptor, and a listening copy still accepts.
+        let dead = tokio::net::UnixSocket::new_stream().unwrap();
+        dead.bind(&sock).unwrap();
+        drop(dead);
         assert!(sock.exists(), "dead socket file must exist");
         let listener = bind_runner_socket(&sock).expect("stale socket must be replaced");
         drop(listener);
@@ -769,7 +787,7 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
     }
 
-    /// `bind_runner_socket` forces 0600 even under a permissive caller
+    /// `bind_private` forces 0600 even under a permissive caller
     /// umask AND restores the caller's umask afterwards (it temporarily
     /// sets 077 for the atomic-safe create, then puts the caller's back).
     #[tokio::test]
@@ -777,8 +795,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("runner").join("runner.sock");
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        // Other tests bind sockets in this process: hold them off.
+        let held = umask_lock();
         let original = unsafe { libc::umask(0o027) };
-        let listener = bind_runner_socket(&sock).unwrap();
+        let listener = bind_private(&sock, &held).unwrap();
         drop(listener);
         let current = unsafe { libc::umask(0o027) };
         unsafe {
