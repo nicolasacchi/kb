@@ -516,7 +516,7 @@ mod tests {
         let embedded = |pairs: &[(&'static str, &'static str)]| {
             let mut headers = HeaderMap::new();
             for (name, value) in pairs {
-                headers.insert(*name, HeaderValue::from_static(*value));
+                headers.insert(*name, HeaderValue::from_static(value));
             }
             embedded_by_another_site(&headers)
         };
