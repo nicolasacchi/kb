@@ -25,6 +25,7 @@ pub const RESERVED_KB_NAMES: &[&str] = &[
     "runs",
     "slates",
     "state-instance",
+    "term-pauses",
     "term-prompts",
 ];
 
