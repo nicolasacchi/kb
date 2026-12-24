@@ -356,11 +356,12 @@ kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
-`GET /api/term-prompts/{project}`); mutations use `gate` (`/files`,
-`/files/keep`, `PUT`/`DELETE /api/terms/commands`, the prompt-queue POST, PATCH
-and DELETE). The static path `/terms/commands` cannot be read as a terminal id:
-the router prefers a static path, and the one bare `/terms/{id}` route is the
-label and pin PATCH below. Files: an upload is a raw body
+`GET /api/term-prompts/{project}`, `GET /api/term-launches`); mutations use
+`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
+PATCH and DELETE of the prompt queue and of the saved launches). The static path
+`/terms/commands` cannot be read as a terminal id: the router prefers a static
+path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
+Files: an upload is a raw body
 (`Content-Length` required, 32 MiB, relayed to the runner in chunks of at most
 8 MiB), Keep takes a 4 KiB JSON body; downloads of session-directory files stay
 behind `gate_read`, are never persisted by the daemon, and are always
@@ -489,6 +490,20 @@ runner, a stale row), and `null` or `false` when they are known and unset. A
 runner that predates the op is a 409 `terminal-runner-too-old`. The host verb is
 `kb-term label <id> <text>`; the `kb` CLI has none (the tier's recorded parity
 exemption).
+
+*SEARCH addendum (2026-12-23): one text in every terminal.* `POST
+/api/terms/search` (runner op `search`) is a read of terminal text sent as a POST,
+because the text is content: it is in the body only. `gate` is the handler's first
+statement (the Origin must be present, which the GETs do not ask), there is no
+loopback bypass, token callers and guests are refused, and a refused or malformed
+request never dials the runner. The text and the lines found are operator content of
+the same tier as PTY bytes: never logged, never on an event, never persisted, and a
+refusal never repeats them. One search runs per daemon at a time (a second is a 409
+`terminal-conflict`); the runner bounds the work (four tmux processes at a time, 2 s
+in all, 5000 lines and five hits per terminal), changes nothing in a pane and says how
+many terminals it did not search. A runner that predates the op is a 409
+`terminal-runner-too-old`. The path is static, so `search` is no terminal id, and the
+`kb` CLI has no verb for it (the tier's recorded parity exemption).
 
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
@@ -719,6 +734,13 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+  *Addendum (2026-12-23): the saved launches.* `<state>/term-launches.json`
+  (`kb-term-launches/1`, one daemon-wide list of name, harness, folder, renderer
+  and first prompt) follows the prompt queue's rules and shares its file and HTTP
+  helpers: `launches_lock`, `If-Match` required on a PATCH, `term.launches`
+  `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
+  `rev` never goes back. Storing one launches nothing: the page starts it through
+  `POST /api/terms` with that route's checks.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
@@ -2934,7 +2956,8 @@ invalidation, like `["sessions","live"]`.
 configuration or derived reads, not terminal bytes. `["term","commands"]` is
 SSE-invalidated by `term.commands` and written from the PUT response, an open
 editor draft lives in component state outside TanStack; `["term","prompts",
-project]` is invalidated by `term.prompts` (any `rev` change is a reload);
+project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
+`["term","launches"]` (the saved launches) by `term.launches`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
@@ -3011,7 +3034,8 @@ empty. The run state every terminal surface shows is still the daemon's rows
 named by one vocabulary; no cache entry or store holds a state read off screen
 text. The terminal's
 text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
-size and window mode (`kb-term-convview-font`, `kb-term-convview-full`) are
+size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
+looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load. The
 reader still reads only the capture-scoped keys named above, mounted only
@@ -3099,7 +3123,8 @@ disconnects, leaving the page does not, and nothing is held after a reload.
 
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
-own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
+own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
+`term.commands`, `term.launches`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a

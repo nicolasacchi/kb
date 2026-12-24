@@ -11,6 +11,7 @@
 //! unix-socket client built from the live config; [`wire`] is the
 //! serde mirror of the runner JSON types.
 
+pub(crate) mod ask;
 pub mod binding;
 pub mod command_store;
 pub mod commands;
@@ -26,11 +27,13 @@ pub mod gate;
 pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
+pub mod launches;
 pub mod media;
 pub mod operator_input;
 pub mod prompts;
 pub mod rebind;
 pub mod runner_client;
+pub mod search;
 pub mod share_file;
 pub mod ticket;
 pub mod upload;
@@ -69,11 +72,17 @@ pub struct TerminalState {
     /// load-modify-write (`command_store::mutate`). Held across the
     /// blocking-pool file work and the event emit, and nothing else.
     pub(crate) commands_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every saved-launches load-modify-write
+    /// (`launches::mutate`), held like `prompts_lock`.
+    pub(crate) launches_lock: tokio::sync::Mutex<()>,
     /// kbt2 HUBGUARD — the ONE daemon-wide lock serialising the launch
     /// route's `list` -> count -> `launch` so concurrent launches cannot
     /// both pass the `max_terms` check. Held across those runner calls
     /// only; never across the terminal's lifetime.
     pub(crate) launch_lock: tokio::sync::Mutex<()>,
+    /// SEARCH — held while one search over all terminals runs; a second one
+    /// is refused, never queued.
+    pub(crate) search_lock: tokio::sync::Mutex<()>,
     /// Whose turn it is to type into a terminal over REST: one fair lock per
     /// terminal in use. In memory only; see [`input_turn`].
     pub(crate) input_turns: input_turn::InputTurns,
@@ -85,4 +94,7 @@ pub struct TerminalState {
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].
     pub(crate) operator_input: operator_input::OperatorInputBook,
+    /// Held by whoever answers an agent's question with a key, around its
+    /// read, its compare and its write. In memory only (LF-7); see [`ask`].
+    pub(crate) answers: ask::AnswerLocks,
 }

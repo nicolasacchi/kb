@@ -50,6 +50,7 @@
 // State is browser-local and per list instance: not persisted, nothing on the server.
 
 import {
+  Fragment,
   forwardRef,
   memo,
   useCallback,
@@ -140,6 +141,8 @@ const FILL_SCREENS = 2;
  */
 const INTENT_MS = 2500;
 const SETTLE_MS = 1000;
+/** Going to the line leaves it this far (px) under the list's top edge, with the end of what came before it. */
+const LINE_GAP_PX = 56;
 const SCROLL_KEYS = new Set(["Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "End", " "]);
 /** ...at most this many times per mount (a window that adds nothing visible must not loop). */
 const MAX_AUTO_FILLS = 2;
@@ -165,6 +168,8 @@ export interface ConvListHandle {
    * are measured.
    */
   jumpTo(turnId: string, toMark?: boolean): boolean;
+  /** Scroll the line before a turn into view; false without one. */
+  jumpToLine(): boolean;
   scrollToEnd(): void;
   scrollByPx(dy: number): void;
   /** One of the reader's scroll keys. */
@@ -173,6 +178,12 @@ export interface ConvListHandle {
   isAtEnd(): boolean;
   /** Put the keyboard on the list. */
   focus(): void;
+}
+
+/** A line of text drawn before the turn `id`. */
+export interface ListLine {
+  id: string;
+  text: string;
 }
 
 interface Props {
@@ -206,6 +217,10 @@ interface Props {
    * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
    */
   foldWork?: boolean;
+  /** The operator scrolls the list: wheel, touch, scroll key or scrollbar. */
+  onOwnScroll?: () => void;
+  /** "New since you looked", before the first new turn. Must keep its identity while it says the same. */
+  line?: ListLine | null;
   /**
    * The test id of the scroller. The view finds ITS OWN list by the default one (the keyboard's way back
    * from Find, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
@@ -527,6 +542,8 @@ interface TurnProps extends RowProps {
 
 interface RowViewProps extends RowProps {
   row: ListRow;
+  /** The line, for the row that holds its turn. */
+  line: ListLine | null;
 }
 
 const NO_SPANS: readonly WorkSpan[] = [];
@@ -542,6 +559,7 @@ const turnPropsEqual = (p: TurnProps, n: TurnProps): boolean =>
   sameOverridesFor([p.turn.id], p.overrides, n.overrides);
 
 const rowPropsEqual = (p: RowViewProps, n: RowViewProps): boolean =>
+  p.line === n.line &&
   p.row.end === n.row.end &&
   blockKey(p.row.block) === blockKey(n.row.block) &&
   p.states === n.states &&
@@ -685,7 +703,7 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
 
 // Each turn is handed only its own part of its block's work runs (compared by value in turnPropsEqual,
 // so an untouched turn stays put).
-const RowView = memo(function RowView({ row, ...rest }: RowViewProps): ReactElement {
+const RowView = memo(function RowView({ row, line, ...rest }: RowViewProps): ReactElement {
   return (
     <section
       className={`kb-convview__block${row.end ? "" : " kb-convview__block--part"}`}
@@ -693,7 +711,14 @@ const RowView = memo(function RowView({ row, ...rest }: RowViewProps): ReactElem
       data-block={blockKey(row.block)}
     >
       {row.turns.map((t) => (
-        <TurnView key={t.id} turn={t} work={row.work.get(t.id)} {...rest} />
+        <Fragment key={t.id}>
+          {line !== null && line.id === t.id ? (
+            <p className="kb-convview__since" data-testid="convview-since">
+              {line.text}
+            </p>
+          ) : null}
+          <TurnView turn={t} work={row.work.get(t.id)} {...rest} />
+        </Fragment>
       ))}
     </section>
   );
@@ -812,11 +837,13 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [states]);
   // CVRICH1: the runs cross turns, so they are laid out per block, once, and every row reads its turns' part.
   const activeKey = workOn ? hl.activeKey : null;
+  const line = props.line ?? null;
+  const breakAt = line === null ? null : line.id;
   const laidOut = useRef<readonly BlockLayout[]>([]);
   const layouts = useMemo(() => {
-    laidOut.current = layoutBlocks(laidOut.current, blocks, { on: workOn, states, overrides, openRuns, activeKey });
+    laidOut.current = layoutBlocks(laidOut.current, blocks, { on: workOn, states, overrides, openRuns, activeKey, breakAt });
     return laidOut.current;
-  }, [blocks, workOn, states, overrides, openRuns, activeKey]);
+  }, [blocks, workOn, states, overrides, openRuns, activeKey, breakAt]);
   const turnCount = useMemo(() => blocks.reduce((n, b) => n + (b.human ? 1 : 0) + b.assistants.length, 0), [blocks]);
   // Once windowed, always windowed: going back and forth would mount every row again each time. It does not
   // begin while text is selected or a button waits for its confirm either: the rows are new elements then,
@@ -1033,10 +1060,10 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [windowed, setTop, holdAt]);
 
   const jumpTo = useCallback(
-    (turnId: string, toMark = false): boolean => {
+    (turnId: string, toMark = false, gap = 0): boolean => {
       endHold();
       if (drawnTurn(drawn.current, turnId) === null) return false;
-      const to: ReadingPlace = { key: turnId, path: [], above: 0, gap: 0 };
+      const to: ReadingPlace = { key: turnId, path: [], above: 0, gap };
       if (toMark) markTurn.current = turnId;
       if (windowed) {
         wasAtEnd.current = false;
@@ -1056,7 +1083,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   useImperativeHandle(
     ref,
     () => ({
-      jumpTo,
+      jumpTo: (turnId, toMark) => jumpTo(turnId, toMark),
+      jumpToLine: () => breakAt !== null && jumpTo(breakAt, false, LINE_GAP_PX),
       scrollToEnd: () => {
         endHold();
         scrollToEnd();
@@ -1078,7 +1106,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       focus: () => scrollerRef.current?.focus({ preventScroll: true }),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [jumpTo, scrollToEnd],
+    [jumpTo, scrollToEnd, breakAt],
   );
 
   // First blocks: restore the remembered place, else open at the newest turn.
@@ -1231,6 +1259,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
     endHold();
+    liveProps.current.onOwnScroll?.();
   }, [endHold]);
   const onScroll = useCallback((): void => {
     const el = scrollerRef.current;
@@ -1347,7 +1376,16 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [overrides, openRuns]);
 
   const renderRow = (row: ListRow): ReactElement => (
-    <RowView row={row} states={states} linkCtx={linkCtx} overrides={overrides} onToggle={onToggle} onRun={onRun} harness={harness} />
+    <RowView
+      row={row}
+      line={line !== null && row.turns.some((t) => t.id === line.id) ? line : null}
+      states={states}
+      linkCtx={linkCtx}
+      overrides={overrides}
+      onToggle={onToggle}
+      onRun={onRun}
+      harness={harness}
+    />
   );
 
   return (

@@ -532,8 +532,10 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 #11, KT amendment. For a caller the tier admits it has one door, the
 **Terminals** hub at `/terminals`: a tally of every terminal by state, then the
 terminals grouped by project, each project's completed terminals folded inside
-its group; a launcher (New session, with resume search and a mandatory
-confirm); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+its group; a launcher (New session, with resume search, a mandatory
+confirm, and the launches you saved, which start with one click and are the same
+on every device); a search for one text in all terminals (on Enter; each line found
+opens its terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
 Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).
@@ -585,6 +587,13 @@ and the divider between them is dragged or moved with the arrow keys
 shows one under a switch; a phone shows the left one. See
 [kb-term.md](kb-term.md#two-terminals-side-by-side).
 
+A terminal that asks (a permission, a question) is **answered from the list**:
+its row on `/terminals`, on desktop and phone, and its hover card show what is
+asked, the prompt on its screen and the answer keys, without opening it. An answer
+goes only while that whole prompt is on the screen, and once; a command of which the
+program shows only a part can be refused there, not approved (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
+
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of
@@ -605,7 +614,7 @@ Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
-full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
+full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
@@ -634,18 +643,28 @@ options as text with "Answer this in the terminal".
 
 | Harness and prompt | Buttons (one press = one request) |
 |---|---|
-| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
-| omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
-| omp, ask form | Up, Down, Enter only; the options are listed as text |
+| claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Esc: one key each. Every option has its digit, so there is no Enter, Up or Down (the key bar below has them) |
+| omp, tool approval | Deny (Esc), Up, Down, and Enter with the words of the option the terminal marks ("Approve", or the answer for the session once Down has marked it) |
+| omp, ask form | Up, Down, and Enter with the words of the marked option; the options are listed as text |
 | omp plan review | none in the bar: read-only text and the hint. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice, the review stays open at the terminal although the card is gone |
 | no request on the beat, any other harness | none: read-only text and the hint |
 
 omp ignores digits and `y` on its prompts, so none are offered. Under omp's
 `approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
 not one of the relayable key names), and the bar cannot see that setting, so
-Approve may have no effect there. A press first re-reads the live session row and
-sends only if the request the bar was rendered from is still the current one;
-otherwise nothing is sent, the bar refreshes and a toast says the prompt changed.
+Enter may have no effect there.
+
+Enter takes whatever the program has marked, so it carries the words of the option
+the prompt on the screen marks: with a draft in omp's composer the mark is on Deny,
+and Enter says so. Every key but Up and Down names the prompt it answers, and the
+daemon looks at the screen again in the request that writes the key (`prompt` on
+`POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
+nothing is sent and a toast says so. When no prompt is found on the screen, or not all
+of it fits there, there are no keys, and the bar says to answer in the terminal; of a
+command that the program itself shortens only the refusal is there. A digit that the
+prompt has no option for is not shown. A prompt with several questions is answered here
+one question after the other; its last step, which sends the answers, is a question
+like the others.
 
 ## Stale-anchors dashboard
 

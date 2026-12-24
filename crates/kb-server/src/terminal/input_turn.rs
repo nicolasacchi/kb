@@ -7,7 +7,8 @@
 //! turns out in the order they were asked for.
 //!
 //! An Enter gives its turn back before it is sent: the runner holds it until
-//! the screen is quiet, and a Ctrl-C must get past it.
+//! the screen is quiet, and a Ctrl-C must get past it. Keys that answer a
+//! question keep theirs while the screen is read ([`super::ask`]).
 //!
 //! Dispatch takes no turn. Nothing orders its text against the operator's
 //! keys, and a turn could not keep the two apart: it would end before the

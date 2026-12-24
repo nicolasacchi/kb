@@ -9,17 +9,20 @@
 // beside it (the state mark, the context meter) is hidden from that name. The
 // project is the heading and the label of the group the row sits in.
 
-import { memo, type ReactElement } from "react";
+import { memo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { relativeAge } from "../../lib/time";
+import { TermAnswer } from "../answer/TermAnswer";
 import { Meter, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen } from "../focusIntent";
+import { useLookedAt } from "../looked";
 import { usePeekTrigger } from "../peek";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
+import { finishedSince } from "./activity";
 import { focusOpenedTerminal } from "./focusOpened";
 import { opensHere } from "./railModel";
 import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
@@ -52,14 +55,19 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
   const { term, activity } = row;
   const { run } = row;
   const { headline } = activity;
-  const peek = usePeekTrigger(term.id, { side: "below", disabled: phone });
+  // While the row shows its answers it says more than the preview, which would lie over them.
+  const [answering, setAnswering] = useState(false);
+  const peek = usePeekTrigger(term.id, { side: "below", disabled: phone || answering });
   const age = term.started_unix > 0 ? relativeAge(term.started_unix, now) : "";
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
+  const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
+  const ended = relativeAge(finished, now);
+  const news = finished === null ? null : `finished ${ended === "now" ? "just now" : `${ended} ago`}, not looked at here since`;
   return (
     <li
-      className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}`}
+      className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}${answering ? " kb-hub__item--asks" : ""}`}
       data-testid="hub-item"
       data-term={term.id}
       data-run={run}
@@ -109,8 +117,19 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
             {headline}
           </span>
         </span>
-        {phone ? null : (
+        {phone ? (
+          news === null ? null : (
+            <span className="kb-hub__facts" data-testid="hub-since">
+              {news}
+            </span>
+          )
+        ) : (
           <span className="kb-hub__facts" data-testid="hub-facts">
+            {news === null ? null : (
+              <span className="kb-hub__fact" data-fact="since" data-testid="hub-since">
+                {news}
+              </span>
+            )}
             {live && activity.model !== null ? (
               <span className="kb-hub__fact" data-fact="model">
                 <span className="kb-hub__fact-clip">{activity.model}</span>
@@ -159,6 +178,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
+      <TermAnswer row={row} place="row" onShown={setAnswering} />
     </li>
   );
 }, sameProps);

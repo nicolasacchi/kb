@@ -59,6 +59,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { EngineView } from "./engine";
 import { useTermEngine } from "./useTermEngine";
 import { byTouch, useFocusIntent } from "./focusIntent";
+import { takeFind } from "./findOffer";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
@@ -109,6 +110,8 @@ import { selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import { useCoveredNeeds } from "./needs/useCoveredNeeds";
+import { useLooking } from "./looked";
+import { useTermRail } from "./rail/context";
 import { useIsActivePane, useIsOnlyPane } from "./split/paneContext";
 import "./terminal.css";
 
@@ -169,6 +172,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   }));
   const { engineRef, termRef, facts, closeOnLeave, close } = useTermEngine(props.termId, isMobile ? "phone" : "desktop", view);
   const { state, term: termInst, grid, scrollback, widthActive, gfx, progTitle, viewer, behind, history, transient } = facts;
+  // The operator looks at the terminal's screen: a live one, or the last one of a program that has ended. On the
+  // phone the sheet must be up and the screen, not its text (Read mode), on it.
+  const rail = useTermRail();
+  const screenShows = (state.phase === "live" || state.phase === "ended") && (!isMobile || (detent === "full" && phoneMode === "watch"));
+  useLooking(props.termId, rail.presumed ? undefined : rail.sid, screenShows && !behind);
   // A terminal that is shown again is usually back within a moment: until that has passed, what the
   // reader sees (the state card, the title bar's mark, the dimmed text) does not speak of it.
   const quiet = facts.quiet && (state.phase === "connecting" || state.phase === "reconnecting" || state.phase === "sleeping");
@@ -200,6 +208,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
   /** The last search: how many matches, whether it stands on one, and whether the history counts (not on the alternate screen). */
   const [found, setFound] = useState<{ total: number; hit: boolean; inHistory: boolean } | null>(null);
   const findHitRef = useRef<FindHit>({ ...FIND_START });
+  // A hit of the search over all terminals opened this one: its Find starts with the text found. The
+  // phone's Find is another one (`PhoneFindBar`), and there the terminal only opens.
+  useEffect(() => {
+    const text = takeFind(props.termId);
+    if (text === null || isMobile) return;
+    findHitRef.current = { ...FIND_START };
+    setFindQuery(text);
+    setFindOpen(true);
+  }, [props.termId, isMobile]);
   const findDirRef = useRef<1 | -1>(1);
   // FUTERMFULL — the panel element (state, so the full-screen control binds once it exists),
   // whether the terminal has focus, whether the view is scrolled up, and the

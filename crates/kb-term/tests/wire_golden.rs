@@ -9,8 +9,8 @@ use kb_term::wire::{
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
     FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
-    ServerFrame, SessionInfo, TermMeta, TermSessionEntry, TextFrame, UploadData, WireError,
-    MAX_ENVELOPE_LEN,
+    SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
+    TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -78,6 +78,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_exists.json",
         "req_set_meta.json",
         "req_set_meta_pin.json",
+        "req_search.json",
         "req_viewer_open.json",
         "req_viewer_close.json",
         "req_media.json",
@@ -184,6 +185,8 @@ fn rpc_wire_goldens() {
         r#"{"op":"set_meta","id":"abcd1234","label":"a","title":"b"}"#,
         r#"{"op":"set_meta","label":"a"}"#,
         r#"{"op":"set_meta","id":"abcd1234","pinned":"yes"}"#,
+        r#"{"op":"search","text":"ab","regex":true}"#,
+        r#"{"op":"search"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "unknown field must be rejected: {bad}");
@@ -457,6 +460,7 @@ fn golden_files_are_complete() {
             "exec_data.json",
             "exec_data_timed_out.json",
             "exists_data.json",
+            "search_data.json",
         ])
         .map(str::to_string)
         .collect();
@@ -882,6 +886,29 @@ fn meta_data_matches_golden() {
     );
     let out = serde_json::to_vec(&data).expect("serialize meta_data.json");
     assert_eq!(out, bytes, "meta_data golden");
+}
+
+#[test]
+fn search_data_matches_golden() {
+    let bytes = read_golden("search_data.json");
+    let data: SearchData = serde_json::from_slice(&bytes).expect("deserialize search_data.json");
+    assert_eq!(
+        data,
+        SearchData {
+            terms: vec![SearchTerm {
+                id: "abcd1234".to_string(),
+                hits: vec![SearchHit {
+                    text: "curl: (7) connection refused".to_string(),
+                    from_end: 12,
+                }],
+                more: false,
+            }],
+            searched: 2,
+            skipped: 1,
+        }
+    );
+    let out = serde_json::to_vec(&data).expect("serialize search_data.json");
+    assert_eq!(out, bytes, "search_data golden");
 }
 
 #[test]

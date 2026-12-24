@@ -91,6 +91,8 @@ interface Props {
   notes?: RowNotes | null;
   /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
   copyAnswer?: CopyAnswer;
+  /** A line of text before the row `id` ("New since you looked"). */
+  line?: { id: string; text: string } | null;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -112,13 +114,15 @@ interface RowProps {
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
+  /** The line that stands before this row. */
+  line?: string;
   windowedIndex?: number;
   /** Windowed only: the row's offset in the list (px). A number, so an unmoved row keeps equal props. */
   start?: number;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, start, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
@@ -200,6 +204,11 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
       style={start === undefined ? undefined : { transform: `translateY(${start}px)` }}
       ref={measureRef}
     >
+      {line === undefined ? null : (
+        <p className="kb-convrail__since" data-testid="conv-since">
+          {line}
+        </p>
+      )}
       <div className="kb-convrail__card">
         {phone ? (
           // PHUICONV: ONE row of 44 px verbs: open, copy, star, Paste prompt (text, it writes to the
@@ -457,7 +466,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -498,6 +507,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             bookmarks={bookmarks}
             notes={notes}
             copyAnswer={copyAnswer}
+            line={line?.id === r.id ? line.text : undefined}
             windowedIndex={v.index}
             start={v.start}
             measureRef={virt.measureElement}
@@ -515,17 +525,19 @@ interface Anchor {
 
 interface BeforeRowsCommitProps {
   rows: readonly ConvRow[];
+  /** The row the line stands before. */
+  lineAt: string | null;
   flush: () => void;
 }
 
 /**
- * Runs `flush` when the rows changed, BEFORE React writes that change into the
+ * Runs `flush` when the rows or the line's place changed, BEFORE React writes that change into the
  * DOM: the one moment the old rows are still laid out and the new ones are
  * known to be coming. Hooks have no such phase; `getSnapshotBeforeUpdate` is it.
  */
 class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
   getSnapshotBeforeUpdate(prev: Readonly<BeforeRowsCommitProps>): null {
-    if (prev.rows !== this.props.rows) this.props.flush();
+    if (prev.rows !== this.props.rows || prev.lineAt !== this.props.lineAt) this.props.flush();
     return null;
   }
 
@@ -539,7 +551,7 @@ class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
 }
 
 const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
+  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -556,6 +568,8 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
   const settlingRef = useRef(false);
   const settleGenRef = useRef(0);
   const prevFirstRef = useRef<string | null>(null);
+  const lineAt = line?.id ?? null;
+  const prevLineRef = useRef({ rows, lineAt });
   /** The animation frame a scroll scheduled its anchor measurement on; 0 = none pending. */
   const captureFrameRef = useRef(0);
   const windowed = rows.length > WINDOW_THRESHOLD;
@@ -650,20 +664,24 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
     requestAnimationFrame(settle);
   };
 
-  // After every row change: a prepend restores the recorded anchor; anything
-  // else just refreshes it.
+  // After every row change: a prepend restores the recorded anchor, and so does
+  // a line that comes, goes or moves among the same rows; anything else just
+  // refreshes it.
   useLayoutEffect(() => {
     const first = rows.length > 0 ? rows[0].id : null;
     const prevFirst = prevFirstRef.current;
     prevFirstRef.current = first;
-    if (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst)) {
+    const was = prevLineRef.current;
+    prevLineRef.current = { rows, lineAt };
+    const lineMoved = was.rows === rows && was.lineAt !== lineAt;
+    if (lineMoved || (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst))) {
       restoreAnchor();
       return;
     }
     captureAnchor();
     // restoreAnchor/captureAnchor read refs and `rows` of this very render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows]);
+  }, [rows, lineAt]);
 
   useImperativeHandle(handleRef, () => ({
     scrollToId: (id, align = "center") => {
@@ -745,7 +763,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
       ref={setScrollerRef}
       onScroll={scheduleCapture}
     >
-      <BeforeRowsCommit rows={rows} flush={flushCapture} />
+      <BeforeRowsCommit rows={rows} lineAt={lineAt} flush={flushCapture} />
       {windowed ? (
         scroller === null ? null : (
         <WindowedBody
@@ -763,12 +781,13 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
           bookmarks={bookmarks}
           notes={notes}
           copyAnswer={copyAnswer}
+          line={line}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} />
           ))}
         </ul>
       )}
