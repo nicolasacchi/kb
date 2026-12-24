@@ -1828,6 +1828,10 @@ enum GuestCmd {
         /// Let this key file drops (needs `[guest] drops = true`). Off by default.
         #[arg(long)]
         drop: bool,
+        /// Let this key follow the sessions in progress under the projects in
+        /// `[guest] session_roots` (needs at least one root). Off by default.
+        #[arg(long)]
+        sessions: bool,
         /// Lifetime: `30d`, `4w` or a bare number of days. Default
         /// `[guest] default_expiry_days`; never above `[guest] max_expiry_days`
         /// (hard limit 90).
@@ -8412,6 +8416,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label,
                 kbs,
                 drop,
+                sessions,
                 expires,
                 tokens_dir,
                 json,
@@ -8420,6 +8425,7 @@ async fn run(cli: Cli) -> Result<()> {
                 label: &label,
                 kbs: &kbs,
                 drop,
+                sessions,
                 expires: expires.as_deref(),
                 tokens_dir: tokens_dir.as_ref(),
                 json,

@@ -85,7 +85,7 @@ pub fn resolve_import_edges(
 // --- Rust -------------------------------------------------------------------
 
 fn rust_specs(source: &[u8]) -> Vec<ImportSpec> {
-    let Ok((tree, _)) = lang::parse(lang::RUST.id, source) else {
+    let Ok(tree) = lang::parse(lang::RUST.id, source) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -208,7 +208,7 @@ fn collect_rust_use(node: Node<'_>, prefix: &str, source: &[u8], out: &mut Vec<I
 // --- TypeScript / TSX / JS --------------------------------------------------
 
 fn ts_specs(lang_id: &str, source: &[u8]) -> Vec<ImportSpec> {
-    let Ok((tree, _)) = lang::parse(lang_id, source) else {
+    let Ok(tree) = lang::parse(lang_id, source) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -285,7 +285,7 @@ fn string_literal_relative(node: Node<'_>, source: &[u8]) -> Option<String> {
 // --- Python -----------------------------------------------------------------
 
 fn python_specs(source: &[u8]) -> Vec<ImportSpec> {
-    let Ok((tree, _)) = lang::parse(lang::PYTHON.id, source) else {
+    let Ok(tree) = lang::parse(lang::PYTHON.id, source) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -394,7 +394,7 @@ fn dotted_slash(node: Node<'_>, source: &[u8]) -> String {
 // --- Go ---------------------------------------------------------------------
 
 fn go_specs(source: &[u8]) -> Vec<ImportSpec> {
-    let Ok((tree, _)) = lang::parse(lang::GO.id, source) else {
+    let Ok(tree) = lang::parse(lang::GO.id, source) else {
         return Vec::new();
     };
     let mut out = Vec::new();

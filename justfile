@@ -107,6 +107,7 @@ ci-selfcheck:
     scripts/ci/ort-isolated-selftest.sh
     scripts/ci/e2e-base-test-selftest.sh
     scripts/ci/e2e-base-test.sh
+    scripts/ci/tree-equiv-selftest.sh
     scripts/ci/run-canaries.sh --check-anchors
     scripts/check-doc-anchors.sh --self-test
     scripts/redeploy-units-selftest.sh
