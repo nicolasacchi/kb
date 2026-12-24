@@ -32,6 +32,9 @@ fn write_fixture_dist(root: &std::path::Path) {
     .unwrap();
     std::fs::create_dir_all(root.join("assets")).unwrap();
     std::fs::write(root.join("assets").join("main-abc.js"), b"console.log(1);").unwrap();
+    // Sent as they are, so any bytes tell a copy apart from its file.
+    std::fs::write(root.join("assets").join("main-abc.js.br"), b"ready copy").unwrap();
+    std::fs::write(root.join("index.html.br"), b"ready copy").unwrap();
 }
 
 #[tokio::test]
@@ -67,7 +70,7 @@ async fn spa_fallback_serves_client_route_asset_and_404_precedence_correctly() {
     assert!(body.contains("<div id=\"root\"></div>"), "got: {body}");
 
     // 2. A real built asset still resolves from disk — the fix must not
-    //    regress the ordinary asset path.
+    //    regress the ordinary asset path. No `Accept-Encoding`: the plain file.
     let resp = client
         .get(format!("http://{addr}/assets/main-abc.js"))
         .send()
@@ -85,4 +88,29 @@ async fn spa_fallback_serves_client_route_asset_and_404_precedence_correctly() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
+
+    // 4. A browser that accepts brotli gets the ready copy of a built asset,
+    //    described as the file it is a copy of, and the shell never as a copy.
+    let client = reqwest::Client::builder()
+        .no_brotli()
+        .no_gzip()
+        .build()
+        .unwrap();
+    let get = |path: &str| {
+        client
+            .get(format!("http://{addr}{path}"))
+            .header("accept-encoding", "gzip, br")
+            .send()
+    };
+    let resp = get("/assets/main-abc.js").await.unwrap();
+    assert_eq!(resp.headers().get("content-encoding").unwrap(), "br");
+    assert_eq!(resp.headers().get("vary").unwrap(), "accept-encoding");
+    assert_eq!(
+        resp.headers().get("content-type").unwrap(),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), b"ready copy");
+    let resp = get("/").await.unwrap();
+    assert!(resp.headers().get("content-encoding").is_none());
+    assert!(resp.text().await.unwrap().contains("<div id=\"root\">"));
 }

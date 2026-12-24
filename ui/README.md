@@ -34,7 +34,9 @@ the file.
   `<appdir>/src` AND `ui/src` against the names declared in either (OL F10).
 - `ui/scripts/` holds node scripts: `gen-themes.mjs` + `theme-lint.mjs` (the
   kbc-theme/1 generator and contrast oracle, OL F2; run them with plain `node`),
-  the type codemod, `css-undefined-vars.mjs` and `ratchet.mjs` (the F10 gates).
+  the type codemod, `css-undefined-vars.mjs` and `ratchet.mjs` (the F10 gates),
+  and `precompress.mjs` (the last step of both apps' `npm run build`: `.br` and
+  `.gz` copies beside the files in `dist/assets/`).
 - Gates (OL F10): `<app>/ratchet.json` (literal counts), `ui/chrome-budget.json`
   and `ui/nav-budget.json`. Both directions fail; lower a number in the PR that
   earns it. See `docs/web-internals.md` "Frontend gates".

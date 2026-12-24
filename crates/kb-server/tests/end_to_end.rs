@@ -4662,6 +4662,65 @@ async fn spa_hashed_asset_served_with_immutable_cache() {
 }
 
 #[tokio::test]
+async fn spa_sends_the_ready_copy_of_a_hashed_file_and_never_of_a_page() {
+    let (tmp, addr) = boot_with_spa().await;
+    let dist = tmp.path().join("dist");
+    // The daemon sends a copy as it is, so any bytes tell it apart.
+    for name in [
+        "assets/app-Hxxx1234.js.br",
+        "index.html.br",
+        "annotate.js.br",
+    ] {
+        std::fs::write(dist.join(name), b"ready copy").unwrap();
+    }
+    let client = reqwest::Client::builder()
+        .no_brotli()
+        .no_gzip()
+        .build()
+        .unwrap();
+    let get = |path: String| {
+        client
+            .get(url(addr, &path))
+            .header("accept-encoding", "gzip, deflate, br, zstd")
+            .send()
+    };
+
+    let resp = get("/assets/app-Hxxx1234.js".into()).await.unwrap();
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+    assert_eq!(header("content-encoding"), Some("br"));
+    assert_eq!(header("content-length"), Some("10"));
+    // What describes the file is what the plain answer says.
+    assert!(header("content-type").is_some_and(|ct| ct.starts_with("application/javascript")));
+    assert!(header("cache-control").is_some_and(|c| c.contains("immutable")));
+    assert_eq!(header("access-control-allow-origin"), Some("*"));
+    assert!(resp
+        .headers()
+        .get_all("vary")
+        .iter()
+        .any(|v| v.to_str().is_ok_and(|v| v.contains("accept-encoding"))));
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), b"ready copy");
+
+    // The shell, a permalink's shell with its own meta tags, and a file whose
+    // name does not change with its content: never from a copy.
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d.get("source_relative").and_then(|v| v.as_str()).is_some()
+    })
+    .await;
+    let permalink = format!("/a/smoke/{}", doc["source_relative"].as_str().unwrap());
+    for (path, says) in [
+        ("/".to_string(), "kb-test"),
+        ("/index.html".to_string(), "kb-test"),
+        (permalink, "og:title"),
+        ("/annotate.js".to_string(), "__KB_TEST_ANNOTATOR"),
+    ] {
+        let resp = get(path.clone()).await.unwrap();
+        assert!(resp.status().is_success(), "{path}");
+        assert!(resp.headers().get("content-encoding").is_none(), "{path}");
+        assert!(resp.text().await.unwrap().contains(says), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn spa_root_asset_gets_short_cache() {
     let (_tmp, addr) = boot_with_spa().await;
     let client = reqwest::Client::new();

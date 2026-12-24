@@ -17,6 +17,7 @@ pub mod live_registry;
 pub mod live_tail_cache;
 pub mod mdns;
 pub mod middleware;
+pub mod precompressed;
 pub mod replay_cache;
 pub mod router;
 pub mod routes;
