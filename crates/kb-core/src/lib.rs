@@ -30,6 +30,7 @@ pub mod events;
 pub mod exclusions;
 pub mod extmap;
 pub mod filestore;
+mod follow;
 pub mod fsx;
 pub mod fusion;
 pub mod graph_report;

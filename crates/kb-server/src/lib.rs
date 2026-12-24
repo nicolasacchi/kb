@@ -2616,6 +2616,7 @@ async fn bring_up_kb(
     // unreadable table degrades to "nothing excluded / unpaused" (the
     // pre-X2 behaviour) rather than failing bring-up.
     let gate = kb_core::exclusions::IngestGate::default();
+    gate.set_skip_patterns(kb_section.skip_patterns.clone());
     match storage.list_exclusions().await {
         Ok(rows) => {
             if !rows.is_empty() {

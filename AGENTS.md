@@ -83,6 +83,9 @@ refuses to overwrite existing non-empty comments unless you pass `--force`.
 
 ## Other common tasks
 
+- **Rename or move an artifact**: `kb mv <target> <new-path>`. Comments and
+  history also follow a plain `mv`, but not one that is followed at once by an
+  edit of the file.
 - **Search**: `kb search "<query>" [--kb NAME] [--json]` (hybrid by default).
 - **Read an artifact**: `kb get <id-or-path> --kb NAME --format text` (plain
   text) / `kb cat <id-or-path>` (HTML) / `kb get <id-or-path> --kb NAME --format md` (metadata).

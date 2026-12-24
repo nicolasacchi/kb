@@ -1,0 +1,182 @@
+# Daily advisory sweep of main (BPH-A3 follow-up F4).
+#
+# Why this exists: ci.yml makes `cargo-deny check advisories` and `npm audit`
+# alert-only everywhere except a PR that touches the relevant manifest or
+# lockfile (scripts/ci/advisory-mode.sh), so a freshly published advisory can
+# no longer block shipping a fix. The price is that a warning in a job log
+# tells nobody. This workflow is the "somebody is told" half: once a day it
+# runs the SAME checks against main and keeps ONE issue, "Security advisories
+# on main" (label `advisory`), up to date: opened or refreshed while findings
+# exist, closed with a comment once the checks are clean.
+#
+# The issue is the signal, so the job SUCCEEDS whenever it reported. It fails
+# only on its own errors: a tool that could not run (advisory DB fetch, npm
+# registry unreachable, unparseable output) is never read as "clean".
+#
+# Triggers are schedule + workflow_dispatch only (no pull_request, no push),
+# so this can never block a PR or main. Hosted runners only. The sole grant
+# beyond reading the repo is `issues: write` for the one issue; there are no
+# other secrets (GITHUB_TOKEN only).
+name: advisories
+
+on:
+  schedule:
+    # 05:41 UTC daily, off the top of the hour where scheduled queues bunch.
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+# One run at a time so two runs never race on the issue.
+concurrency:
+  group: advisories-issue
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  advisories:
+    name: advisories (cargo-deny + npm audit -> issue)
+    # Main only: a schedule always runs on the default branch; a manual
+    # dispatch from another ref is skipped so a branch can never edit the
+    # issue. Fork copies of the repo do not run it either.
+    if: github.repository == 'nicolasacchi/kb' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same tool setup as ci.yml's supply-chain job (cargo-deny shells out to
+      # `cargo metadata`, so a toolchain must be on PATH; nothing compiles).
+      - name: Install Rust toolchain
+        uses: ./.github/actions/setup-rust
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2
+        with:
+          tool: cargo-deny
+      # Same Node major as ci.yml's web / web-code lanes. `npm audit` resolves
+      # the lockfile and posts it to the registry; it needs no install.
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Run the advisory checks
+        id: scan
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/advisories.md"
+          : > "$report"
+          findings=0
+          tool_errors=0
+
+          # cargo-deny: the exact command ci.yml runs (`cargo-deny check
+          # advisories`). Exit 0 = clean. Non-zero is a finding only when the
+          # log names a RUSTSEC id; anything else (DB fetch, bad config) is
+          # this job's own error, never "clean".
+          out="$RUNNER_TEMP/deny.txt"
+          rc=0
+          cargo-deny check advisories > "$out" 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            ids="$(grep -oE 'RUSTSEC-[0-9]{4}-[0-9]{4}' "$out" | sort -u | paste -sd' ' -)"
+            if [ -n "$ids" ]; then
+              findings=1
+              {
+                echo "### cargo-deny advisories"
+                echo
+                echo "Advisories: $ids"
+                echo
+                echo '```'
+                grep -E '^(error|warning)' "$out" | head -40
+                echo '```'
+                echo
+              } >> "$report"
+            else
+              tool_errors=1
+              echo "::error title=cargo-deny::exit $rc without a RUSTSEC id; treating as a tool error"
+              tail -40 "$out"
+            fi
+          fi
+
+          # npm audit: the exact flags ci.yml runs for web/ and web-code/, with
+          # --json added to tell findings from tool errors.
+          for dir in web web-code; do
+            json="$RUNNER_TEMP/audit-$dir.json"
+            rc=0
+            (cd "$dir" && npm audit --audit-level=high --omit=dev --json) > "$json" 2> "$RUNNER_TEMP/audit-$dir.err" || rc=$?
+            if ! jq -e '.metadata.vulnerabilities' "$json" > /dev/null 2>&1; then
+              tool_errors=1
+              echo "::error title=npm audit ($dir)::no vulnerability summary in the output (exit $rc); treating as a tool error"
+              head -c 2000 "$json"; cat "$RUNNER_TEMP/audit-$dir.err"
+            elif [ "$rc" -ne 0 ]; then
+              findings=1
+              {
+                echo "### npm audit ($dir/, high+ severity, production deps)"
+                echo
+                jq -r '.vulnerabilities | to_entries[]
+                       | select(.value.severity == "high" or .value.severity == "critical")
+                       | "- `\(.key)` (\(.value.severity)), fix available: \(.value.fixAvailable | if type == "object" then "yes (\(.name)@\(.version))" else tostring end)"' "$json"
+                echo
+              } >> "$report"
+            fi
+          done
+
+          echo "findings=$findings" >> "$GITHUB_OUTPUT"
+          echo "tool_errors=$tool_errors" >> "$GITHUB_OUTPUT"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+
+      - name: Update the advisory issue
+        # A tool error means we do not know the state; leave the issue alone
+        # (the failed step below makes the run red) rather than close it.
+        if: steps.scan.outputs.tool_errors == '0'
+        env:
+          FINDINGS: ${{ steps.scan.outputs.findings }}
+          REPORT: ${{ steps.scan.outputs.report }}
+          TITLE: Security advisories on main
+        run: |
+          set -euo pipefail
+          gh label create advisory --color B60205 \
+            --description "Dependency advisory found on main" 2>/dev/null || true
+
+          number="$(gh issue list --state open --label advisory --limit 100 \
+            --json number,title --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")"
+
+          body="$RUNNER_TEMP/issue-body.md"
+          {
+            echo "The daily advisory sweep of \`main\` found the advisories below."
+            echo "CI treats them as non-blocking (\`scripts/ci/advisory-mode.sh\`), so this issue is the alert."
+            echo
+            cat "$REPORT"
+            echo "Last checked: $(date -u +%Y-%m-%dT%H:%MZ) by [this run]($RUN_URL)."
+            echo "This issue is edited by the \`advisories\` workflow and closed automatically once the checks are clean."
+          } > "$body"
+
+          if [ "$FINDINGS" = "1" ]; then
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --body-file "$body"
+              echo "Updated issue #$number."
+            else
+              gh issue create --title "$TITLE" --label advisory --body-file "$body"
+            fi
+          elif [ -n "$number" ]; then
+            gh issue comment "$number" --body "The advisory checks on \`main\` are clean as of [this run]($RUN_URL). Closing."
+            gh issue close "$number"
+          else
+            echo "Clean, and no open advisory issue."
+          fi
+
+      - name: Fail on a tool error
+        if: steps.scan.outputs.tool_errors != '0'
+        run: |
+          echo "::error::an advisory check could not run; the issue was left untouched (see the scan step log)"
+          exit 1
