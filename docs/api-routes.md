@@ -13,6 +13,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/anchors/stale` | `routes::anchors::list_stale` |
 | GET | `/api/artifacts/{kb}/{artifact_id}/sessions` | `routes::sessions::artifact_sessions` |
 | GET | `/api/changes` | `routes::changes::get` |
+| GET | `/api/client-errors` | `routes::client_errors::get` |
+| POST | `/api/client-errors` | `routes::client_errors::post` |
 | GET | `/api/config` | `routes::config::get` |
 | PUT | `/api/config` | `routes::config::put` |
 | GET | `/api/context` | `routes::context::get` |
@@ -327,4 +329,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_317 routes._
+_319 routes._
