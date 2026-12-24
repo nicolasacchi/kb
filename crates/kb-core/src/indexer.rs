@@ -12699,13 +12699,24 @@ done
     #[tokio::test]
     async fn a_second_clean_reconcile_lists_once_and_does_not_sweep() {
         let ((bus, storage, kb, _slug, tmp), tap) = tapped_setup().await;
+        // A folder without a document could be an unmounted disk: no pass
+        // sweeps then. An old file is not looked at a second time.
+        let root = tmp.path().join("corpus");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("page.html"), "<title>Page</title>").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("page.html"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
         let (tx, _rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
         let sink = IngestSink::new(tx.clone(), bus.clone(), kb.clone());
         let restarted = IngestSink::new(tx, bus, kb);
         let mut upkeep = Vec::new();
         for sink in [sink.clone(), sink, restarted] {
             tap.take();
-            reconcile(sink, storage.clone(), tmp.path().to_path_buf(), Vec::new()).await;
+            reconcile(sink, storage.clone(), root.clone(), Vec::new()).await;
             upkeep.push(
                 tap.take()
                     .into_iter()
@@ -13104,6 +13115,12 @@ done
     #[tokio::test]
     async fn an_unfinished_document_that_is_deleted_leaves_nothing_behind() {
         let rig = setup().await;
+        // Without one that stays, the pass would take the folder for an
+        // unmounted disk and delete nothing.
+        let stays = rig.4.path().join("stays.html");
+        std::fs::write(&stays, "<html><title>Stays</title></html>").unwrap();
+        let work = vec![queued(WatchKind::Created, &stays)];
+        ingest(&rig, work, None, false, None).await;
         let path = rig.4.path().join("gone.html");
         std::fs::write(&path, "<html><title>Gone</title></html>").unwrap();
         stop_at_commit(&rig, &["gone.html"], None, false).await;
@@ -13126,7 +13143,7 @@ done
         assert_eq!(work[0].kind, WatchKind::Deleted);
         ingest(&rig, work, None, false, None).await;
         assert!(owed(&rig).await.is_empty());
-        assert_eq!(rig.1.count_rows().await.unwrap(), 0);
+        assert_eq!(rig.1.count_rows().await.unwrap(), 1, "the one that stays");
         let refs = rig.1.code_refs_of(id_of("gone.html")).await.unwrap();
         assert!(refs.is_none());
         assert!(rig.1.list_open_errors().await.unwrap().is_empty());
