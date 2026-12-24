@@ -344,7 +344,7 @@ pub async fn reindex_repo_incremental(
         // "the async runtime" in the abstract).
         let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
         let embedder_for_task = embedder.clone();
-        let embed_result = tokio::task::spawn_blocking(move || {
+        let embed_result = crate::exec::spawn_blocking(move || {
             let mut guard = embedder_for_task.lock().unwrap_or_else(|e| e.into_inner());
             guard.embed_batch(&texts)
         })

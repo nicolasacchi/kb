@@ -78,7 +78,7 @@ pub const SCHEMA: &str = "join/backfill/1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackfillError {
-    #[error("spawn git log: {0}")]
+    #[error("could not run git log: {0}")]
     Spawn(std::io::Error),
     #[error("git log failed: {0}")]
     GitLog(String),
@@ -158,7 +158,7 @@ fn confidence_index(c: Confidence) -> usize {
 /// history (still capped by [`MAX_WALK_COMMITS`]).
 async fn walk_commits(repo_root: &Path, since: Option<i64>) -> Result<Vec<String>> {
     let repo_root = repo_root.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+    crate::exec::spawn_blocking(move || -> Result<Vec<String>> {
         let max = MAX_WALK_COMMITS.to_string();
         let mut args: Vec<String> = vec![
             "log".to_string(),
@@ -171,6 +171,7 @@ async fn walk_commits(repo_root: &Path, since: Option<i64>) -> Result<Vec<String
         }
         args.push("HEAD".to_string());
         let out = user_git(&repo_root, &args)
+            .whole_history()
             .output()
             .map_err(BackfillError::Spawn)?;
         if !out.status.success() {
