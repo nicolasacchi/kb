@@ -631,6 +631,16 @@ Traefik v3's `HostRegexp` takes a plain Go regular expression; the older
 for clarity — the daemon's dispatcher reads the unmodified Host
 header. Traefik auto-renews ACME certs ~30 days before expiry.
 
+### Compression
+
+The scripts and styles of both web apps (everything under `/assets/`) are
+compressed once, when the app is built, and the daemon sends that copy to a
+browser that accepts brotli or gzip. This works without a proxy too. Traefik's
+`compress` middleware leaves an answer that already has a `Content-Encoding`
+[as it is](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/compress/#compression-activation).
+Keep that middleware on the main router: pages, artifacts and `/api` answers
+leave the daemon uncompressed.
+
 ### Authenticating SPA traffic from the browser
 
 The kb-daemon's loopback bypass applies only when the connection comes from
@@ -1381,16 +1391,17 @@ The snippet leaves three things to your setup:
   labels as your existing kb router, unless your entry point sets TLS for
   every router. A Traefik router without TLS configuration answers plain HTTP
   only, so the browser's HTTPS requests never reach it.
-- **Compression.** Once this router exists, every `/assets/` request takes
-  it, the web app's own bundles included. Repeat on it any middleware of the
-  main router that is not authentication, compression above all.
+- **Other middleware.** Once this router exists, every `/assets/` request
+  takes it, the web app's own bundles included. Repeat on it any middleware of
+  the main router that is not authentication. Compression is not needed here:
+  the scripts and styles are [compressed already](#compression).
 - **No credentials.** If your main router injects a bearer header, do not
   inject it here, and blank the `Authorization`, `X-Kb-Token` and identity
   headers a client may have sent. A request on this router then reaches the
   daemon with no credential and no identity, whatever the client put in it:
 
   ```yaml
-  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon,kb-compress"
+  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon"
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Authorization="
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.X-Kb-Token="
   - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Remote-User="
