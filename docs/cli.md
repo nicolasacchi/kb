@@ -1641,7 +1641,11 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped
                                     (timeout)`; stderr in human mode, the
-                                    `degraded_note` field in --json). Any
+                                    `degraded_note` field in --json). A slow
+                                    query embed costs at most half of the
+                                    deadline (2.5 s at most): recall then
+                                    answers from keywords and the line says
+                                    `recall.vector skipped (timeout)`. Any
                                     non-zero exit (old daemon without the
                                     route, unreachable, slow) means the turn
                                     was not answered; wording

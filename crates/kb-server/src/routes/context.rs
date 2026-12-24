@@ -178,6 +178,10 @@ pub struct ContextParams {
     /// dropped and named in `degraded` (`error_class: timeout`); absent
     /// means no cap. Threaded into the memories and sessions lanes.
     pub deadline_ms: Option<u64>,
+    /// Never a query parameter: `/api/turn` passes on what its recall lane
+    /// found out about the embedder.
+    #[serde(skip)]
+    pub(crate) embed_misses: EmbedMisses,
 }
 
 /// One recalled memory, trimmed to the pack shape with its FULL invariant-#10
@@ -398,6 +402,42 @@ pub async fn within_deadline<T>(
         Ok(v) => Ok(v),
         Err(_) => Err(()),
     }
+}
+
+/// The longest a query embed may hold a request that has a deadline. A warm
+/// embedder answers in a fraction of it.
+const EMBED_SHARE_CAP: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// The models whose embed of this request's query already missed its share of
+/// the deadline. `/api/turn` and the pack hand one list to every lane they
+/// compose, so a slow embedder costs the request one wait per model, not one
+/// per lane. Only valid for one query text.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EmbedMisses(Arc<std::sync::Mutex<HashSet<&'static str>>>);
+
+/// Run one query embed for at most half of what is left of `deadline`, capped
+/// at [`EMBED_SHARE_CAP`]: the keyword query that answers when the embed is
+/// late needs the rest. `Err(())` means `model` missed that share, now or
+/// earlier in the same request. No deadline, no limit.
+pub(crate) async fn embed_within_share<T>(
+    deadline: Option<std::time::Instant>,
+    misses: &EmbedMisses,
+    model: &'static str,
+    embed: impl Future<Output = T>,
+) -> Result<T, ()> {
+    let slow = || misses.0.lock().unwrap_or_else(|e| e.into_inner());
+    if slow().contains(model) {
+        return Err(());
+    }
+    let share = deadline.map(|d| {
+        let now = std::time::Instant::now();
+        now + (d.saturating_duration_since(now) / 2).min(EMBED_SHARE_CAP)
+    });
+    let out = within_deadline(share, embed).await;
+    if out.is_err() {
+        slow().insert(model);
+    }
+    out
 }
 
 /// The pack.
@@ -758,6 +798,7 @@ pub(crate) async fn compose(
             with_weekly: false,
             deadline_ms: remaining_ms(deadline),
             dedup: None,
+            embed_misses: params.embed_misses.clone(),
         },
     );
     // --- lane 2: session POINTERS (invariant #11 R0/R1/R3) ----------------
@@ -772,13 +813,19 @@ pub(crate) async fn compose(
             since: None,
             limit: Some(SESSION_POOL),
             deadline_ms: remaining_ms(deadline),
+            embed_misses: params.embed_misses.clone(),
         },
     );
     // The third is the internal artifact-match step that scopes lanes 3 + 4.
     let (recall, recollect, (matched, artifact_degraded)) = tokio::join!(
         Box::pin(memories_lane),
         Box::pin(sessions_lane),
-        Box::pin(matching_artifacts(state, &q, deadline)),
+        Box::pin(matching_artifacts(
+            state,
+            &q,
+            deadline,
+            &params.embed_misses
+        )),
     );
     let recall = match recall {
         Ok(r) => r,
@@ -973,8 +1020,10 @@ fn artifact_corpora<'a>(
 
 /// Embed `q` once for every model the pack's three lanes will ask for, models
 /// side by side, so each lane finds its vector in the cache. The answer is not
-/// used here: a model that fails or misses `deadline` is left cold and the lane
-/// that needs it meets the failure itself and names it in `degraded`.
+/// used here: a model that fails is left cold and the lane that needs it meets
+/// the failure itself and names it in `degraded`. A model that misses its share
+/// of `deadline` is noted in `params.embed_misses`, so those lanes answer from
+/// keywords at once instead of waiting for it again.
 async fn warm_query_vectors(
     state: &Arc<KbHandles>,
     q: &str,
@@ -1006,10 +1055,12 @@ async fn warm_query_vectors(
         }
     }
     let mut futs: Vec<super::CorpusFut<'_, ()>> = Vec::new();
-    for emb in by_model.into_values() {
+    for (model, emb) in by_model {
         futs.push(Box::pin(async move {
-            let _ = within_deadline(
+            let _ = embed_within_share(
                 deadline,
+                &params.embed_misses,
+                model,
                 crate::embed_cache::embed_query(&state.embed_cache, emb, q),
             )
             .await;
@@ -1037,6 +1088,7 @@ async fn matching_artifacts(
     state: &Arc<KbHandles>,
     q: &str,
     deadline: Option<std::time::Instant>,
+    embed_misses: &EmbedMisses,
 ) -> (Vec<(String, String)>, Vec<DegradedLane>) {
     let excluded: Option<String> = {
         let cfg = state.config.read().await;
@@ -1065,7 +1117,7 @@ async fn matching_artifacts(
     // one's vector to the other's index returns garbage).
     let mut vec_by_model: std::collections::HashMap<&'static str, Vec<f32>> =
         std::collections::HashMap::new();
-    // A3-5 — a model whose query embed failed or missed `deadline_ms`. Every
+    // A3-5 — a model whose query embed failed or was too slow. Every
     // corpus on it falls back to BM25 and is named in `degraded[]` (lane
     // `artifacts.vector`) instead of silently reading as a hybrid match.
     let mut embed_failures: std::collections::HashMap<&'static str, QueryErrorClass> =
@@ -1079,8 +1131,10 @@ async fn matching_artifacts(
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = vec_by_model.entry(model) {
-                match within_deadline(
+                match embed_within_share(
                     deadline,
+                    embed_misses,
+                    model,
                     crate::embed_cache::embed_query(&state.embed_cache, emb, q),
                 )
                 .await
@@ -1093,7 +1147,7 @@ async fn matching_artifacts(
                         embed_failures.insert(model, QueryErrorClass::Embed);
                     }
                     Err(()) => {
-                        tracing::warn!(model, "context: query embed missed deadline_ms; artifact match falls back to keyword");
+                        tracing::warn!(model, "context: query embed missed its share of deadline_ms; artifact match falls back to keyword");
                         embed_failures.insert(model, QueryErrorClass::Timeout);
                     }
                 }
@@ -1435,6 +1489,59 @@ mod tests {
     }
 
     // ---- the scent line (what the hook injects on turn 1) ----------------
+
+    /// A hung embed gives back at least half of a small deadline and never
+    /// holds a large one longer than the cap; without a deadline it is not cut.
+    #[tokio::test]
+    async fn a_query_embed_gets_a_share_of_the_deadline_never_the_whole() {
+        for (ms, longest) in [(1000, 500), (60_000, 2500)] {
+            let deadline = deadline_at(Some(ms));
+            let started = std::time::Instant::now();
+            let misses = EmbedMisses::default();
+            let hung = std::future::pending::<()>();
+            assert_eq!(
+                embed_within_share(deadline, &misses, "m", hung).await,
+                Err(())
+            );
+            let waited = started.elapsed().as_millis() as u64;
+            assert!(waited >= longest - 50, "{ms}: gave up after {waited} ms");
+            assert!(
+                remaining_ms(deadline).unwrap() > 0,
+                "{ms}: nothing left after {waited} ms"
+            );
+            assert!(waited < longest + 10_000, "{ms}: waited {waited} ms");
+        }
+        let late = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            7
+        };
+        let misses = EmbedMisses::default();
+        assert_eq!(embed_within_share(None, &misses, "m", late).await, Ok(7));
+    }
+
+    /// One wait per model and request: after a miss the model is not asked
+    /// again, another model still is, and a new request starts clean.
+    #[tokio::test]
+    async fn a_model_that_missed_its_share_is_not_embedded_again() {
+        let deadline = deadline_at(Some(60_000));
+        let misses = EmbedMisses::default();
+        let spent = Some(std::time::Instant::now());
+        let hung = std::future::pending::<()>();
+        assert!(embed_within_share(spent, &misses, "slow", hung)
+            .await
+            .is_err());
+        let shared = misses.clone();
+        let again = async { panic!("embedded a second time") };
+        assert_eq!(
+            embed_within_share::<()>(deadline, &shared, "slow", again).await,
+            Err(())
+        );
+        let ok = |misses, model| async move {
+            embed_within_share(deadline, &misses, model, async { 7 }).await
+        };
+        assert_eq!(ok(misses, "other").await, Ok(7));
+        assert_eq!(ok(EmbedMisses::default(), "slow").await, Ok(7));
+    }
 
     #[test]
     fn scent_line_reports_honest_zeros_on_an_empty_corpus() {

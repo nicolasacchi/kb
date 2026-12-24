@@ -1586,6 +1586,13 @@ shared with the daemon's own tests). One difference is wanted: a lane that timed
 out, failed, or fell back to keyword-only is named in one trailing line
 (`kb: recall skipped (timeout)`) instead of vanishing.
 
+On a busy machine the slow part is the embed of the prompt. It may use half of
+what is left of the deadline, at most 2.5 s, and one that was too slow is not
+tried again in the same turn. After that recall and the turn-1 counts answer from keywords,
+the slate lane still runs, and the line names the vector lanes
+(`kb: recall.vector skipped (timeout)`): the memories above it came from the
+keyword index alone.
+
 The slate lane rides the same call (v0.44 X6): the hook adds `slate` to
 `--lanes`, sends the session's cursor as `--slate-since` and advances the cursor
 file from the reply's `head_seq`. After it has printed, the CLI reports that
