@@ -85,6 +85,8 @@ EXACT=(
   ".github/actions/setup-rust/action.yml"
   # the profile code-test compiles this workspace's crates with
   "ci/dev-profile.toml"
+  # the profile build-fast compiles code-e2e's binaries with
+  "ci/fast-profile.toml"
   "scripts/ci/code-changed.sh"
   # `--lane rust` takes its SPA carve-outs from this script's deny list
   "scripts/ci/no-rust.sh"

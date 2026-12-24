@@ -6,7 +6,7 @@
 # shellcheck shell=bash
 CANARY_DESC="host_guard route_layer removed from /capture"
 CANARY_FILES=(crates/kb-server/src/router.rs)
-CANARY_NEXTEST=(-p kb-server -E 'binary(host_guard_router) & test(rebound_host_refused_on_capture_through_real_router)')
+CANARY_NEXTEST=(--test host_guard_router -E 'test(rebound_host_refused_on_capture_through_real_router)')
 CANARY_MUST_FAIL=(rebound_host_refused_on_capture_through_real_router)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-server/src/router.rs \

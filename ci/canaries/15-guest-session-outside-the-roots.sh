@@ -7,7 +7,7 @@
 # shellcheck shell=bash
 CANARY_DESC="guest session visibility no longer requires a directory under a root"
 CANARY_FILES=(crates/kb-core/src/config.rs)
-CANARY_NEXTEST=(-p kb-server --test guest_sessions -E 'test(a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found)')
+CANARY_NEXTEST=(--test guest_sessions -E 'test(a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found)')
 CANARY_MUST_FAIL=(a_session_outside_the_roots_is_not_listed_and_every_refusal_is_the_one_not_found)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-core/src/config.rs \

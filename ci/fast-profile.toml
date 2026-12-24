@@ -1,0 +1,54 @@
+# Cargo config for ci.yml's `build-fast`, on top of Cargo.toml's [profile.fast].
+# Handed to cargo by `.github/actions/setup-rust`; local builds never read it. To
+# reproduce the binaries of the browser lanes:
+#
+#     cargo build --config ci/fast-profile.toml --profile fast -p kb-server ...
+#
+# WHY. Every Playwright lane waits for this build, and with warm dependencies it
+# compiles only the crates of this workspace: 455 to 593 s at opt-level 3 in four
+# runs of 2026-12-24. The suites check behaviour, not speed.
+#
+# WHAT DOES NOT CHANGE. Dependencies keep [profile.fast]'s settings, byte for byte
+# what the `fast` cache holds. Shipped binaries are built with --release elsewhere
+# (build-image.yml, release.yml), and debug assertions stay off as they are there.
+#
+# ONE TABLE PER WORKSPACE CRATE, never `package."*"`, for the reason
+# ci/dev-profile.toml gives; `just ci-selfcheck` fails when a crate has none.
+
+[profile.fast.package.kb-core]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-server]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-term]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-buildstamp]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-embedder]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-code-server]
+opt-level = 0
+codegen-units = 256
+
+[profile.fast.package.kb-lip]
+opt-level = 0
+codegen-units = 256
+
+# Unoptimized, building the CLIs' clap command tree needs more stack than a
+# thread has (ci/dev-profile.toml).
+[profile.fast.package.kb-cli]
+opt-level = 1
+codegen-units = 256
+
+[profile.fast.package.kb-code-cli]
+opt-level = 1
+codegen-units = 256

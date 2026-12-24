@@ -15,7 +15,8 @@ code generation, and the runner image generation. The input set:
     (normal and build dependencies; the packages are the `-p` flags of the
     `cargo build` step in ci.yml), and the manifest of every other member,
     because cargo reads all of them;
-  * FIXED_INPUTS: the root manifest and lock, the toolchain and protoc set-up;
+  * FIXED_INPUTS: the root manifest and lock, the build profile, the toolchain and
+    protoc set-up;
   * every script and local action the job names;
   * EXTERNAL_INPUTS: files outside those crates that they compile in.
 A tests/ file of a linked crate is in the set although no binary contains it:
@@ -96,7 +97,7 @@ STAMP = "build-sha"
 STAMP_TEXT = re.compile(r"[0-9a-f]{7,40}")
 # An entry that ends with `/` is a directory, any other one is one file. Each
 # must match something in the tree.
-FIXED_INPUTS = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/actions/setup-rust/", "scripts/ci/install-protoc.sh", ME)
+FIXED_INPUTS = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "ci/fast-profile.toml", ".github/actions/setup-rust/", "scripts/ci/install-protoc.sh", ME)
 # Read by cargo and rustup when they exist.
 OPTIONAL_INPUTS = (".cargo/", "rust-toolchain")
 # Files outside the linked crates that their shipped code compiles in, each
@@ -721,6 +722,7 @@ FAKE_TREE = {
     "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.dependencies]\nbase = { path = "crates/base" }\n',
     "Cargo.lock": "lock 1\n",
     "rust-toolchain.toml": '[toolchain]\nchannel = "1.2.3"\n',
+    "ci/fast-profile.toml": "profile 1\n",
     ".github/actions/setup-rust/action.yml": "name: x\n",
     "scripts/ci/install-protoc.sh": "protoc\n",
     "scripts/ci/prepare.sh": "prepare\n",
@@ -841,6 +843,7 @@ def self_test():
             ("an include target outside crates/", "schemas/one.json", '{"a": 1}\n'),
             ("an include target under web/", "web/src/terminal/commands/defaults.json", "[1]\n"),
             ("the toolchain", "rust-toolchain.toml", '[toolchain]\nchannel = "1.2.4"\n'),
+            ("the build profile", "ci/fast-profile.toml", "profile 2\n"),
             ("the protoc installer", "scripts/ci/install-protoc.sh", "changed\n"),
             ("the toolchain action", ".github/actions/setup-rust/action.yml", "name: y\n"),
             ("a cargo configuration that appears", ".cargo/config.toml", "[build]\n"),

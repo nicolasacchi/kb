@@ -54,6 +54,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The checked-out commit of a pull request is its merge into the base
+          # branch; `--changed` below compares it with that branch, its first parent.
+          fetch-depth: 2
 
       - name: Free disk space (drop preinstalled SDKs)
         run: |
@@ -64,6 +68,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: ./.github/actions/setup-rust
+        with:
+          # As in workspace-test, whose cache entry this job restores.
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target (restore-only, the `workspace` family)
         # The canaries build the same dev-profile test binaries workspace-test
@@ -87,4 +94,13 @@ jobs:
         run: scripts/ci/run-canaries.sh --check-anchors
 
       - name: Apply each canary, run its pins, expect them to FAIL
-        run: scripts/ci/run-canaries.sh
+        # A pull request proves the canaries it adds or edits; the nightly run
+        # proves all of them against the code of the day.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            scripts/ci/run-canaries.sh --changed HEAD^1
+          else
+            scripts/ci/run-canaries.sh
+          fi

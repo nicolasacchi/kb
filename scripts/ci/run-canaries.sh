@@ -16,7 +16,9 @@
 #
 # Usage:
 #   scripts/ci/run-canaries.sh                 apply + run every canary (needs cargo-nextest)
-#   scripts/ci/run-canaries.sh 02              only canaries whose file name starts with / contains 02
+#   scripts/ci/run-canaries.sh 02 07           only canaries whose file name contains 02 or 07
+#   scripts/ci/run-canaries.sh --changed BASE  only canaries whose own file differs from BASE (a pull request);
+#                                              all of them when anything they share differs too
 #   scripts/ci/run-canaries.sh --check-anchors apply + revert every edit WITHOUT running tests
 #                                              (compile-free; run by `just ci-selfcheck`)
 # Every touched file is backed up first and restored afterwards, also on
@@ -24,13 +26,37 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+# The packages of ci.yml's workspace-test job. cargo resolves features over the
+# selected packages, so under another selection (`-p kb-server`) the whole
+# lance/datafusion graph is compiled again instead of coming from that job's
+# cache. A canary therefore names only its test targets (`--test X`, `--lib`),
+# which also keeps every other test binary out of the build.
+select=(--workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip)
+
+shopt -s nullglob
 mode=run
-filter=""
+filters=()
 case "${1:-}" in
   --check-anchors) mode=anchors ;;
-  "") ;;
-  *) filter="$1" ;;
+  --changed)
+    differs="$(git diff --name-only "${2:?--changed needs a base commit}" -- ci/canaries scripts/ci/run-canaries.sh .github/workflows/canaries.yml)" || exit 1
+    if [ -z "$(grep -vE '^ci/canaries/[0-9][0-9]-[^/]*\.sh$' <<< "$differs")" ]; then
+      while read -r f; do
+        if [ -f "$f" ]; then filters+=("$f"); fi
+      done <<< "$differs"
+      if [ "${#filters[@]}" -eq 0 ]; then echo "canaries: none was added or edited"; exit 0; fi
+    fi
+    ;;
+  *) filters=("$@") ;;
 esac
+wanted() { # <canary file>
+  local f
+  [ "${#filters[@]}" -gt 0 ] || return 0
+  for f in "${filters[@]}"; do
+    case "$1" in *"$f"*) return 0 ;; esac
+  done
+  return 1
+}
 
 backup="$(mktemp -d)"
 current_files=()
@@ -43,18 +69,21 @@ restore() {
 }
 trap 'restore; rm -rf "$backup"' EXIT INT TERM
 
-shopt -s nullglob
 canaries=(ci/canaries/[0-9][0-9]-*.sh)
 if [ "${#canaries[@]}" -eq 0 ]; then echo "no canaries found -- refusing to pass vacuously" >&2; exit 1; fi
 
 caught=0; bad=0; total=0
 for c in "${canaries[@]}"; do
-  case "$c" in *"$filter"*) ;; *) continue ;; esac
+  wanted "$c" || continue
   total=$((total + 1))
   unset CANARY_DESC CANARY_FILES CANARY_NEXTEST CANARY_MUST_FAIL
   # shellcheck disable=SC1090
   . "$c"
   echo "=== $c: $CANARY_DESC"
+  case " ${CANARY_NEXTEST[*]} " in
+    *" --test "* | *" --lib "*) ;;
+    *) echo "BROKEN   $c: CANARY_NEXTEST names no test target (--test X or --lib)"; bad=$((bad + 1)); continue ;;
+  esac
   for f in "${CANARY_FILES[@]}"; do
     mkdir -p "$backup/$(dirname "$f")"; cp "$f" "$backup/$f"
   done
@@ -72,7 +101,7 @@ for c in "${canaries[@]}"; do
     restore; caught=$((caught + 1)); continue
   fi
   out="$(mktemp)"
-  cargo nextest run --locked --profile ci --color never --no-fail-fast "${CANARY_NEXTEST[@]}" > "$out" 2>&1
+  cargo nextest run --locked --profile ci --color never --no-fail-fast "${select[@]}" "${CANARY_NEXTEST[@]}" > "$out" 2>&1
   restore
   if grep -E 'could not compile' "$out" >/dev/null; then
     echo "BROKEN   $c: the mutated tree did not compile -- a compile error is not a caught invariant"
@@ -97,6 +126,6 @@ for c in "${canaries[@]}"; do
   rm -f "$out"
 done
 
-if [ "$total" -eq 0 ]; then echo "filter '$filter' matched no canary" >&2; exit 1; fi
+if [ "$total" -eq 0 ]; then echo "no canary matches '${filters[*]}'" >&2; exit 1; fi
 echo "canaries: $caught of $total ok ($mode)"
 [ "$bad" -eq 0 ]

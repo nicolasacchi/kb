@@ -10,7 +10,7 @@
 # shellcheck shell=bash
 CANARY_DESC="guest grant no longer skips memory-scope corpora (both layers)"
 CANARY_FILES=(crates/kb-core/src/config.rs crates/kb-server/src/routes/boundary.rs)
-CANARY_NEXTEST=(-p kb-server --test guest_surface -E 'test(a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest)')
+CANARY_NEXTEST=(--test guest_surface -E 'test(a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest)')
 CANARY_MUST_FAIL=(a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-core/src/config.rs \

@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 CANARY_DESC="the guest_boundary layer never matches the guest Host"
 CANARY_FILES=(crates/kb-server/src/middleware.rs)
-CANARY_NEXTEST=(-p kb-server -E 'test(the_guest_host_answers_one_uniform_404_everywhere) | test(guest_boundary_diverts_only_the_guest_host)')
+CANARY_NEXTEST=(--lib --test guest_boundary -E 'test(the_guest_host_answers_one_uniform_404_everywhere) | test(guest_boundary_diverts_only_the_guest_host)')
 CANARY_MUST_FAIL=(the_guest_host_answers_one_uniform_404_everywhere guest_boundary_diverts_only_the_guest_host)
 canary_apply() {
   python3 ci/canaries/edit_once.py crates/kb-server/src/middleware.rs \
