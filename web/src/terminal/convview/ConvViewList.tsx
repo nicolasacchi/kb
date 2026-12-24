@@ -130,6 +130,15 @@ export type { ConvPlace } from "./readingPlace";
 export const WINDOW_BLOCKS = 40;
 export const WINDOW_TURNS = 60;
 const AT_END_SLOP_PX = 4;
+
+/** The list's own size, where it starts under the chrome, and how far it is scrolled. */
+interface ScrollerBox {
+  w: number;
+  h: number;
+  top: number;
+  at: number;
+}
+const scrollerBox = (el: HTMLElement): ScrollerBox => ({ w: el.clientWidth, h: el.clientHeight, top: el.offsetTop, at: el.scrollTop });
 /** CVPERF: a scroll that leaves the top within this many client heights loads the older window. */
 export const NEAR_TOP_SCREENS = 1.5;
 /** CVPERF: a list shorter than this many client heights asks for older turns by itself... */
@@ -898,12 +907,23 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   // Where the list itself last moved the scroller, until the scroll event of that move. A write that moves
   // nothing fires no event, so it leaves no mark.
   const ownTop = useRef<number | null>(null);
-  const setTop = useCallback((el: HTMLElement, to: number): void => {
-    const before = el.scrollTop;
-    el.scrollTop = to;
-    if (el.scrollTop !== before) ownTop.current = el.scrollTop;
-    wroteTop.current = el.scrollTop;
+  /** The scroller's box, and the offset it last had in that box (the ResizeObserver below). */
+  const box = useRef<ScrollerBox | null>(null);
+  const noteOffset = useCallback((el: HTMLElement): void => {
+    const b = box.current;
+    // In another box the browser may have moved the scroller already.
+    if (b !== null && b.h === el.clientHeight && b.top === el.offsetTop) b.at = el.scrollTop;
   }, []);
+  const setTop = useCallback(
+    (el: HTMLElement, to: number): void => {
+      const before = el.scrollTop;
+      el.scrollTop = to;
+      if (el.scrollTop !== before) ownTop.current = el.scrollTop;
+      wroteTop.current = el.scrollTop;
+      noteOffset(el);
+    },
+    [noteOffset],
+  );
   /** How far the virtualizer's rows are ahead of the scroller: a correction it holds back while a wheel or a finger moves the list. */
   const ahead = useCallback((): number => {
     const total = virt.getTotalSize(); // lays the rows out again if one was measured since the last render
@@ -1216,24 +1236,31 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let was = { w: el.clientWidth, h: el.clientHeight, top: el.offsetTop };
+    let was = scrollerBox(el);
+    box.current = was;
     const ro = new ResizeObserver(() => {
-      const now = { w: el.clientWidth, h: el.clientHeight, top: el.offsetTop };
+      const now = scrollerBox(el);
       const moved = now.top - was.top;
       const rewrapped = now.w !== was.w;
       if (!rewrapped && moved === 0 && now.h === was.h) return;
+      // A list that got taller at its end was taken back by the browser before this runs.
+      const took = el.scrollHeight - now.at - now.h <= 1 ? Math.max(0, was.at - now.at) : 0;
       was = now;
+      box.current = now;
       if (!placedRef.current) return;
       if (rewrapped || (wasAtEnd.current && !holdingRef.current)) {
         holdLayout();
         return;
       }
       // A line of chrome came or went above the list: the text stays where it is on the screen.
-      if (moved !== 0) setTop(el, el.scrollTop + moved);
+      if (moved !== 0) setTop(el, now.at + took + moved);
       scheduleReport();
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      box.current = null;
+    };
   }, [holdLayout, scheduleReport, setTop]);
 
   useEffect(() => {
@@ -1267,6 +1294,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // or a new width, still makes the list move the scroller to keep the text in place: that is not the reader.
     const own = el !== null && ownTop.current === el.scrollTop;
     ownTop.current = null;
+    if (el) noteOffset(el);
     if (armedRef.current && !own) wasAtEnd.current = atEndNow();
     scheduleReport();
     const lp = liveProps.current;
@@ -1276,7 +1304,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       autoPending.current = true;
       loadEarlierRef.current(false);
     }
-  }, [scheduleReport]);
+  }, [scheduleReport, noteOffset]);
   // These effects can stop and start again over the same refs (a list that is hidden and shown). What is
   // cancelled is also forgotten, or the next frame or load would wait for it for ever; and the list
   // that is back puts its place back.

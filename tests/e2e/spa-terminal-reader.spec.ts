@@ -399,16 +399,18 @@ test.describe("READER desktop 1280x720", () => {
     await expect(page.locator(READER)).toBeVisible();
   });
 
-  test("copy: a mouse selection survives a new turn and the text under it does not move; Ctrl+C copies it and is not sent to the agent; a typed character goes to the prompt", async ({ page, context, request }) => {
+  for (const [where, up] of [["above the end", 300], ["at the end", 0]] as const)
+  test(`copy, ${where}: a mouse selection survives a new turn and the text under it does not move; Ctrl+C copies it and is not sent to the agent; a typed character goes to the prompt`, async ({ page, context, request }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const { stats, view } = await open(page, { turns: 24 });
     await beatSession(request, "start");
     await openReader(page);
     await expect(page.locator(READER)).toContainText("synthetic answer 23");
-    // Scrolled up, with a selection drawn by the mouse across one line of an answer.
-    await page.locator(READER_SCROLL).evaluate((e) => {
-      e.scrollTop = Math.max(0, e.scrollTop - 300);
-    });
+    // A selection drawn by the mouse across one line of an answer. At the end the browser moves the list too
+    // when the line of chrome above it goes.
+    await page.locator(READER_SCROLL).evaluate((e, by) => {
+      e.scrollTop = Math.max(0, e.scrollTop - by);
+    }, up);
     await loaded(page);
     const line = await page.evaluate(
       (sel) => {
