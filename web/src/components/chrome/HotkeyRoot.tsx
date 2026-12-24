@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { matchPath, useLocation, useNavigate } from "react-router-dom";
+import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { KeyboardHelp } from "@kb/ui/keys/KeyboardHelp";
@@ -39,6 +39,7 @@ import {
   toKeyView,
   type KeymapState,
 } from "../../lib/keymap";
+import { useSingleKeyGate, useSingleKeys } from "../../lib/singleKeys";
 
 // v0.10 S2 — global hotkey router. W2.6a replaced the hand-rolled g-chord
 // state (a bare `gPending` boolean + an ad-hoc switch) with
@@ -98,6 +99,7 @@ const LETTER_MODE_LABEL: Record<LetterMode, string> = {
 };
 
 export default function HotkeyRoot() {
+  useSingleKeyGate();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -639,6 +641,8 @@ export default function HotkeyRoot() {
 }
 
 function KeyHelp({ onClose }: { onClose: () => void }) {
+  const singleKeys = useSingleKeys();
+  const onSettings = useLocation().pathname === "/settings";
   const cardRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(cardRef, true);
   // W2.6b — "the smallest honest surface": marks have no dedicated route,
@@ -670,8 +674,20 @@ function KeyHelp({ onClose }: { onClose: () => void }) {
         onClose={onClose}
         rows={rows}
         title="Keyboard shortcuts"
+        scopeName={singleKeys ? undefined : "single-key shortcuts are off"}
         footer={
           <>
+            {!singleKeys && (
+              <p className="kb-keyhelp__foot">
+                Single-key shortcuts are off in this browser: a key above that is, or starts with, a plain letter or
+                symbol does nothing. Turn them on in{" "}
+                {/* On the settings page itself the browser must follow the hash: its tabs listen for `hashchange`. */}
+                <Link to="/settings#preferences" reloadDocument={onSettings} onClick={onClose}>
+                  Settings &gt; Preferences
+                </Link>
+                .
+              </p>
+            )}
             {marks.length > 0 && (
               <Section title="Your marks">
                 {marks.map((m) => (
@@ -702,10 +718,12 @@ function KeyHelp({ onClose }: { onClose: () => void }) {
                 ))}
               </Section>
             )}
-            <p className="kb-keyhelp__foot">
-              Chord prefix <kbd>g</kbd> holds for {CHORD_TIMEOUT_MS} ms — type
-              the letter before then to jump.
-            </p>
+            {singleKeys && (
+              <p className="kb-keyhelp__foot">
+                Chord prefix <kbd>g</kbd> holds for {CHORD_TIMEOUT_MS} ms — type
+                the letter before then to jump.
+              </p>
+            )}
           </>
         }
       />

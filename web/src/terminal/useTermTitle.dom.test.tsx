@@ -35,7 +35,16 @@ describe("useTermTitle", () => {
 
   it("a terminal with no real name yet reports the fallback source", () => {
     const { result } = renderHook(() => useTermTitle("b"));
-    expect(result.current).toEqual({ title: "beta", source: "fallback", run: "working" });
+    expect(result.current).toEqual({ title: "beta, claude, 00:16", source: "fallback", run: "working" });
+  });
+
+  it("a program that ended is ended; a row whose holder does not answer says nothing", () => {
+    m.terms = {
+      ...m.terms,
+      terms: [mkTerm("a", { cwd: "/w/alpha", pane_dead: true }), mkTerm("b", { cwd: "/w/beta", stale: true })],
+    };
+    expect(renderHook(() => useTermTitle("a")).result.current?.run).toBe("ended");
+    expect(renderHook(() => useTermTitle("b")).result.current?.run).toBeNull();
   });
 
   it("is null for an unknown or empty id", () => {

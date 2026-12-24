@@ -505,7 +505,7 @@ mod tests {
     ) -> crate::runner::Runner<crate::runner::supervisor::fake::FakeSupervisor> {
         use std::os::unix::fs::PermissionsExt;
         let script = root.join("tmux.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::write_script::write_script(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::runner::config::RunnerConfig::test_config(
             root.join("run"),
@@ -797,7 +797,7 @@ mod tests {
         let steps_json = dir.path().join("steps.json");
         std::fs::write(&steps_json, serde_json::to_string(steps).unwrap()).unwrap();
         let script = dir.path().join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             format!(
                 "#!/bin/sh\n\

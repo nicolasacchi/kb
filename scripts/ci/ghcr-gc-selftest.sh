@@ -18,6 +18,9 @@ add(2, ["latest", "0.43"], 1)          # release + latest
 add(3, [], 2)                          # untagged child manifest
 add(4, ["main-aaaaaaaaaaaa", "latest"], 3)   # MIXED: main-* next to latest
 add(5, ["main-bbbbbbbbbbbb", "v0.44"], 4)    # MIXED: main-* next to semver
+add(20, ["main-cccccccccccc", "deployed-cccccccccccc"], 2)   # PINNED deployed image (BPH-A3)
+add(21, ["hotfix-dddddddddddd"], 2)                          # hotfix image
+add(22, ["spa-hotfix-eeeeeeeeeeee-ffffffffffff"], 2)         # SPA overlay image
 for n in range(6, 20):                 # 14 pure main-* versions, ids 6..19
     add(n, [f"main-{n:012d}"], 5 + (n - 6))
 print(json.dumps(v))
@@ -31,7 +34,7 @@ want="6 7 8 9 "
 if [ "$got" != "$want" ]; then
   echo "FAIL: selected '$got' want '$want'" >&2; exit 1
 fi
-for protected in 1 2 3 4 5; do
+for protected in 1 2 3 4 5 20 21 22; do
   case " $got" in *" $protected "*) echo "FAIL: protected version $protected selected" >&2; exit 1;; esac
 done
 

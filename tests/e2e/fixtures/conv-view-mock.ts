@@ -71,9 +71,13 @@ export async function mockView(page: Page, total: number, delayFirstMs = 0): Pro
   await mockLiveView(page, total, delayFirstMs);
 }
 
-/** `mockView`, with a handle that lets the conversation grow while the page has it open. */
-export async function mockLiveView(page: Page, total: number, delayFirstMs = 0): Promise<LiveView> {
+/**
+ * `mockView`, with a handle that lets the conversation grow while the page has it open. `lastText`: what the
+ * last turn says (Markdown), instead of the filler.
+ */
+export async function mockLiveView(page: Page, total: number, delayFirstMs = 0, lastText?: string): Promise<LiveView> {
   let turns = Array.from({ length: total }, (_, i) => turn(i));
+  if (lastText !== undefined) turns[total - 1] = { ...(turns[total - 1] as object), items: [{ item: "Prose", text: lastText }] };
   // Old enough that "now" is not inside the capture, young enough to never be stale.
   const genOf = (): string => `${Math.floor(Date.now() / 1000) - 30}-${turns.length}`;
   let gen = genOf();

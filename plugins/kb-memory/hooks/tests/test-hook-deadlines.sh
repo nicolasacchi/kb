@@ -98,10 +98,12 @@ ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // empt
 if [ "$el_ms" -lt $((min_to * 1000)) ]; then ok "wake returns before the ${min_to}s harness timeout with recall hung (${el_ms}ms)"; else bad "wake took ${el_ms}ms with recall hung (harness timeout ${min_to}s)"; fi
 if [ -n "$ctx" ]; then ok "wake still emits the protocol when recall times out"; else bad "wake emitted nothing when recall timed out"; fi
 
+# KB_TURN=0 below: these cases are about the separate `kb context` + `kb recall`
+# calls, not the one `kb turn` that replaces them.
 # --- 2. recall hook: hung recall keeps the scent, stays in budget ----------
 t0="$(hook_now_ms)"
 out="$(printf '%s' '{"session_id":"dl-recall-1","cwd":"/tmp","prompt":"do the thing"}' \
-  | KB_HOOK_BUDGET_SECS=2 RECALL_HANG=1 "$RECALL")"
+  | KB_TURN=0 KB_HOOK_BUDGET_SECS=2 RECALL_HANG=1 "$RECALL")"
 el_ms=$(( $(hook_now_ms) - t0 ))
 ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)"
 case "$ctx" in
@@ -113,7 +115,7 @@ if [ "$el_ms" -le $((2000 + SLACK_MS)) ]; then ok "recall hook honours the share
 # --- 3. no stray session= word; KB_RECALL_SESSION carries the id -----------
 dump="$TMPROOT/env.dump"
 printf '%s' '{"session_id":"dl-recall-2","cwd":"/tmp","prompt":"again"}' \
-  | RECALL_ENV_DUMP="$dump" "$RECALL" >/dev/null
+  | KB_TURN=0 RECALL_ENV_DUMP="$dump" "$RECALL" >/dev/null
 if grep -qx 'KB_RECALL_SESSION=dl-recall-2' "$dump" 2>/dev/null; then ok "KB_RECALL_SESSION carries the session id"; else bad "KB_RECALL_SESSION missing"; fi
 if grep -q '^session=' "$dump" 2>/dev/null; then bad "a stray session= assignment reached kb's environment"; else ok "no stray session= assignment"; fi
 
@@ -121,7 +123,7 @@ if grep -q '^session=' "$dump" 2>/dev/null; then bad "a stray session= assignmen
 json='{"hits":[{"title":"T1","kb":"main","id":"abc123def456","summary":"Fix:\n\nuse X"}]}'
 for h in recall wake; do
   if [ "$h" = recall ]; then
-    out="$(printf '%s' '{"cwd":"/tmp","prompt":"p"}' | RECALL_JSON="$json" "$RECALL")"
+    out="$(printf '%s' '{"cwd":"/tmp","prompt":"p"}' | KB_TURN=0 RECALL_JSON="$json" "$RECALL")"
   else
     out="$(printf '%s' '{"cwd":"/tmp"}' | RECALL_JSON="$json" "$WAKE")"
   fi
@@ -153,7 +155,7 @@ el_ms=$(( $(hook_now_ms) - t0 ))
 if [ "$el_ms" -le $((2000 + SLACK_MS)) ]; then ok "all lanes hung (KB_TURN=1, turn 1): ${el_ms}ms <= 2000ms budget + slack(${SLACK_MS}ms)"; else bad "all lanes hung took ${el_ms}ms against a 2000ms budget"; fi
 t0="$(hook_now_ms)"
 printf '%s' '{"session_id":"dl-worst-2","cwd":"/tmp","prompt":"p"}' \
-  | KB_HOOK_BUDGET_SECS=2 "$RECALL" >/dev/null
+  | KB_TURN=0 KB_HOOK_BUDGET_SECS=2 "$RECALL" >/dev/null
 el_ms=$(( $(hook_now_ms) - t0 ))
 if [ "$el_ms" -le $((2000 + SLACK_MS)) ]; then ok "all lanes hung (old path, turn 1): ${el_ms}ms <= 2000ms budget + slack(${SLACK_MS}ms)"; else bad "old path took ${el_ms}ms against a 2000ms budget"; fi
 # And the DEFAULT budget plus the worst per-call overshoot is under every
@@ -186,6 +188,26 @@ run_to 30 true; rc=$?
 KB_HOOK_BUDGET_SECS=0 hook_deadline_init
 run_to 30 true; rc0=$?
 if [ "$rc" -eq 0 ] && [ "$rc0" -eq 124 ]; then ok "run_to skips a call once the budget is spent (rc 124), runs one within it"; else bad "run_to budget skip: rc=$rc rc0=$rc0"; fi
+
+# --- 9. timeout(1) is probed once per hook, not once per call ---------------
+# The hooks call run_to inside $(...), where a variable set by the call is lost.
+real_timeout="$(type -P timeout)"
+cat >"$TMPROOT/bin/timeout" <<EOF4
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >>"$TMPROOT/timeout.log"
+exec "$real_timeout" "\$@"
+EOF4
+chmod +x "$TMPROOT/bin/timeout"
+hash -r
+hook_timeout_frac=""
+KB_HOOK_BUDGET_SECS=60 hook_deadline_init
+got=""
+for n in 1 2 3; do got="$got$(run_to 30 printf '%s' "$n")"; done
+probes="$(grep -cx '0\.01' "$TMPROOT/timeout.log")"
+total="$(wc -l <"$TMPROOT/timeout.log" | tr -d ' ')"
+if [ "$got" = 123 ] && [ "$probes" = 1 ] && [ "$total" = 4 ]; then ok "three run_to calls: one probe of timeout(1)"; else bad "probes=$probes total=$total output=$got"; fi
+rm -f "$TMPROOT/bin/timeout"
+hash -r
 
 echo
 echo "passed=$PASS failed=$FAIL"

@@ -187,6 +187,28 @@ afterEach(async () => {
 
 const openMenu = () => fireEvent.click(screen.getByTestId("hub-actions-menu"));
 
+describe("the menu's side", () => {
+  /** jsdom has no layout: an 80 px row at `top` and the 160 px menu under it, in a window of `win` px. */
+  const menuFor = (top: number, win = 900): HTMLElement => {
+    vi.stubGlobal("innerHeight", win);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.getAttribute("role") === "menu" ? new DOMRect(0, top + 84, 220, 160) : new DOMRect(0, top, 180, 80);
+    });
+    mount(rowOf(term("a1")));
+    openMenu();
+    return screen.getByRole("menu");
+  };
+  it("opens downwards while it fits the window", () => {
+    expect(menuFor(600).hasAttribute("data-up")).toBe(false);
+  });
+  it("opens upwards for a row at the window's bottom edge", () => {
+    expect(menuFor(690).hasAttribute("data-up")).toBe(true);
+  });
+  it("stays below when there is less room above than below", () => {
+    expect(menuFor(20, 240).hasAttribute("data-up")).toBe(false);
+  });
+});
+
 describe("End and Remove", () => {
   it("End on a live row asks first, then POSTs kill exactly once", async () => {
     mount(rowOf(term("a1")));
@@ -447,6 +469,24 @@ describe("Rename and Pin", () => {
     fireEvent.change(again, { target: { value: "" } });
     fireEvent.keyDown(again, { key: "Enter" });
     expect(loadPrefs().labels.a1).toBeUndefined();
+  });
+
+  it("Rename: an empty field shows the name the terminal has; a cleared label promises no name", async () => {
+    const r = rowOf(term("a1"));
+    mount(r);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe(r.title);
+    cleanup();
+    setLabel("a1", "build box");
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const named = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(named.value).toBe("build box");
+    expect(named.placeholder).toBe("Label (kept in this browser)");
   });
 
   it("Rename: Esc cancels without saving", async () => {

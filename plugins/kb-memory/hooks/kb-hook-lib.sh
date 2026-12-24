@@ -37,27 +37,41 @@ hook_now_ms() {
   esac
 }
 
-# Start the shared deadline. Call once, early.
-hook_deadline_init() {
+hook_deadline_start() {
   hook_t0_ms="$(hook_now_ms)"
   hook_budget_ms=$((${KB_HOOK_BUDGET_SECS:-13} * 1000))
 }
 
+# Start the shared deadline. Call once, early, in the hook's own shell: it also
+# probes timeout(1), and most run_to calls sit inside a $(...) whose variables
+# are lost.
+hook_deadline_init() {
+  hook_deadline_start
+  hook_timeout_probe
+}
+
 # Milliseconds left on the shared deadline (never negative).
 hook_left_ms() {
-  [ -n "${hook_t0_ms:-}" ] || hook_deadline_init
+  [ -n "${hook_t0_ms:-}" ] || hook_deadline_start
   local left=$((hook_budget_ms - ($(hook_now_ms) - hook_t0_ms)))
   [ "$left" -gt 0 ] || left=0
   printf '%s' "$left"
 }
 
-# Fractional-seconds support in timeout(1), probed once.
+# Fractional-seconds support in timeout(1), probed once. rc 124 means it
+# accepted 0.01 and then ran out of it (a busy machine).
 hook_timeout_frac=""
+hook_timeout_probe() {
+  [ -z "$hook_timeout_frac" ] || return 0
+  hook_timeout_frac=0
+  command -v timeout >/dev/null 2>&1 || return 0
+  timeout 0.01 true >/dev/null 2>&1
+  case "$?" in 0 | 124) hook_timeout_frac=1 ;; esac
+  return 0
+}
 hook_fmt_secs() { # <ms> -> seconds string timeout(1) accepts
   local ms="$1"
-  if [ -z "$hook_timeout_frac" ]; then
-    if timeout 0.01 true >/dev/null 2>&1; then hook_timeout_frac=1; else hook_timeout_frac=0; fi
-  fi
+  hook_timeout_probe
   if [ "$hook_timeout_frac" = 1 ]; then
     printf '%d.%03d' "$((ms / 1000))" "$((ms % 1000))"
   else
@@ -73,6 +87,7 @@ run_to() {
   cap_ms=$((cap * 1000))
   [ "$left" -lt "$cap_ms" ] && cap_ms="$left"
   if command -v timeout >/dev/null 2>&1; then
+    hook_timeout_probe # here, not only inside the $(...) below
     timeout "$(hook_fmt_secs "$cap_ms")" "$@"
   else
     "$@"
@@ -220,18 +235,29 @@ hook_spool_dir() {
   fi
 }
 
+# hook_plain_id <raw-session-id> - exit 0 when the id can be its own file name:
+# 1 to 80 characters of [A-Za-z0-9-], which every UUID is. Builtins only (it runs
+# on every tool call). The letters are spelled out because a range such as a-z
+# can match accented letters in some locales.
+hook_plain_id() {
+  case "$1" in
+    '' | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 80 ]
+}
+
 # hook_spool_key <raw-session-id>
-# The spool file stem. A plain id ([A-Za-z0-9-], <=80 chars - every UUID) keeps
+# The spool file stem. A plain id (hook_plain_id) keeps
 # its own name; anything else gets a sanitised prefix PLUS a hash of the FULL
 # raw id, so two distinct ids ("a_b" vs "a-b", or two ids sharing an 80-char
 # prefix) can never share one spool slot and overwrite each other.
 hook_spool_key() {
   local raw="$1" safe h
-  safe="$(printf '%s' "$raw" | tr -c 'a-zA-Z0-9' '-')"
-  if [ -n "$raw" ] && [ "$safe" = "$raw" ] && [ "${#raw}" -le 80 ]; then
+  if hook_plain_id "$raw"; then
     printf '%s' "$raw"
     return 0
   fi
+  safe="$(printf '%s' "$raw" | tr -c 'a-zA-Z0-9' '-')"
   if command -v sha256sum >/dev/null 2>&1; then
     h="$(printf '%s' "$raw" | sha256sum | cut -c1-16)"
   elif command -v shasum >/dev/null 2>&1; then
@@ -294,7 +320,8 @@ hook_inferred_unblock() {
 
 # hook_sid_key_lossy <raw-session-id>
 # The pre-v0.44 lossy key. Kept ONLY so a cleanup can recognise legacy files.
-hook_sid_key_lossy() { printf '%s' "$1" | tr -c 'a-zA-Z0-9' '-' | cut -c1-80; }
+# A plain id is its own lossy key too.
+hook_sid_key_lossy() { if hook_plain_id "$1"; then printf '%s' "$1"; else printf '%s' "$1" | tr -c 'a-zA-Z0-9' '-' | cut -c1-80; fi; }
 
 # hook_marker_seen <path-prefix> <raw-session-id>
 # True when a once-per-session marker exists under the unified key OR (upgrade
@@ -311,6 +338,146 @@ hook_marker_seen() {
   legacy="$(hook_sid_key_lossy "$raw")"
   [ "$legacy" != "$key" ] && [ -f "${prefix}${legacy}" ] && return 0
   return 1
+}
+
+# --- tool-call hooks (kb-beat-pretool.sh, kb-beat-throttle.sh) ----------------
+# Both run on EVERY tool call and nearly always decide to send nothing, so their
+# quiet path is bash plus one jq: everything below is a builtin.
+
+# hook_tool_input - read the PreToolUse / PostToolUse payload from stdin. Sets
+#   in_sid in_tool in_agent in_tpath   the fields the gates need ('' if absent)
+#   in_payload                         the payload for kb-beat.sh, one line,
+#                                      without the tool's result
+# rc 1 = no JSON object. jq reads the hook's stdin itself: a harness may hand
+# over a socket, which `$(</dev/stdin)` cannot open. The result is dropped because
+# it can be megabytes and no beat reads it. The separator is the ASCII unit
+# separator, NOT a tab: tab is IFS whitespace, so `read` would collapse an empty
+# field into the next one.
+hook_tool_input() {
+  local out head
+  in_sid="" in_tool="" in_agent="" in_tpath="" in_payload=""
+  out="$(jq -r '
+    def s: if type == "string" then gsub("[\n\u001f]"; "") else "" end;
+    if type != "object" then empty else
+      ([(.session_id // .sessionId), (.tool_name // .toolName), .agent_id, .transcript_path]
+        | map(s) | join("\u001f")),
+      (del(.tool_response, .toolResponse, .tool_result, .toolResult) | tojson)
+    end' 2>/dev/null)" || true
+  [ -n "$out" ] || return 1
+  head="${out%%$'\n'*}"
+  in_payload="${out#*$'\n'}"
+  IFS=$'\x1f' read -r in_sid in_tool in_agent in_tpath <<<"$head" || true
+  return 0
+}
+
+# hook_iso_now <var> - set <var> to the current UTC time, 2026-01-31T09:05:00Z.
+hook_iso_now() {
+  if [ -n "${EPOCHSECONDS:-}" ]; then
+    TZ=UTC0 printf -v "$1" '%(%Y-%m-%dT%H:%M:%SZ)T' "$EPOCHSECONDS"
+  else
+    printf -v "$1" '%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+  fi
+}
+
+# hook_marker_fresh <marker> <stamp> <now> <interval> - exit 0 while the marker is
+# younger than <interval> seconds. <stamp> is the epoch the marker holds. A marker
+# from before markers held one is dated by its mtime, so an upgrade in the
+# middle of a session keeps its throttle.
+hook_marker_fresh() {
+  local at="$2"
+  case "$at" in
+    '' | *[!0-9]*) at="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)" ;;
+  esac
+  case "$at" in '' | *[!0-9]*) at=0 ;; esac
+  [ $(($3 - 10#$at)) -lt "$4" ]
+}
+
+# hook_beat_detached <payload> <kb-beat.sh> <harness> <event> [phase] - send one
+# tool beat without making the tool call wait for it. Two such beats can arrive in
+# either order, so the time of the call travels with the beat (KB_BEAT_AT) and
+# the daemon keeps the newer tool. A dry run stays in the foreground: its body
+# goes to stdout. Blocked and unblocked beats never come through here, because
+# their order of arrival is their meaning.
+hook_beat_detached() {
+  local payload="$1" call_at=""
+  shift
+  if [ "${KB_BEAT_DRYRUN:-}" = 1 ]; then
+    printf '%s' "$payload" | "$@"
+    return 0
+  fi
+  hook_iso_now call_at
+  (printf '%s' "$payload" | KB_BEAT_AT="$call_at" "$@") </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+  return 0
+}
+
+# --- the distill nudges' transcript scan --------------------------------------
+# The only lines the three nudges can act on. Each applies its own harness'
+# exact test to the lines this prefilter lets through.
+HOOK_DISTILL_RE='git commit|remembered [0-9a-f]{12}'
+
+# hook_scan_new <state-file> <file>... - print the matching lines
+# (HOOK_DISTILL_RE) that were appended since the last call with this state file,
+# so a Stop reads the turn and not the whole session. The state file holds one
+# `<bytes read> <path>` line per file. rc 1 = the state file says `done`
+# (hook_scan_done): there is nothing left to look for.
+# A file read before starts at the LAST byte already read: when that byte is not
+# a newline, the earlier read ended inside a line and the file is read again in
+# full. So is a file that shrank. Losing the state file only costs a full read.
+hook_scan_new() {
+  local state="$1" line n f off
+  shift
+  if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    LC_ALL=C grep -ahE "$HOOK_DISTILL_RE" -- "$@" 2>/dev/null
+    return 0
+  fi
+  local -A seen=() size=()
+  local -a fresh=()
+  if [ -r "$state" ]; then
+    while IFS= read -r line; do
+      [ "$line" != "done" ] || return 1
+      n="${line%% *}"
+      f="${line#* }"
+      case "$n" in '' | *[!0-9]*) continue ;; esac
+      [ -z "$f" ] || seen[$f]="$n"
+    done <"$state"
+  fi
+  # Sizes first: a line appended during the scan is read again next time.
+  while IFS= read -r line; do
+    n="${line%% *}"
+    f="${line#* }"
+    case "$n" in '' | *[!0-9]*) continue ;; esac
+    [ -z "$f" ] || size[$f]="$n"
+  done < <(stat -c '%s %n' -- "$@" 2>/dev/null || stat -f '%z %N' -- "$@" 2>/dev/null)
+  for f in "$@"; do
+    n="${size[$f]:-0}"
+    off="${seen[$f]:-0}"
+    if [ "$off" -eq 0 ] || [ "$n" -lt "$off" ]; then
+      fresh+=("$f")
+    elif [ "$n" -gt "$off" ]; then
+      tail -c "+$off" -- "$f" 2>/dev/null | {
+        if IFS= read -r -N 1 line && [ "$line" = $'\n' ]; then
+          LC_ALL=C grep -aE "$HOOK_DISTILL_RE"
+        else
+          LC_ALL=C grep -aE "$HOOK_DISTILL_RE" -- "$f"
+        fi
+      } 2>/dev/null
+    fi
+  done
+  [ "${#fresh[@]}" -eq 0 ] || LC_ALL=C grep -ahE "$HOOK_DISTILL_RE" -- "${fresh[@]}" 2>/dev/null
+  [ -d "${state%/*}" ] || mkdir -p "${state%/*}" 2>/dev/null
+  {
+    for f in "$@"; do
+      [ -z "${size[$f]:-}" ] || printf '%s %s\n' "${size[$f]}" "$f"
+    done >"$state"
+  } 2>/dev/null
+  return 0
+}
+
+# hook_scan_done <state-file> - a successful `kb remember` was seen: this session
+# can never be nudged, so later calls of hook_scan_new read nothing.
+hook_scan_done() {
+  { printf 'done\n' >"$1"; } 2>/dev/null || true
 }
 
 # The capture engine's transcript cap (48 MiB, sessions.rs
@@ -647,14 +814,14 @@ hook_capture_key() {
   rp="$(realpath -- "$1" 2>/dev/null || readlink -f -- "$1" 2>/dev/null)" || return 1
   [ -n "$rp" ] || return 1
   if command -v sha256sum >/dev/null 2>&1; then
-    h="$(printf '%s' "$rp" | sha256sum | cut -c1-24)"
+    h="$(printf '%s' "$rp" | sha256sum)"
   elif command -v shasum >/dev/null 2>&1; then
-    h="$(printf '%s' "$rp" | shasum -a 256 | cut -c1-24)"
+    h="$(printf '%s' "$rp" | shasum -a 256)"
   else
     return 1
   fi
   [ -n "$h" ] || return 1
-  printf '%s' "$h"
+  printf '%s' "${h:0:24}"
 }
 
 # ---------------------------------------------------------------------------
@@ -663,7 +830,13 @@ hook_capture_key() {
 # kb-capture-throttle.sh (the detached mid-turn trigger).
 # ---------------------------------------------------------------------------
 
-_hook_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Absolute, because a hook may change directory before it uses it.
+_hook_lib_dir="${BASH_SOURCE[0]%/*}"
+[ "$_hook_lib_dir" != "${BASH_SOURCE[0]}" ] || _hook_lib_dir=.
+case "$_hook_lib_dir" in
+  '' | /*) ;;
+  *) _hook_lib_dir="$(cd "$_hook_lib_dir" 2>/dev/null && pwd)" ;;
+esac
 
 # hook_detach_run <payload> <cmd...> - run cmd with <payload> on stdin, fully
 # detached (own session when setsid exists, stdio to /dev/null) so the calling
@@ -742,6 +915,145 @@ hook_capture_lock_run() {
   done
 }
 
+# --- capture intents --------------------------------------------------------
+# A Stop that hands its capture to the detached worker first writes an INTENT,
+# <capture-locks>/<key>.intent: "this transcript has turns no capture has read
+# yet". It holds the session id, the transcript path, the cwd, the sessions
+# corpus and a try count, never transcript or message text (0600, in the 0700
+# lock directory). The transcript itself is the harness' own file, so nothing
+# raw is copied.
+#   * Claimed (renamed to <key>.intent-run.<pid>) only under the capture lock and
+#     BEFORE the transcript is read. So a worker that gets the lock and finds no
+#     intent knows a capture that started later than its own Stop already covers
+#     it, and leaves: stops that come close together cost one more capture.
+#   * Removed when the capture landed, or when the raw transcript is in the
+#     spool. A worker that was killed leaves its claimed file behind.
+#   * hook_intent_sweep restarts what was left behind, from the next landed
+#     capture of any session on this host and from the next session start.
+HOOK_INTENT_MAX_TRIES=3
+
+hook_intent_base() { # <transcript>
+  local ldir key
+  ldir="$(hook_capture_lock_dir 2>/dev/null)" && key="$(hook_capture_key "$1" 2>/dev/null)" || return 1
+  printf '%s/%s' "$ldir" "$key"
+}
+
+_hook_intent_json() { # <transcript> <raw-session-id> <cwd> <tries>
+  jq -cn --arg t "$1" --arg s "$2" --arg c "$3" --argjson n "$4" --arg o "${KB_SESSIONS_DIR:-}" \
+    '{session_id: $s, transcript_path: $t, cwd: $c, sessions_dir: $o, tries: $n}' 2>/dev/null
+}
+
+_hook_intent_write() { # <file> <json>
+  [ -n "$2" ] || return 1
+  (
+    umask 077
+    printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1" && exit 0
+    rm -f "$1.tmp.$$"
+    exit 1
+  ) 2>/dev/null
+}
+
+# hook_intent_put <transcript> <raw-session-id> <cwd> [json] - rc 0 only when the
+# intent is on disk; the caller must otherwise capture synchronously. <json> is
+# the finished record (_hook_intent_json with 0 tries) of a caller that has it
+# already: the end of a turn waits for this, so it starts as little as it can.
+hook_intent_put() {
+  local base dir
+  base="$(hook_intent_base "$1")" || return 1
+  dir="${base%/*}"
+  [ -d "$dir" ] || { mkdir -p "$dir" && chmod 700 "$dir"; } 2>/dev/null || return 1
+  _hook_intent_write "$base.intent" "${4:-$(_hook_intent_json "$1" "$2" "$3" 0)}"
+}
+
+# hook_intent_claim <transcript> <raw-session-id> <cwd> - call it holding the
+# capture lock, before reading the transcript. rc 1 = nothing to claim. A file
+# another pid claimed belongs to a worker that died or already failed: whoever
+# holds the lock now captures for it too.
+hook_intent_claim() {
+  local base run f n found=1
+  base="$(hook_intent_base "$1")" || return 1
+  run="$base.intent-run.$$"
+  for f in "$base".intent-run.* "$base.intent"; do
+    [ -f "$f" ] || continue
+    found=0
+    [ "$f" = "$run" ] || mv -f "$f" "$run" 2>/dev/null
+  done
+  [ "$found" = 0 ] || return 1
+  n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
+  case "$n" in '' | *[!0-9]*) n=0 ;; esac
+  _hook_intent_write "$run" "$(_hook_intent_json "$1" "$2" "$3" "$((n + 1))")"
+  return 0
+}
+
+# hook_intent_done <transcript> - what this process claimed is taken care of.
+hook_intent_done() {
+  local base
+  base="$(hook_intent_base "$1")" || return 0
+  rm -f "$base.intent-run.$$" 2>/dev/null
+  return 0
+}
+
+# hook_intent_release <transcript> - the capture failed and no copy was kept:
+# leave what this process claimed for a later try, up to HOOK_INTENT_MAX_TRIES.
+# A newer intent is never overwritten.
+hook_intent_release() {
+  local base run n
+  base="$(hook_intent_base "$1")" || return 0
+  run="$base.intent-run.$$"
+  [ -f "$run" ] || return 0
+  n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
+  case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
+  [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ] || mv -n "$run" "$base.intent" 2>/dev/null
+  rm -f "$run" 2>/dev/null
+  return 0
+}
+
+# hook_intent_forget <transcript> - drop every intent of a transcript that no
+# capture can land (refused over the cap) or that the spool now holds.
+hook_intent_forget() {
+  local base
+  base="$(hook_intent_base "$1")" || return 0
+  rm -f "$base.intent" "$base".intent-run.* 2>/dev/null
+  return 0
+}
+
+# hook_intent_sweep <kb-capture.sh> - restart the OLDEST intent left behind, in a
+# detached worker that sweeps again when it has landed: one at a time, never a
+# burst. "Left behind" = older than the time an intent's own worker may still be
+# waiting for the lock; taking one too early is harmless (the lock and the claim
+# decide). Files of a gone transcript, unreadable ones and ones that used up
+# their tries (their worker was killed each time) are dropped.
+hook_intent_sweep() {
+  local script="$1" dir f m n t now min best="" best_m=0
+  dir="$(hook_capture_lock_dir 2>/dev/null)" || return 0
+  [ -d "$dir" ] || return 0
+  now="${EPOCHSECONDS:-$(date +%s)}"
+  min="${KB_CAPTURE_DETACHED_BUDGET_SECS:-120}"
+  case "$min" in '' | *[!0-9]*) min=120 ;; esac
+  min=$((min * 2 / 5))
+  for f in "$dir"/*.intent "$dir"/*.intent-run.*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.tmp.*) continue ;; esac
+    m="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)" || continue
+    [ $((now - m)) -ge "$min" ] || continue
+    t="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
+    n="$(jq -r '.tries // 0' "$f" 2>/dev/null)"
+    case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
+    if [ -z "$t" ] || [ ! -f "$t" ] || [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ]; then
+      rm -f "$f" 2>/dev/null
+      continue
+    fi
+    if [ -z "$best" ] || [ "$m" -lt "$best_m" ]; then best="$f"; best_m="$m"; fi
+  done
+  [ -n "$best" ] || return 0
+  n="$(cat "$best" 2>/dev/null)"
+  [ -n "$n" ] || return 0
+  # Into the corpus of the session it belongs to, not of the one that sweeps.
+  t="$(jq -r '.sessions_dir // empty' "$best" 2>/dev/null)"
+  hook_detach_run "$n" env KB_SESSIONS_DIR="${t:-${KB_SESSIONS_DIR:-}}" bash "$script" --worker --nowait --intent
+  return 0
+}
+
 # hook_capture_state_file <raw-session-id> - the host-local outcome marker
 # (read by `kb doctor --hooks` only; the daemon learns the outcome from a
 # status beat, never from this file).
@@ -751,7 +1063,16 @@ hook_capture_state_file() {
 
 # hook_capture_marker_get <file> <key> - one value from a marker ('' when absent).
 hook_capture_marker_get() {
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "$2="*)
+        printf '%s' "${line#*=}"
+        return 0
+        ;;
+    esac
+  done 2>/dev/null <"$1"
+  return 0
 }
 
 # hook_capture_record <raw-session-id> <transcript> <state> <reason> <bytes> <duration_ms> [cwd]
@@ -763,18 +1084,19 @@ hook_capture_marker_get() {
 hook_capture_record() {
   local raw_sid="$1" tpath="$2" state="$3" reason="$4" bytes="$5" dur="$6" cwd="${7:-}"
   local f prev_state="" prev_reason="" now beat body
-  now="$(date +%s 2>/dev/null)" || now=0
+  now="${EPOCHSECONDS:-$(date +%s 2>/dev/null)}"
+  [ -n "$now" ] || now=0
   f="$(hook_capture_state_file "$raw_sid")"
   if [ -r "$f" ]; then
     prev_state="$(hook_capture_marker_get "$f" state)"
     prev_reason="$(hook_capture_marker_get "$f" reason)"
   fi
-  if mkdir -p "$(dirname "$f")" 2>/dev/null; then
+  if [ -d "${f%/*}" ] || mkdir -p "${f%/*}" 2>/dev/null; then
     {
       printf 'state=%s\nreason=%s\nbytes=%s\nat=%s\nduration_ms=%s\ntranscript=%s\n' \
         "$state" "$reason" "$bytes" "$now" "$dur" "$tpath"
     } >"$f.$$.tmp" 2>/dev/null && mv -f "$f.$$.tmp" "$f" 2>/dev/null
-    rm -f "$f.$$.tmp" 2>/dev/null
+    [ ! -e "$f.$$.tmp" ] || rm -f "$f.$$.tmp" 2>/dev/null
   fi
   beat=0
   case "$state" in

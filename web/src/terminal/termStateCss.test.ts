@@ -57,6 +57,7 @@ describe("termState.css: pieces that are out of the bar", () => {
     const block = css.slice(i, css.indexOf("}", i));
     for (const n of [0, 1, 2, 3, 4, 5, 6, 7]) expect(block, `count ${n}`).toContain(`.kb-term__bar[data-chips="${n}"] .kb-term__chips > `);
     expect(block).toContain('.kb-term__bar[data-drop~="title"] .kb-term__progtitle');
+    expect(css).toContain('.kb-term__bar[data-drop~="caption"] .kb-term__caption-text,');
     expect(block).toMatch(/position:\s*absolute;/);
     expect(block).toMatch(/visibility:\s*hidden;/);
   });

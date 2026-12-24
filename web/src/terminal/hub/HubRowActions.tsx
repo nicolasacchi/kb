@@ -3,8 +3,9 @@
 // removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
 // Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
-// uses to re-read them. The root is a plain flex box so the phone layout can
-// place it; nothing here assumes a position. At the phone width (the same
+// uses to re-read them. The root is a plain flex box, the slot named
+// `hub-row-actions`, that the page places through `className`; nothing here
+// assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
 // button that opens a bottom sheet (PHUIHUB): Pin, Rename, Duplicate, Restart,
 // Copy attach command and End/Remove, an icon on each, through the same handlers
@@ -29,13 +30,24 @@ import "./hubActions.css";
  */
 const PIN_PX = 18;
 
+/** The menu hangs under its row. It opens upwards when the window ends before it does and there is more room above. */
+function placeMenu(menu: HTMLDivElement | null): void {
+  const row = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !row) return;
+  const over = menu.getBoundingClientRect().bottom > window.innerHeight;
+  if (over && row.top > window.innerHeight - row.bottom) menu.dataset.up = "";
+}
+
 export function HubRowActions({
   row,
   onPrefs,
   onBusyChange,
+  className,
 }: {
   row: HubRow;
   onPrefs: () => void;
+  /** The class the page places the root with. */
+  className?: string;
   /** PHUIHUB: true while a rename input or this row's sheet is open (the page hides its New session button). */
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
@@ -126,14 +138,21 @@ export function HubRowActions({
   };
 
   return (
-    <div className="kb-hubact" ref={root} data-testid="hub-actions" data-term={row.term.id}>
+    <div
+      className={className ? `kb-hubact ${className}` : "kb-hubact"}
+      ref={root}
+      data-testid="hub-actions"
+      data-slot="hub-row-actions"
+      data-term={row.term.id}
+    >
       {renaming ? (
         <input
           ref={input}
           className="kb-hubact__input"
           data-testid="hub-rename-input"
           aria-label="Terminal label"
-          placeholder={phone ? "Label (kept in this browser)" : undefined}
+          // The name an empty field leaves in place; a row that carries a label falls back to another one.
+          placeholder={phone || row.label ? "Label (kept in this browser)" : row.title}
           maxLength={MAX_LABEL_CHARS}
           defaultValue={row.label ?? ""}
           onKeyDown={(e) => {
@@ -290,7 +309,14 @@ export function HubRowActions({
         </HubSheet>
       ) : null}
       {open && !phone ? (
-        <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
+        <div
+          ref={placeMenu}
+          id={menuId}
+          className="kb-hubact__menu"
+          role="menu"
+          aria-label="Terminal actions"
+          onKeyDown={onMenuKey}
+        >
           {ended ? (
             <button
               type="button"

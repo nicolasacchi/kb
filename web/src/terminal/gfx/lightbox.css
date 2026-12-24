@@ -60,31 +60,40 @@
   justify-content: center;
   background: rgba(0, 0, 0, 0.78);
   outline: none;
+  /* What the dialog holds stays clear of a notch and of the home bar. */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
 }
 
 .kbgfx-lightbox__img {
   display: block;
-  max-width: 92vw;
-  max-height: 92vh;
+  /* Of the dialog, not of the viewport units: with a browser bar on screen 100vh is taller than what shows. */
+  max-width: 92%;
+  max-height: 92%;
   object-fit: contain;
   border-radius: var(--radius-sm);
 }
 
+/* On its own card: the backdrop is dark in every theme, and the ink of a light theme is too. */
 .kbgfx-lightbox__wait {
+  padding: var(--pad-2) var(--pad-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
   color: var(--ink);
   font-size: var(--fs-md);
 }
 
 .kbgfx-lightbox__close {
   position: absolute;
-  top: var(--pad-3);
-  right: var(--pad-3);
+  top: calc(var(--pad-3) + env(safe-area-inset-top, 0px));
+  right: calc(var(--pad-3) + env(safe-area-inset-right, 0px));
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-pill);
   padding: var(--pad-2);
   cursor: pointer;
@@ -92,4 +101,11 @@
 
 .kbgfx-lightbox__close:hover {
   border-color: var(--accent);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kbgfx-lightbox__close {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
 }

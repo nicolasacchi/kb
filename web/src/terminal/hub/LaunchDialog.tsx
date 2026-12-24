@@ -17,6 +17,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { useQuery } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { fetchSessionStrict, fetchSessionsPage } from "../../api/sessions";
 import { launchTerm } from "../../api/terms";
 import {
@@ -26,7 +27,6 @@ import {
   saveRecentTermCwd,
 } from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
-import { toast } from "../../lib/toast";
 import {
   LAUNCH_HARNESSES,
   cwdSuggestions,
@@ -94,8 +94,22 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const inflight = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const dlg = useRef<HTMLDialogElement | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
+  // Phone: the sheet ends where the visual viewport does while the keyboard is up (LaunchDialog.css). The
+  // sheet gets shorter then, so the field being typed in is brought back into view.
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useKeyboardInset(layerRef, phone);
+  const keyboard = useKeyboardOpen();
+  useEffect(() => {
+    const field = document.activeElement;
+    if (keyboard && layerRef.current?.contains(field)) field?.scrollIntoView?.({ block: "nearest" });
+  }, [keyboard]);
 
   useEffect(() => () => inflight.current?.abort(), []);
+  // The refusal is said once, in the dialog. In a short window it can lie below the fold: bring it into view.
+  useEffect(() => {
+    if (error !== null) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   useEffect(() => {
     const t = setTimeout(() => setQ(search.trim()), 300);
     return () => clearTimeout(t);
@@ -257,7 +271,6 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         // shown verbatim, never keyed on its type or status.
         const msg = (e instanceof Error ? e.message : String(e)).replace(/:\s*$/, "");
         setError(msg);
-        toast.err(`terminal launch failed: ${msg}`);
         setLaunching(false);
       },
     );
@@ -330,20 +343,23 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
       </dl>
       <label className="kb-launch__field">
         <span>First prompt (optional)</span>
-        <textarea
-          rows={1}
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          data-testid="launch-first-prompt"
-          value={prompt}
-          aria-invalid={promptIssue !== null}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter must never read as "submit" or add a line: one line only.
-            if (e.key === "Enter") e.preventDefault();
-          }}
-        />
+        {/* The wrapper draws the same text unseen, and the field takes its height (LaunchDialog.css). */}
+        <span className="kb-launch__grow" data-text={prompt}>
+          <textarea
+            rows={1}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            data-testid="launch-first-prompt"
+            value={prompt}
+            aria-invalid={promptIssue !== null}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter must never read as "submit" or add a line: one line only.
+              if (e.key === "Enter") e.preventDefault();
+            }}
+          />
+        </span>
         <small>Pasted into the terminal when it opens. Not sent: you press Enter.</small>
       </label>
       {promptIssue && (
@@ -357,7 +373,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </p>
       )}
       {error && (
-        <p role="alert" className="kb-launch__err" data-testid="launch-error">
+        <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
           {error}
         </p>
       )}
@@ -455,13 +471,10 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     />
   );
 
-  const newTab = (
+  const newForm = (
     <form
       className="kb-launch__form"
       data-testid="launch-new-form"
-      role="tabpanel"
-      id={`${listId}-p-new`}
-      aria-labelledby={`${listId}-tab-new`}
       onSubmit={(e) => {
         e.preventDefault();
         review();
@@ -542,6 +555,13 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </button>
       </div>
     </form>
+  );
+
+  // The panel is its own element: a form may not carry the tabpanel role.
+  const newTab = (
+    <div role="tabpanel" id={`${listId}-p-new`} aria-labelledby={`${listId}-tab-new`}>
+      {newForm}
+    </div>
   );
 
   const resumeTab = (
@@ -633,25 +653,27 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
 
   if (phone) {
     return (
-      <Sheet
-        open
-        detent={detent}
-        // The form needs the full height: a peek request (drag or Arrow key)
-        // snaps back to full, only "closed" dismisses. Never a clipped peek.
-        onDetentChange={(d) => {
-          if (d === "closed") close();
-          else setDetent("full");
-        }}
-        onClose={close}
-        title={title}
-        id="kb-launch-sheet"
-      >
-        {/* PHUIHUB: the one close control (the footer Cancel is not rendered on a phone). */}
-        <button type="button" className="kb-launch__x" aria-label="Close" data-testid="launch-close" onClick={close}>
-          <Icon.X />
-        </button>
-        {body}
-      </Sheet>
+      <div ref={layerRef} className="kb-launch__layer">
+        <Sheet
+          open
+          detent={detent}
+          // The form needs the full height: a peek request (drag or Arrow key)
+          // snaps back to full, only "closed" dismisses. Never a clipped peek.
+          onDetentChange={(d) => {
+            if (d === "closed") close();
+            else setDetent("full");
+          }}
+          onClose={close}
+          title={title}
+          id="kb-launch-sheet"
+        >
+          {/* PHUIHUB: the one close control (the footer Cancel is not rendered on a phone). */}
+          <button type="button" className="kb-launch__x" aria-label="Close" data-testid="launch-close" onClick={close}>
+            <Icon.X />
+          </button>
+          {body}
+        </Sheet>
+      </div>
     );
   }
   return (

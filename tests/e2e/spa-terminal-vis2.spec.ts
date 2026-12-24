@@ -200,8 +200,8 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
     await expect(page.locator("[data-kb-term-fullscreen]")).toHaveCount(1);
   });
 
-  // V7: one "live" word in the header, and a real caption still shows.
-  test("V7 the bar never repeats live as a word; a reconnect caption still shows", async ({ page }) => {
+  // V7: no "live" word in the header. A lost connection is the state's own word, and the caption adds when.
+  test("V7 the bar never repeats live as a word; a lost connection reads reconnecting, and the caption says when", async ({ page }) => {
     const stats = await openShell(page, "desktop");
     // TERMUI: the state is a pill of mark + run word ("working" here, "idle" for a quiet terminal); the
     // connection phase "live" is still said nowhere in text, and the word is said exactly once.
@@ -222,7 +222,8 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
     await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
     stats.refuse(503);
     stats.dropNow();
-    await expect(page.locator(id("kb-term-caption"))).toContainText("reconnecting", { timeout: 20_000 });
+    await expect(state).toHaveText("reconnecting", { timeout: 20_000 });
+    await expect(page.locator(id("kb-term-caption"))).toHaveText(/^in \d+s/);
   });
 });
 
