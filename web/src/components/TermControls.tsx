@@ -7,14 +7,15 @@
 // and the `term.ended` SSE do. A failure is `toast.err` and leaves everything as
 // it was. Close elsewhere stays a plain detach.
 //
-// The action's words say what the kill will do. "Remove" is only for a pane the
-// runner reported dead: nothing runs there, the kill clears an entry. A terminal
-// that is merely not answering (stale) may be alive, so its action is "End" and
-// its confirm says so: the same kill ends it when it is.
+// The action's words say what the click will do. "Remove" is only for a row that
+// is already over: a pane the runner reported dead (the kill clears an entry) or a
+// stale row (holder not answering), which is removed REAP-ONLY (BPH-A4): if the
+// holder answers after all, nothing is ended and the row says it is alive. A live
+// terminal only ever offers "End".
 
 import { useCallback, useRef, useState, type ReactElement } from "react";
 import type { TermRow } from "../api/terms";
-import { killTerm } from "../api/terms";
+import { NOT_STALE_MESSAGE, isNotStale, killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
 import { useConfirmOptional, type ConfirmOptions } from "./ConfirmProvider";
 
@@ -22,19 +23,19 @@ export type EndTarget = {
   termId: string;
   harness: string;
   cwd?: string | null;
-  /// The holder does not answer. Nobody knows whether it runs: the action is "End", with that truth.
+  /// The holder does not answer. The action is "Remove", reap-only: a holder that answers is never ended by it.
   stale?: boolean;
   /// The runner reported the pane dead: "Remove" clears the ended entry and its exit
   /// status. It wins when both are set (a reported exit is a fact, a missed probe is not).
   ended?: boolean;
 };
 
-/** What a kill does to a terminal that does not answer. One sentence, wherever such a kill is confirmed. */
-export const NOT_ANSWERING_END = "This terminal is not answering. If it is still running, this ends it.";
+/** What a terminal that does not answer is, in one sentence, wherever its removal is confirmed. */
+export const NOT_ANSWERING_END = "This terminal is not answering.";
 
-/** The action's one word: "Remove" only for a pane reported dead. */
+/** The action's one word: "Remove" only for a row that is over (reported dead) or stale; a live row is "End". */
 export function endWord(t: Pick<EndTarget, "stale" | "ended">): "End" | "Remove" {
-  return t.ended === true ? "Remove" : "End";
+  return t.ended === true || t.stale === true ? "Remove" : "End";
 }
 
 /** The confirm a kill of this target asks with. */
@@ -49,9 +50,9 @@ export function endConfirm(t: EndTarget): ConfirmOptions {
   }
   if (t.stale === true) {
     return {
-      title: "End terminal",
-      body: `${NOT_ANSWERING_END} If it is not, this clears its leftover entry.`,
-      confirmLabel: "End terminal",
+      title: "Remove terminal",
+      body: `${NOT_ANSWERING_END} This clears its leftover entry; if the terminal turns out to be running, it is left alone.`,
+      confirmLabel: "Remove",
     };
   }
   return {
@@ -79,9 +80,15 @@ export function useEndTerm(onEnded?: () => void): {
         const ok = await confirm(endConfirm(t));
         if (!ok) return;
         try {
-          await killTerm(t.termId);
+          // A stale row is removed reap-only: a holder that answers is never ended by it.
+          await killTerm(t.termId, undefined, { reapOnly: t.stale === true });
           onEnded?.();
         } catch (e) {
+          if (isNotStale(e)) {
+            toast.err(NOT_STALE_MESSAGE);
+            onEnded?.();
+            return;
+          }
           toast.err(`could not end the terminal: ${e instanceof Error ? e.message : String(e)}`);
         }
       } finally {
@@ -94,7 +101,7 @@ export function useEndTerm(onEnded?: () => void): {
   return { end, pending, available: confirm !== null };
 }
 
-/** The End button (Remove for a pane reported dead). Renders nothing without a confirm host. */
+/** The End button (Remove for a pane reported dead or a stale row). Renders nothing without a confirm host. */
 export function EndTerminalButton({
   target,
   className = "kb-term__btn",

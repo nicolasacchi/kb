@@ -5,7 +5,7 @@
 // `nowUnix`), no terminal bytes. Every chart is named in words, every block
 // says how fresh it is, and every session string is a text node.
 
-import { useMemo, type ReactElement, type ReactNode } from "react";
+import { memo, useMemo, type ReactElement, type ReactNode } from "react";
 import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
 import type { SessionCard } from "../../../api/sessions";
 import { Meter, RingGauge, Sparkline, StackedBar, StateRibbon, TickTrail } from "../../charts";
@@ -192,9 +192,13 @@ export interface NowPulseProps {
   nowUnix: number;
 }
 
-/** Subscribes to the session's pulse here, so a new reading redraws this block and not the whole tab. */
-export function NowPulse({ sid, row, card, nowUnix }: NowPulseProps): ReactElement {
-  const pulse = usePulse(sid);
+/**
+ * Subscribes to the session's pulse here, so a new reading redraws this block and not the whole tab;
+ * memoised, so the tab's other sections (the board, the other terminals) redraw no chart. The
+ * ribbon ends at `nowUnix`: a poll that only confirms the state draws nothing past it.
+ */
+export const NowPulse = memo(function NowPulse({ sid, row, card, nowUnix }: NowPulseProps): ReactElement {
+  const pulse = usePulse(sid, nowUnix);
   const view = useMemo(() => buildPulseView({ pulse, row, card, nowUnix }), [pulse, row, card, nowUnix]);
   return <NowPulseView view={view} />;
-}
+});

@@ -49,7 +49,8 @@ let launchReply: () => Promise<Response>;
 let killStatus: number;
 const posts = () => calls.filter((c) => c.method === "POST");
 const launches = () => posts().filter((c) => c.url === "/api/terms");
-const kills = () => posts().filter((c) => c.url.endsWith("/kill"));
+// The path, not the query: a stale row's reap-only kill is `/kill?only=stale` (BPH-A4).
+const kills = () => posts().filter((c) => c.url.split("?")[0].endsWith("/kill"));
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -97,26 +98,26 @@ describe("at rest (DK-HUB)", () => {
     expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
   });
 
-  it("a row that is only not answering shows End, in the word and in the accessible name", () => {
+  it("a row that is only not answering shows Remove (reap-only), in the word and in the accessible name (BPH-A4)", () => {
     const r = rowOf(term("t3", { stale: true }));
     mount(r);
     const end = screen.getByTestId("kb-term-end");
-    expect(end.textContent).toBe("End");
-    expect(end.getAttribute("aria-label")).toBe(`End ${r.title}`);
+    expect(end.textContent).toBe("Remove");
+    expect(end.getAttribute("aria-label")).toBe(`Remove ${r.title}`);
   });
 });
 
 describe("a terminal that is not answering may be alive", () => {
-  const SENTENCE = "This terminal is not answering. If it is still running, this ends it.";
+  const SENTENCE = "This terminal is not answering.";
 
-  it("End asks with that truth, then kills once", async () => {
+  it("Remove asks with that truth, then reaps once (reap-only, BPH-A4)", async () => {
     mount(rowOf(term("s1", { stale: true })));
     fireEvent.click(screen.getByTestId("kb-term-end"));
     await waitFor(() => expect(kills()).toHaveLength(1));
     expect(confirmMock).toHaveBeenCalledTimes(1);
-    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "End terminal", confirmLabel: "End terminal" });
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove terminal", confirmLabel: "Remove" });
     expect(String(confirmMock.mock.calls[0][0].body).startsWith(SENTENCE)).toBe(true);
-    expect(kills()[0].url).toBe("/api/terms/s1/kill");
+    expect(kills()[0].url).toBe("/api/terms/s1/kill?only=stale");
   });
 
   it("Restart asks with the same truth BEFORE anything is launched, then resumes and kills the old one", async () => {
@@ -136,7 +137,8 @@ describe("a terminal that is not answering may be alive", () => {
     await act(async () => answer(true));
     await waitFor(() => expect(kills()).toHaveLength(1));
     expect(launches()[0].body).toEqual({ harness: "claude", cwd: "/w/alpha", resume_sid: "sess-1" });
-    expect(kills()[0].url).toBe("/api/terms/s1/kill");
+    // BPH-A4: the old stale row is reaped only; a holder that answers is never ended.
+    expect(kills()[0].url).toBe("/api/terms/s1/kill?only=stale");
   });
 
   it("Restart declined launches nothing and kills nothing", async () => {
@@ -184,6 +186,28 @@ afterEach(async () => {
 });
 
 const openMenu = () => fireEvent.click(screen.getByTestId("hub-actions-menu"));
+
+describe("the menu's side", () => {
+  /** jsdom has no layout: an 80 px row at `top` and the 160 px menu under it, in a window of `win` px. */
+  const menuFor = (top: number, win = 900): HTMLElement => {
+    vi.stubGlobal("innerHeight", win);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.getAttribute("role") === "menu" ? new DOMRect(0, top + 84, 220, 160) : new DOMRect(0, top, 180, 80);
+    });
+    mount(rowOf(term("a1")));
+    openMenu();
+    return screen.getByRole("menu");
+  };
+  it("opens downwards while it fits the window", () => {
+    expect(menuFor(600).hasAttribute("data-up")).toBe(false);
+  });
+  it("opens upwards for a row at the window's bottom edge", () => {
+    expect(menuFor(690).hasAttribute("data-up")).toBe(true);
+  });
+  it("stays below when there is less room above than below", () => {
+    expect(menuFor(20, 240).hasAttribute("data-up")).toBe(false);
+  });
+});
 
 describe("End and Remove", () => {
   it("End on a live row asks first, then POSTs kill exactly once", async () => {
@@ -447,6 +471,24 @@ describe("Rename and Pin", () => {
     expect(loadPrefs().labels.a1).toBeUndefined();
   });
 
+  it("Rename: an empty field shows the name the terminal has; a cleared label promises no name", async () => {
+    const r = rowOf(term("a1"));
+    mount(r);
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const input = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe(r.title);
+    cleanup();
+    setLabel("a1", "build box");
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    const named = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
+    expect(named.value).toBe("build box");
+    expect(named.placeholder).toBe("Label (kept in this browser)");
+  });
+
   it("Rename: Esc cancels without saving", async () => {
     mount(rowOf(term("a1")));
     openMenu();
@@ -615,15 +657,15 @@ describe("phone width: one More button and a bottom sheet", () => {
     expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
   });
 
-  it("a row that is only not answering: the sheet's last verb says End, offers Restart, and End asks with the truth", async () => {
+  it("a row that is only not answering: the sheet's last verb says Remove, offers Restart, and Remove asks with the truth (BPH-A4)", async () => {
     mount(rowOf(term("s1", { stale: true, session_id: "sess-1" })));
     openMenu();
-    expect(within(sheet()).getByTestId("kb-term-end").textContent).toBe("End");
+    expect(within(sheet()).getByTestId("kb-term-end").textContent).toBe("Remove");
     expect(within(sheet()).getByTestId("hub-act-restart")).toBeTruthy();
     fireEvent.click(screen.getByTestId("kb-term-end"));
     await waitFor(() => expect(kills()).toHaveLength(1));
-    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "End terminal" });
-    expect(String(confirmMock.mock.calls[0][0].body)).toContain("If it is still running, this ends it.");
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove terminal" });
+    expect(String(confirmMock.mock.calls[0][0].body)).toContain("it is left alone");
   });
 
   it("declining the confirm from the sheet sends nothing", async () => {

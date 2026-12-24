@@ -7,6 +7,7 @@
 // the legend.
 
 import type { ReactElement } from "react";
+import { groupedNumber } from "../../lib/numberText";
 import { BAR_GAP, BAR_H, BAR_W, barSegments, round2 } from "./geometry";
 import type { Tone } from "./tone";
 import "./charts.css";
@@ -25,8 +26,6 @@ export interface StackedBarProps {
   /** Lists `swatch label value` for every drawn segment under the bar. */
   legend?: boolean;
 }
-
-const NUM = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
 export function StackedBar({ segments, label, legend = false }: StackedBarProps): ReactElement {
   const slices = barSegments(
@@ -58,7 +57,7 @@ export function StackedBar({ segments, label, legend = false }: StackedBarProps)
               width={round2(sl.width)}
               height={BAR_H}
             >
-              <title>{`${seg.label}: ${NUM.format(seg.value)}`}</title>
+              <title>{`${seg.label}: ${groupedNumber(seg.value)}`}</title>
             </rect>
           );
         })}
@@ -72,7 +71,7 @@ export function StackedBar({ segments, label, legend = false }: StackedBarProps)
               <li key={seg.id} className="kb-chart__entry" data-tone={seg.tone}>
                 <span className="kb-chart__swatch" aria-hidden="true" />
                 <span className="kb-chart__word">{seg.label}</span>{" "}
-                <span className="kb-chart__count">{NUM.format(seg.value)}</span>
+                <span className="kb-chart__count">{groupedNumber(seg.value)}</span>
               </li>
             );
           })}

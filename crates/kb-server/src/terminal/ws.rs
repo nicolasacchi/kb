@@ -38,7 +38,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message};
 use axum::{
@@ -68,14 +68,28 @@ use crate::state::KbHandles;
 /// Daemon-wide live terminal sockets. A const (not a config key) so
 /// there is no docs-test burden; over the cap the upgrade refuses 503
 /// before consuming the ticket (reserve/release).
-pub(crate) const MAX_TERM_SOCKETS: usize = 16;
+///
+/// Sized for several browser windows that each keep a few hidden
+/// terminals connected. An idle socket costs well under 1 MiB. A stalled
+/// one holds at most one full queue of tap frames (64 of 64 KiB, about
+/// 4 MiB) until it drains or [`SLOW_CONSUMER_AFTER`] ends it, so all 48
+/// stalled at once hold about 200 MiB.
+pub(crate) const MAX_TERM_SOCKETS: usize = 48;
 
 /// Default relay timers (builder decisions: named consts, production
 /// values live here — never `#[cfg(test)]`, because integration tests
 /// under `tests/` link the lib without cfg(test)).
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(25);
 pub(crate) const IDLE_CLOSE_AFTER: Duration = Duration::from_secs(75);
-pub(crate) const SLOW_CONSUMER_AFTER: Duration = Duration::from_secs(2);
+/// How long ONE data frame may wait for the browser before the socket
+/// closes 1013. Every delivered frame starts a new wait. A close in the
+/// middle of the seed makes the browser start the whole seed again, so a
+/// phone that loses its link for some seconds must be waited for.
+pub(crate) const SLOW_CONSUMER_AFTER: Duration = Duration::from_secs(30);
+/// How long the queue of browser frames towards the tap may stay full
+/// before the socket closes. That leg is a local socket, so a queue that
+/// does not move means the runner is stuck.
+pub(crate) const TAP_STUCK_AFTER: Duration = Duration::from_secs(2);
 
 /// Close codes used by the relay.
 pub(crate) const CLOSE_RESTART: u16 = 1012;
@@ -163,13 +177,17 @@ fn parse_resume(q: &WsQuery) -> Result<StreamResume, &'static str> {
     })
 }
 
+/// Largest browser text frame the relay forwards; a longer one is dropped.
+const MAX_BROWSER_TEXT: usize = 64 * 1024;
+
 /// Relay timers (see `PING_EVERY` / `IDLE_CLOSE_AFTER` /
-/// `SLOW_CONSUMER_AFTER`).
+/// `SLOW_CONSUMER_AFTER` / `TAP_STUCK_AFTER`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RelayTimers {
     pub ping_every: Duration,
     pub idle_close_after: Duration,
     pub slow_consumer_after: Duration,
+    pub tap_stuck_after: Duration,
 }
 
 impl Default for RelayTimers {
@@ -178,6 +196,7 @@ impl Default for RelayTimers {
             ping_every: PING_EVERY,
             idle_close_after: IDLE_CLOSE_AFTER,
             slow_consumer_after: SLOW_CONSUMER_AFTER,
+            tap_stuck_after: TAP_STUCK_AFTER,
         }
     }
 }
@@ -202,7 +221,14 @@ pub(crate) enum RelayEvent {
 /// The upstream stream trait the relay core speaks (so unit tests drive
 /// it with an in-memory pair). Implemented for `TermStream` below.
 pub(crate) trait Upstream: Send {
+    /// The next item, or `None` at the end of the stream. Must be
+    /// cancel-safe: the relay drops a pending `recv` whenever the browser
+    /// sends something, and an item taken off the stream must not be lost
+    /// with it. (`TermStream` awaits only its socket read and keeps every
+    /// byte it read in fields; `JoinRetry` keeps its progress in fields.)
     fn recv<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Option<StreamItem>> + Send + 'a>>;
+    /// Write one browser item. The relay runs it to completion or ends
+    /// the stream, never in between.
     fn send<'a>(
         &'a mut self,
         item: StreamItem,
@@ -497,15 +523,26 @@ struct ErrFrame {
     code: Option<String>,
 }
 
-fn is_busy_frame(text: &str) -> bool {
-    // Cheap reject: only an error frame naming busy can match.
-    if !text.contains("busy") {
+/// True for an `error` frame with exactly this `code`.
+fn is_error_frame(text: &str, code: &str) -> bool {
+    // Cheap reject: only a frame that names the code can match.
+    if !text.contains(code) {
         return false;
     }
     match serde_json::from_str::<ErrFrame>(text) {
-        Ok(f) => f.t.as_deref() == Some("error") && f.code.as_deref() == Some("busy"),
+        Ok(f) => f.t.as_deref() == Some("error") && f.code.as_deref() == Some(code),
         Err(_) => false,
     }
+}
+
+fn is_busy_frame(text: &str) -> bool {
+    is_error_frame(text, "busy")
+}
+
+/// The tap dropped this viewer because it lagged too far. Nothing more
+/// will arrive on this stream, and the tap may leave it open.
+fn is_too_far_behind_frame(text: &str) -> bool {
+    is_error_frame(text, "too-far-behind")
 }
 
 /// True for the frames the tap writes once a join has been accepted:
@@ -761,11 +798,18 @@ impl<U: Upstream> Upstream for JoinRetry<U> {
 /// writer loop) over a generic sink/stream of axum `Message`s, so unit
 /// tests drive it with an in-memory pair.
 ///
-/// Close codes: shutdown -> 1012 `service restart`; slow consumer ->
-/// 1013 `slow consumer`; upstream EOF/error -> 1011 `upstream
-/// closed`, unless an `exit` frame was the last item (flushed, then
-/// 1000); idle (no browser frame including Pong for
-/// `idle_close_after`) -> 1001.
+/// A stalled browser holds up only its own output. The reader keeps the
+/// one item it could not queue and goes on forwarding input; the writer
+/// goes on reading the browser and watching for a shutdown while a frame
+/// is on its way out. So a Ctrl-C typed during a stall reaches the
+/// terminal at once.
+///
+/// Close codes: shutdown -> 1012 `service restart`; slow consumer (one
+/// data frame undelivered for `slow_consumer_after`, or a viewer the tap
+/// dropped as `too-far-behind`) -> 1013 `slow consumer`; upstream
+/// EOF/error -> 1011 `upstream closed`, unless an `exit` frame was the
+/// last item (flushed, then 1000); idle (no sign of life from the
+/// browser for `idle_close_after`) -> 1001.
 pub(crate) async fn run_relay<S, U, F>(
     sink_stream: S,
     upstream: U,
@@ -779,51 +823,61 @@ pub(crate) async fn run_relay<S, U, F>(
     <S as Sink<Message>>::Error: std::fmt::Debug,
 {
     let (mut sink, mut stream) = sink_stream.split();
-    let (slow_tx, mut slow_rx) = mpsc::channel::<()>(1);
     let (upstream_tx, mut upstream_rx) = mpsc::channel::<StreamItem>(64);
     let (browser_tx, mut browser_rx) = mpsc::channel::<StreamItem>(64);
-    let reader = tokio::spawn(async move {
+    let mut reader = tokio::spawn(async move {
         let mut up = upstream;
+        // The one item the full queue had no room for. While it is held
+        // nothing more is read from the tap: that is the back pressure,
+        // and it needs no deadline here (the writer has one).
+        //
+        // Every branch may be dropped when another wins: the held item
+        // lives outside `reserve()`, `Upstream::recv` is cancel-safe by
+        // contract, and a dropped channel `recv()` has taken nothing.
+        let mut held: Option<StreamItem> = None;
         loop {
             tokio::select! {
-                item = up.recv() => {
-                    match item {
-                        None => return,
-                        Some(item) => {
-                            match tokio::time::timeout(
-                                timers.slow_consumer_after,
-                                upstream_tx.send(item),
-                            )
-                            .await
-                            {
-                                Err(_) => {
-                                    let _ = slow_tx.send(()).await;
-                                    return;
-                                }
-                                Ok(Err(_)) => return,
-                                Ok(Ok(())) => {}
-                            }
-                        }
+                room = upstream_tx.reserve(), if held.is_some() => {
+                    let Ok(room) = room else { return };
+                    if let Some(item) = held.take() {
+                        room.send(item);
+                    }
+                }
+                // The block keeps `recv()` from being called at all while
+                // the branch is off (`select!` still builds its future).
+                item = async { up.recv().await }, if held.is_none() => {
+                    let Some(item) = item else { return };
+                    match upstream_tx.try_send(item) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(item)) => held = Some(item),
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
                     }
                 }
                 item = browser_rx.recv() => {
-                    match item {
-                        None => return,
-                        Some(item) => {
-                            if up.send(item).await.is_err() {
-                                return;
-                            }
-                        }
+                    let Some(item) = item else { return };
+                    if up.send(item).await.is_err() {
+                        break;
                     }
                 }
             }
+        }
+        // The runner is gone, but the held item (it may be the `exit`
+        // frame) was already read, so it is still delivered. The input
+        // queue goes first: nobody drains it any more.
+        drop(browser_rx);
+        if let Some(item) = held {
+            let _ = upstream_tx.send(item).await;
         }
     });
 
     let on_event = std::sync::Arc::new(on_event);
     let mut shutdown = shutdown;
-    let mut last_seen = Instant::now();
+    let mut last_seen = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(timers.ping_every);
+    // No ping goes out while output is queued. The default would send all
+    // the missed ones in a row afterwards, each waiting up to 500 ms on a
+    // slow link with input and shutdown unread.
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut exit_seen: Option<Option<i32>> = None;
     // Discard the first immediate tick (it would fire before any
     // browser frame could have arrived).
@@ -832,81 +886,25 @@ pub(crate) async fn run_relay<S, U, F>(
     loop {
         tokio::select! {
             biased;
-            // (a) shutdown watch FIRST: close 1012 and return. The
-            // branch yields a bool (already-true with no new change,
-            // or a change observed, or the sender dropped) - never a
-            // watch::Ref, whose !Send guard cannot cross an await.
-            _ = async {
-                if *shutdown.borrow() {
-                    true
-                } else {
-                    shutdown.changed().await.is_ok() || *shutdown.borrow()
-                }
-            } => {
+            // (a) shutdown watch FIRST: close 1012 and return.
+            _ = shutdown_fired(&mut shutdown) => {
                 send_close(&mut sink, CLOSE_RESTART, "service restart").await;
                 break;
             }
-            // Slow consumer signalled by the reader: close 1013. Only an
-            // actual signal counts: when the reader ends (upstream EOF) its
-            // sender drops and `recv()` yields `None`, which must disable
-            // this arm, not read as "slow" (it would pre-empt the 1011/1000
-            // close the EOF path owes).
-            Some(()) = slow_rx.recv() => {
-                send_close(&mut sink, CLOSE_SLOW_CONSUMER, "slow consumer").await;
-                break;
-            }
-            // (b) browser -> upstream, verbatim (Pong/Ping refresh
-            // last-seen). The channel send is bounded: if the reader
-            // is stuck on a dead tap, this arm must not park the
-            // whole select (shutdown/slow arms would never run).
-            msg = stream.next() => {
-                match msg {
-                    None => break,
-                    Some(Err(_)) => break,
-                    Some(Ok(Message::Binary(bytes))) => {
-                        last_seen = Instant::now();
-                        if tokio::time::timeout(
-                            timers.slow_consumer_after,
-                            browser_tx.send(StreamItem::Binary(bytes.to_vec())),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Text(text))) => {
-                        last_seen = Instant::now();
-                        if text.len() <= 64 * 1024 {
-                            let is_input = is_input_frame(&text);
-                            if tokio::time::timeout(
-                                timers.slow_consumer_after,
-                                browser_tx.send(StreamItem::Text(text.to_string())),
-                            )
-                            .await
-                            .is_err()
-                            {
-                                break;
-                            }
-                            if is_input {
-                                (on_event)(RelayEvent::OperatorInput);
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Ping(_))) => {
-                        last_seen = Instant::now();
-                    }
-                    Some(Ok(Message::Close(_))) => break,
-                }
+            // (b) browser -> upstream, verbatim. Every frame, Pong and
+            // Ping included, refreshes last-seen.
+            frame = next_browser_frame(&mut stream, &browser_tx, timers.tap_stuck_after) => {
+                let Some((room, frame)) = frame else { break };
+                last_seen = tokio::time::Instant::now();
+                queue_browser_frame(room, frame, &*on_event);
             }
             // (c) mpsc -> sink (upstream items verbatim, in order).
             // A data/text frame is handed to the sink or the socket is
             // closed: a stalled browser (no room for the frame within
             // `slow_consumer_after`) is closed 1013, never skipped (a
             // dropped binary frame breaks the byte-for-byte contract
-            // and a dropped text frame cannot be detected at all). The
-            // bound also keeps the shutdown arm reachable. Only the
-            // keep-alive Ping below is best-effort.
+            // and a dropped text frame cannot be detected at all). Only
+            // the keep-alive Ping below is best-effort.
             item = upstream_rx.recv() => {
                 let Some(item) = item else {
                     // Upstream EOF/error: 1011, unless an exit frame was
@@ -920,8 +918,10 @@ pub(crate) async fn run_relay<S, U, F>(
                         })))).await;
                     break;
                 };
+                let mut too_far_behind = false;
                 let msg = match item {
                     StreamItem::Text(text) => {
+                        too_far_behind = is_too_far_behind_frame(&text);
                         if let Some(e) = parse_exit(&text) {
                             exit_seen = Some(e);
                             (on_event)(RelayEvent::Exit { code: e });
@@ -933,14 +933,61 @@ pub(crate) async fn run_relay<S, U, F>(
                     }
                     StreamItem::Binary(bytes) => Message::Binary(bytes.into()),
                 };
-                match tokio::time::timeout(timers.slow_consumer_after, sink.send(msg)).await {
-                    Ok(Ok(())) => {}
-                    // The peer is gone.
-                    Ok(Err(_)) => break,
-                    // Stalled: the frame was NOT delivered, so nothing
-                    // after it may be either. Close 1013 and stop.
-                    Err(_) => {
+                // The send stays pinned across the loop and is dropped
+                // only to close. A frame dropped half way stays buffered
+                // in the sink ahead of the Close, so the browser still
+                // gets a gapless prefix. The other two branches are
+                // cancel-safe (see their functions).
+                let mut waited = false;
+                let handoff = {
+                    let send = tokio::time::timeout(timers.slow_consumer_after, sink.send(msg));
+                    tokio::pin!(send);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_fired(&mut shutdown) => break Handoff::Shutdown,
+                            sent = &mut send => break match sent {
+                                Ok(Ok(())) => Handoff::Delivered,
+                                Ok(Err(_)) => Handoff::Ended,
+                                Err(_) => Handoff::Stalled,
+                            },
+                            // Polled only when the frame had to wait.
+                            frame = async {
+                                waited = true;
+                                next_browser_frame(&mut stream, &browser_tx, timers.tap_stuck_after)
+                                    .await
+                            } => {
+                                let Some((room, frame)) = frame else { break Handoff::Ended };
+                                last_seen = tokio::time::Instant::now();
+                                queue_browser_frame(room, frame, &*on_event);
+                            }
+                        }
+                    }
+                };
+                match handoff {
+                    Handoff::Delivered => {
+                        // A frame that waited for room and then went out
+                        // means the browser took bytes. No ping goes out
+                        // while the queue is never empty, so without this
+                        // a long seed on a slow link would end as idle.
+                        if waited {
+                            last_seen = tokio::time::Instant::now();
+                        }
+                        // The browser learned why; the close is what makes
+                        // it rejoin instead of showing a frozen screen.
+                        if too_far_behind {
+                            send_close(&mut sink, CLOSE_SLOW_CONSUMER, "slow consumer").await;
+                            break;
+                        }
+                    }
+                    Handoff::Ended => break,
+                    // Nothing after this frame may be sent.
+                    Handoff::Stalled => {
                         send_close(&mut sink, CLOSE_SLOW_CONSUMER, "slow consumer").await;
+                        break;
+                    }
+                    Handoff::Shutdown => {
+                        send_close(&mut sink, CLOSE_RESTART, "service restart").await;
                         break;
                     }
                 }
@@ -965,13 +1012,88 @@ pub(crate) async fn run_relay<S, U, F>(
     // this viewer's tap connection) and let the reader task end.
     drop(browser_tx);
     drop(upstream_rx);
-    let _ = tokio::time::timeout(Duration::from_millis(200), reader).await;
+    if tokio::time::timeout(Duration::from_millis(200), &mut reader)
+        .await
+        .is_err()
+    {
+        // Stuck writing to a runner that does not read: without this the
+        // upstream (and its viewer slot) would outlive the socket.
+        reader.abort();
+    }
+}
+
+/// How the hand-over of one data frame to the browser ended.
+enum Handoff {
+    Delivered,
+    /// Not delivered within `slow_consumer_after`.
+    Stalled,
+    /// The browser left, or the queue towards the tap is stuck.
+    Ended,
+    Shutdown,
+}
+
+/// Resolves once the daemon shuts down (or already has), or its sender is
+/// gone. Cancel-safe, as `changed()` is. The `watch::Ref` is dropped
+/// before the await, so the relay's future stays `Send`.
+async fn shutdown_fired(shutdown: &mut watch::Receiver<bool>) {
+    let already = *shutdown.borrow();
+    if !already {
+        let _ = shutdown.changed().await;
+    }
+}
+
+/// The next browser frame, with its place in the queue towards the tap.
+/// `None` ends the relay: the browser left, or that queue stayed full for
+/// `stuck_after`. The place itself is `None` once the reader has ended;
+/// the browser is still read then, so the frames already queued for it go
+/// out before the close.
+///
+/// The place is reserved BEFORE the frame is read. That makes a dropped
+/// call harmless (a frame is taken only by the poll that returns it, and
+/// a dropped reservation frees its place), and a burst of keys longer than
+/// the queue waits in the socket instead of being lost.
+async fn next_browser_frame<'q, St>(
+    stream: &mut St,
+    to_tap: &'q mpsc::Sender<StreamItem>,
+    stuck_after: Duration,
+) -> Option<(Option<mpsc::Permit<'q, StreamItem>>, Message)>
+where
+    St: futures::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let room = match tokio::time::timeout(stuck_after, to_tap.reserve()).await {
+        Ok(room) => room.ok(),
+        Err(_) => return None,
+    };
+    match stream.next().await {
+        None | Some(Err(_)) | Some(Ok(Message::Close(_))) => None,
+        Some(Ok(frame)) => Some((room, frame)),
+    }
+}
+
+/// Queue one browser frame for the tap, verbatim. Ping and Pong end here,
+/// and an oversize text frame is dropped.
+fn queue_browser_frame<F: Fn(RelayEvent)>(
+    room: Option<mpsc::Permit<'_, StreamItem>>,
+    frame: Message,
+    on_event: &F,
+) {
+    let item = match frame {
+        Message::Binary(bytes) => StreamItem::Binary(bytes.to_vec()),
+        Message::Text(text) if text.len() <= MAX_BROWSER_TEXT => {
+            if is_input_frame(&text) {
+                on_event(RelayEvent::OperatorInput);
+            }
+            StreamItem::Text(text.to_string())
+        }
+        _ => return,
+    };
+    if let Some(room) = room {
+        room.send(item);
+    }
 }
 
 /// Send one close frame, bounded so a silent peer cannot stall the
-/// relay's teardown. A close send can never carry a watch::Ref: the
-/// shutdown arm resolves (true/false already-true/changed) before
-/// calling this, so run_relay's future stays Send.
+/// relay's teardown.
 async fn send_close<S>(sink: &mut S, code: axum::extract::ws::CloseCode, reason: &'static str)
 where
     S: SinkExt<Message> + Unpin,
@@ -1038,9 +1160,9 @@ fn parse_sizechanged(text: &str) -> Option<(u16, u16)> {
 
 #[cfg(test)]
 mod relay_tests {
-    //! The relay core over an in-memory sink/stream pair, with shrunk
-    //! timers (never `tokio::time::pause` — the deadlines are
-    //! wall-clock so the test pins the real ones).
+    //! The relay core over an in-memory sink/stream pair. Tests of the
+    //! long deadlines run the production timers under a paused clock; the
+    //! others shrink the timers.
 
     use super::*;
     use futures::Stream;
@@ -1076,19 +1198,20 @@ mod relay_tests {
     impl Upstream for MemUpstream {
         fn recv<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Option<StreamItem>> + Send + 'a>> {
             // Take one item if queued; with `block`, park forever (the
-            // relay's shutdown/idle arms end the test).
-            if let Some(item) = self.items.pop_front() {
-                self.recv_count
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async move { Some(item) })
-            } else if self.block {
-                Box::pin(async {
+            // relay's shutdown/idle arms end the test). The item is taken
+            // by the poll that returns it: a `recv` dropped before that
+            // loses nothing, as the trait demands.
+            Box::pin(async move {
+                if let Some(item) = self.items.pop_front() {
+                    self.recv_count
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Some(item);
+                }
+                if self.block {
                     std::future::pending::<()>().await;
-                    None
-                })
-            } else {
-                Box::pin(async move { None })
-            }
+                }
+                None
+            })
         }
         fn send<'a>(
             &'a mut self,
@@ -1169,94 +1292,110 @@ mod relay_tests {
         }
     }
 
-    #[tokio::test]
+    /// `n` binary items whose payload is their index.
+    fn numbered(n: u64) -> Vec<StreamItem> {
+        (0..n)
+            .map(|i| StreamItem::Binary(i.to_be_bytes().to_vec()))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn slow_consumer_closes_1013_and_reader_is_backpressured() {
-        // The gated sink (4-deep drain) is drained slower than the
-        // writer can stall, so the relay's mpsc (cap 64) stays full
-        // and the reader blocks on its send deadline; that signal
-        // closes 1013. The drain pace is the point: one message per
-        // 200 ms keeps the reader's block (200 ms) longer than its
-        // 100 ms deadline so the signal fires, while bounding the
-        // total pull to the sink+mpsc caps plus the handful paced.
-        let (to_test, out_rx) = mpsc::channel::<Message>(4);
-        let (to_relay, from_relay) = mpsc::channel::<Result<Message, axum::Error>>(64);
-        let mut out = out_rx;
-        let _into = to_relay;
+        // The gated sink takes 4 messages and is then left alone, so the
+        // fifth frame waits out the writer's deadline while the flood
+        // behind it fills the queue and stops the reader.
+        let (to_test, mut out) = mpsc::channel::<Message>(4);
+        let (_into, from_relay) = mpsc::channel::<Result<Message, axum::Error>>(64);
         let sink = MemSinkStream::new(to_test, from_relay, true);
         let ready = sink.ready.clone();
-        let upstream = MemUpstream::new(
-            (0..500)
-                .map(|_| StreamItem::Binary(b"x".to_vec()))
-                .collect(),
-            false,
-        );
+        let frames = numbered(500);
+        let upstream = MemUpstream::new(frames.iter().cloned().collect(), false);
         let pulled = upstream.recv_count.clone();
         let (_tx, shutdown) = watch::channel(false);
-        let timers = RelayTimers {
-            ping_every: Duration::from_secs(25),
-            idle_close_after: Duration::from_secs(75),
-            slow_consumer_after: Duration::from_millis(100),
-        };
-        // Spawn first, flood second: the pre-spawn sleep used to
-        // guarantee the degenerate case (the sink drained instantly
-        // and the relay ended via EOF on 1011, never 1013).
         let relay = tokio::spawn(async move {
-            run_relay(sink, upstream, shutdown, timers, |_| {}).await;
+            run_relay(sink, upstream, shutdown, RelayTimers::default(), |_| {}).await;
         });
-        let mut saw_1013 = false;
-        // Phase one: let the caps fill and the reader stall. One
-        // drained message per 200 ms keeps the mpsc full long
-        // enough for the reader's 100 ms send deadline to fire.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                // Exactly one message per cadence: `try_recv`
-                // errors (empty) simply ride out the sleep.
-                if let Ok(msg) = out.try_recv() {
-                    let is_slow_close =
-                        matches!(msg, Message::Close(Some(ref f)) if f.code == CLOSE_SLOW_CONSUMER);
-                    if is_slow_close {
-                        saw_1013 = true;
-                        return;
-                    }
-                }
-                if let Some(w) = ready.lock().unwrap().take() {
-                    w.wake();
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        })
-        .await
-        .expect("the paced drain must signal 1013");
-        // Phase two: free the remaining messages so the close
-        // (queued after the signal) can reach the test.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !saw_1013 {
-                match out.recv().await {
-                    Some(Message::Close(Some(frame))) if frame.code == CLOSE_SLOW_CONSUMER => {
-                        saw_1013 = true;
-                        assert_eq!(
-                            frame.reason.as_str(),
-                            "slow consumer",
-                            "the 1013 close names its cause"
-                        );
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
-            }
-        })
-        .await
-        .expect("the 1013 close must arrive once drained");
-        let _ = tokio::time::timeout(Duration::from_secs(5), relay).await;
-        assert!(saw_1013, "a flooded, undrained sink must close 1013");
+        // One second before the deadline the socket is still open, and the
+        // reader took only what the sink, the queue and the two items in
+        // hand can hold.
+        tokio::time::sleep(SLOW_CONSUMER_AFTER - Duration::from_secs(1)).await;
+        assert!(!relay.is_finished(), "no close before the deadline");
         assert!(
-            pulled.load(std::sync::atomic::Ordering::SeqCst) <= 4 + 64 + 8,
+            pulled.load(Ordering::SeqCst) <= 4 + 64 + 8,
             "the reader must be backpressured at a bounded prefix"
         );
+        // Just past it the relay is trying to close: make room for that.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let mut delivered = Vec::new();
+        let close = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), out.recv())
+                .await
+                .expect("the 1013 close must arrive once drained");
+            if let Some(w) = ready.lock().unwrap().take() {
+                w.wake();
+            }
+            match msg {
+                Some(Message::Binary(b)) => delivered.push(StreamItem::Binary(b.to_vec())),
+                Some(Message::Close(frame)) => break frame,
+                other => panic!("only frames and the close are expected, got {other:?}"),
+            }
+        };
+        let close = close.expect("the close carries a frame");
+        assert_eq!(close.code, CLOSE_SLOW_CONSUMER);
+        assert_eq!(
+            close.reason.as_str(),
+            "slow consumer",
+            "the 1013 close names its cause"
+        );
         assert!(
-            pulled.load(std::sync::atomic::Ordering::SeqCst) < 500,
+            (4..=5).contains(&delivered.len()),
+            "nothing past the stalled frame: {}",
+            delivered.len()
+        );
+        assert_eq!(
+            delivered,
+            frames[..delivered.len()].to_vec(),
+            "delivered frames are a gapless prefix"
+        );
+        tokio::time::timeout(Duration::from_secs(5), relay)
+            .await
+            .expect("the relay ends after its close")
+            .unwrap();
+        assert!(
+            pulled.load(Ordering::SeqCst) <= 4 + 64 + 8,
             "the reader must never drain the whole flood"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_but_steady_browser_is_never_closed() {
+        // One frame every 20 s: each is inside the 30 s deadline, the
+        // whole takes far longer than it, and longer than the 75 s idle
+        // limit. No ping can go out while frames are queued and the
+        // browser says nothing, so only the drained frames prove it alive.
+        let (to_test, mut out) = mpsc::channel::<Message>(1);
+        let (_into, from_relay) = mpsc::channel::<Result<Message, axum::Error>>(8);
+        let sink = MemSinkStream::new(to_test, from_relay, true);
+        let ready = sink.ready.clone();
+        let frames = numbered(8);
+        let upstream = MemUpstream::new(frames.iter().cloned().collect(), true);
+        let (_tx, shutdown) = watch::channel(false);
+        let relay = tokio::spawn(async move {
+            run_relay(sink, upstream, shutdown, RelayTimers::default(), |_| {}).await;
+        });
+        for (i, want) in frames.iter().enumerate() {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            match out.try_recv() {
+                Ok(Message::Binary(b)) => {
+                    assert_eq!(&StreamItem::Binary(b.to_vec()), want, "frame {i}")
+                }
+                other => panic!("frame {i} must be next, got {other:?}"),
+            }
+            if let Some(w) = ready.lock().unwrap().take() {
+                w.wake();
+            }
+        }
+        assert!(!relay.is_finished(), "a draining browser stays connected");
     }
 
     /// A sink that stalls (`poll_ready` Pending, timer-woken) for
@@ -1318,10 +1457,228 @@ mod relay_tests {
         }
     }
 
+    /// A relay with the production timers over a [`StallSink`].
+    struct StallRig {
+        out: mpsc::UnboundedReceiver<Message>,
+        input: mpsc::Sender<Result<Message, axum::Error>>,
+        shutdown: watch::Sender<bool>,
+        events: std::sync::Arc<std::sync::Mutex<Vec<RelayEvent>>>,
+        relay: tokio::task::JoinHandle<()>,
+    }
+
+    fn stall_rig(stall: Duration, upstream: MemUpstream) -> StallRig {
+        let (to_test, out) = mpsc::unbounded_channel::<Message>();
+        let (input, from_test) = mpsc::channel::<Result<Message, axum::Error>>(128);
+        let sink = StallSink {
+            to_test,
+            from_test,
+            data_sent: 0,
+            stall,
+            stall_until: None,
+        };
+        let (shutdown_tx, shutdown) = watch::channel(false);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events2 = events.clone();
+        let relay = tokio::spawn(async move {
+            run_relay(sink, upstream, shutdown, RelayTimers::default(), move |e| {
+                events2.lock().unwrap().push(e);
+            })
+            .await;
+        });
+        StallRig {
+            out,
+            input,
+            shutdown: shutdown_tx,
+            events,
+            relay,
+        }
+    }
+
+    /// Read `n` binary frames, skipping pings.
+    async fn read_binaries(
+        out: &mut mpsc::UnboundedReceiver<Message>,
+        n: usize,
+    ) -> Vec<StreamItem> {
+        let mut got = Vec::new();
+        while got.len() < n {
+            match tokio::time::timeout(Duration::from_secs(60), out.recv()).await {
+                Ok(Some(Message::Binary(b))) => got.push(StreamItem::Binary(b.to_vec())),
+                Ok(Some(Message::Ping(_))) => {}
+                other => panic!("expected frame {} of {n}, got {other:?}", got.len()),
+            }
+        }
+        got
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_five_second_stall_delivers_every_frame_in_order() {
+        // More frames than the queue holds, so the reader waits too.
+        let frames = numbered(200);
+        let mut rig = stall_rig(
+            Duration::from_secs(5),
+            MemUpstream::new(frames.iter().cloned().collect(), true),
+        );
+        let start = tokio::time::Instant::now();
+        assert_eq!(read_binaries(&mut rig.out, frames.len()).await, frames);
+        assert!(
+            start.elapsed() >= Duration::from_secs(5),
+            "the stall really happened"
+        );
+        assert!(!rig.relay.is_finished(), "the socket survives the stall");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_typed_during_a_stall_reaches_the_upstream_before_it_ends() {
+        let frames = numbered(200);
+        let upstream = MemUpstream::new(frames.iter().cloned().collect(), true);
+        let sent = upstream.sent.clone();
+        let mut rig = stall_rig(Duration::from_secs(20), upstream);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // A burst longer than the queue (keys held back by the same bad
+        // link arrive together), then Ctrl-C.
+        let mut keys: Vec<String> = (0..99)
+            .map(|i| format!(r#"{{"t":"input","data":"{i}"}}"#))
+            .collect();
+        keys.push(r#"{"t":"input","data":"\u0003"}"#.to_string());
+        for key in &keys {
+            rig.input
+                .send(Ok(Message::Text(key.clone().into())))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(
+            sent.lock().unwrap().clone(),
+            keys.iter()
+                .cloned()
+                .map(StreamItem::Text)
+                .collect::<Vec<_>>(),
+            "every key arrives, once and in order"
+        );
+        assert_eq!(
+            rig.events.lock().unwrap().clone(),
+            vec![RelayEvent::OperatorInput; keys.len()]
+        );
+        assert!(matches!(rig.out.try_recv(), Ok(Message::Binary(_))));
+        assert!(rig.out.try_recv().is_err(), "the browser is still stalled");
+        // The keys cost no output: the rest follows once the stall ends.
+        assert_eq!(
+            read_binaries(&mut rig.out, frames.len() - 1).await,
+            frames[1..].to_vec()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_during_a_stall_closes_within_500_ms() {
+        // The shutdown comes 1 s into the stall. When the browser wakes up
+        // 200 ms later it still gets the 1012; when it does not, the relay
+        // ends anyway.
+        for (stall, gets_close) in [
+            (Duration::from_millis(1200), true),
+            (Duration::from_secs(20), false),
+        ] {
+            let mut rig = stall_rig(
+                stall,
+                MemUpstream::new(numbered(200).into_iter().collect(), true),
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let at = tokio::time::Instant::now();
+            rig.shutdown.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), &mut rig.relay)
+                .await
+                .expect("the relay must end")
+                .unwrap();
+            // The paused clock rounds each timer up by under 1 ms.
+            assert!(
+                at.elapsed() <= Duration::from_millis(505),
+                "stall {stall:?}: ended after {:?}",
+                at.elapsed()
+            );
+            let mut close = None;
+            while let Ok(msg) = rig.out.try_recv() {
+                assert!(close.is_none(), "nothing follows the close");
+                if let Message::Close(Some(frame)) = msg {
+                    close = Some(frame.code);
+                }
+            }
+            assert_eq!(close, gets_close.then_some(CLOSE_RESTART), "{stall:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_upstream_ends_the_relay_on_the_short_limit_even_during_a_stall() {
+        // The upstream never finishes its first write, so the queue fills
+        // and stays full. The long browser deadline must not apply to it.
+        let mut upstream = MemUpstream::new(numbered(2).into_iter().collect(), true);
+        upstream.send_delay = Some(Duration::from_secs(3600));
+        let sent = upstream.sent.clone();
+        let mut rig = stall_rig(Duration::from_secs(20), upstream);
+        let start = tokio::time::Instant::now();
+        for _ in 0..100 {
+            rig.input
+                .send(Ok(Message::Text(r#"{"t":"input","data":"a"}"#.into())))
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), &mut rig.relay)
+            .await
+            .expect("a full queue must end the relay")
+            .unwrap();
+        let took = start.elapsed();
+        assert!(
+            took >= TAP_STUCK_AFTER && took <= TAP_STUCK_AFTER + Duration::from_millis(500),
+            "ended after {took:?}"
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn too_far_behind_is_delivered_and_then_closes_1013() {
+        // The tap sends this and then nothing more, with the stream open.
+        // An error that only mentions the code changes nothing.
+        let other = r#"{"t":"error","code":"offset-ahead","msg":"not too-far-behind"}"#;
+        let dropped =
+            r#"{"t":"error","code":"too-far-behind","msg":"viewer dropped: too-far-behind"}"#;
+        let (to_test, mut out) = mpsc::channel::<Message>(1024);
+        let (_into, from_relay) = mpsc::channel::<Result<Message, axum::Error>>(8);
+        let sink = MemSinkStream::new(to_test, from_relay, false);
+        let upstream = MemUpstream::new(
+            [
+                StreamItem::Text(other.to_string()),
+                StreamItem::Binary(vec![0; 8]),
+                StreamItem::Text(dropped.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            true,
+        );
+        let (_tx, shutdown) = watch::channel(false);
+        let relay = tokio::spawn(async move {
+            run_relay(sink, upstream, shutdown, RelayTimers::default(), |_| {}).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), relay)
+            .await
+            .expect("the relay must close, not wait on the open stream")
+            .unwrap();
+        let mut got = Vec::new();
+        while let Ok(msg) = out.try_recv() {
+            got.push(msg);
+        }
+        assert_eq!(got.len(), 4, "three frames and the close: {got:?}");
+        assert!(matches!(&got[0], Message::Text(t) if t.as_str() == other));
+        assert!(matches!(&got[1], Message::Binary(_)));
+        assert!(matches!(&got[2], Message::Text(t) if t.as_str() == dropped));
+        assert!(matches!(
+            &got[3],
+            Message::Close(Some(f))
+                if f.code == CLOSE_SLOW_CONSUMER && f.reason.as_str() == "slow consumer"
+        ));
+    }
+
     #[tokio::test]
     async fn stalled_browser_never_loses_a_frame_in_the_middle() {
-        // The sink stalls ~800 ms (longer than the old fixed 500 ms
-        // send deadline) at the second data frame. A relay that drops
+        // The sink stalls ~800 ms (longer than the 100 ms deadline plus
+        // the close's 500 ms) at the second data frame. A relay that drops
         // the timed-out frame and carries on would deliver B2 without
         // B1. The contract: delivered data frames are a PREFIX of the
         // upstream order, and a stalled socket is closed 1013.
@@ -1344,9 +1701,8 @@ mod relay_tests {
         );
         let (_tx, shutdown) = watch::channel(false);
         let timers = RelayTimers {
-            ping_every: Duration::from_secs(25),
-            idle_close_after: Duration::from_secs(75),
             slow_consumer_after: Duration::from_millis(100),
+            ..RelayTimers::default()
         };
         let relay = tokio::spawn(async move {
             run_relay(sink, upstream, shutdown, timers, |_| {}).await;
@@ -1390,7 +1746,7 @@ mod relay_tests {
         let timers = RelayTimers {
             ping_every: Duration::from_millis(50),
             idle_close_after: Duration::from_millis(250),
-            slow_consumer_after: Duration::from_secs(2),
+            ..RelayTimers::default()
         };
         let relay = tokio::spawn(async move {
             run_relay(sink, upstream, shutdown, timers, |_| {}).await;
@@ -1829,7 +2185,7 @@ mod relay_tests {
         let timers = RelayTimers {
             ping_every: Duration::from_millis(50),
             idle_close_after: Duration::from_millis(250),
-            slow_consumer_after: Duration::from_secs(2),
+            ..RelayTimers::default()
         };
         let relay = tokio::spawn(async move {
             run_relay(sink, upstream, shutdown, timers, |_| {}).await;

@@ -312,6 +312,8 @@ fn runner_err_parts(code: &str, message: &str) -> (StatusCode, &'static str, Str
         "blocked" | "grid-owned" | "paste-only" | "busy" | "busy-pty" | "too-many-viewers" => {
             (StatusCode::CONFLICT, ERR_TERMINAL_CONFLICT)
         }
+        // BPH-A4: a reap-only request found a holder that answers.
+        "not-stale" => (StatusCode::CONFLICT, ERR_TERMINAL_NOT_STALE),
         "multi-line-refused" => (StatusCode::UNPROCESSABLE_ENTITY, ERR_TERMINAL_REFUSED),
         // FXLS: a file read or listing that names something that is not a
         // regular file / directory, or a place outside the working area.
@@ -361,7 +363,7 @@ pub(crate) fn public_detail(code: &str, message: &str) -> String {
         "invalid-id" | "invalid-harness" | "bad-request" | "bad-viewer" | "bad-input"
         | "bad-key" | "bad-text" | "bad-size" | "not-found" | "no-session" | "no-viewer"
         | "too-large" | "bad-image" | "blocked" | "grid-owned" | "paste-only" | "busy"
-        | "busy-pty" | "too-many-viewers" | "multi-line-refused" | "not-a-file"
+        | "busy-pty" | "too-many-viewers" | "multi-line-refused" | "not-a-file" | "not-stale"
         | "outside-root" | "unknown-root" | "denied" | "bad-reply" => {
             if !names_a_path(message) {
                 return message.to_string();
@@ -377,6 +379,19 @@ pub(crate) fn public_detail(code: &str, message: &str) -> String {
     tracing::warn!(code = %code, message = ?logged, "terminal runner error");
     fixed.to_string()
 }
+
+/// BPH-A4: problem type of a reap-only removal (`POST …/kill?only=stale`)
+/// whose holder answered: the terminal is alive and nothing was removed
+/// (HTTP 409). The SPA keys on this type, never the status or the text.
+pub(crate) const ERR_TERMINAL_NOT_STALE: &str = "urn:kb:errors:terminal-not-stale";
+
+/// BPH-A4: problem type of a reap-only removal against a runner that
+/// predates the `reap` op (HTTP 409). The route never falls back to a full
+/// kill: that is the very action a reap-only request exists to avoid.
+pub(crate) const ERR_TERMINAL_REAP_UNSUPPORTED: &str = "urn:kb:errors:terminal-reap-unsupported";
+
+/// The runner's wording for an op it does not know (kb-term pins it).
+const REAP_UNKNOWN_OP: &str = "unknown variant `reap`";
 
 /// How much of a runner message one log line carries.
 const RUNNER_LOG_CHARS: usize = 512;
@@ -1406,11 +1421,21 @@ pub async fn keys(
 
 // -------------------------------------------------------------- kill
 
+/// BPH-A4: the kill route's one query parameter. `only=stale` asks for a
+/// reap-only removal; any other value is a 400, and no parameter is the
+/// plain kill, byte-identical to before.
+#[derive(Debug, Default, Deserialize)]
+pub struct KillParams {
+    #[serde(default)]
+    only: Option<String>,
+}
+
 pub async fn kill(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
     headers: axum::http::HeaderMap,
     Path(id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<KillParams>,
     body: axum::body::Bytes,
 ) -> Response<Body> {
     if let Err(e) = gate(&state, &headers, &identity).await {
@@ -1419,20 +1444,50 @@ pub async fn kill(
     if !check_id(&id) {
         return bad_request("invalid terminal id");
     }
+    let reap_only = match params.only.as_deref() {
+        None => false,
+        Some("stale") => true,
+        Some(_) => return bad_request("`only` must be `stale`"),
+    };
     // Kill takes no client body: anything sent is ignored, but the
     // 256 KiB ceiling still applies so the shape stays uniform with
     // the other POSTs (spec §5 common rules).
     if body.len() > MAX_BODY_BYTES {
         return payload_too_large("request body over 256 KiB");
     }
-    let req = RunnerRequest::Kill {
-        id: id.clone(),
-        grace_secs: None,
+    let req = if reap_only {
+        RunnerRequest::Reap { id: id.clone() }
+    } else {
+        RunnerRequest::Kill {
+            id: id.clone(),
+            grace_secs: None,
+        }
     };
     let reply = match call(&state, &req).await {
         Err(e) => return e,
         Ok(reply) => reply,
     };
+    if reap_only {
+        // An old runner knows no `reap` op. Refuse: a fall back to `kill`
+        // would end a terminal that may be alive.
+        if let RunnerReply::Err { code, message } = &reply {
+            if code == "bad-request" && message.contains(REAP_UNKNOWN_OP) {
+                return no_store(Problem::response(
+                    ERR_TERMINAL_REAP_UNSUPPORTED,
+                    StatusCode::CONFLICT,
+                    "Conflict",
+                    "the terminal runner is older than this server and cannot remove a stale entry safely; update the runner"
+                        .to_string(),
+                ));
+            }
+        }
+        if matches!(reply, RunnerReply::Ok { .. }) {
+            // The leftovers are gone: the same `term.ended` a stale kill
+            // emits. No viewer exists for a holder that did not answer.
+            crate::terminal::events::emit_ended(&state, &id, None);
+        }
+        return relay(reply);
+    }
     if let RunnerReply::Ok { ref data } = reply {
         // T12: the runner confirmed the kill: `term.ended` (once per
         // id; the relay's `exit`-frame path claims the same slot and
@@ -2000,6 +2055,7 @@ mod tests {
             "busy",
             "busy-pty",
             "too-many-viewers",
+            "not-stale",
         ] {
             assert_eq!(status(code), 409, "{code}");
         }

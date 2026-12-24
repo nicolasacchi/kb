@@ -2,9 +2,9 @@
 //! `session-<ts>-<sid>.html` capture artifact the Stop-hook
 //! (`plugins/kb-memory/hooks/kb-capture.sh`) writes, but in Rust — so it can
 //! resolve a session's detected git commits (full sha / true subject /
-//! author / parent count / trailers, `kb_core::vcs::resolve_commit`) via ONE
-//! `git show -s` per sha before the artifact is written, something a bash
-//! heredoc can't do. The resolution rides the envelope as an additive tail
+//! author / parent count / trailers, `kb_core::vcs::resolve_commits`) via ONE
+//! `git show -s` for all of them before the artifact is written, something a
+//! bash heredoc can't do. The resolution rides the envelope as an additive tail
 //! block (`kb_core::sessions::render_commits_block`) so the daemon's
 //! enrichment — which parses the ARTIFACT, never the live repo — can persist
 //! it (`SessionCaptureHook`, `crates/kb-core/src/enrich.rs`).
@@ -65,7 +65,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 use kb_core::sessions::CapturedCommit;
-use kb_core::vcs::resolve_commit;
+use kb_core::vcs::resolve_commits;
 
 use super::import::{
     capture_file_mode, collect_extra_sidecar_sources, collect_sidecars, expand_tilde, sanitize_sid,
@@ -410,7 +410,7 @@ async fn capture_with(
 /// `$HOME/.cache/kb/capture-locks` - the SAME directory the shell adapters
 /// keep their per-session locks in (kb-hook-lib.sh `hook_capture_lock_dir`),
 /// under a distinct `publish-` file prefix.
-fn publish_lock_dir() -> Option<PathBuf> {
+pub(crate) fn publish_lock_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
@@ -568,22 +568,30 @@ async fn capture_inner(
         .clone()
         .unwrap_or_else(|| out_dir.join(format!("session-{capture_ts}-{sid}.html")));
 
-    // Capture-time commit resolution: ONE `git show -s` per detected sha,
+    // Capture-time commit resolution: ONE `git show -s` for every detected sha,
     // against the record cwd (an explicit `--cwd` override, else the
     // transcript's own modal cwd — invariant #11-adjacent "detected, not
     // ground truth" ethos: no cwd recorded ⇒ no resolution attempted, never
-    // a guess). `resolve_commit` itself never errors — a missing repo, a
+    // a guess). `resolve_commits` itself never errors — a missing repo, a
     // rebased-away sha, or a non-repo cwd all degrade to `resolved: false`.
     let record_cwd = cwd_hint
         .map(Path::to_path_buf)
         .or_else(|| activity.cwd.as_deref().map(PathBuf::from));
+    let shas: Vec<&str> = activity
+        .commits
+        .iter()
+        .filter_map(|c| c.sha.as_deref())
+        .collect();
+    let mut resolutions = match &record_cwd {
+        Some(cwd) => resolve_commits(cwd, &shas).await,
+        None => Vec::new(),
+    }
+    .into_iter();
     let mut commits_resolved = 0usize;
     let mut captured: Vec<CapturedCommit> = Vec::with_capacity(activity.commits.len());
     for c in &activity.commits {
-        let resolution = match (&record_cwd, &c.sha) {
-            (Some(cwd), Some(sha)) => Some(resolve_commit(cwd, sha).await),
-            _ => None,
-        };
+        // One answer per commit that has a sha, in this order.
+        let resolution = c.sha.as_ref().and_then(|_| resolutions.next());
         let resolved = resolution.as_ref().is_some_and(|r| r.resolved);
         if resolved {
             commits_resolved += 1;
@@ -679,12 +687,16 @@ async fn capture_inner(
     // Atomic replace: write to a staging sibling and rename into place, same
     // as kb-capture.sh's `mv -f "$tmp" "$out"` - the watcher never ingests a
     // half-written multi-MB transcript. The whole write + freshness check +
-    // rename runs under the per-session publish lock (see `PublishLock`), and
-    // the existing capture is RE-RESOLVED under it: a replay that raced a live
-    // capture must see the file the live capture just published (and must not
-    // mint a second filename for the session).
+    // rename runs under the per-session publish lock (see `PublishLock`). A
+    // file found above keeps its name, so it is still the one to replace. When
+    // there was none (or it is gone) look AGAIN under the lock: a replay that
+    // raced a live capture must see the file the live capture just published
+    // (and must not mint a second filename for the session).
     let _publish = PublishLock::acquire(&sid);
-    let existing_now = find_existing_capture(out_dir, &sid, &raw_sid);
+    let existing_now = match &existing {
+        Some(p) if p.is_file() => existing.clone(),
+        _ => find_existing_capture(out_dir, &sid, &raw_sid),
+    };
     let out_path = existing_now.clone().unwrap_or(out_path);
     let mut skipped_stale = false;
     if let (Some(snap), Some(cur)) = (stale_before, existing_now.as_ref()) {
@@ -709,6 +721,36 @@ async fn capture_inner(
         secrets_redacted,
         skipped_stale,
     })
+}
+
+/// How much of a stored capture is read to learn whose session it is. The
+/// first transcript line almost always names it.
+const CAPTURE_HEAD_BYTES: u64 = 256 * 1024;
+
+/// The first `sessionId` in a stored capture's transcript.
+fn embedded_session_id(html: &str) -> Option<String> {
+    kb_core::sessions::recover_jsonl_from_capture(html)
+        .and_then(|j| kb_core::session_bundle::first_transcript_field(&j, "sessionId"))
+}
+
+/// [`embedded_session_id`] from the head of the file alone, cut at its last
+/// complete line: the first id in whole leading lines is the first id of the
+/// whole transcript. `None` means the head does not say, never that the
+/// capture has no id.
+fn head_session_id(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(CAPTURE_HEAD_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    head.truncate(head.iter().rposition(|b| *b == b'\n')? + 1);
+    let mut head = String::from_utf8(head).ok()?;
+    // Closes the transcript when the cut fell inside it; the escaped text
+    // cannot hold this tag, so a capture that fits keeps its own.
+    head.push_str("</pre>");
+    embedded_session_id(&head)
 }
 
 /// The bash hook's `for f in "$dir"/session-*-"$sid.html"; do [ -f "$f" ] &&
@@ -752,19 +794,16 @@ fn find_existing_capture(out_dir: &Path, sid: &str, raw_sid: &str) -> Option<Pat
     // names a DIFFERENT session: a pre-v0.45 lossy name was shared by distinct
     // ids, so a name match alone must never adopt a colliding id's file.
     let foreign = |p: &Path| {
-        std::fs::read_to_string(p).is_ok_and(|html| {
-            kb_core::sessions::recover_jsonl_from_capture(&html)
-                .and_then(|j| kb_core::session_bundle::first_transcript_field(&j, "sessionId"))
-                .is_some_and(|id| id != raw_sid)
-        })
+        head_session_id(p)
+            .or_else(|| embedded_session_id(&std::fs::read_to_string(p).ok()?))
+            .is_some_and(|id| id != raw_sid)
     };
     let owns = |p: &Path| {
-        std::fs::read_to_string(p).is_ok_and(|html| {
-            kb_core::sessions::recover_jsonl_from_capture(&html)
-                .and_then(|j| kb_core::session_bundle::first_transcript_field(&j, "sessionId"))
-                .is_some_and(|s| s == raw_sid)
-                || super::import::meta_session(&html).is_some_and(|m| m == raw_sid)
-        })
+        head_session_id(p).is_some_and(|id| id == raw_sid)
+            || std::fs::read_to_string(p).is_ok_and(|html| {
+                embedded_session_id(&html).is_some_and(|id| id == raw_sid)
+                    || super::import::meta_session(&html).is_some_and(|m| m == raw_sid)
+            })
     };
     let newest = |want: &dyn Fn(&str) -> bool, ok: &dyn Fn(&Path) -> bool| {
         let mut m: Vec<&PathBuf> = names
@@ -1909,6 +1948,59 @@ mod tests {
             std::fs::read_to_string(out_dir.join(&name)).unwrap(),
             theirs
         );
+    }
+
+    /// A stored capture under the file name that the ids "a-b" and "a_b"
+    /// share. Its transcript says "a_b"; its meta only repeats the shared name.
+    fn write_colliding_capture(out_dir: &Path, jsonl: &str, tail: &[u8]) -> PathBuf {
+        let html = wrap_envelope("20260301T090000Z", "a-b", jsonl, &[], &[], &[]);
+        let path = write(out_dir, "session-20260301T090000Z-a-b.html", "");
+        std::fs::write(&path, [html.as_bytes(), tail].concat()).unwrap();
+        path
+    }
+
+    /// Capture "a-b" (which must not adopt the file), then "a_b" (which must).
+    async fn assert_only_the_owner_adopts(tmp: &Path, theirs: &Path) {
+        let out_dir = theirs.parent().unwrap();
+        let before = std::fs::read(theirs).unwrap();
+        let t = write(tmp, "src/other.jsonl", &one_line_jsonl("a-b"));
+        let s = capture(&t, None, None, out_dir, false).await.unwrap();
+        assert!(!s.reused_existing, "adopted another session's file");
+        assert_eq!(std::fs::read(theirs).unwrap(), before);
+
+        let t = write(tmp, "src/owner.jsonl", &one_line_jsonl("a_b"));
+        let s = capture(&t, None, None, out_dir, false).await.unwrap();
+        assert!(s.reused_existing, "did not find its own file");
+        assert_eq!(Path::new(&s.path), theirs);
+    }
+
+    /// The bytes past the head are never looked at once the head names the
+    /// session: here they are not even text, which a full read refuses.
+    #[tokio::test]
+    async fn a_stored_capture_is_judged_by_its_head() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut jsonl = one_line_jsonl("a_b");
+        jsonl.push_str(&"{\"type\":\"filler\"}\n".repeat(20_000));
+        assert!(jsonl.len() as u64 > CAPTURE_HEAD_BYTES);
+        let theirs = write_colliding_capture(&tmp.path().join("sessions"), &jsonl, b"\xff\xfe");
+        assert_only_the_owner_adopts(tmp.path(), &theirs).await;
+    }
+
+    /// An id past the head is still found: behind many short lines, and behind
+    /// one line longer than the head.
+    #[tokio::test]
+    async fn a_stored_capture_with_a_late_id_is_read_in_full() {
+        for filler in [
+            "{\"type\":\"filler\"}\n".repeat(20_000),
+            format!("{{\"summary\":\"{}\"}}\n", "x".repeat(400_000)),
+        ] {
+            assert!(filler.len() as u64 > CAPTURE_HEAD_BYTES);
+            let tmp = tempfile::tempdir().unwrap();
+            let jsonl = filler + &one_line_jsonl("a_b");
+            let theirs = write_colliding_capture(&tmp.path().join("sessions"), &jsonl, b"");
+            assert_eq!(head_session_id(&theirs), None);
+            assert_only_the_owner_adopts(tmp.path(), &theirs).await;
+        }
     }
 
     #[tokio::test]

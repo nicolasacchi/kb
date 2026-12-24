@@ -14,6 +14,8 @@
  *   the host's label chip                 gone whole ("chip")
  *   the toolbar's other icons             fold into More one by one (barFold.ts)
  *   the automatic name, up to 22ch        icons fold before it goes below that
+ *   the state's caption                   whole before any chip shows; ellipsis;
+ *                                         gone below about 8em
  *   the status chips                      whole up to each chip's own max-width;
  *                                         one that does not fit drops out whole
  *   the automatic name, above 22ch        ellipsis (never wider than 36ch)
@@ -21,8 +23,8 @@
  *   the program title                     first to go; gone below about 8ch
  * Who gets the room that is LEFT is decided from the same measured widths
  * (barFold.ts `layBar`), so nothing is ever a blank box: `data-chips` is how
- * many chips show, `data-drop` names the project and the program title when
- * they got none. The flex factors below then only share out what was granted,
+ * many chips show, `data-drop` names the caption, the project and the program
+ * title when they got none. The flex factors below then only share out what was granted,
  * and remain the fallback where nothing was measured.
  * The toolbar is never squeezed by CSS: an icon is shown or folded, and which
  * is decided from measured widths in TermHeader (`data-fold`), as are the
@@ -66,9 +68,11 @@
  * at the bar's own corner and never wider than the bar, so an unseen box can
  * neither be reached nor make the bar scroll. Which pieces, and when:
  *   a status chip past the count that fits          data-chips
- *   the project, the program title with no room     data-drop
+ *   a caption's text, the project, the program
+ *   title with no room                              data-drop
  *   the harness word, the project, the host's chip  data-squeeze (below)
  *   everything but the Find box                     data-find="over" (below) */
+.kb-term__bar[data-drop~="caption"] .kb-term__caption-text,
 .kb-term__bar[data-drop~="project"] .kb-term__project,
 .kb-term__bar[data-drop~="title"] .kb-term__progtitle,
 .kb-term__bar[data-chips="0"] .kb-term__chips > *,
@@ -243,13 +247,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* The empty caption is only the spring that pushes the verbs to the right:
- * it needs no floor of its own (terminal.css gives every caption 24 px, which
- * the chips of a narrow pane need more). A caption with text keeps its floor. */
-.kb-term__bar .kb-term__caption[aria-hidden="true"] {
-  min-width: 0;
 }
 
 /* The state pill: mark + word, the run badge's look exactly (hub/runBadge.css,

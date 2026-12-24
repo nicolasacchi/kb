@@ -57,6 +57,39 @@ pub async fn kill_session_with_probe_timeout<S: Supervisor>(
     grace_secs: Option<u64>,
     probe_timeout: Duration,
 ) -> Result<KillOutcome, RunnerError> {
+    kill_inner(runner, id, grace_secs, probe_timeout, false).await
+}
+
+/// Reap only (BPH-A4): run the kill's holder probe and, when no server
+/// answers, remove the stale entry's leftovers and its systemd side exactly
+/// as [`kill_session`] does. When the holder ANSWERS, refuse with
+/// [`RunnerError::NotStale`] and touch nothing: no exit key is sent and no
+/// holder is stopped. This is what "Remove" on a stale row asks for, so a
+/// holder that only looked stale (a slow answer under memory pressure)
+/// is never ended by a click that promised to clear a leftover.
+pub async fn reap_session<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+) -> Result<KillOutcome, RunnerError> {
+    reap_session_with_probe_timeout(runner, id, PROBE_TIMEOUT).await
+}
+
+/// [`reap_session`] with an explicit probe timeout (tests shorten it).
+pub async fn reap_session_with_probe_timeout<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    probe_timeout: Duration,
+) -> Result<KillOutcome, RunnerError> {
+    kill_inner(runner, id, None, probe_timeout, true).await
+}
+
+async fn kill_inner<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    grace_secs: Option<u64>,
+    probe_timeout: Duration,
+    reap_only: bool,
+) -> Result<KillOutcome, RunnerError> {
     if !valid_id(id) {
         return Err(RunnerError::InvalidId);
     }
@@ -67,7 +100,6 @@ pub async fn kill_session_with_probe_timeout<S: Supervisor>(
     // back to the flat key list (explicit caller keys) with a 150 ms
     // inter-key pause. `WaitMs` is the profile's own timing, not dead
     // data: omp waits 300 ms between its `C-c`s.
-    let steps = discovery::exit_steps(runner, id).await;
     let sock = runner.holder_socket(id);
     // The holder must answer at all. A tmux that ANSWERS that no server
     // is there (no server running, connection refused, socket file gone)
@@ -80,9 +112,20 @@ pub async fn kill_session_with_probe_timeout<S: Supervisor>(
         .run(&sock, &["list-sessions"], Some(probe_timeout))
         .await;
     match probe {
-        Ok(o) if o.ok => {}
+        Ok(o) if o.ok => {
+            if reap_only {
+                return Err(RunnerError::NotStale(format!(
+                    "the holder of {id} answers; nothing was removed"
+                )));
+            }
+        }
         Ok(o) if is_no_server_answer(&o.stderr) => {
-            return if reap_stale_entry(&runner.sessions_dir(), id)? {
+            let reaped = reap_stale_entry(&runner.sessions_dir(), id)?;
+            // The holder is dead: stop its tap without blocking and clear
+            // both units' failed state, so nothing outlives the entry. Runs
+            // whether or not files were left (the units can outlive them).
+            runner.supervisor.forget(id).await;
+            return if reaped {
                 Ok(KillOutcome {
                     exit_code: None,
                     forced: false,
@@ -117,6 +160,9 @@ pub async fn kill_session_with_probe_timeout<S: Supervisor>(
             };
         }
     }
+    // Read after the probe: a reap-only call (and a stale kill) never needs
+    // them, and must not spend a tmux round trip on a holder that is gone.
+    let steps = discovery::exit_steps(runner, id).await;
     if let Some(steps) = steps {
         run_exit_steps(runner, &sock, &steps).await;
     } else {
@@ -459,7 +505,7 @@ mod tests {
     ) -> crate::runner::Runner<crate::runner::supervisor::fake::FakeSupervisor> {
         use std::os::unix::fs::PermissionsExt;
         let script = root.join("tmux.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::write_script::write_script(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::runner::config::RunnerConfig::test_config(
             root.join("run"),
@@ -483,7 +529,12 @@ mod tests {
         let out = kill_session(&runner, "abcd1234", Some(1)).await.unwrap();
         assert!(out.stale_removed && !out.forced && out.exit_code.is_none());
         assert!(!sock.exists() && !sdir.exists());
-        assert!(runner.supervisor.calls.lock().unwrap().is_empty());
+        // The supervisor is never asked to STOP anything, but it is told to
+        // forget the dead holder (tap stop + reset-failed, BPH-A4).
+        assert_eq!(
+            *runner.supervisor.calls.lock().unwrap(),
+            vec![("forget".to_string(), "abcd1234".to_string())]
+        );
         // Gone from `ls`, and a second kill is an honest not-found.
         assert!(crate::runner::discovery::list_sessions(&runner)
             .await
@@ -492,6 +543,67 @@ mod tests {
             kill_session(&runner, "abcd1234", Some(1)).await,
             Err(RunnerError::NotFound(_))
         ));
+    }
+
+    /// BPH-A4: reap-only on a stale id does what a stale kill does (files
+    /// gone, the supervisor told to forget), and never stops a holder.
+    #[tokio::test]
+    async fn reap_of_a_stale_id_removes_the_leftovers_and_forgets_the_units() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = scripted_runner(root.path(), "echo 'no server running' >&2; exit 1");
+        let (_, sock, sdir) = leftovers(&runner.cfg.run_dir, "abcd1234");
+        let out = reap_session(&runner, "abcd1234").await.unwrap();
+        assert!(out.stale_removed && !out.forced && out.exit_code.is_none());
+        assert!(!sock.exists() && !sdir.exists());
+        assert_eq!(
+            *runner.supervisor.calls.lock().unwrap(),
+            vec![("forget".to_string(), "abcd1234".to_string())]
+        );
+    }
+
+    /// BPH-A4: a holder that answers is not stale. Reap-only refuses with
+    /// `not-stale`, removes nothing, sends no key and stops nothing. The
+    /// tmux script records every call it gets, so the test can prove that
+    /// `send-keys` never ran.
+    #[tokio::test]
+    async fn reap_refuses_a_holder_that_answers_and_touches_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("tmux.log");
+        let runner = scripted_runner(
+            root.path(),
+            &format!("echo \"$*\" >> {}\necho kb: 1 windows", log.display()),
+        );
+        let (_, sock, sdir) = leftovers(&runner.cfg.run_dir, "abcd1234");
+        let err = reap_session(&runner, "abcd1234")
+            .await
+            .expect_err("an answering holder is not stale");
+        assert!(matches!(err, RunnerError::NotStale(_)), "{err:?}");
+        assert_eq!(err.code(), "not-stale");
+        assert!(sock.exists() && sdir.exists(), "nothing was removed");
+        assert!(runner.supervisor.calls.lock().unwrap().is_empty());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.lines().all(|l| l.contains("list-sessions")),
+            "only the probe ran: {calls}"
+        );
+    }
+
+    /// BPH-A4: reap-only keeps the kill's other refusals: an unrecognised
+    /// tmux error removes nothing and surfaces.
+    #[tokio::test]
+    async fn reap_keeps_the_files_when_tmux_answers_an_unrecognised_error() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = scripted_runner(
+            root.path(),
+            "echo 'error connecting to x (Permission denied)' >&2; exit 1",
+        );
+        let (_, sock, sdir) = leftovers(&runner.cfg.run_dir, "abcd1234");
+        assert!(matches!(
+            reap_session(&runner, "abcd1234").await,
+            Err(RunnerError::TmuxFailed(_))
+        ));
+        assert!(sock.exists() && sdir.exists());
+        assert!(runner.supervisor.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -685,7 +797,7 @@ mod tests {
         let steps_json = dir.path().join("steps.json");
         std::fs::write(&steps_json, serde_json::to_string(steps).unwrap()).unwrap();
         let script = dir.path().join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             format!(
                 "#!/bin/sh\n\

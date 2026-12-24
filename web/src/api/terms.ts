@@ -338,6 +338,19 @@ export function subscribeTermsLimit(l: () => void): () => void {
   return () => limitListeners.delete(l);
 }
 
+/** Problem type of a reap-only removal whose holder answered: the terminal is alive, nothing was removed. */
+export const TERMINAL_NOT_STALE_TYPE = "urn:kb:errors:terminal-not-stale";
+/** Problem type of a reap-only removal against a runner too old to know the op (never falls back to a kill). */
+export const TERMINAL_REAP_UNSUPPORTED_TYPE = "urn:kb:errors:terminal-reap-unsupported";
+
+/** True when `e` is the typed "this terminal answered, it is alive" refusal of a reap-only removal. */
+export function isNotStale(e: unknown): boolean {
+  return e instanceof TermsApiError && e.type === TERMINAL_NOT_STALE_TYPE;
+}
+
+/** What a stale-row Remove tells the operator when the holder answered after all. */
+export const NOT_STALE_MESSAGE = "This terminal answered, so it is alive. Nothing was removed.";
+
 /**
  * End a terminal: `POST /api/terms/{id}/kill`. Operator-intent only (call from
  * a confirmed click): same gate as `mintTicket` (same-origin Origin, intent
@@ -345,9 +358,21 @@ export function subscribeTermsLimit(l: () => void): () => void {
  * already gone (`exit_code: null`). Non-2xx throws `TermsApiError`. The caller
  * never marks the terminal ended itself: the exit frame and the `term.ended`
  * SSE do.
+ *
+ * `reapOnly` (BPH-A4) sends `?only=stale`: the runner removes the leftovers of
+ * a stale row only when no holder answers, and refuses with the typed
+ * `terminal-not-stale` 409 (see `isNotStale`) when one does. Use it for every
+ * row listed as `stale`: that word means a holder did not answer the list's
+ * short probe, which a slow live holder can also do. It is never a fall back to
+ * a kill, also not against an old runner (a typed 409 instead).
  */
-export async function killTerm(termId: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/kill`, {
+export async function killTerm(
+  termId: string,
+  signal?: AbortSignal,
+  opts?: { reapOnly?: boolean },
+): Promise<void> {
+  const query = opts?.reapOnly ? "?only=stale" : "";
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/kill${query}`, {
     method: "POST",
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,

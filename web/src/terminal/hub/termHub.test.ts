@@ -84,9 +84,9 @@ describe("joinHub", () => {
     expect(rows[2].live).toBeNull();
   });
 
-  it("falls back to the project name when bound but no live row", () => {
+  it("falls back to the project, harness and start time when bound but no live row", () => {
     const [r] = joinHub([term("a", { cwd: "/srv/app/" })], [], NOPREFS);
-    expect(r.title).toBe("app");
+    expect(r.title).toBe("app, claude, 00:16");
     expect(r.project).toBe("app");
   });
 
@@ -170,7 +170,7 @@ describe("joinHub with the daemon's stale row (every fact null)", () => {
       // True with a remembered name too: the name is known, nothing else.
       ["Not answering", "Fix login", "Nothing else is known about this terminal"],
       // A terminal whose project is known says it is not answering in its line, once.
-      ["folio", "folio", "Not answering"],
+      ["folio", "folio, claude, 00:16", "Not answering"],
     ]);
     for (const r of rows) {
       const said = [r.project, r.title, r.activity.headline].filter((s) => /not answering/i.test(s));
@@ -237,10 +237,24 @@ describe("joinHub names", () => {
     const [kept] = joinHub([t], [], named({ a: { name: "Fix it", source: "derived", at: 1 } }));
     expect(kept.title).toBe("Fix it");
     expect(kept.titleSource).toBe("memory");
-    // With nothing remembered an ended row is named by its project, never "starting…".
+    // With nothing remembered an ended row is named by its own facts, never "starting…".
     const [bare] = joinHub([t], [], NOPREFS);
-    expect(bare.title).toBe("a");
+    expect(bare.title).toBe("a, claude, 00:16");
     expect(bare.titleSource).toBe("fallback");
+  });
+
+  it("two nameless terminals of one project are told apart, and neither name changes when the other appears or goes", () => {
+    const ended = { cwd: "/w/kb", pane_dead: true, session_id: null };
+    const first = term("a", { ...ended, started_unix: 1000 });
+    const second = term("b", { ...ended, started_unix: 5000 });
+    const titles = (terms: TermRow[]) => joinHub(terms, [], NOPREFS).map((r) => r.title);
+    const [a, b] = titles([first, second]);
+    expect(a).not.toBe(b);
+    expect(titles([first])).toEqual([a]);
+    expect(titles([second])).toEqual([b]);
+    // The same for two that still run, bound to sessions nobody has named.
+    const running = titles([term("c", { cwd: "/w/kb" }), term("d", { cwd: "/w/kb", started_unix: 5000 })]);
+    expect(new Set(running).size).toBe(2);
   });
 
   it("the program's own terminal title outranks the derived live title, minus its spinner", () => {
@@ -282,7 +296,7 @@ describe("joinHub names", () => {
     );
     expect(rows.map((r) => [r.term.id, r.title, r.titleSource])).toEqual([
       ["same", "Old task", "memory"],
-      ["rebound", "rebound", "fallback"], // the project name, not the old session's task
+      ["rebound", "rebound, claude, 00:16", "fallback"], // its own facts, not the old session's task
       ["unbound", "Old task", "memory"],
       ["ended", "Old task", "memory"],
     ]);
@@ -295,14 +309,14 @@ describe("joinHub names", () => {
       NOPREFS,
     );
     expect(rows.map((r) => [r.title, r.titleSource])).toEqual([
-      ["a", "fallback"],
-      ["app", "fallback"],
+      ["a, claude, 00:16", "fallback"],
+      ["app, claude, 00:16", "fallback"],
     ]);
   });
 
   it("names are read by own key only (an id that is an Object.prototype member)", () => {
     const [r] = joinHub([term("constructor")], [], named({}));
-    expect(r.title).toBe("constructor"); // the project basename of /work/constructor
+    expect(r.title).toBe("constructor, claude, 00:16"); // the project basename of /work/constructor
     expect(r.titleSource).toBe("fallback");
     expect(r.label).toBeNull();
   });
@@ -415,7 +429,7 @@ describe("run state", () => {
   it("an unbound terminal that does not answer is not 'starting'", () => {
     const [r] = joinHub([term("a", { session_id: null, stale: true })], [], NOPREFS);
     expect(r.run).toBe("ended");
-    expect([r.title, r.titleSource]).toEqual(["a", "fallback"]);
+    expect([r.title, r.titleSource]).toEqual(["a, claude, 00:16", "fallback"]);
   });
 
   it("the activity is worded from the row's own run state and block time", () => {

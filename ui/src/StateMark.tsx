@@ -92,13 +92,24 @@ function Shape({ state, px }: { state: Exclude<StateMarkState, "pinned">; px: nu
 }
 
 /** `still` draws the same mark and never moves it: for a mark that repeats one
- *  already moving beside it (a group header over its rows). */
-export function StateMark({ state, size = "sm", still = false }: { state: StateMarkState; size?: StateMarkSize; still?: boolean }) {
+ *  already moving beside it (a group header over its rows).
+ *  `decorative` hides the mark from assistive tech and leaves out its name: for
+ *  a mark whose word is written beside it. */
+export function StateMark({
+  state,
+  size = "sm",
+  still = false,
+  decorative = false,
+}: {
+  state: StateMarkState;
+  size?: StateMarkSize;
+  still?: boolean;
+  decorative?: boolean;
+}) {
   const px = SIZE_PX[size];
   return (
     <span
-      role="img"
-      aria-label={STATE_MARK_LABELS[state]}
+      {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": STATE_MARK_LABELS[state] })}
       data-state={state}
       data-size={size === "sm" ? undefined : size}
       data-still={still ? "true" : undefined}

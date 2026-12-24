@@ -281,6 +281,15 @@ async fn dispatch_inner<S: Supervisor>(
             }
             Ok(reply)
         }
+        // BPH-A4: remove a stale entry's leftovers, never a live holder. A
+        // holder that answers is `not-stale` (409 at the daemon).
+        Request::Reap { id } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            kill::reap_session(runner, id).await?;
+            Ok(json!({"stale_removed": true}))
+        }
         Request::Resize { id, cols, rows } => {
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
@@ -868,7 +877,7 @@ mod kill_reply_tests {
         body: &str,
     ) -> Runner<crate::runner::supervisor::fake::FakeSupervisor> {
         let script = root.join("tmux.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::write_script::write_script(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::runner::config::RunnerConfig::test_config(
             root.join("run"),
@@ -923,6 +932,41 @@ mod kill_reply_tests {
             ),
             Response::Err { code, message } => panic!("live kill failed ({code}): {message}"),
         }
+    }
+
+    /// BPH-A4: the `reap` op parses, reaps a stale entry, and answers a
+    /// holder that responds with the typed `not-stale` code, leaving the
+    /// entry in place.
+    #[tokio::test]
+    async fn reap_replies_stale_removed_and_refuses_an_answering_holder_as_not_stale() {
+        let reap = parse_request(br#"{"v":1,"op":"reap","id":"abcd1234"}"#).expect("reap parses");
+        assert_eq!(
+            reap,
+            Request::Reap {
+                id: "abcd1234".to_string()
+            }
+        );
+        let root = tempfile::tempdir().unwrap();
+        let runner = runner_with_tmux(root.path(), "echo 'no server running' >&2; exit 1");
+        let sdir = runner.sessions_dir();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(sdir.join("abcd1234.sock")).unwrap());
+        match dispatch(&runner, &reap).await {
+            Response::Ok { data } => assert_eq!(data, json!({"stale_removed": true})),
+            Response::Err { code, message } => panic!("reap failed ({code}): {message}"),
+        }
+        assert!(!sdir.join("abcd1234").exists() && !sdir.join("abcd1234.sock").exists());
+
+        let root = tempfile::tempdir().unwrap();
+        let runner = runner_with_tmux(root.path(), "echo 'kb: 1 windows'; exit 0");
+        let sdir = runner.sessions_dir();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(sdir.join("abcd1234.sock")).unwrap());
+        match dispatch(&runner, &reap).await {
+            Response::Err { code, .. } => assert_eq!(code, "not-stale"),
+            Response::Ok { data } => panic!("an answering holder was reaped: {data}"),
+        }
+        assert!(sdir.join("abcd1234").exists() && sdir.join("abcd1234.sock").exists());
     }
 }
 

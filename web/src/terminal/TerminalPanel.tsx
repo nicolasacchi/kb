@@ -82,6 +82,7 @@ import type { WindowMeasure } from "./fitWindow";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
 import { Lightbox } from "./Lightbox";
+import { FullscreenPortal } from "./FullscreenPortal";
 import { countHits, findNext, FIND_START, type FindHit } from "./find";
 import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
@@ -119,6 +120,7 @@ import { convCopyAction, selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { readerMove } from "./convview/readerKeys";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
+import { useCoveredNeeds } from "./needs/useCoveredNeeds";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
@@ -975,6 +977,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
             streamRef.current = s;
             markOffset();
             if (!onlyOffsetMoved(prev, s)) setState(s);
+            // `term.ended` refreshes the list too, but not while the event stream is down or for a terminal gone on a reconnect.
+            if (s.phase === "ended" && prev.phase !== "ended") refreshTermsSoon();
           }
           if (s.phase === "live") gfxRef.current?.markLive();
         },
@@ -1206,6 +1210,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     coversRef: convOpenRef,
     fitHeldRef: convFitHeldRef,
   });
+  useCoveredNeeds(fs.max || conv.view?.full === true, liveRows, setAnnounce);
 
   // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
@@ -1232,11 +1237,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
       return;
     }
     findHitRef.current = hit;
-    const viewportY = hit.line - buf.baseY;
-    if (viewportY < 0 || viewportY >= term.rows) {
-      term.scrollLines(viewportY - Math.floor(term.rows / 2));
+    // A hit's line, like `select`'s row, counts from the top of the scrollback. Keep the hit on
+    // screen: scroll only when it is outside the rows on show, and then to the middle.
+    if (hit.line < buf.viewportY || hit.line >= buf.viewportY + term.rows) {
+      const top = Math.min(Math.max(hit.line - Math.floor(term.rows / 2), 0), buf.baseY);
+      term.scrollLines(top - buf.viewportY);
     }
-    term.select(hit.col, Math.min(Math.max(hit.line - buf.baseY, 0), term.rows - 1), hit.length);
+    term.select(hit.col, hit.line, hit.length);
     setFindNote(`${countHits(source, findQuery)} matches`);
   };
 
@@ -1459,10 +1466,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
   ];
 
+  const lightbox = gfx !== null ? <Lightbox picture={picture} media={gfx.media} onClose={() => setPicture(null)} /> : null;
+
   if (isMobile) {
     // Portaled so a collapsed ancestor <details> can never hide a modal sheet
     // (and strand its body scroll lock) when the viewport crosses the breakpoint.
-    return createPortal(
+    const sheet = createPortal(
       <Sheet
         open
         detent={detent}
@@ -1525,6 +1534,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
       </Sheet>,
       document.body,
     );
+    // Beside the sheet, not in it: the sheet answers Tab and Escape for everything it holds.
+    return (
+      <>
+        {sheet}
+        <FullscreenPortal>{lightbox}</FullscreenPortal>
+      </>
+    );
   }
 
   return (
@@ -1548,6 +1564,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         project={project}
         phase={state.phase}
         caption={transient ?? state.caption}
+        blockedReason={state.blockedReason}
         progTitle={progTitle}
         chips={chips}
         actions={props.headerActions}
@@ -1759,9 +1776,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           Jump to latest
         </button>
       ) : null}
-      {gfx !== null ? (
-        <Lightbox picture={picture} media={gfx.media} onClose={() => setPicture(null)} />
-      ) : null}
+      {lightbox}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
 import type { SessionCard } from "../../../api/sessions";
 import type { PulseSeries, PulseSpan } from "../../pulse/pulseStore";
 import { CAPTURE_FRESH, LIVE_FRESH } from "./nowModel";
-import { buildPulseView, OBSERVED_FRESH, type PulseView } from "./pulseView";
+import { buildPulseView, type PulseView } from "./pulseView";
 
 const NOW = 1_700_000_000;
 
@@ -44,7 +44,7 @@ describe("the state ribbon", () => {
         ],
       }),
     });
-    expect(v.ribbon).toMatchObject({ from: NOW - 1800, to: NOW, window: "last 30m", fresh: OBSERVED_FRESH });
+    expect(v.ribbon).toMatchObject({ from: NOW - 1800, to: NOW, window: "last 30m", fresh: "30m, as seen by this browser" });
     expect(v.ribbon?.shares.map((s) => s.text)).toEqual(["working 50%", "idle 50%"]);
     expect(v.ribbon?.label).toBe("Run state over the last 30m: working 50%, idle 50%");
   });
@@ -58,6 +58,21 @@ describe("the state ribbon", () => {
     const v = view({ pulse: pulse({ since: NOW - 60, spans: [{ run: "working", from: NOW - 60, to: NOW }] }) });
     expect(v.ribbon).toMatchObject({ from: NOW - 300, to: NOW, window: "last 5m" });
     expect(v.ribbon?.shares).toEqual([{ run: "working", pct: 100, text: "working 100%" }]);
+  });
+
+  it("says how much time is drawn, not how wide the window is: a gap and the empty start are not covered", () => {
+    const short = view({ pulse: pulse({ since: NOW - 40, spans: [{ run: "working", from: NOW - 40, to: NOW }] }) });
+    expect(short.ribbon).toMatchObject({ window: "last 5m", fresh: "40s, as seen by this browser" });
+    const gap = view({
+      pulse: pulse({
+        since: NOW - 1200,
+        spans: [
+          { run: "idle", from: NOW - 1200, to: NOW - 900 },
+          { run: "working", from: NOW - 300, to: NOW },
+        ],
+      }),
+    });
+    expect(gap.ribbon).toMatchObject({ window: "last 20m", fresh: "10m, as seen by this browser" });
   });
 
   it("rounds shares so they sum to 100, in attention order", () => {
@@ -248,7 +263,8 @@ describe("the tool trail", () => {
     expect(v.tools?.ticks.map((t) => t.label)).toEqual(["Read, 5m ago", "Bash, 2m ago"]);
     expect(v.tools?.last).toBe("Last tool started: Bash, 2m ago");
     expect(v.tools?.label).toBe("Tool trail, oldest first: 2 tool starts, latest Bash, 2m ago");
-    expect(v.tools?.fresh).toBe(OBSERVED_FRESH);
+    // From the oldest tick drawn to now.
+    expect(v.tools?.fresh).toBe("5m, as seen by this browser");
   });
 
   it("keeps tick ids unique and words a start under a minute old as just now", () => {
@@ -264,6 +280,11 @@ describe("the tool trail", () => {
     const ids = v.tools?.ticks.map((t) => t.id) ?? [];
     expect(new Set(ids).size).toBe(3);
     expect(v.tools?.last).toBe("Last tool started: Bash, just now");
+    expect(v.tools?.fresh).toBe("6s, as seen by this browser");
+  });
+
+  it("a trail that starts this second names no span", () => {
+    expect(view({ pulse: pulse({ tools: [{ name: "Bash", at: NOW }] }) }).tools?.fresh).toBe("seen by this browser");
   });
 
   it("is absent with no tool start", () => {

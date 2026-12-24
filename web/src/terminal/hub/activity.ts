@@ -6,6 +6,7 @@
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { requestLine } from "../needs/needsYou";
 import type { RunState, TermActivity } from "./runState";
 
 // eslint-disable-next-line no-control-regex
@@ -56,8 +57,7 @@ function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, to
     case "needs": {
       const blockedTool = line(live?.blocked_tool);
       const headline =
-        line(live?.request?.summary) ??
-        line(live?.request?.question) ??
+        requestLine(live?.request) ??
         (blockedTool !== null ? `Permission needed: ${blockedTool}` : null) ??
         line(live?.detail_reason) ??
         "Waiting for you";

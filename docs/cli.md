@@ -212,9 +212,17 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
-                                    THOSE ONLY — every other check here
-                                    stays read-only.
+                                    `status-*`, `distill-nudged-*`,
+                                    `distill-scan-*`, `waked-*`), and
+                                    `--fix` removes them.
+                                    `capture-spool-tmp`: temporary raw
+                                    transcripts a killed capture left in the
+                                    private spool more than one hour ago;
+                                    `--fix` removes those too. Every other
+                                    check here stays read-only.
+                                    `capture-intent`: turn ends whose
+                                    detached capture has not finished after
+                                    15 minutes (the hooks retry them).
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
@@ -974,7 +982,7 @@ kb index-page --kb NAME [--filter k=v] [--group-by FIELD] [--out PATH]
                                     group by kb-status|kb-category|kb-severity
 
 — Index maintenance & ops —
-kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
+kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
@@ -987,7 +995,18 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
                                     change run with --re-embed (sends
-                                    re_embed=true; costs one embed per doc)
+                                    re_embed=true; costs one embed per doc).
+                                    Also removes the documents of deleted
+                                    files. When the source folder is empty, or
+                                    more files are missing at once than are
+                                    left (more than 10, or at least 3 if no
+                                    indexed document has its file left), they
+                                    are kept until the files are back or you
+                                    confirm with --accept-deletes (sends
+                                    accept_deletes=true): one run that deletes
+                                    them with their comments, attachments and
+                                    reading history. A missing folder is an
+                                    error
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old
@@ -1134,7 +1153,7 @@ kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scr
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line skips the whole-fleet notes read (no weekly-note chore there). It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds as `not checked in time` instead of waiting for it; such an answer never counts as "nothing is due". It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's
@@ -1567,20 +1586,31 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     project=/visible_to=: BOTH candidates
                                     (the alias, then memory-<slug>) go on the
                                     wire and the daemon takes the first it
-                                    has. --slate/--slate-since add the slate
+                                    has. The same pair scopes the scent's
+                                    counts. --slate/--slate-since add the slate
                                     lane (reply carries head_seq for your
-                                    cursor). Prints `text`
+                                    cursor); with --session, a head past
+                                    --slate-since is reported to the daemon as
+                                    that session's cursor after printing, as
+                                    `kb slate delta` does (1 s cap, a failure
+                                    is ignored). `--lanes slate` alone, in a
+                                    directory no slate can be named after,
+                                    asks nothing and prints nothing. Prints `text`
                                     verbatim. A lane that timed out / failed
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped
                                     (timeout)`; stderr in human mode, the
                                     `degraded_note` field in --json). Any
                                     non-zero exit (old daemon without the
-                                    route, unreachable, slow) means "fall
-                                    back to the separate calls"; wording
+                                    route, unreachable, slow) means the turn
+                                    was not answered; wording
                                     separates `daemon slow` from `daemon not
-                                    reachable`. kb-recall.sh uses it only
-                                    when KB_TURN=1.
+                                    reachable`, and an error status reads
+                                    `turn failed: HTTP <status>`.
+                                    kb-recall.sh calls it on every prompt
+                                    unless KB_TURN=0, and tells these apart
+                                    to pick its fallback (hooks README,
+                                    "KB_TURN and the shared deadline").
 kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
    [--slate SLUG] [--cwd PATH] [--session-id SID] [--daemon URL]
                                     SL3 (v0.41): this project's shared

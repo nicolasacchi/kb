@@ -29,13 +29,16 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* The count in the warn tone mixed towards the ink, on a faint tint of it: 4.5:1 or better on the bar in every
+ * theme. The ring is a shadow, so it takes no room from the labels. */
 .kb-door__badge {
   display: inline-block;
   min-width: 1.6em;
   padding: 0 var(--pad-1);
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--warn) 18%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 35%, transparent);
+  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;

@@ -144,7 +144,10 @@ chip. `cold` rows never resume.
 - Only agents earn "resumes on its own". A shell-only (or other-only) row stays
   in WAITING, captioned `1 background shell`, because a shell may never wake
   the session.
-- `detail.background` stays Claude only. omp sends its end-of-turn event (`session_stop`) only
+- `detail.background` comes from Claude and, since BPH-S4, from omp, whose extension reports
+  the number of its own still-running subagents as `background.agent` (`detail.background_known: true` marks a trustworthy count, a known zero included; nothing
+  when the count cannot be trusted, which the pause policy reads as unknown, not zero; shell and other buckets stay Claude only). The pause
+  policy reads it as a veto ([terminal-pause.md](terminal-pause.md)). omp also sends its end-of-turn event (`session_stop`) only
   after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
   or in-flight job delivery defers the event to the later, fully idle settle,
   and a job whose delivery was acknowledged or is being waited on does not
@@ -324,13 +327,13 @@ POST itself is fire-and-forget: a detached background subshell with
 | `KB_BEAT_HEARTBEAT` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables **only** the `PostToolUse` mid-turn heartbeat (`kb-beat-throttle.sh`); lifecycle beats (`start`/`prompt`/`turn_end`/`end`/`blocked`, and the `unblocked` that resolves a block) keep firing. |
 | `KB_BEAT_TOOLS` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables only the tool-start beat (`kb-beat-pretool.sh`: Claude's `PreToolUse`, omp's `tool_call`). `KB_BEAT_HEARTBEAT=0` also silences it, since it is a mid-turn beat. |
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | `180` | Min seconds between tool-start beats while the SAME tool name repeats; a change of name always sends. |
-| `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on a per-session marker file's mtime, since there's no capture artifact to stat here). |
+| `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on the time stored in a per-session marker file, since there's no capture artifact to stat here). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. A daemon on another machine also needs the one-line `daemon-url` file (below), or the beat goes out without the token. |
 | `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. A value that does not start with `/` is ignored. |
 | `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
 | `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` / `detail.worktree` from write-tool beats (see [File presence](#file-presence)). |
-| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
+| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, or omp's in-flight subagent count, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
 | `KB_BEAT_LEASE_SECS` | `900` | `lease_secs` sent with every beat. |
 | `KB_TERM_ID` | unset | Set by the kb-term launcher, not by you. Echoed as the beat's top-level `term` (lowercase letters and digits, at most 32). |
 | `KB_BEAT_DRYRUN` | unset | `1` prints the JSON body to stdout instead of POSTing — no backgrounding, no curl. Used by `tests/test-beat.sh`; also a handy manual sanity check: `echo '{"session_id":"x","cwd":"/tmp"}' | KB_SESSIONS_DIR=/tmp KB_BEAT_DRYRUN=1 plugins/kb-memory/hooks/kb-beat.sh claude start`. |

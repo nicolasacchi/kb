@@ -239,7 +239,7 @@ export default function TermPageRoute(): ReactElement {
               switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
               binding={b.presumed ? <BindingChip /> : undefined}
               onRequestEnd={requestEnd}
-              endRemove={endTarget.ended}
+              endRemove={endTarget.ended || endTarget.stale}
               endPending={endCtl.pending}
             />
           </TermRestartHost>

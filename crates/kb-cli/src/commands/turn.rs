@@ -13,12 +13,18 @@
 //! Nothing here ranks or composes memory text: `text` is printed verbatim.
 //! The `degraded_note` field is the only thing this verb adds, and it is
 //! derived from the response's own `degraded[]`.
+//!
+//! The slate lane replaces `kb slate open` / `kb slate delta`, which report the
+//! head they served as the session's cursor. The route is a GET and writes no
+//! cursor, so this verb reports it too, after it has printed.
 
 use crate::commands::memory::{
     current_repo_slug, current_repo_slug_in, local_project_slug_aliases,
     served_project_slug_aliases,
 };
+use crate::commands::slate::cursor_report_body;
 use crate::http;
+use crate::session_identity;
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 
@@ -29,6 +35,8 @@ pub const DEFAULT_DEADLINE_MS: u64 = 9000;
 const ALIAS_LOOKUP_SECS: u64 = 2;
 /// HTTP slack on top of the server deadline (connect, serialisation).
 const HTTP_MARGIN_SECS: u64 = 2;
+/// Cap on the cursor report, seconds (the one `kb slate delta` gives its own).
+const CURSOR_REPORT_SECS: u64 = 1;
 
 /// `(project, visible_to)` for a repo slug, with no I/O. `project` is a csv
 /// of CANDIDATES — the local `project_slugs` alias (when there is one) then
@@ -89,7 +97,9 @@ pub(crate) fn degraded_note(resp: &serde_json::Value) -> Option<String> {
 /// The slate slug to send: an explicit `--slate` wins; else, when `--lanes`
 /// names the slate lane, this repo's own slug (the cwd -> main-checkout
 /// basename `kb slate` uses), so a hook can ask for the lane without
-/// resolving a slug itself. No lane, or no slug -> none.
+/// resolving a slug itself. No lane, or a name no slate can have (longer than a
+/// slug may be) -> none: the daemon would name the lane degraded on every
+/// prompt.
 fn slate_slug_for<'a>(
     slate: Option<&'a str>,
     lanes: Option<&str>,
@@ -99,7 +109,54 @@ fn slate_slug_for<'a>(
         return slate;
     }
     let wants = lanes.is_some_and(|l| l.split(',').any(|x| x.trim() == "slate"));
-    (wants && !repo_slug.is_empty()).then_some(repo_slug)
+    (wants && kb_core::slate::SlateSlug::new(repo_slug).is_ok()).then_some(repo_slug)
+}
+
+/// Do `lanes` name the slate lane and no other?
+fn only_slate(lanes: Option<&str>) -> bool {
+    let mut names = lanes
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    names.peek().is_some() && names.all(|l| l == "slate")
+}
+
+/// The slate head to report as served: the reply's `head_seq`, when it is past
+/// the cursor the caller came with. The daemon ignores a report that is not
+/// newer than the one it holds, so a quiet prompt sends none.
+fn cursor_to_report(resp: &serde_json::Value, since: Option<u64>) -> Option<u64> {
+    let head = resp.get("head_seq")?.as_u64()?;
+    (since < Some(head)).then_some(head)
+}
+
+/// Tell the daemon this session was served the slate up to `seq`. Fire and
+/// forget: the caller has printed, and a failure changes neither its output nor
+/// its exit code.
+async fn report_cursor(base: &str, bearer: Option<&str>, slug: &str, session: &str, seq: u64) {
+    let Ok(client) = http::client_for_daemon(CURSOR_REPORT_SECS, bearer, base) else {
+        return;
+    };
+    // The session is given, so the ladder is asked for the harness name only
+    // and neither marker file is read.
+    let harness = session_identity::resolve(&session_identity::Inputs {
+        flag_session: Some(session),
+        flag_harness: None,
+        env: &|k| std::env::var(k).ok(),
+        repo_marker: None,
+        legacy_marker: None,
+        now: 0,
+    })
+    .harness;
+    let _ = client
+        .post(format!(
+            "{base}/api/slates/{}/cursor",
+            http::encode_path_segment(slug)
+        ))
+        .json(&cursor_report_body(session, seq, &harness))
+        .send()
+        .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -126,6 +183,19 @@ pub async fn turn(
         Some(c) => current_repo_slug_in(&std::path::PathBuf::from(c)),
         None => current_repo_slug(),
     };
+    // `--lanes ...slate` without `--slate` names this repo's slate (the same
+    // cwd -> main-checkout-basename slug `kb slate` uses) - what lets the hook
+    // ask for the lane without resolving a slug itself.
+    let slate_slug = slate_slug_for(slate, lanes, &slug);
+    // That lane alone, where no slate can be named after the directory (`/`):
+    // there is nothing to ask. The daemon would name the lane degraded, and the
+    // hook would repeat that under every trivial prompt.
+    if slate_slug.is_none() && only_slate(lanes) {
+        if json {
+            println!("{}", serde_json::json!({ "text": "" }));
+        }
+        return Ok(());
+    }
     let mut aliases = local_project_slug_aliases();
     // No local alias for this repo: ask the daemon (config-only listing, no
     // storage reads) so a machine with no local kb.toml still resolves the
@@ -161,12 +231,8 @@ pub async fn turn(
             req = req.query(&[("served_after", t.to_string().as_str())]);
         }
     }
-    // `--lanes ...slate` without `--slate` names this repo's slate (the same
-    // cwd -> main-checkout-basename slug `kb slate` uses) - what lets the hook
-    // ask for the lane without resolving a slug itself.
-    let slate_slug = slate_slug_for(slate, lanes, &slug);
-    // Outside a repo there is no slate to name: drop the lane instead of
-    // letting the daemon report it degraded on every prompt.
+    // Beside other lanes, a slate that cannot be named is dropped for the same
+    // reason.
     let lanes_owned: Option<String> = match (lanes, slate_slug) {
         (Some(l), None) if l.split(',').any(|x| x.trim() == "slate") => Some(
             l.split(',')
@@ -176,10 +242,7 @@ pub async fn turn(
         ),
         (l, _) => l.map(str::to_string),
     };
-    // An explicit `--lanes slate` alone keeps its meaning (the daemon names
-    // the missing slug); only a MIXED list loses the unusable lane.
-    let lanes = lanes_owned.as_deref().filter(|l| !l.is_empty()).or(lanes);
-    if let Some(l) = lanes {
+    if let Some(l) = lanes_owned.as_deref() {
         req = req.query(&[("lanes", l)]);
     }
     if let Some(sl) = slate_slug {
@@ -211,8 +274,8 @@ pub async fn turn(
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        // 404/405 here means an older daemon without the route; the hook
-        // treats ANY non-zero exit as "use the old path".
+        // kb-recall.sh reads this wording, and "daemon not reachable" above, to
+        // pick its fallback: 404/405 is an older daemon without the route.
         return Err(anyhow!("turn failed: HTTP {}", status.as_u16()));
     }
     let mut value: serde_json::Value =
@@ -231,6 +294,12 @@ pub async fn turn(
         if let Some(n) = note {
             eprintln!("{n}");
         }
+    }
+    let session = session.map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(slug), Some(session), Some(seq)) =
+        (slate_slug, session, cursor_to_report(&value, slate_since))
+    {
+        report_cursor(&base, bearer, slug, session, seq).await;
     }
     Ok(())
 }
@@ -302,5 +371,30 @@ mod tests {
         assert_eq!(slate_slug_for(None, Some("recall,context"), "kb"), None);
         assert_eq!(slate_slug_for(None, None, "kb"), None);
         assert_eq!(slate_slug_for(None, Some("slate"), ""), None);
+        // A directory name longer than a slug may be has no slate to ask for.
+        let long = "a".repeat(65);
+        assert_eq!(slate_slug_for(None, Some("recall,slate"), &long), None);
+    }
+
+    #[test]
+    fn only_slate_means_that_lane_and_no_other() {
+        assert!(only_slate(Some("slate")));
+        assert!(only_slate(Some(" slate ,")));
+        for other in [None, Some(""), Some(","), Some("recall,slate")] {
+            assert!(!only_slate(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_head_past_the_callers_cursor_is_reported() {
+        let r = json!({"head_seq": 7});
+        assert_eq!(cursor_to_report(&r, None), Some(7), "the seed reports");
+        assert_eq!(cursor_to_report(&r, Some(6)), Some(7));
+        assert_eq!(cursor_to_report(&r, Some(7)), None, "nothing new");
+        assert_eq!(cursor_to_report(&r, Some(9)), None);
+        // No slate yet, or the lane did not run.
+        assert_eq!(cursor_to_report(&json!({"text": ""}), None), None);
+        // An empty slate has a head too, and its first report counts.
+        assert_eq!(cursor_to_report(&json!({"head_seq": 0}), None), Some(0));
     }
 }

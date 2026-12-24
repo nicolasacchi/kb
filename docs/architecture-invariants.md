@@ -490,7 +490,15 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. Off by default.
+sanitise) before they leave. No page can frame the reader unless `[reader]
+frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
+the listed origins can, in a browser that reads `frame-ancestors`.
+`ReaderRuntime::finish` is the one place that applies it, to every answer of the
+surface, refusals and `/healthz` included, so the uniform 404 stays uniform:
+the policy names the origins and `X-Frame-Options` is dropped. The gate is
+unchanged: the token is still the credential, and a framing page holds it (it is
+in the frame's address), so the operator lists only a page they control. Off by
+default.
 
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
@@ -1523,8 +1531,8 @@ writes the same `session-<ts>-<sid>.html`: the `<pre>` transcript block stays
 **byte-identical** to the historical heredoc (`recover_jsonl_from_capture`
 reads only `<pre>` — round-trip safety is the invariant), while new blocks are
 **additive after `</pre>` and absent when empty**: `<script type=
-"application/json" id="kb-session-commits">` (per detected sha, one capture-time
-`git show -s` at the record cwd resolves `sha_full`, true subject, author,
+"application/json" id="kb-session-commits">` (one capture-time `git show -s` at
+the record cwd resolves, per detected sha, `sha_full`, true subject, author,
 parent count, and existing trailers — best-effort, `resolved=0` on
 missing repo/unresolvable sha; old captures keep transcript-detected values,
 `resolved=0`) and `<script … id="kb-session-subagents">` (the
@@ -2199,7 +2207,7 @@ non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
-(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
@@ -2494,6 +2502,16 @@ subscribers are unchanged. Consequences:
   the `walk_send_work` reconcile/reindex walks run on a std::thread /
   `spawn_blocking` for this reason. Don't call `IngestSink::blocking_send` from
   async code; use `send().await`.
+- **A directory event stands for the files in it.** A new directory is watched
+  only after it appeared, and a moved one is reported by a single event, so the
+  watcher walks it once and sends each file through the live-event gates
+  (`watcher::send_new_dirs`). The rows of a directory that is removed, moved out
+  or renamed go with the next reconcile pass. For a rename that is on purpose:
+  a delete takes the comments along, and until then renaming back keeps them
+  (`folder_rename_and_back_keeps_the_review_sidecar`).
+- **Overflow rescans pause.** A rescan opens the whole corpus, which can
+  overflow the event queue again. Rescans of one corpus never overlap, and each
+  is followed by a pause of 5 minutes (`watcher::rescan_loop`).
 - Add a new producer ⇒ push through the kb's `IngestSink` (`KbContext.ingest`),
   never a bare `bus.emit("watch.*")` (the indexer won't see it). `run`
   (broadcast-receiver signature) is a back-compat TEST shim bridging
@@ -2515,6 +2533,54 @@ batch commit falls back to per-doc `upsert_doc` retries, so one bad doc (e.g.
 a wrong-dim embedding) can't sink the rest of the batch. A `Deleted` item ends
 the drain and runs AFTER the batch it was drained alongside — recv FIFO order
 is preserved, so a create-then-delete-same-path pair still deletes last.
+
+**A lost source root deletes nothing.** A Full cascade takes comments,
+attachments, reading history, pins and memory links along, and an unmounted disk
+makes every file look deleted. So `reconcile` first stats every row, then judges
+the root (`indexer::lost_root`), and only then sends deletes:
+
+- **Root missing or unreadable:** no delete and no orphan sweep.
+- **Root there but without a document** (an unmounted disk leaves its mount
+  point like this): vanished rows are kept and the orphan sweep does not run.
+- **More files missing than the operator can be assumed to have deleted**
+  (`indexer::needs_confirmation`): the same. That is more than 10 missing and
+  more than are on disk, or at least 3 missing and no indexed document with its
+  file left. A renamed root plus one session capture, which recreates the
+  folder, looks like this. The first rule counts files, not rows: a renamed
+  folder has all its files on disk at once, while their rows come one by one.
+- **A hold is sticky.** Later passes keep every vanished row, however few, until
+  no file is missing or the operator accepts. Otherwise a disk or backup that is
+  being copied back passes the limit and the rest is deleted. The hold is the
+  file `<state>/<kb>/.deletes-held`, so it survives a restart in the middle of a
+  refill. It is not in backups; `kb restore` always sets it, because the files
+  may not be back yet, and the first pass that misses none clears it.
+- **Release:** `kb reindex --kb NAME --accept-deletes` runs one pass that deletes
+  the missing files' rows with the Full cascade. An emptied corpus keeps its
+  rows until its files are back or the operator does this. A missing root is
+  never released: recreate the folder first.
+- `KeepUserData` is not used for held rows: it still drops pins, memory links
+  and session rows, and the whole corpus would be embedded again. A de-mapped or
+  excluded file that is still on disk leaves the index as usual.
+- The state is on `ReconcileSummary::held_by`, in `/api/stats` as
+  `last_reconcile_held_by`, and in `kb status`. The daemon warns when it starts.
+
+A live delete event still deletes, including the last file of a corpus, and does
+not count towards the limit. A folder that is removed as a whole goes through
+reconcile and does count. Each queued delete carries the root's device and
+inode from when the file was found missing (`WatchWork::seen_on`), and
+`process_delete` ignores it if the root is missing or another directory by then.
+inotify reports no removals for an unmount, but the polling backend reports one
+per file, so the watcher drops removals under a replaced root
+(`watcher::drop_unmounted_removals`). A smaller loss is NOT covered: a nested
+mount, or a refill that no pass saw begin, counts as deleted when neither rule
+above applies.
+Regressions: `renamed_root_keeps_every_document_until_it_is_back`,
+`emptied_root_keeps_every_document_across_passes`,
+`mass_delete_waits_for_the_operator`, `refill_past_the_half_mark_is_still_held`,
+`recreated_root_with_one_new_file_is_held`,
+`small_corpus_is_held_when_none_of_its_files_is_left`,
+`queued_delete_is_ignored_once_the_root_is_another_directory`,
+`last_file_deleted_live_still_removes_everything`.
 
 ### 18. Comment attachments — manifest under `review_lock`, sniff-gated upload, XSS-safe serve
 
@@ -2747,7 +2813,8 @@ invalidates the world. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
-read them.
+read them. An event that arrives during a query's FIRST fetch reads it once
+more when that fetch ends: its answer can be from before the event.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -2840,14 +2907,16 @@ and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
-termId]` (the Conversation view's live tail, `GET /api/terms/{id}/conversation/tail`)
-is registered here and reserved for the client unit, which does not exist yet. It
-will be a finite-stale poll with no SSE tie (a short `staleTime`, a few seconds
-`refetchInterval` while the view is visible and a slower one while hidden), merged
-by turn id under the held capture windows and dropped when a capture lands. The
-server answers idle polls from a cache and reads the runner at most once a second
-per terminal, so the poll cadence is the client's to choose. Terminal bytes still
-never enter the cache; the key holds interpreted, scrubbed turns only.
+termId, sid, after]` (the Conversation view's live tail, `GET
+/api/terms/{id}/conversation/tail`, `web/src/hooks/useConvTail.ts`) is a
+finite-stale poll with no SSE tie: every 3 s while the view is open, the tab
+visible and the session working; one read when a finished turn is not captured
+yet; none for 60 s after an answer that says there is no tail. `after` is the
+newest captured turn, so a capture that lands is a new key and an immediate read.
+The tail is merged by turn id under the held capture windows and dropped when a
+capture lands. The server answers idle polls from a cache and reads the runner at
+most once a second per terminal. Terminal bytes still never enter the cache; the
+key holds interpreted, scrubbed turns only.
 
 *BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
 row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in

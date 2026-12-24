@@ -1,7 +1,8 @@
 // kb-term tap: withhold/route stage (stage 6, after T4 graphics extraction,
-// before ring/twin numbering). A byte-at-a-time state machine; the machine
-// state persists across chunks and joins (it sits upstream of ring/twin, so a
-// join never splits it) and there are no timers.
+// before ring/twin numbering). A state machine that walks sequences byte by
+// byte and copies the text between them in whole spans; the machine state
+// persists across chunks and joins (it sits upstream of ring/twin, so a join
+// never splits it) and there are no timers.
 //
 // On the main screen the tap withholds viewer-hostile sequences from the
 // shared stream:
@@ -38,13 +39,23 @@
 // long), which ends it through `endStalledSync`; the clock stays outside
 // this stage.
 
+import { GrowBuf } from './graphics.ts';
+
 export interface ClipboardEvent {
   /** Ring head at the moment of removal: the offset the event applies at. */
   offset: number;
   data_b64: string;
 }
 
+interface PushCtx {
+  out: GrowBuf;
+  clipboards: ClipboardEvent[];
+  headAtStart: number;
+}
+
 export interface WithholdResult {
+  /** Safe to keep: fresh bytes, or the pushed chunk itself when nothing in it
+   * needed judging. Never a view of a buffer this stage reuses. */
   bytes: Uint8Array;
   clipboards: ClipboardEvent[];
 }
@@ -94,7 +105,9 @@ export class Withholder {
 
   private state: State = 'ground';
   private csi: number[] = [];
-  private osc: number[] = [];
+  private readonly osc = new GrowBuf();
+  /** Output of the push in progress; results carry a copy of it. */
+  private readonly out = new GrowBuf();
   /** 0 = undecided, 1 = OSC 52 (collecting), 2 = other (streaming verbatim), 3 = OSC 52 over cap (dropping). */
   private oscKind = 0;
   private altScreen = false;
@@ -128,15 +141,19 @@ export class Withholder {
    * streamed OSC, an over-cap CSI, an escape waiting for its final byte): a
    * reset spliced there would corrupt it. A held escape is no obstacle, none
    * of its bytes are out yet, so the reset lands ahead of it and the escape
-   * is still judged whole. Characters are not tracked here: the caller must
-   * not ask while the stream ends on part of a UTF-8 character.
+   * is still judged whole. Characters are not tracked here: the caller knows
+   * when the stream ends on part of a UTF-8 character.
+   *
+   * `resent`: the caller cancels the unfinished sequence ahead of the reset
+   * and sends its bytes again after it. The reset is then safe anywhere, and
+   * this machine goes on inside the sequence, as the receivers do.
    *
    * Afterwards the machine is in the ordinary sync-off state: the
    * producer's own late `l` passes like any redundant reset (once, never a
    * replay) and its next `h` opens a new frame.
    */
-  endStalledSync(): Uint8Array {
-    if (!this.syncModeOn || this.midEmittedSequence()) return new Uint8Array(0);
+  endStalledSync(resent = false): Uint8Array {
+    if (!this.syncModeOn || (!resent && this.midEmittedSequence())) return new Uint8Array(0);
     this.syncModeOn = false;
     return Uint8Array.from(SYNC_END);
   }
@@ -144,7 +161,7 @@ export class Withholder {
   /** Whether the emitted stream currently ends inside an unfinished sequence.
    * This machine saw every emitted byte and is never reset, so the answer
    * holds across a reseed (the join gate's ground tracker is reset there). */
-  private midEmittedSequence(): boolean {
+  midEmittedSequence(): boolean {
     switch (this.state) {
       case 'escOpen':
       case 'csiOvercap':
@@ -163,26 +180,42 @@ export class Withholder {
    * Push one chunk. `headAtStart` is the ring head before this chunk's
    * emitted bytes land; each clipboard offset is headAtStart + emitted bytes
    * at the moment of removal (the queue-time offset the viewer applies at).
+   *
+   * A chunk of plain text comes back as the same array, so the caller must
+   * hand over chunks it does not write to again.
    */
   push(chunk: Uint8Array, headAtStart = 0): WithholdResult {
-    const out: number[] = [];
     const clipboards: ClipboardEvent[] = [];
-    const ctx = { out, clipboards, headAtStart };
+    if (this.state === 'ground' && chunk.indexOf(ESC) === -1) return { bytes: chunk, clipboards };
+    const out = this.out;
+    out.reset();
+    const ctx: PushCtx = { out, clipboards, headAtStart };
     let i = 0;
     while (i < chunk.length) {
+      if (this.state === 'ground') {
+        // Only an ESC leaves ground. Every other byte passes, controls and
+        // high bytes included, so the text before it is copied at once.
+        const esc = chunk.indexOf(ESC, i);
+        const end = esc === -1 ? chunk.length : esc;
+        if (end > i) out.pushBytes(chunk.subarray(i, end));
+        if (esc === -1) break;
+        this.state = 'esc'; // held: the escape completes before anything emits
+        i = esc + 1;
+        continue;
+      }
       const reprocess = this.feedByte(chunk[i], ctx);
       if (reprocess) {
         // byte consumed as an ESC aborted by a new ESC: the byte is the start
         // of the new escape; re-feed it in the esc state without advancing.
         this.state = 'esc';
         this.csi = [];
-        this.osc = [];
+        this.osc.reset();
         this.oscKind = 0;
         continue;
       }
       i++;
     }
-    return { bytes: Uint8Array.from(out), clipboards };
+    return { bytes: out.copy(), clipboards };
   }
 
   /**
@@ -192,34 +225,31 @@ export class Withholder {
    * OSC 52 (still held in full) goes out verbatim like any undecided OSC.
    */
   flush(): WithholdResult {
-    const out: number[] = [];
+    const out = this.out;
+    out.reset();
     if (this.state === 'esc' || this.state === 'oscEsc' || this.state === 'strEsc') out.push(ESC);
-    else if (this.state === 'csi') out.push(ESC, 0x5b, ...this.csi);
-    else if (this.state === 'osc' && (this.oscKind === 0 || this.oscKind === 1)) {
-      out.push(ESC, 0x5d, ...this.osc);
+    else if (this.state === 'csi') {
+      out.pushBytes([ESC, 0x5b]);
+      out.pushBytes(this.csi);
+    } else if (this.state === 'osc' && (this.oscKind === 0 || this.oscKind === 1)) {
+      out.pushBytes([ESC, 0x5d]);
+      out.pushBytes(this.osc.view());
     }
     this.state = 'ground';
     this.csi = [];
-    this.osc = [];
+    this.osc.reset();
     this.oscKind = 0;
-    return { bytes: Uint8Array.from(out), clipboards: [] };
+    return { bytes: out.copy(), clipboards: [] };
   }
 
   /**
-   * Feed one byte. Returns true when the byte must be re-fed in the esc
-   * state (it aborted the escape in progress and starts a new one).
+   * Feed one byte of a sequence (`push` handles ground itself). Returns true
+   * when the byte must be re-fed in the esc state (it aborted the escape in
+   * progress and starts a new one).
    */
-  private feedByte(c: number, ctx: { out: number[]; clipboards: ClipboardEvent[]; headAtStart: number }): boolean {
+  private feedByte(c: number, ctx: PushCtx): boolean {
     const { out } = ctx;
     switch (this.state) {
-      case 'ground': {
-        if (c === ESC) {
-          this.state = 'esc'; // held: the escape completes before anything emits
-          return false;
-        }
-        out.push(c);
-        return false;
-      }
       case 'esc': {
         // The ESC byte is held, never emitted until its sequence decides.
         if (c === ESC) {
@@ -234,13 +264,14 @@ export class Withholder {
         }
         if (c === 0x5d) {
           this.state = 'osc';
-          this.osc = [];
+          this.osc.reset();
           this.oscKind = 0;
           return false;
         }
         if (c === 0x50 || c === 0x5f || c === 0x58 || c === 0x5e) {
           this.state = 'str';
-          out.push(ESC, c);
+          out.push(ESC);
+          out.push(c);
           return false;
         }
         if (c === CAN || c === SUB) {
@@ -259,7 +290,8 @@ export class Withholder {
         // inside the escape: `escOpen` remembers that and changes no output
         // byte.
         this.state = (c >= 0x20 && c <= 0x2f) || c === 0x7f ? 'escOpen' : 'ground';
-        out.push(ESC, c);
+        out.push(ESC);
+        out.push(c);
         return false;
       }
       case 'escOpen': {
@@ -305,7 +337,8 @@ export class Withholder {
         this.csi.push(c);
         if (this.csi.length > CSI_CAP) {
           // Over-cap CSI passes verbatim.
-          out.push(ESC, 0x5b, ...this.csi);
+          out.pushBytes([ESC, 0x5b]);
+          out.pushBytes(this.csi);
           this.csi = [];
           this.state = 'csiOvercap';
         }
@@ -333,7 +366,7 @@ export class Withholder {
           // (kind 2) and verbatim ones keep their terminator byte.
           if (kind === 2 || verbatim) out.push(BEL);
           this.state = 'ground';
-          this.osc = [];
+          this.osc.reset();
           this.oscKind = 0;
           return false;
         }
@@ -343,7 +376,7 @@ export class Withholder {
         }
         if (c === CAN || c === SUB) {
           this.state = 'ground';
-          this.osc = [];
+          this.osc.reset();
           this.oscKind = 0;
           out.push(c);
           return false;
@@ -361,20 +394,21 @@ export class Withholder {
         }
         this.osc.push(c);
         if (this.oscKind === 0) {
-          const s = String.fromCharCode(...this.osc);
+          const s = String.fromCharCode(...this.osc.view());
           if (s === OSC52) {
             this.oscKind = 1;
           } else if (!OSC52.startsWith(s)) {
             this.oscKind = 2;
-            out.push(ESC, 0x5d, ...this.osc);
-            this.osc = [];
+            out.pushBytes([ESC, 0x5d]);
+            out.pushBytes(this.osc.view());
+            this.osc.reset();
           }
           return false;
         }
         // oscKind === 1: OSC 52 collecting.
         if (this.osc.length > OSC52_CAP) {
           this.oscKind = 3;
-          this.osc = [];
+          this.osc.reset();
         }
         return false;
       }
@@ -384,9 +418,9 @@ export class Withholder {
           const verbatim = this.finishOsc(ctx);
           // The ST belongs to the OSC: streamed/verbatim OSCs carry it out,
           // withheld ones take it with them.
-          if (kind === 2 || verbatim) out.push(ESC, BS);
+          if (kind === 2 || verbatim) out.pushBytes([ESC, BS]);
           this.state = 'ground';
-          this.osc = [];
+          this.osc.reset();
           this.oscKind = 0;
           return false;
         }
@@ -394,7 +428,7 @@ export class Withholder {
         // CAN so the receiver leaves it; a withheld one's partial drops.
         if (this.oscKind === 2) out.push(CAN);
         this.state = 'esc';
-        this.osc = [];
+        this.osc.reset();
         this.oscKind = 0;
         return true; // reprocess c in the esc state
       }
@@ -413,7 +447,7 @@ export class Withholder {
       }
       case 'strEsc': {
         if (c === BS) {
-          out.push(ESC, BS);
+          out.pushBytes([ESC, BS]);
           this.state = 'ground';
           return false;
         }
@@ -427,7 +461,7 @@ export class Withholder {
     return false;
   }
 
-  private finishCsi(final: number, ctx: { out: number[]; clipboards: ClipboardEvent[]; headAtStart: number }): void {
+  private finishCsi(final: number, ctx: PushCtx): void {
     const body = this.csi;
     const prefix = body.length > 0 && (body[0] === 0x3f || body[0] === 0x3e || body[0] === 0x3c || body[0] === 0x3d) ? body[0] : 0;
     const start = prefix ? 1 : 0;
@@ -454,8 +488,11 @@ export class Withholder {
     const leftAlt = wasAlt && !this.altScreen;
 
     const emit = () => {
-      ctx.out.push(ESC, 0x5b, ...body, final);
-      if (leftAlt && this.resetMouseOnAltExit) ctx.out.push(...MOUSE_RESET);
+      ctx.out.push(ESC);
+      ctx.out.push(0x5b);
+      ctx.out.pushBytes(body);
+      ctx.out.push(final);
+      if (leftAlt && this.resetMouseOnAltExit) ctx.out.pushBytes(MOUSE_RESET);
     };
 
     if (this.altScreen) {
@@ -470,7 +507,7 @@ export class Withholder {
         // Rebuild only when every param token is numeric, else keep verbatim.
         if (tokens.every((t) => t !== '' && Number.isInteger(Number(t)))) {
           if (kept.length === 0) return; // drop the sequence entirely
-          ctx.out.push(ESC, 0x5b, 0x3f);
+          ctx.out.pushBytes([ESC, 0x5b, 0x3f]);
           for (const ch of `${kept.join(';')}h`) ctx.out.push(ch.charCodeAt(0));
           return;
         }
@@ -484,15 +521,16 @@ export class Withholder {
     emit();
   }
 
-  private finishOsc(ctx: { out: number[]; clipboards: ClipboardEvent[]; headAtStart: number }): boolean {
+  private finishOsc(ctx: PushCtx): boolean {
     // Only called at a terminator. Returns whether the OSC body went out
     // verbatim into the shared stream (the terminator then goes out too).
+    const held = this.osc.view();
     if (this.oscKind === 1) {
       // Chunked: a near-cap OSC 52 body is ~1 MiB, over the spread-argument
       // limit, so the byte->string conversion cannot use a single spread.
       let raw = '';
-      for (let i = 0; i < this.osc.length; i += 0x4000) {
-        raw += String.fromCharCode(...this.osc.slice(i, i + 0x4000));
+      for (let i = 0; i < held.length; i += 0x4000) {
+        raw += String.fromCharCode(...held.subarray(i, i + 0x4000));
       }
       const body = raw.slice(OSC52.length);
       const sep = body.indexOf(';');
@@ -501,13 +539,14 @@ export class Withholder {
         return false;
       }
       // "52;" without a payload separator is not a set: pass it verbatim.
-      ctx.out.push(ESC, 0x5d);
-      for (const b of this.osc) ctx.out.push(b);
+      ctx.out.pushBytes([ESC, 0x5d]);
+      ctx.out.pushBytes(held);
       return true;
     }
     if (this.oscKind === 0) {
       // Undecided held bytes (a prefix of "52;", e.g. "5") pass verbatim.
-      ctx.out.push(ESC, 0x5d, ...this.osc);
+      ctx.out.pushBytes([ESC, 0x5d]);
+      ctx.out.pushBytes(held);
       return true;
     }
     return false;

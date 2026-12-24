@@ -76,7 +76,7 @@ export interface MoreVerb {
 }
 
 /** What the Conversation icon does, for its tooltip and its line of the Icon guide. */
-const READER_WHAT = "Read the session as a conversation, full screen. The prompt stays under it.";
+const READER_WHAT = "Read the session as a conversation. The prompt stays under it.";
 
 /** The menu's groups, top to bottom. End is alone in the last group, after a rule. */
 export const VERBS_GROUP: readonly MoreVerb[] = [
@@ -173,7 +173,7 @@ export const MORE_VERBS: readonly MoreVerb[] = [
 
 export const MORE_VERB_IDS: readonly MoreVerbId[] = MORE_VERBS.map((v) => v.id);
 
-/** The words the End row wears: a dead pane is removed; a terminal that runs, or may (not answering), is ended. */
+/** The words the End row wears: a dead pane or a stale row is removed (reap-only); a live terminal is ended. */
 export function endLabel(remove: boolean): string {
   return remove ? "Remove" : "End";
 }

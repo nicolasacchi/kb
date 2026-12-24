@@ -84,6 +84,22 @@ describe("copy per turn", () => {
   });
 });
 
+describe("a prompt with pictures", () => {
+  const picture: Turn["items"][number] = { item: "Image", mime: "image/png", sha256: null, inline_bytes: null, width: null, height: null };
+  const said: Turn["items"][number] = { item: "Prose", text: "look at this" };
+  const label = (turns: Turn[], phone: boolean, states?: KindStates): (string | null)[] =>
+    [...render(list(turns, { phone, states })).container.querySelectorAll('[data-testid="convview-pictures"]')].map((e) => e.textContent);
+
+  it.each([true, false])("says how many, with its line open or folded (phone: %s)", (phone) => {
+    expect(label([mkTurn(0, { items: [said, picture] })], phone)).toEqual(["1 picture"]);
+    expect(label([mkTurn(0, { items: [said, picture, picture, picture] })], phone, { ...DEFAULT_KIND_STATES, mine: "folded" })).toEqual(["3 pictures"]);
+  });
+
+  it("no picture says nothing, and neither does one a tool brought into an answer", () => {
+    expect(label([prompt, answer([said, picture])], false)).toEqual([]);
+  });
+});
+
 describe("a fold run", () => {
   const tools = answer([tool("a.ts"), tool("b.ts"), tool("c.ts"), { item: "Prose", text: "found it" }, tool("d.ts"), tool("e.ts")]);
 

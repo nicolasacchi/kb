@@ -78,7 +78,8 @@ type SniffPhase = 'afterEsc' | 'afterUnderscore' | 'iip' | 'sixel';
 
 const IIP_EXPECT = ['1', '3', '3', '7', ';', 'F', 'i', 'l', 'e', '='];
 
-class GrowBuf {
+/** A growable byte buffer that one stage keeps and reuses. */
+export class GrowBuf {
   private buf = new Uint8Array(64);
   private len = 0;
   get length(): number { return this.len; }
@@ -91,7 +92,7 @@ class GrowBuf {
     }
     this.buf[this.len++] = b;
   }
-  pushBytes(b: Uint8Array): void {
+  pushBytes(b: ArrayLike<number>): void {
     if (this.len + b.length > this.buf.length) {
       const nb = new Uint8Array(Math.max(64, (this.len + b.length) * 2));
       nb.set(this.buf.subarray(0, this.len));
@@ -100,8 +101,14 @@ class GrowBuf {
     this.buf.set(b, this.len);
     this.len += b.length;
   }
+  /** The content as fresh bytes the caller may keep. */
   copy(): Uint8Array {
     return this.buf.slice(0, this.len);
+  }
+  /** The content in place: valid only until the next change of this buffer,
+   * so it must never leave the stage that owns it. */
+  view(): Uint8Array {
+    return this.buf.subarray(0, this.len);
   }
 }
 
@@ -113,6 +120,8 @@ export class GraphicsExtractor {
   private readonly maxMediaBytes: number;
 
   private state: State = 'ground';
+  /** Output of the push in progress. Items carry copies of it, never views. */
+  private readonly out = new GrowBuf();
   private sniffBuf = new GrowBuf();
   private sniffPhase: SniffPhase = 'afterEsc';
   private iipStep = 0;
@@ -148,7 +157,8 @@ export class GraphicsExtractor {
       return [{ kind: 'bytes', data: chunk }];
     }
     const items: GfxItem[] = [];
-    const out = new GrowBuf();
+    const out = this.out;
+    out.reset();
     const flushOut = () => {
       if (out.length > 0) {
         items.push({ kind: 'bytes', data: out.copy() });
@@ -159,13 +169,16 @@ export class GraphicsExtractor {
       const b = chunk[i];
       switch (this.state) {
         case 'ground': {
-          if (b === ESC) {
+          // Only an ESC leaves ground: copy everything before it at once.
+          const esc = chunk.indexOf(ESC, i);
+          const end = esc === -1 ? chunk.length : esc;
+          if (end > i) out.pushBytes(chunk.subarray(i, end));
+          i = end;
+          if (esc !== -1) {
             this.state = 'sniff';
             this.sniffBuf.reset();
             this.sniffBuf.push(ESC);
             this.sniffPhase = 'afterEsc';
-          } else {
-            out.push(b);
           }
           break;
         }
@@ -284,7 +297,7 @@ export class GraphicsExtractor {
           this.iipStep++;
           if (this.iipStep === IIP_EXPECT.length) {
             this.mediaBuf.reset();
-            this.mediaBuf.pushBytes(this.sniffBuf.copy());
+            this.mediaBuf.pushBytes(this.sniffBuf.view());
             this.mediaKind = 'iip';
             this.mediaPendEsc = false;
             this.state = 'media';
@@ -306,7 +319,7 @@ export class GraphicsExtractor {
             this.sniffBuf.push(b);
             if (b === 0x71) { // 'q'
               this.mediaBuf.reset();
-              this.mediaBuf.pushBytes(this.sniffBuf.copy());
+              this.mediaBuf.pushBytes(this.sniffBuf.view());
               this.mediaKind = 'sixel';
               this.mediaPendEsc = false;
               this.state = 'media';
@@ -323,7 +336,7 @@ export class GraphicsExtractor {
 
   /** Held prefix is not a kitty/IIP/SIXEL start: emit it verbatim, then handle `b` fresh. */
   private flushSniffAsBytes(out: GrowBuf, b: number): void {
-    out.pushBytes(this.sniffBuf.copy());
+    out.pushBytes(this.sniffBuf.view());
     this.sniffBuf.reset();
     this.state = 'ground';
     if (b === ESC) {
