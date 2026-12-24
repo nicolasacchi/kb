@@ -107,7 +107,8 @@ described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term in
 first-run smoke script (`scripts/ci/first-run-selftest.sh`); `repo-hygiene`
 runs a leak gate over the whole tree on every PR; `canaries` and
 `bench-nightly` run nightly and are not required; `perf-compare` measures two refs
-side by side when started by hand (`bench/perf-compare/`); `mutants` runs when a PR
+side by side (`bench/perf-compare/`) and `perf-fts` the upkeep of the full-text
+indexes, both only when started by hand; `mutants` runs when a PR
 carries its label. After a release,
 `first-run.yml` installs the published tarballs and image on clean distros (see
 [docs/packaging.md](docs/packaging.md)). All of it must be green before merge.

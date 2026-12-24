@@ -7,8 +7,9 @@
 //! SSE streams, but here as a one-shot `curl`-able snapshot with p99 + the
 //! raw bucket counts the SSE omits. The DETAILED block (`detailed`) is
 //! populated ONLY when `[server] metrics = true`, else `null`: per-search-
-//! stage latency (embed/bm25/vector/hybrid), per-kb request latency, and the
-//! ingest-pipeline snapshot (indexer / index-side embed / storage actor).
+//! stage latency (embed/bm25/vector/hybrid), per-kb request latency, the routes
+//! that took the most time, and the ingest-pipeline snapshot (indexer /
+//! index-side embed / storage actor).
 //!
 //! A Read route — it sits in the un-rate-limited api tree behind
 //! `auth_bearer` (loopback bypass), like `/identity` + `/stats`. Percentiles
@@ -83,8 +84,61 @@ pub struct DetailedSnapshot {
     pub search_stages: Vec<LatencySnapshot>,
     /// Per-kb request latency, sorted by kb name for a stable order.
     pub per_kb: Vec<LatencySnapshot>,
+    /// The registered routes that took the most time since boot, most first, at
+    /// most [`SLOWEST_ROUTES`]. JSON only: which routes are listed changes, and
+    /// a Prometheus series should not come and go.
+    pub slowest_routes: Vec<TemplateSnapshot>,
     /// Ingest-pipeline timing (indexer / index-side embed / storage actor).
     pub pipeline: kb_core::metrics::PipelineSnapshot,
+}
+
+/// How many routes `slowest_routes` lists.
+const SLOWEST_ROUTES: usize = 40;
+
+#[derive(Debug, Serialize)]
+pub struct TemplateSnapshot {
+    /// Method and route as registered (`GET /api/kb/{kb}/docs`), never a path
+    /// that was asked for.
+    pub route: String,
+    pub count: u64,
+    /// Sum over all requests. An upload includes the time its body took to
+    /// arrive.
+    pub total_ms: u64,
+    pub max_ms: u64,
+    pub p50_ms: u32,
+    pub p95_ms: u32,
+    pub p99_ms: u32,
+    /// Aligned to `buckets_ms` (+1 overflow), so two readings can be compared.
+    pub buckets: [u64; LATENCY_BUCKET_COUNT],
+}
+
+fn slowest_routes(m: &crate::state::RequestMetrics) -> Vec<TemplateSnapshot> {
+    use std::sync::atomic::Ordering;
+    let all = m.by_template.read().unwrap_or_else(|e| e.into_inner());
+    let mut routes: Vec<TemplateSnapshot> = all
+        .iter()
+        .map(|(route, timing)| {
+            let (p50, p95, p99) = timing.hist.percentiles();
+            TemplateSnapshot {
+                route: route.clone(),
+                count: timing.hist.count(),
+                total_ms: timing.total_ms.load(Ordering::Relaxed),
+                max_ms: timing.max_ms.load(Ordering::Relaxed),
+                p50_ms: p50,
+                p95_ms: p95,
+                p99_ms: p99,
+                buckets: timing.hist.buckets_snapshot(),
+            }
+        })
+        .collect();
+    drop(all);
+    routes.sort_by(|a, b| {
+        b.total_ms
+            .cmp(&a.total_ms)
+            .then_with(|| a.route.cmp(&b.route))
+    });
+    routes.truncate(SLOWEST_ROUTES);
+    routes
 }
 
 fn route_snapshot(kind: &'static str, m: &RouteMetrics) -> RouteSnapshot {
@@ -139,6 +193,7 @@ fn snapshot(state: &KbHandles) -> MetricsResponse {
         DetailedSnapshot {
             search_stages,
             per_kb,
+            slowest_routes: slowest_routes(m),
             pipeline: state.pipeline.snapshot(),
         }
     });
@@ -616,6 +671,35 @@ fn push_escaped(out: &mut String, value: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn slowest_routes_lead_with_the_most_time_and_are_capped() {
+        let m = crate::state::RequestMetrics::with_detail(true, []);
+        for i in 0..SLOWEST_ROUTES + 5 {
+            m.observe_template(format!("GET /api/r{i:03}"), 10);
+        }
+        // Many quick requests can cost more than one slow one.
+        for _ in 0..100 {
+            m.observe_template("GET /api/often".into(), 40);
+        }
+        for ms in [3_000, 200] {
+            m.observe_template("POST /api/seldom".into(), ms);
+        }
+        let routes = slowest_routes(&m);
+        assert_eq!(routes.len(), SLOWEST_ROUTES);
+        let head: Vec<(&str, u64, u64, u64)> = routes[..3]
+            .iter()
+            .map(|r| (r.route.as_str(), r.count, r.total_ms, r.max_ms))
+            .collect();
+        assert_eq!(
+            head,
+            [
+                ("GET /api/often", 100, 4_000, 40),
+                ("POST /api/seldom", 2, 3_200, 3_000),
+                ("GET /api/r000", 1, 10, 10),
+            ]
+        );
+    }
+
     fn route(kind: &'static str, count: u64, bucket_at: usize) -> RouteSnapshot {
         let mut buckets = [0; LATENCY_BUCKET_COUNT];
         buckets[bucket_at] = count;
@@ -694,6 +778,7 @@ mod tests {
                     p95_ms: 0,
                     p99_ms: 0,
                 }],
+                slowest_routes: vec![],
                 pipeline: kb_core::metrics::PipelineSnapshot {
                     enabled: true,
                     indexer: kb_core::metrics::IndexerStats {

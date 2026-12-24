@@ -271,7 +271,8 @@ kb status [--json | --watch SECS] [--daemon URL]
                                     loops with ANSI clear (mutually exclusive
                                     with --json)
 kb metrics [--daemon URL] [--json]  print the daemon's request + pipeline
-                                    timing tables (GET /api/metrics). Detailed
+                                    timing tables, with the routes that took
+                                    the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a
@@ -997,8 +998,9 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash (or, for a changed file, its
-                                    parsed body text) and the embedder
+                                    bytes hash (or, for a changed file, the
+                                    part of its parsed body the model reads,
+                                    and each unchanged passage) and the embedder
                                     model/dim match: unchanged bytes keep
                                     their vectors even if the embed-input
                                     text would now differ, so after a

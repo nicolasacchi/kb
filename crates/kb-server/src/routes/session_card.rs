@@ -12,8 +12,9 @@
 
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::sessions::{
-    capture_of, check_out, continued_in, lookup_session, session_chain_parts,
-    touched_files_for_commit, widen_session_ids, SessionOut,
+    capture_of, check_out, continued_in, lookup_session, newest_opens, resolve_readings,
+    session_chain_parts, touched_files_for_commit, widen_session_ids, Opens, ReadingRow,
+    SessionOut,
 };
 use crate::state::KbHandles;
 use axum::{
@@ -26,6 +27,7 @@ use kb_core::sessions::card::*;
 use kb_core::sessions::live::{SaveNote, SaveState};
 use kb_core::slate::SlateSlug;
 use kb_core::storage::sqlite::SegmentPart;
+use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -781,9 +783,8 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
 async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> ReadingsLane {
     let (from, to) = (session.started_at, session.ended_at);
     let operator = state.operator_user().to_string();
-    let mut futs: Vec<super::CorpusFut<'_, Result<Vec<ReadingItem>, kb_core::Error>>> = Vec::new();
+    let mut futs: Vec<super::CorpusFut<'_, Result<Opens, kb_core::Error>>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
-        let operator = operator.clone();
         futs.push(Box::pin(async move {
             let opens = match ctx
                 .storage
@@ -796,46 +797,7 @@ async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Readings
                     return Err(kb_core::Error::Storage(format!("{kb_name}: {e}")));
                 }
             };
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut rows: Vec<ReadingItem> = Vec::new();
-            for row in opens {
-                let Some(artifact_id) = row.artifact_id else {
-                    continue;
-                };
-                if !seen.insert(artifact_id.clone()) {
-                    continue;
-                }
-                let (title, source_relative) = match ctx.storage.get_by_id(artifact_id.clone()).await
-                {
-                    Ok(Some(d)) => (
-                        Some(d.title),
-                        Some(kb_core::paths::doc_rel_path(&d.path, &ctx.source_path)),
-                    ),
-                    _ => (None, None),
-                };
-                let (read_pct, last_section) = if ctx.reading_progress {
-                    match ctx
-                        .storage
-                        .reading_latest_for_artifact(artifact_id.clone(), operator.clone())
-                        .await
-                    {
-                        Ok(Some((pct, last, _))) => (Some(f64::from(pct)), last),
-                        _ => (None, None),
-                    }
-                } else {
-                    (None, None)
-                };
-                rows.push(ReadingItem {
-                    kb: kb_name.as_str().to_string(),
-                    artifact_id,
-                    title,
-                    source_relative,
-                    opened_at: row.started_at_unix,
-                    read_pct,
-                    last_section,
-                });
-            }
-            Ok(rows)
+            Ok(newest_opens(opens))
         }));
     }
     let joined = super::buffered_join(futs, state.fanout_cap).await;
@@ -843,20 +805,53 @@ async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Readings
     if reader_family_dark(failures, joined.len()) {
         return ReadingsLane::unavailable("readings unreadable");
     }
-    let mut rows: Vec<ReadingItem> = joined.into_iter().flatten().flatten().collect();
-    // Explicit total order (opened_at desc, artifact_id, kb): same-second
-    // opens resolve without depending on storage walk order.
-    rows.sort_by(|a, b| {
-        b.opened_at
-            .cmp(&a.opened_at)
-            .then_with(|| a.artifact_id.cmp(&b.artifact_id))
-            .then_with(|| a.kb.cmp(&b.kb))
+    // Sort and cut first: only the readings shown are looked up. The order is
+    // total (newest open, then artifact id, then kb), so same-second opens do
+    // not depend on storage walk order. `joined` is in `kbs` order.
+    let mut opens: Vec<(&KbName, String, i64)> = Vec::new();
+    for (kb_name, found) in state.kbs.keys().zip(joined) {
+        for (artifact_id, opened_at) in found.into_iter().flatten() {
+            opens.push((kb_name, artifact_id, opened_at));
+        }
+    }
+    opens.sort_by(|a, b| (b.2, &a.1, a.0).cmp(&(a.2, &b.1, b.0)));
+    let total = opens.len() as u32;
+    opens.truncate(CARD_READINGS_CAP);
+    let mut shown: std::collections::BTreeMap<&KbName, Opens> = std::collections::BTreeMap::new();
+    for (kb_name, artifact_id, opened_at) in opens {
+        shown
+            .entry(kb_name)
+            .or_default()
+            .push((artifact_id, opened_at));
+    }
+    let mut lookups: Vec<super::CorpusFut<'_, Vec<ReadingRow>>> = Vec::new();
+    for (kb_name, ctx) in state.kbs.iter() {
+        let Some(opens) = shown.remove(kb_name) else {
+            continue;
+        };
+        lookups.push(Box::pin(resolve_readings(ctx, kb_name, opens, &operator)));
+    }
+    let mut items: Vec<ReadingItem> = super::buffered_join(lookups, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+        .map(|r| ReadingItem {
+            kb: r.kb,
+            artifact_id: r.artifact_id,
+            title: r.title,
+            source_relative: r.source_relative,
+            opened_at: r.opened_at,
+            read_pct: r.read_pct.map(f64::from),
+            last_section: r.last_section,
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        (b.opened_at, &a.artifact_id, &a.kb).cmp(&(a.opened_at, &b.artifact_id, &b.kb))
     });
-    let total = rows.len() as u32;
     ReadingsLane {
         available: true,
         reason: None,
-        items: rows.into_iter().take(CARD_READINGS_CAP).collect(),
+        items,
         total,
     }
 }
@@ -1194,7 +1189,8 @@ fn behind_note(row: &crate::live_registry::LiveRow) -> Option<SaveNote> {
 }
 
 /// DISPREBIND — the least time between two failed rebind attempts for the
-/// same session from a card read (a card of a finished session must not ask
+/// same session from a card read, and how old a runner answer that names no
+/// terminal for a session may be (cards of finished sessions must not wait for
 /// the runner on every view).
 const CARD_REBIND_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
