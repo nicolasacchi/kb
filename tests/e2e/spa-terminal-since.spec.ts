@@ -53,11 +53,12 @@ async function readToTheEnd(page: Page): Promise<void> {
   await expect(page.locator(id("convview-latest"))).toHaveCount(0);
 }
 
+/** What this browser keeps of the last look: its moment and its newest turn. */
+const mark = (page: Page): Promise<string> => page.evaluate(() => window.localStorage.getItem("kb-term-looked") ?? "");
+
 /** They have looked for long enough: what this browser keeps names turn `n`, the newest one. */
 async function looked(page: Page, n: number): Promise<void> {
-  await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("kb-term-looked") ?? ""), { timeout: 20_000 })
-    .toContain(turnId(n));
+  await expect.poll(() => mark(page), { timeout: 20_000 }).toContain(turnId(n));
 }
 
 /** The page's clock goes on by more than a glance elsewhere may take: the way back begins a new visit. */
@@ -100,8 +101,12 @@ test.describe("new since you looked, desktop", () => {
     await looked(page, TURNS - 1);
 
     const leave = async (): Promise<void> => {
+      const last = await mark(page);
       await page.locator(id("hub-rail-all")).click();
       await expect(page).toHaveURL(HUB);
+      // The address changes first. The look ends when the terminal is out of sight, and that moment is kept too:
+      // only then may the clock go on, or the time away counts from after it.
+      await expect.poll(() => mark(page)).not.toBe(last);
     };
     const back = async (): Promise<void> => {
       await page.locator(`${id("hub-row")}[data-term="${TERM_ID}"]`).click();
