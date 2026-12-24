@@ -292,6 +292,40 @@ describe("prepareTerminal", () => {
     vi.advanceTimersByTime(D.sleepAfterMs);
     expect(engine.log).toEqual(["park", "sleep", "wake", "sleep"]);
   });
+
+  it("a switch back puts one parked terminal to sleep, not two: the old panel leaves before the new one shows", () => {
+    for (const id of ["a", "b", "c", "d"]) visit(id);
+    const e = show("e");
+    expect(asleep()).toEqual(["a"]);
+    prepareTerminal("a");
+    expect(asleep()).toEqual(["b"]);
+    e.leave();
+    show("a");
+    expect(asleep()).toEqual(["b"]);
+  });
+
+  it("a phone, with room for one, keeps the pressed terminal awake through the switch", () => {
+    const a = visit("a", { kind: "phone" });
+    visit("b", { kind: "phone" });
+    const c = show("c", { kind: "phone" });
+    expect(asleep()).toEqual(["a"]);
+    prepareTerminal("a");
+    c.leave();
+    show("a", { kind: "phone" });
+    expect(a.log).toEqual(["park", "sleep", "wake"]);
+    expect(asleep()).toEqual(["b"]);
+  });
+
+  it("pressed, but another one was opened: it counts as parked again", () => {
+    for (const id of ["a", "b", "c", "d"]) visit(id);
+    const e = show("e");
+    prepareTerminal("a");
+    e.leave();
+    expect(asleep()).toEqual(["b"]);
+    show("b");
+    // Behind b the three used last stay open: e, a and d.
+    expect(asleep()).toEqual(["c"]);
+  });
 });
 
 describe("the page", () => {
