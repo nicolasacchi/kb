@@ -92,7 +92,7 @@ pub fn arity_rejects(arg_count: u32, param_min: Option<u32>, param_max: Option<u
 /// `(line, col)` (1-based line, 0-based col). Returns `None` when the
 /// position is not a call-site callee (or the language parse fails).
 pub fn call_arg_count_at(lang_id: &str, source: &[u8], line: u32, col: u32) -> Option<u32> {
-    let (tree, _) = crate::lang::parse(lang_id, source).ok()?;
+    let tree = crate::lang::parse(lang_id, source).ok()?;
     let root = tree.root_node();
     let point = tree_sitter::Point {
         row: (line.saturating_sub(1)) as usize,

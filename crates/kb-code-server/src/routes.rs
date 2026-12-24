@@ -5994,9 +5994,9 @@ pub struct StacksResponse {
 }
 
 /// Branch-tip enumeration shared by the two stacks routes, CAPPED at
-/// `branches::MAX_BRANCHES` (same ceiling as `/api/branches`). Detection
-/// is O(branches²) `git merge-base` spawns — an uncapped 500-branch repo
-/// would turn one GET into tens of thousands of subprocesses. Sorted by
+/// `branches::MAX_BRANCHES` (same ceiling as `/api/branches`). The first
+/// detection walks the commit graph once per pair of branches, so its cost
+/// grows with the square of their number. Sorted by
 /// name BEFORE the cap so the surviving set is deterministic.
 fn stack_branch_tips(
     repo_path: &std::path::Path,

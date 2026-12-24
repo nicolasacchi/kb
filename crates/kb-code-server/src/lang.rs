@@ -66,6 +66,12 @@
 //! Cargo.toml only pins the minor version, so bump the salt by hand whenever
 //! `cargo update` moves one of these crates forward.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::sync::{Arc, RwLock};
+
 /// Which derived FAMILY a salt keys (V72-H2b, D7). The two families are
 /// independently invalidated: bumping one re-extracts only its own tables,
 /// and the stale-salt sweep asks this question per table rather than
@@ -481,8 +487,8 @@ pub fn tags_query(id: &str) -> Option<&'static str> {
 /// `type`) wins over JS's generic one. Returns an owned `String` (rather
 /// than `&'static str`, unlike `tags_query`) purely because of this one
 /// concatenation case; the other six languages allocate one `.to_string()`
-/// copy of an already-`'static` slice, which is cheap and happens once per
-/// file ingest, not in a hot loop.
+/// copy of an already-`'static` slice. [`compiled_query`] asks for it only
+/// when it compiles, not once per file.
 pub fn highlights_query(id: &str) -> Option<String> {
     match id {
         "rust" => Some(tree_sitter_rust::HIGHLIGHTS_QUERY.to_string()),
@@ -528,22 +534,134 @@ pub enum LangError {
 
 pub type Result<T> = std::result::Result<T, LangError>;
 
-/// Parse `source` with the grammar for `id`. Shared by `extract.rs`
-/// (`tags.scm`), `highlight.rs` (`highlights.scm`), and `yaml.rs` (the
-/// CST-walk outline) — all three need the same language handle + tree,
-/// just different things built on top.
-pub fn parse(id: &str, source: &[u8]) -> Result<(tree_sitter::Tree, tree_sitter::Language)> {
+/// The file a [`SharedTreeGuard`] is open for, and its tree once [`parse`]
+/// has built it.
+struct SharedTree {
+    id: &'static str,
+    source: *const [u8],
+    tree: Option<tree_sitter::Tree>,
+}
+
+thread_local! {
+    static SHARED_TREE: RefCell<Option<SharedTree>> = const { RefCell::new(None) };
+}
+
+/// See [`share_tree`]. It borrows the source, so the address that identifies
+/// the file cannot be reused while the guard is open. The raw pointer in the
+/// marker keeps the guard on the thread whose tree it drops.
+#[must_use]
+pub(crate) struct SharedTreeGuard<'a>(PhantomData<*const &'a [u8]>);
+
+impl Drop for SharedTreeGuard<'_> {
+    fn drop(&mut self) {
+        SHARED_TREE.set(None);
+    }
+}
+
+/// Until the guard drops, [`parse`] on this thread builds the tree of
+/// `source` once and hands out clones of it. Only this file's tree is kept:
+/// embedded fragments parsed in between neither use nor replace it. A tree
+/// takes 20 to 30 times the size of its source, so open one guard per file
+/// and never keep it between files.
+pub(crate) fn share_tree<'a>(id: &'static str, source: &'a [u8]) -> SharedTreeGuard<'a> {
+    SHARED_TREE.set(Some(SharedTree {
+        id,
+        source,
+        tree: None,
+    }));
+    SharedTreeGuard(PhantomData)
+}
+
+/// Parse `source` with the grammar for `id`, or return the tree
+/// `share_tree` keeps when `source` is that very slice.
+pub fn parse(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
+    SHARED_TREE.with_borrow_mut(|slot| match slot {
+        Some(shared) if shared.id == id && std::ptr::eq(shared.source, source) => {
+            if let Some(tree) = &shared.tree {
+                return Ok(tree.clone());
+            }
+            let tree = parse_uncached(id, source)?;
+            shared.tree = Some(tree.clone());
+            Ok(tree)
+        }
+        _ => parse_uncached(id, source),
+    })
+}
+
+// Counts real parses. Per thread, so tests running beside each other do not
+// add to each other's count.
+#[cfg(test)]
+thread_local! {
+    static PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Zero this thread's parse count.
+#[cfg(test)]
+pub(crate) fn test_reset_parse_count() {
+    PARSE_CALLS.set(0);
+}
+
+/// How many trees this thread has built since [`test_reset_parse_count`].
+#[cfg(test)]
+pub(crate) fn test_parse_count() -> usize {
+    PARSE_CALLS.get()
+}
+
+fn parse_uncached(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
+    #[cfg(test)]
+    PARSE_CALLS.set(PARSE_CALLS.get() + 1);
     let language = ts_language(id).ok_or_else(|| LangError::Unsupported(id.to_string()))?;
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&language)
         .map_err(|e| LangError::Language(e.to_string()))?;
-    let tree = parser.parse(source, None).ok_or(LangError::ParseFailed)?;
-    Ok((tree, language))
+    parser.parse(source, None).ok_or(LangError::ParseFailed)
+}
+
+/// Which of a language's queries [`compiled_query`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueryKind {
+    /// [`tags_query`]
+    Tags,
+    /// [`highlights_query`]
+    Highlights,
+    /// [`locals_query`]
+    Locals,
+}
+
+/// Compiled queries, kept for the life of the process. Compiling one costs
+/// far more than running it over a small file, and callers run them once per
+/// file or once per embedded fragment. The keys are the fixed set of query
+/// kinds and registered languages, so the map cannot grow without bound. The
+/// language is part of the key because TypeScript and TSX share a highlights
+/// source but not a grammar.
+static QUERY_CACHE: RwLock<BTreeMap<(QueryKind, &'static str), Arc<tree_sitter::Query>>> =
+    RwLock::new(BTreeMap::new());
+
+/// The compiled `kind` query for `id`, or [`LangError::Unsupported`] when the
+/// language has none. Two threads may both compile a missing entry. The first
+/// insert stays and both get that one.
+pub fn compiled_query(kind: QueryKind, id: &str) -> Result<Arc<tree_sitter::Query>> {
+    if let Some(query) = QUERY_CACHE.read().unwrap().get(&(kind, id)) {
+        return Ok(Arc::clone(query));
+    }
+    let unsupported = || LangError::Unsupported(id.to_string());
+    let info = for_id(id).ok_or_else(unsupported)?;
+    let language = ts_language(id).ok_or_else(unsupported)?;
+    let query_src = match kind {
+        QueryKind::Tags => tags_query(id).map(Cow::Borrowed),
+        QueryKind::Highlights => highlights_query(id).map(Cow::Owned),
+        QueryKind::Locals => locals_query(id).map(Cow::Borrowed),
+    }
+    .ok_or_else(unsupported)?;
+    let compiled = Arc::new(compile_query(id, &language, &query_src)?);
+    let mut cache = QUERY_CACHE.write().unwrap();
+    let query = cache.entry((kind, info.id)).or_insert(compiled);
+    Ok(Arc::clone(query))
 }
 
 /// Compile `query_src` against `language`, tagging any error with `id` so
-/// callers don't have to.
+/// callers don't have to. Not cached: use [`compiled_query`] to run a query.
 pub fn compile_query(
     id: &str,
     language: &tree_sitter::Language,
@@ -744,7 +862,7 @@ mod tests {
     #[test]
     fn locals_queries_compile_against_their_grammars() {
         for id in ["rust", "typescript", "tsx", "python", "ruby"] {
-            let (_tree, language) = parse(id, b"").unwrap();
+            let language = ts_language(id).unwrap();
             let q = locals_query(id).unwrap();
             compile_query(id, &language, q).unwrap();
         }
@@ -775,12 +893,72 @@ mod tests {
     #[test]
     fn parse_and_compile_query_succeed_for_every_language() {
         for id in ALL_LANG_IDS {
-            let (tree, language) = parse(id, b"").unwrap();
+            let tree = parse(id, b"").unwrap();
+            let language = ts_language(id).unwrap();
             assert!(!tree.root_node().kind().is_empty());
             let hl = highlights_query(id).unwrap();
             compile_query(id, &language, &hl).unwrap();
             if let Some(tags) = tags_query(id) {
                 compile_query(id, &language, tags).unwrap();
+            }
+        }
+    }
+
+    /// A tree handed out for other bytes gives wrong rows and no error.
+    #[test]
+    fn a_shared_tree_is_only_handed_out_for_its_own_file() {
+        // Clones of one tree share their nodes, so equal ids mean one parse.
+        fn first_node(tree: &tree_sitter::Tree) -> (usize, usize) {
+            let node = tree.root_node().child(0).unwrap();
+            (node.id(), node.end_byte())
+        }
+        let mut source = b"fn one() {}\nfn two() {}\n".to_vec();
+        {
+            let _shared = share_tree("rust", &source);
+            let tree = parse("rust", &source).unwrap();
+            // Same address: a shorter slice, then another grammar.
+            let shorter = parse("rust", &source[..11]).unwrap();
+            assert_eq!(shorter.root_node().end_byte(), 11);
+            let python = parse("python", &source).unwrap();
+            assert_eq!(python.root_node().kind(), "module");
+            let again = parse("rust", &source).unwrap();
+            assert_eq!(first_node(&again), first_node(&tree));
+        }
+        // The same allocation holds another file, as a reused buffer does.
+        source[..11].copy_from_slice(b"mod modu; \n");
+        for _ in 0..2 {
+            let _shared = share_tree("rust", &source);
+            let tree = parse("rust", &source).unwrap();
+            assert_eq!(tree.root_node().child(0).unwrap().kind(), "mod_item");
+        }
+        source[..11].copy_from_slice(b"fn three(){");
+        let unshared = parse("rust", &source).unwrap();
+        assert_ne!(unshared.root_node().child(0).unwrap().kind(), "mod_item");
+    }
+
+    /// A query run on another language's tree, or in place of another kind,
+    /// returns wrong captures and no error.
+    #[test]
+    fn every_kind_and_language_has_its_own_cached_query() {
+        let mut seen: Vec<(QueryKind, &str, Arc<tree_sitter::Query>)> = Vec::new();
+        for kind in [QueryKind::Tags, QueryKind::Highlights, QueryKind::Locals] {
+            for id in ALL_LANG_IDS {
+                let query = match compiled_query(kind, id) {
+                    Ok(query) => query,
+                    Err(LangError::Unsupported(_)) => continue,
+                    Err(e) => panic!("{kind:?} {id}: {e}"),
+                };
+                for (other_kind, other_id, other) in &seen {
+                    assert!(
+                        !Arc::ptr_eq(&query, other),
+                        "{kind:?} {id} got the query of {other_kind:?} {other_id}"
+                    );
+                }
+                assert!(
+                    Arc::ptr_eq(&query, &compiled_query(kind, id).unwrap()),
+                    "{kind:?} {id} was compiled twice"
+                );
+                seen.push((kind, id, query));
             }
         }
     }

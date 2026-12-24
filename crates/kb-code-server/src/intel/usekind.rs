@@ -46,7 +46,7 @@ pub fn classify_file(
     positions: &[(u32, u32)],
 ) -> Vec<Option<UsageKind>> {
     let mut out = vec![None; positions.len()];
-    let Ok((tree, _)) = crate::lang::parse(lang_id, source) else {
+    let Ok(tree) = crate::lang::parse(lang_id, source) else {
         return out;
     };
     let root = tree.root_node();

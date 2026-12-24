@@ -73,8 +73,7 @@ pub fn walk_erb_ruby_fragments(
         if region.kind != crate::injection::RegionKind::Fragment {
             continue;
         }
-        let Ok((ruby_tree, _language)) = crate::lang::parse(region.lang, region.source.as_bytes())
-        else {
+        let Ok(ruby_tree) = crate::lang::parse(region.lang, region.source.as_bytes()) else {
             continue;
         };
         // `line_offset` is the region's own 0-based host row — exactly
@@ -137,7 +136,7 @@ pub fn walk_haml_ruby_fragments(
     else {
         return;
     };
-    let Ok((tree, _language)) = crate::lang::parse(program.lang, program.source.as_bytes()) else {
+    let Ok(tree) = crate::lang::parse(program.lang, program.source.as_bytes()) else {
         return;
     };
     let mut minted = Vec::new();

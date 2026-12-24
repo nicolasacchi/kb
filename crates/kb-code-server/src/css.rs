@@ -110,7 +110,7 @@ pub struct StyleOutline {
 /// `Unsupported`/`ParseFailed`, which cannot occur for the two registered
 /// ids.
 pub fn outline(lang_id: &str, source: &[u8]) -> Result<StyleOutline> {
-    let (tree, _language) = lang::parse(lang_id, source)?;
+    let tree = lang::parse(lang_id, source)?;
     let mut w = Walker {
         source,
         symbols: Vec::new(),

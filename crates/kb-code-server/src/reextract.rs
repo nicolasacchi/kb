@@ -47,6 +47,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
+use crate::lang::QueryKind;
 use crate::routes::{find_repo, ApiError};
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
@@ -342,6 +343,11 @@ pub(crate) fn build_bill(
         // "not timed" row.
         let allotment = allotments.get(&lang).copied().unwrap_or(SAMPLE_BUDGET);
         row.sample_allotment_ms = Some(allotment.as_secs_f64() * 1000.0);
+        // Compiled once per process, so the first sampled file must not pay
+        // for it: the projection would multiply that cost by the scale.
+        for kind in [QueryKind::Tags, QueryKind::Highlights] {
+            let _ = crate::lang::compiled_query(kind, info.id);
+        }
         let lang_started = std::time::Instant::now();
 
         let mut sym_nanos: u128 = 0;

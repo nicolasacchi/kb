@@ -121,7 +121,7 @@ pub struct YamlOutline {
 /// `lang::parse`'s own defensive `ParseFailed`/`Language` variants, which
 /// don't occur in practice for a registered grammar.
 pub fn outline(source: &[u8]) -> Result<YamlOutline> {
-    let (tree, _language) = lang::parse("yaml", source)?;
+    let tree = lang::parse("yaml", source)?;
     let mut w = Walker {
         source,
         symbols: Vec::new(),

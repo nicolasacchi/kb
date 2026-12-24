@@ -147,7 +147,7 @@ pub fn import_origin(lang_id: &str, source: &[u8], ident: &str) -> Option<Import
 /// match wins" for the named case is deterministic in practice, not just in
 /// principle.
 fn rust_import_origin(source: &[u8], ident: &str) -> Option<ImportOrigin> {
-    let (tree, _language) = lang::parse(lang::RUST.id, source).ok()?;
+    let tree = lang::parse(lang::RUST.id, source).ok()?;
     let mut named: Option<ImportOrigin> = None;
     let mut globs: Vec<ImportOrigin> = Vec::new();
     walk_rust_node(tree.root_node(), source, ident, &mut named, &mut globs);
@@ -492,7 +492,7 @@ fn resolve_rust_module_file(
 /// for it exactly as if it weren't imported at all — an honest "not
 /// followable", not a wrong answer.
 fn ts_import_origin(lang_id: &str, source: &[u8], ident: &str) -> Option<ImportOrigin> {
-    let (tree, _language) = lang::parse(lang_id, source).ok()?;
+    let tree = lang::parse(lang_id, source).ok()?;
     let mut named: Option<ImportOrigin> = None;
     walk_ts_node(tree.root_node(), source, ident, &mut named);
     named
@@ -734,7 +734,7 @@ fn resolve_ts_module_file(
 /// without evaluating it) — `ident` simply won't match anything from such
 /// an import, same as if it weren't imported.
 fn python_import_origin(source: &[u8], ident: &str) -> Option<ImportOrigin> {
-    let (tree, _language) = lang::parse(lang::PYTHON.id, source).ok()?;
+    let tree = lang::parse(lang::PYTHON.id, source).ok()?;
     let mut found: Option<ImportOrigin> = None;
     walk_python_node(tree.root_node(), source, ident, &mut found);
     found
@@ -1019,7 +1019,7 @@ fn resolve_python_module_file(
 /// enumerate without evaluating the target package — the same "can't
 /// enumerate a wildcard" reasoning Python's `from x import *` gap shares).
 fn go_import_origin(source: &[u8], ident: &str) -> Option<ImportOrigin> {
-    let (tree, _language) = lang::parse(lang::GO.id, source).ok()?;
+    let tree = lang::parse(lang::GO.id, source).ok()?;
     let mut found: Option<ImportOrigin> = None;
     walk_go_node(tree.root_node(), source, ident, &mut found);
     found

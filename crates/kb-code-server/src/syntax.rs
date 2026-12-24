@@ -1157,15 +1157,16 @@ mod tests {
     fn every_tier_claim_is_backed_by_the_thing_that_implements_it() {
         for r in REGISTRY {
             let plan = r.plan();
-            if plan.highlight {
-                assert!(
-                    lang::highlights_query(r.lang).is_some() || r.engine.is_scanner(),
-                    "{}: tier {} promises highlight spans but has neither a highlights query \
-                     nor a first-party scanner",
-                    r.lang,
-                    r.tier.as_str()
-                );
-            }
+            // Both ways: `injection::is_paintable_guest` reads the plan, so a
+            // query under a `None` tier would never paint a fence.
+            assert_eq!(
+                plan.highlight,
+                lang::highlights_query(r.lang).is_some() || r.engine.is_scanner(),
+                "{}: tier {} must promise highlight spans exactly when there is a highlights \
+                 query or a first-party scanner",
+                r.lang,
+                r.tier.as_str()
+            );
             if plan.symbols {
                 assert!(
                     lang::tags_query(r.lang).is_some()

@@ -157,7 +157,7 @@ impl Walker<'_> {
 /// SOME tree; the only `Err` here is `lang::parse`'s own defensive
 /// `ParseFailed`/`Language` variants.
 pub fn outline_toml(source: &[u8]) -> Result<YamlOutline> {
-    let (tree, _language) = lang::parse("toml", source)?;
+    let tree = lang::parse("toml", source)?;
     let mut w = Walker {
         source,
         symbols: Vec::new(),
@@ -356,7 +356,7 @@ fn toml_key_text(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// errors on malformed JSON content itself — same tree-sitter tolerance as
 /// `outline_toml`/`yaml::outline`.
 pub fn outline_json(source: &[u8]) -> Result<YamlOutline> {
-    let (tree, _language) = lang::parse("json", source)?;
+    let tree = lang::parse("json", source)?;
     let mut w = Walker {
         source,
         symbols: Vec::new(),

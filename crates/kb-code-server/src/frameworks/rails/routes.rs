@@ -231,7 +231,7 @@ fn resource_action_addr(action: &str, base: &[String], plural: bool) -> Option<R
 /// Entry point — see the module doc. `path` is the source-relative path
 /// (used verbatim as `FrameworkEdge::src_path`).
 pub fn extract(path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let root = tree.root_node();
@@ -1031,7 +1031,7 @@ const DEVISE_OVERRIDE_CONTROLLERS: &[&str] = &[
 /// a `devise_for` nested inside a `namespace`/`scope` block is a
 /// documented gap.
 pub fn extract_devise_overrides(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1313,17 +1313,15 @@ end
 
     #[test]
     fn draw_file_include_emits_route_file_edges() {
-        let src = b"Observatory::Application.routes.draw do\n  draw(:visitors)\n  draw(:sky)\nend\n";
+        let src =
+            b"Observatory::Application.routes.draw do\n  draw(:visitors)\n  draw(:sky)\nend\n";
         let edges = extract("config/routes.rb", src);
         assert_eq!(kinds(&edges), vec!["route_file", "route_file"]);
         assert_eq!(
             edges[0].dst_path,
             Some("config/routes/visitors.rb".to_string())
         );
-        assert_eq!(
-            edges[1].dst_path,
-            Some("config/routes/sky.rb".to_string())
-        );
+        assert_eq!(edges[1].dst_path, Some("config/routes/sky.rb".to_string()));
         assert!(edges.iter().all(|e| matches!(e.trust, Trust::Likely)));
     }
 
@@ -1354,10 +1352,7 @@ Rails.application.routes.draw do
 end
 "#;
         let edges = extract("config/routes.rb", src);
-        assert_eq!(
-            dst_symbols(&edges),
-            vec!["sky/moons#destroy".to_string()]
-        );
+        assert_eq!(dst_symbols(&edges), vec!["sky/moons#destroy".to_string()]);
     }
 
     #[test]
@@ -1545,14 +1540,8 @@ end
     fn the_split_routes_file_shape_gets_every_address_too() {
         let src = b"# Everything above the roof.\nnamespace :sky do\n  resources :plates, only: %i[index show] do\n    resources :exposures, only: [:create]\n    member do\n      post :stack_exposures\n    end\n    collection do\n      get :find_blurred\n    end\n  end\nend\n";
         let edges = extract("config/routes/sky.rb", src);
-        assert_eq!(
-            address_of(&edges, "sky/plates#index"),
-            "GET /sky/plates"
-        );
-        assert_eq!(
-            address_of(&edges, "sky/plates#show"),
-            "GET /sky/plates/:id"
-        );
+        assert_eq!(address_of(&edges, "sky/plates#index"), "GET /sky/plates");
+        assert_eq!(address_of(&edges, "sky/plates#show"), "GET /sky/plates/:id");
         assert_eq!(
             address_of(&edges, "sky/plates#find_blurred"),
             "GET /sky/plates/find_blurred"

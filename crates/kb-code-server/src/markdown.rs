@@ -99,7 +99,7 @@ pub struct Fence {
 /// Markdown (there is barely such a thing); the only `Err` is
 /// `lang::parse`'s own defensive variants.
 pub fn outline(source: &[u8]) -> Result<DocOutline> {
-    let (tree, _language) = lang::parse("markdown", source)?;
+    let tree = lang::parse("markdown", source)?;
     let mut w = Walker {
         source,
         symbols: Vec::new(),
@@ -257,7 +257,7 @@ fn cap(s: &str) -> String {
 /// language kb-code can parse, in document order. See the module doc for
 /// the two shapes that are deliberately skipped.
 pub fn fenced_regions(source: &[u8]) -> Result<Vec<Fence>> {
-    let (tree, _language) = lang::parse("markdown", source)?;
+    let tree = lang::parse("markdown", source)?;
     let mut out = Vec::new();
     collect_fences(tree.root_node(), source, &mut out);
     Ok(out)

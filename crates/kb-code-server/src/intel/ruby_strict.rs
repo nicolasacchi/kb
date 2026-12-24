@@ -135,7 +135,7 @@ pub struct LocalsLane {
 /// caller's lookup over it is a `likely`-grade join by construction (which
 /// is fine — it only ever demotes).
 pub fn enclosing_hierarchy(source: &[u8], byte: usize) -> Vec<String> {
-    let Ok((tree, _)) = crate::lang::parse("ruby", source) else {
+    let Ok(tree) = crate::lang::parse("ruby", source) else {
         return Vec::new();
     };
     let root = tree.root_node();
@@ -232,7 +232,7 @@ fn mixin_constants(body: tree_sitter::Node<'_>, source: &[u8]) -> Vec<String> {
 /// construct, and finally to the whole file — always the LARGER region,
 /// never a smaller one, so the answer can only get stricter.
 pub fn encloses_dynamic_construct(source: &[u8], byte: usize) -> bool {
-    let Ok((tree, _)) = crate::lang::parse("ruby", source) else {
+    let Ok(tree) = crate::lang::parse("ruby", source) else {
         // Unparseable: refuse (cannot prove the absence of anything).
         return true;
     };

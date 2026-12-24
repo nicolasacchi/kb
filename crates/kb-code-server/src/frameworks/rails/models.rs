@@ -66,7 +66,7 @@ const CALLBACK_NAMES: &[&str] = &[
 /// `path` must already be gated to `app/models/**/*.rb`
 /// (`rails::is_model_file`).
 pub fn extract(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let Some(class_node) = find_first_class_or_module(tree.root_node()) else {
@@ -305,7 +305,7 @@ const CONCERN_SEARCH_ROOTS: &[&str] = &["app/models/concerns", "app/controllers/
 /// <snake>.rb`. Called from BOTH `is_model_file` and `is_controller_file`
 /// dispatch branches — see the module doc.
 pub fn extract_concern_includes(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let Some(class_node) = find_first_class_or_module(tree.root_node()) else {
@@ -431,10 +431,7 @@ mod tests {
             .filter(|e| e.kind == EdgeKind::Association)
             .collect();
         assert_eq!(assoc.len(), 1);
-        assert_eq!(
-            assoc[0].dst_path,
-            Some("app/models/booking.rb".to_string())
-        );
+        assert_eq!(assoc[0].dst_path, Some("app/models/booking.rb".to_string()));
         assert_eq!(assoc[0].trust, Trust::Likely);
     }
 
@@ -484,8 +481,7 @@ mod tests {
 
     #[test]
     fn callback_with_a_block_body_has_no_symbol_and_emits_nothing() {
-        let src =
-            b"class Tripod < ApplicationRecord\n  before_create { raise Foo if bar? }\nend\n";
+        let src = b"class Tripod < ApplicationRecord\n  before_create { raise Foo if bar? }\nend\n";
         let tmp = tempfile::tempdir().unwrap();
         let edges = extract(tmp.path(), "app/models/tripod.rb", src);
         assert!(edges.is_empty());

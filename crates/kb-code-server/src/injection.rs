@@ -177,10 +177,7 @@ pub fn guest_langs(host_lang: &str) -> Vec<&'static str> {
 /// this is the same "declare only what a consumer actually reads" rule
 /// invariant 15's route walk enforces one layer up.
 pub fn is_paintable_guest(lang: &str) -> bool {
-    match crate::syntax::row_for_lang(lang) {
-        Some(row) => row.engine.is_scanner() || crate::lang::highlights_query(lang).is_some(),
-        None => false,
-    }
+    crate::syntax::row_for_lang(lang).is_some_and(|row| row.plan().highlight)
 }
 
 /// Every region in `source`, parsing the host itself.
@@ -193,7 +190,7 @@ pub fn is_paintable_guest(lang: &str) -> bool {
 pub fn regions(host_lang: &str, source: &[u8]) -> Vec<Region> {
     match host_lang {
         "erb" => match lang::parse("erb", source) {
-            Ok((tree, _)) => erb_regions(tree.root_node(), source),
+            Ok(tree) => erb_regions(tree.root_node(), source),
             Err(_) => Vec::new(),
         },
         "haml" => {

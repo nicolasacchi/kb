@@ -27,7 +27,7 @@ use tree_sitter::Node;
 /// `path` is any Ruby file already dispatched here (controller, model,
 /// job, or mailer — jobs/mailers can enqueue/deliver each other).
 pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -44,7 +44,7 @@ pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<Fram
 /// `path` is an ERB file (view or component template) already dispatched
 /// here.
 pub fn extract_from_erb(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("erb", bytes) else {
+    let Ok(tree) = crate::lang::parse("erb", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();

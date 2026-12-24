@@ -186,7 +186,7 @@ pub fn extract_comments(
 ) -> Result<CommentExtraction, LangError> {
     let text = String::from_utf8_lossy(source);
     let src_lines: Vec<&str> = text.lines().collect();
-    let (tree, _) = lang::parse(lang_id, source)?;
+    let tree = lang::parse(lang_id, source)?;
 
     let mut nodes: Vec<tree_sitter::Node<'_>> = Vec::new();
     collect_comment_nodes(tree.root_node(), &mut nodes);
