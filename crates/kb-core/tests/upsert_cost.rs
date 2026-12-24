@@ -2,7 +2,8 @@
 //! behind on disk (ignored; run explicitly, or through
 //! `.github/workflows/perf-fts.yml` with `measure: upserts`).
 //!
-//!   cargo test --profile fast -p kb-core --test upsert_cost -- --ignored --nocapture
+//!   cargo test --profile fast -p kb-core --test upsert_cost -- \
+//!     --exact storing_a_document_again --ignored --nocapture
 //!
 //! The table has the shape of a corpus of captured sessions: `code` up to
 //! 32 KiB, a vector, and atlas coordinates on most rows, which a captured
@@ -11,6 +12,12 @@
 //! starts from a copy of one table and replays the same writes. The first line
 //! is what the daemon does; the last columns say whether the others end with
 //! the same rows and the same search results.
+//!
+//! `a_table_full_of_vector_segments` (`measure: old-table`) looks at one table
+//! that such writes have had for weeks under an older build: every write left a
+//! fragment and a part of the vector index behind. It shows what an upsert and
+//! a search cost there, what repairing it costs, and the same table afterwards.
+//! `KB_OLD_TABLE_DOCS` and `KB_OLD_TABLE_PARTS` change its size.
 //!
 //! `KB_UPSERT_DOCS` and `KB_UPSERT_RECAPTURES` change the size. Bytes read and
 //! written are what this process asked the system for (`/proc/self/io`, so Linux
@@ -25,13 +32,22 @@ use arrow::record_batch::{RecordBatch, RecordBatchIterator};
 use bench_corpus::{
     copy_tree, mib, millis, next_session, publish, session_id, setting, Rng, Vocabulary,
 };
-use kb_core::storage::lance::{LanceOptions, Storage, TABLE_NAME};
+use futures::TryStreamExt;
+use kb_core::storage::lance::{
+    LanceOptions, Storage, COMPACT_TARGET_ROWS_PER_FRAGMENT, TABLE_NAME, VECTOR_INDEX_MIN_ROWS,
+};
 use kb_core::storage::schema::{docs_to_batches, Doc};
 use lance::dataset::transaction::{Operation, Transaction, UpdateMode};
 use lance::dataset::{CommitBuilder, InsertBuilder, WriteMode, WriteParams};
+use lance::index::DatasetIndexExt;
 use lance::Dataset;
+use lancedb::index::{vector::IvfPqIndexBuilder, Index};
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
+use lancedb::table::{CompactionOptions, OptimizeAction, OptimizeOptions};
 use lancedb::Table;
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
@@ -443,6 +459,300 @@ fn same_answers(want: &[Hits], got: &[Hits]) -> bool {
                 .zip(got)
                 .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= 1e-4 * a.1.abs())
     })
+}
+
+const VECTOR_INDEX: &str = "embedding_idx";
+/// Rows asked for per vector query.
+const NEAREST: u32 = 10;
+/// Vector queries and upserts timed per table.
+const TRIES: usize = 20;
+
+/// `docs` rows under one vector index, then one of them after the other stored
+/// again, each time with an index part for just that row. Compactions of older
+/// builds ended with that step.
+async fn make_old_table(dir: &Path, words: &Vocabulary, docs: usize, parts: usize) {
+    // Lance's own cache sizes: every part added opens all the others.
+    let dim = Some(DIM as i32);
+    let storage = Storage::open(dir, dim).await.unwrap();
+    for first in (0..docs).step_by(250) {
+        let batch: Vec<Doc> = (first..docs.min(first + 250))
+            .map(|session| capture(words, session, 0))
+            .collect();
+        storage.upsert_docs(&batch).await.unwrap();
+    }
+    storage.compact_all().await.unwrap();
+
+    let table = open_table(&storage).await;
+    // Lance joins the partitions of a small index until one is left.
+    let index = Index::IvfPq(IvfPqIndexBuilder::default().num_partitions(1));
+    table
+        .create_index(&["embedding"], index)
+        .execute()
+        .await
+        .unwrap();
+    for session in 0..parts {
+        merge(&table, captured_row(&capture(words, session, 1)), false).await;
+        let one_more = OptimizeOptions::append().index_names(vec![VECTOR_INDEX.into()]);
+        table
+            .optimize(OptimizeAction::Index(one_more))
+            .await
+            .unwrap();
+    }
+    let storage = Storage::open(dir, dim).await.unwrap();
+    storage.update_fts_index().await.unwrap();
+    // The copies need the current version only.
+    storage.prune_old_versions(0).await.unwrap();
+}
+
+/// What each commit writes again, and what a search has to open.
+struct Shape {
+    manifest: u64,
+    parts: usize,
+    fragments: usize,
+}
+
+async fn shape(dir: &Path) -> Shape {
+    let table = open_table(&open(dir).await).await;
+    let dataset = snapshot(&table).await;
+    let manifest = dataset.manifest_location();
+    let indices = dataset.load_indices().await.unwrap();
+    Shape {
+        manifest: manifest.size.unwrap_or_else(|| {
+            let file = Path::new("/").join(manifest.path.to_string());
+            std::fs::metadata(file).unwrap().len()
+        }),
+        parts: indices.iter().filter(|i| i.name == VECTOR_INDEX).count(),
+        fragments: dataset.fragments().len(),
+    }
+}
+
+/// The nearest rows without any index.
+async fn exact(table: &Table, vector: &[f32]) -> HashSet<String> {
+    let batches: Vec<RecordBatch> = table
+        .query()
+        .nearest_to(vector.to_vec())
+        .unwrap()
+        .bypass_vector_index()
+        .limit(NEAREST as usize)
+        .select(Select::columns(&["id"]))
+        .execute()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let mut ids = HashSet::new();
+    for batch in &batches {
+        let column = batch.column_by_name("id").unwrap().as_string::<i32>();
+        ids.extend(column.iter().flatten().map(String::from));
+    }
+    ids
+}
+
+fn median(mut times: Vec<Duration>) -> f64 {
+    times.sort_unstable();
+    millis(times[times.len() / 2])
+}
+
+/// A table in use.
+struct InUse {
+    first_vector: Duration,
+    first_vector_read: u64,
+    vector_ms: f64,
+    /// Share of the really nearest rows that were found.
+    recall: f64,
+    text_ms: f64,
+    text: Vec<Hits>,
+    upsert_ms: f64,
+    upsert_read: u64,
+    upsert_written: u64,
+}
+
+async fn in_use(dir: &Path, words: &Vocabulary, docs: usize, queries: &[String]) -> InUse {
+    let storage = open(dir).await;
+    let table = open_table(&storage).await;
+    let mut rng = Rng(0xBEEF);
+    let mut times = Vec::with_capacity(TRIES);
+    let mut first_read = 0;
+    let mut found = 0;
+    for nth in 0..TRIES {
+        let vector: Vec<f32> = (0..DIM).map(|_| rng.unit() as f32 - 0.5).collect();
+        let before = Io::now();
+        let started = Instant::now();
+        let hits = storage.vector_query(&vector, NEAREST).await.unwrap();
+        times.push(started.elapsed());
+        if nth == 0 {
+            first_read = Io::now().since(before).read;
+        }
+        let nearest = exact(&table, &vector).await;
+        found += hits.iter().filter(|hit| nearest.contains(&hit.id)).count();
+    }
+    let first_vector = times[0];
+    let vector_ms = median(times);
+
+    let text = answers(&storage, queries).await;
+    let mut times = Vec::with_capacity(queries.len());
+    for query in queries {
+        let started = Instant::now();
+        storage.bm25_query(query, DEPTH, false).await.unwrap();
+        times.push(started.elapsed());
+    }
+    let text_ms = median(times);
+
+    // Last: these change the table.
+    let mut times = Vec::with_capacity(TRIES);
+    let before = Io::now();
+    for nth in 0..TRIES {
+        let doc = capture(words, docs - 1 - nth, 2);
+        let started = Instant::now();
+        storage.upsert_docs(&[doc]).await.unwrap();
+        times.push(started.elapsed());
+    }
+    let io = Io::now().since(before);
+    InUse {
+        first_vector,
+        first_vector_read: first_read,
+        vector_ms,
+        recall: found as f64 / (TRIES * NEAREST as usize) as f64,
+        text_ms,
+        text,
+        upsert_ms: median(times),
+        upsert_read: io.read / TRIES as u64,
+        upsert_written: io.written / TRIES as u64,
+    }
+}
+
+/// Run one step of the repair and add its line to `report`.
+async fn step(report: &mut String, name: &str, dir: &Path, work: impl Future<Output = ()>) {
+    let before = Io::now();
+    let started = Instant::now();
+    work.await;
+    let took = started.elapsed();
+    let io = Io::now().since(before);
+    let left = shape(dir).await;
+    writeln!(
+        report,
+        "| {name} | {:.0} | {:.1} | {:.1} | {} | {} |",
+        millis(took),
+        mib(io.read),
+        mib(io.written),
+        left.parts,
+        left.fragments,
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement: minutes of CPU time and a few GB of disk"]
+async fn a_table_full_of_vector_segments() {
+    let docs = setting("KB_OLD_TABLE_DOCS", 5_000);
+    let parts = setting("KB_OLD_TABLE_PARTS", 1_400);
+    assert!(docs >= 256, "too few rows to train a vector index");
+    assert!(parts > 0 && parts + TRIES <= docs, "one row for each part");
+    let vocabulary = Vocabulary::new();
+    let queries = vocabulary.queries();
+
+    let old = tempfile::tempdir().unwrap();
+    make_old_table(old.path(), &vocabulary, docs, parts).await;
+
+    let mut repair = String::from(
+        "\nWhat the repair costs. Reads go on meanwhile, writes to this corpus wait.\n\n\
+         | step | ms | read MiB | written MiB | vector index parts left | fragments left |\n\
+         |---|---|---|---|---|---|\n",
+    );
+    {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(old.path(), dir.path());
+        let table = open_table(&open(dir.path()).await).await;
+        let options = CompactionOptions {
+            target_rows_per_fragment: COMPACT_TARGET_ROWS_PER_FRAGMENT,
+            ..CompactionOptions::default()
+        };
+        let compact = OptimizeAction::Compact {
+            options,
+            remap_options: None,
+        };
+        let name = "for comparison: a compaction with the parts in place";
+        step(&mut repair, name, dir.path(), async {
+            table.optimize(compact).await.unwrap();
+        })
+        .await;
+    }
+    let repaired = tempfile::tempdir().unwrap();
+    copy_tree(old.path(), repaired.path());
+    {
+        let dir = repaired.path();
+        let storage = open(dir).await;
+        step(&mut repair, "index update", dir, async {
+            storage.update_search_indexes().await.unwrap();
+        })
+        .await;
+        step(&mut repair, "compaction", dir, async {
+            storage.compact_all().await.unwrap();
+        })
+        .await;
+        step(&mut repair, "old index files deleted", dir, async {
+            storage.gc_orphan_index_dirs_with_grace(0).await;
+        })
+        .await;
+        step(&mut repair, "both again, nothing changed", dir, async {
+            storage.update_search_indexes().await.unwrap();
+            storage.compact_all().await.unwrap();
+        })
+        .await;
+    }
+
+    let mut report = format!(
+        "## A table full of vector index parts\n\n\
+         {docs} documents, {parts} of them stored again one at a time, each with a fragment \
+         and a vector index part of its own. Upserts are per document.\n\n\
+         | table | manifest KiB | vector index parts | fragments | upsert p50 ms \
+         | upsert read MiB | upsert written MiB | first vector query ms | it read MiB \
+         | vector query p50 ms | nearest {NEAREST} found | full-text query p50 ms |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    let mut text: Vec<Vec<Hits>> = Vec::new();
+    for (name, dir) in [
+        ("as an older build left it", old.path()),
+        ("repaired", repaired.path()),
+    ] {
+        let shape = shape(dir).await;
+        let used = in_use(dir, &vocabulary, docs, &queries).await;
+        writeln!(
+            report,
+            "| {name} | {:.0} | {} | {} | {:.1} | {:.2} | {:.2} | {:.0} | {:.1} | {:.1} \
+             | {:.0} % | {:.1} |",
+            shape.manifest as f64 / 1024.0,
+            shape.parts,
+            shape.fragments,
+            used.upsert_ms,
+            mib(used.upsert_read),
+            mib(used.upsert_written),
+            millis(used.first_vector),
+            mib(used.first_vector_read),
+            used.vector_ms,
+            used.recall * 100.0,
+            used.text_ms,
+        )
+        .unwrap();
+        if dir == repaired.path() {
+            let wanted = usize::from(docs as u64 >= VECTOR_INDEX_MIN_ROWS);
+            assert_eq!(shape.parts, wanted, "vector index parts left");
+            let few = docs / COMPACT_TARGET_ROWS_PER_FRAGMENT + 2;
+            assert!(shape.fragments <= few, "{} fragments", shape.fragments);
+            assert!(
+                wanted > 0 || used.recall > 0.999,
+                "a scan finds the nearest rows"
+            );
+        }
+        text.push(used.text);
+    }
+    report.push_str(&repair);
+    publish(&report);
+    assert!(
+        same_answers(&text[0], &text[1]),
+        "the repair moved a full-text answer"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
