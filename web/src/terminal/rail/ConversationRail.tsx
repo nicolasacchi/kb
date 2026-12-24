@@ -8,7 +8,7 @@
 // loaded (and says what it searched), turns can carry browser-local notes. All text is rendered as text nodes. No
 // xterm import (registerTabs.ts keeps this out of the terminal chunk).
 
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import type { ConvRow } from "../../api/generated/ConvRow";
@@ -17,9 +17,11 @@ import { normalizeFindQuery, useConvFind } from "../../hooks/useConvFind";
 import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/pendingJump";
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
+import { useDraft } from "../drafts";
+import { goToNewText, newSince, sinceText, useVisit } from "../looked";
 import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
-import { useResend } from "./resend/useResend";
+import { useResend, type ResendApi } from "./resend/useResend";
 import { ConversationList, NOTE_CAP_MESSAGE, type ConvListHandle, type RowBookmarks, type RowNotes } from "./ConversationList";
 import { ConvFindCaption, ConvFindResults, type FindCaption } from "./ConvFindPanel";
 import { ConvFilterRow, ConvMetaRow, ConvPagerNotes, ConvSearchBar } from "./ConvPagerBar";
@@ -39,12 +41,29 @@ export function ConversationRail(): ReactElement {
   // only for a captured session: a live-only (capture_pending) one has none and would 404.
   const { detail, project, state: bound, failed } = useTermProject();
   const q = useConversation(bound === "captured" ? sid : undefined);
-  const resend = useResend({ termId, harness, sid, projectSlug: project, presumed });
+  // `useResend` answers a fresh object every render. The rows are memoised, so they get one that
+  // changes only when one of its fields does (its callbacks are already stable).
+  const sent = useResend({ termId, harness, sid, projectSlug: project, presumed });
+  const sendCaption = sent.state.ok ? null : sent.state.caption;
+  const { busy: sendBusy, project: sendProject, phone, note: sendNote, pastePrompt, pasteExcerpt, saveToQueue } = sent;
+  const resend = useMemo<ResendApi>(
+    () => ({
+      state: sendCaption === null ? { ok: true } : { ok: false, caption: sendCaption },
+      busy: sendBusy,
+      project: sendProject,
+      phone,
+      note: sendNote,
+      pastePrompt,
+      pasteExcerpt,
+      saveToQueue,
+    }),
+    [sendCaption, sendBusy, sendProject, phone, sendNote, pastePrompt, pasteExcerpt, saveToQueue],
+  );
   const note = presumed ? <PresumedCaption className="kb-convrail__hint" /> : null;
   const paging = useConvPaging(sid, q.data);
   const [filter, setFilter] = useState<ConvFilter>("all");
   const [mine, setMine] = useState(false);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useDraft(termId, "conversation-find");
   const [searchOpen, setSearchOpen] = useState(false);
   const [hintOpen, setHintOpen] = useState(false);
   const [bmCursor, setBmCursor] = useState<string | null>(null);
@@ -69,6 +88,16 @@ export function ConversationRail(): ReactElement {
 
   const effFilter: ConvFilter = filter === "bookmarks" && !bmEnabled ? "all" : filter;
   const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, marked), [paging.rows, effFilter, marked]);
+  // What is new since the operator last looked (`looked.ts`). The line stands before the first new turn the filter shows.
+  const visit = useVisit(bmEnabled ? sid : undefined);
+  const since = useMemo(() => newSince(paging.rows, visit, !paging.allHeld, "prompt"), [paging.rows, visit, paging.allHeld]);
+  const line = useMemo(() => {
+    if (since === null || since.id === null) return null;
+    const first = paging.rows.findIndex((r) => r.id === since.id);
+    const fresh = new Set(paging.rows.slice(first, first + since.count).map((r) => r.id));
+    const at = shown.find((r) => fresh.has(r.id));
+    return at === undefined ? null : { id: at.id, text: sinceText(since.count, "prompt") };
+  }, [since, paging.rows, shown]);
   const shownIds = useMemo(() => new Set(shown.map((r) => r.id)), [shown]);
   const clientIds = useMemo(() => matchIds(shown, query, mine, notes.notes), [shown, query, mine, notes.notes]);
   // CONV3: with turns not loaded the find asks the server over the whole session (Mine only = prompt
@@ -133,9 +162,11 @@ export function ConversationRail(): ReactElement {
     setBmCursor(bmIds[next]);
     listRef.current?.scrollToId(bmIds[next], "center");
   };
+  // The cursor is resolved here so a step that lands nowhere new leaves the rows' props equal.
+  const rowCursor = bmCursor !== null && marked.has(bmCursor) ? bmCursor : null;
   const rowBookmarks = useMemo<RowBookmarks | null>(
-    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: bmCursor !== null && marked.has(bmCursor) ? bmCursor : null, toggle: (id) => void bookmarkToggle(id) } : null),
-    [bmEnabled, bookmarks.set, marked, bookmarkToggle, bmCursor],
+    () => (bmEnabled ? { has: (id) => bookmarks.set.has(id), cursor: rowCursor, toggle: (id) => void bookmarkToggle(id) } : null),
+    [bmEnabled, bookmarks.set, bookmarkToggle, rowCursor],
   );
   const rowNotes = useMemo<RowNotes | null>(
     () => (bmEnabled ? { get: (id) => notes.notes[id], save: notes.save, remove: notes.remove } : null),
@@ -144,6 +175,11 @@ export function ConversationRail(): ReactElement {
   const onShowHit = (id: string): void => {
     setPinned(id);
     listRef.current?.scrollToId(id, "center");
+  };
+  const onSince = (): void => {
+    if (line !== null) listRef.current?.scrollToId(line.id, "center");
+    // Further up than what is loaded: to the top, the nearest to it there is.
+    else listRef.current?.scrollEdge("top");
   };
   const onSearchToggle = (): void => {
     if (searchOpen || query !== "") {
@@ -185,6 +221,13 @@ export function ConversationRail(): ReactElement {
     const t = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(t);
   }, []);
+
+  // The reader links: stable while the capture's path and corpus are, so the tick above (which
+  // re-renders this component, not the list) hands the list the same function.
+  const rel = detail?.source_relative;
+  const kb = q.data?.kind === "ok" ? q.data.kb : "";
+  const hrefForId = useCallback((id: string): string | null => (rel && kb ? jumpHref(kb, rel, id) : null), [rel, kb]);
+  const hrefFor = useCallback((r: ConvRow): string | null => hrefForId(r.id), [hrefForId]);
 
   if (!sid) {
     return (
@@ -258,7 +301,7 @@ export function ConversationRail(): ReactElement {
     );
   }
 
-  const { conversation, kb } = q.data;
+  const { conversation } = q.data;
   if (paging.rows.length === 0) {
     return (
       <div className="kb-convrail" data-testid="conv-rail">
@@ -269,9 +312,6 @@ export function ConversationRail(): ReactElement {
   }
   const stale = q.isError;
   const missing = missingBookmarks(paging.rows, notes.ids.length === 0 ? bookmarks.ids : Array.from(marked));
-  const rel = detail?.source_relative;
-  const hrefForId = (id: string): string | null => (rel && kb ? jumpHref(kb, rel, id) : null);
-  const hrefFor = (r: ConvRow): string | null => hrefForId(r.id);
   const findCaption: FindCaption | null =
     lane === null
       ? null
@@ -328,6 +368,11 @@ export function ConversationRail(): ReactElement {
         />
         {hintOpen ? <p className="kb-convrail__hint">{LIVE_CAPTURE_HINT}</p> : null}
         <ConvPagerNotes paging={paging} />
+        {since !== null && (since.id === null || line !== null) ? (
+          <button type="button" className="kb-convrail__btn kb-convrail__sincego" data-testid="conv-jump-since" onClick={onSince}>
+            {goToNewText(since, "prompt")}
+          </button>
+        ) : null}
         {stale ? (
           <p className="kb-convrail__hint" data-testid="conv-stale" role="status">
             Refresh failed; showing the last loaded turns.
@@ -381,6 +426,7 @@ export function ConversationRail(): ReactElement {
       ) : (
         <ConversationList
           ref={listRef}
+          termId={termId}
           rows={shown}
           hrefFor={hrefFor}
           resend={resend}
@@ -390,6 +436,7 @@ export function ConversationRail(): ReactElement {
           bookmarks={rowBookmarks}
           notes={rowNotes}
           copyAnswer={copyAnswer}
+          line={line}
         />
       )}
     </div>

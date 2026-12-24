@@ -30,9 +30,7 @@ use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::card::CAPTURE_PENDING_REASON;
 use kb_core::sessions::checks::Outcome;
 use kb_core::sessions::session_brief::*;
-use kb_core::sessions::view::{
-    conversation, session_view, ConvOpts, SessionView, TailBlocks, ViewOptions,
-};
+use kb_core::sessions::view::{conversation, ConvOpts, SessionView};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -185,9 +183,10 @@ async fn resolve_prefix(state: &Arc<KbHandles>, prefix: &str, q: &Quoter) -> Pre
 async fn load_view(
     state: &Arc<KbHandles>,
     session_id: &str,
+    parts: &[kb_core::storage::sqlite::SegmentPart],
     secrets: bool,
 ) -> Result<Arc<SessionView>, &'static str> {
-    let Some((kb, artifact_id, abs, mtime_unix)) = locate_capture(state, session_id).await else {
+    let Some(capture) = locate_capture(state, session_id).await else {
         return Err(REASON_TRANSCRIPT_UNREADABLE);
     };
     let scrub = ScrubOptions {
@@ -195,37 +194,15 @@ async fn load_view(
         ..ScrubOptions::default()
     };
     let tag = if secrets { "s" } else { "" };
-    if let Some(c) = super::sessions_chain_view::chain_view(state, session_id, scrub, tag).await {
-        return Ok(c.view);
+    if let Some(m) = super::sessions_chain_view::members(state, parts).await {
+        if let Some(c) = super::sessions_chain_view::chain_view(state, &m, scrub, tag).await {
+            return Ok(c.view);
+        }
     }
-    if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, tag) {
-        return Ok(hit);
-    }
-    let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&abs)).await;
-    let Ok(Ok(html)) = read else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let Some(jsonl) = kb_core::sessions::recover_jsonl_from_capture(&html) else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let built = tokio::task::spawn_blocking(move || {
-        let text = if scrub.any() {
-            scrub_transcript(&jsonl, &scrub).0
-        } else {
-            jsonl
-        };
-        let tail = TailBlocks::from_html(&html);
-        session_view(&text, &tail, &ViewOptions::default())
-    })
-    .await;
-    let Ok(view) = built else {
-        return Err(REASON_TRANSCRIPT_UNREADABLE);
-    };
-    let view = Arc::new(view);
-    state
-        .view_cache
-        .put(&kb, &artifact_id, mtime_unix, tag, view.clone());
-    Ok(view)
+    super::sessions_chain_view::single_view(state, &capture, scrub, tag)
+        .await
+        .map(|served| served.view)
+        .map_err(|_| REASON_TRANSCRIPT_UNREADABLE)
 }
 
 /// Pending asks of the conversation projection. `conversation()` marks an ask
@@ -349,9 +326,9 @@ async fn build_capture_brief(
         vec![sid.clone()]
     };
     let (summary, stored, view) = tokio::join!(
-        summary_lane(state, session, &sid),
+        summary_lane(state, session, &sid, &parts),
         stored_lanes(state, session, &ids),
-        load_view(state, &sid, q.scrub),
+        load_view(state, &sid, &parts, q.scrub),
     );
     // A chain's evidence (verdict, checks) is the TAIL part's: the last
     // slice holds the most recent edits and the checks that followed them.

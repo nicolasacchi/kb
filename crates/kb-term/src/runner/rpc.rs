@@ -10,6 +10,10 @@
 //! release_size, grid. Media (raw bytes after a `{"len":N}` header) is
 //! answered by the connection handler in `server`, not by `dispatch`.
 //!
+//! A tmux client start costs hundreds of ms on a loaded host, so an op asks
+//! about its own session only, and input through a viewer that is already
+//! open asks nothing (`viewer_ready`).
+//!
 //! Success payloads for the T9 ops (viewer, paste, grid, empty) are
 //! typed `Serialize` structs from [`crate::wire`] (`ViewerData`,
 //! `PasteData`, `GridData`, `EmptyData`) so the wire map stays
@@ -21,18 +25,22 @@ use serde_json::{json, Value};
 use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
+use crate::runner::exec;
 use crate::runner::files;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
+use crate::runner::meta;
 use crate::runner::recent;
+use crate::runner::search;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
 use crate::runner::term_sessions;
 use crate::runner::upload;
 use crate::runner::{Runner, RunnerError};
 use crate::wire::{
-    EmptyData, FileData, GridData, PasteData, Request, Response, UploadBeginData, ViewerData,
+    EmptyData, ExistsData, FileData, GridData, PasteData, Request, Response, UploadBeginData,
+    ViewerData,
 };
 
 /// Parse an enveloped request line. The envelope is `{v, id, op, ...}`;
@@ -138,6 +146,77 @@ fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
     Ok(real)
 }
 
+/// Whether `viewer` of session `id` can take input right now, answered
+/// without starting a process: the holder socket is there and the viewer's
+/// hidden client is still attached. That client is a tmux client of this
+/// very holder, so it ends when the holder does and its pump closes; a kill
+/// also removes the socket. `false` means "ask the holder", not "dead".
+async fn viewer_ready<S: Supervisor>(runner: &Runner<S>, id: &str, viewer: &str) -> bool {
+    runner.holder_socket(id).exists()
+        && runner
+            .viewer_pump(id, viewer)
+            .await
+            .is_some_and(|pump| !pump.is_closed())
+}
+
+/// The checks every input op (`keys`, `paste`, `enter`) makes before it
+/// touches the pane, in reply order: the id grammar, the viewer grammar, a
+/// live session, an open viewer. The holder is asked only when the viewer
+/// is not ready.
+async fn require_input_viewer<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    viewer: &str,
+) -> Result<(), RunnerError> {
+    if !valid_id(id) {
+        return Err(RunnerError::InvalidId);
+    }
+    runner.reap_anchor_closed_viewers(id).await;
+    if !crate::viewer::valid_viewer(viewer) {
+        return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
+    }
+    if viewer_ready(runner, id, viewer).await {
+        return Ok(());
+    }
+    if !runner.session_live(id).await {
+        return Err(RunnerError::NoSession(format!("no session {id}")));
+    }
+    if !runner.has_viewer(id, viewer).await {
+        return Err(RunnerError::NoViewer(format!(
+            "no viewer `{viewer}` for {id}"
+        )));
+    }
+    Ok(())
+}
+
+/// How long typed bytes wait for a hidden client that is still starting.
+const CLIENT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Type `bytes` through a hidden client, once it has taken over its pty.
+/// tmux sets the pty raw before it first draws, so its first output is the
+/// signal. Bytes written earlier pass the pty's line discipline: Enter
+/// arrives as a newline, and C-c signals the client. An open viewer has long
+/// drawn and waits for nothing.
+async fn type_bytes(
+    pump: &crate::responder::PumpHandle,
+    bytes: Vec<u8>,
+) -> Result<(), RunnerError> {
+    let start = std::time::Instant::now();
+    while pump.bytes_drained() == 0 && !pump.is_closed() && start.elapsed() < CLIENT_START_WAIT {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    pump.write(bytes).await
+}
+
+/// Record the `paste_only` flag of `id`. The durable option is written only
+/// when the flag changes: each write is a tmux process, and most input
+/// leaves the flag as it was.
+async fn note_paste_only<S: Supervisor>(runner: &Runner<S>, id: &str, value: bool) {
+    if runner.paste_only(id).await != value {
+        runner.set_paste_only(id, value).await;
+    }
+}
+
 /// Dispatch one parsed request against the runner.
 pub async fn dispatch<S: Supervisor>(runner: &Runner<S>, req: &Request) -> Response {
     match dispatch_inner(runner, req).await {
@@ -204,6 +283,15 @@ async fn dispatch_inner<S: Supervisor>(
             }
             Ok(reply)
         }
+        // BPH-A4: remove a stale entry's leftovers, never a live holder. A
+        // holder that answers is `not-stale` (409 at the daemon).
+        Request::Reap { id } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            kill::reap_session(runner, id).await?;
+            Ok(json!({"stale_removed": true}))
+        }
         Request::Resize { id, cols, rows } => {
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
@@ -230,15 +318,16 @@ async fn dispatch_inner<S: Supervisor>(
             if !crate::viewer::valid_viewer(viewer) {
                 return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
             }
-            if !runner.session_live(id).await {
-                return Err(RunnerError::NoSession(format!("no session {id}")));
+            runner.reap_anchor_closed_viewers(id).await;
+            // The web relay opens its viewer before every input call, so
+            // the open viewer is the common case and costs no process.
+            if !viewer_ready(runner, id, viewer).await {
+                let Some((cols, rows)) = runner.current_grid(id).await else {
+                    return Err(RunnerError::NoSession(format!("no session {id}")));
+                };
+                runner.viewer_open(id, viewer, cols, rows).await?;
+                tracing::info!(id, viewer, "viewer opened");
             }
-            let (cols, rows) = runner
-                .current_grid(id)
-                .await
-                .unwrap_or((runner.cfg.default_cols, runner.cfg.default_rows));
-            runner.viewer_open(id, viewer, cols, rows).await?;
-            tracing::info!(id, viewer, "viewer opened");
             Ok(serde_json::to_value(&ViewerData {
                 viewer: viewer.clone(),
             })
@@ -262,21 +351,7 @@ async fn dispatch_inner<S: Supervisor>(
             .map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         Request::Keys { id, viewer, input } => {
-            if !valid_id(id) {
-                return Err(RunnerError::InvalidId);
-            }
-            runner.reap_anchor_closed_viewers(id).await;
-            if !crate::viewer::valid_viewer(viewer) {
-                return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
-            }
-            if !runner.session_live(id).await {
-                return Err(RunnerError::NoSession(format!("no session {id}")));
-            }
-            if !runner.has_viewer(id, viewer).await {
-                return Err(RunnerError::NoViewer(format!(
-                    "no viewer `{viewer}` for {id}"
-                )));
-            }
+            require_input_viewer(runner, id, viewer).await?;
             // A local attach that no longer owns the grid never types.
             crate::runner::grid::check_input(runner, id, viewer).await?;
             let bytes = decode_keys_input(input)?;
@@ -284,30 +359,16 @@ async fn dispatch_inner<S: Supervisor>(
                 .viewer_pump(id, viewer)
                 .await
                 .ok_or_else(|| RunnerError::NoViewer(format!("no viewer `{viewer}` for {id}")))?;
-            pump.write(bytes).await?;
-            runner.set_paste_only(id, false).await;
+            type_bytes(&pump, bytes).await?;
+            note_paste_only(runner, id, false).await;
             Ok(serde_json::to_value(&EmptyData {})
                 .map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         Request::Paste { id, viewer, text } => {
-            if !valid_id(id) {
-                return Err(RunnerError::InvalidId);
-            }
-            runner.reap_anchor_closed_viewers(id).await;
-            if !crate::viewer::valid_viewer(viewer) {
-                return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
-            }
-            if !runner.session_live(id).await {
-                return Err(RunnerError::NoSession(format!("no session {id}")));
-            }
-            if !runner.has_viewer(id, viewer).await {
-                return Err(RunnerError::NoViewer(format!(
-                    "no viewer `{viewer}` for {id}"
-                )));
-            }
+            require_input_viewer(runner, id, viewer).await?;
             crate::runner::grid::check_input(runner, id, viewer).await?;
             let outcome = crate::runner::paste::paste_text(runner, &runner.tmux, id, text).await?;
-            runner.set_paste_only(id, outcome.paste_only).await;
+            note_paste_only(runner, id, outcome.paste_only).await;
             Ok(serde_json::to_value(&PasteData {
                 paste_only: outcome.paste_only,
                 bracketed: outcome.bracketed,
@@ -320,21 +381,7 @@ async fn dispatch_inner<S: Supervisor>(
             blocked,
             from_composer,
         } => {
-            if !valid_id(id) {
-                return Err(RunnerError::InvalidId);
-            }
-            runner.reap_anchor_closed_viewers(id).await;
-            if !crate::viewer::valid_viewer(viewer) {
-                return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
-            }
-            if !runner.session_live(id).await {
-                return Err(RunnerError::NoSession(format!("no session {id}")));
-            }
-            if !runner.has_viewer(id, viewer).await {
-                return Err(RunnerError::NoViewer(format!(
-                    "no viewer `{viewer}` for {id}"
-                )));
-            }
+            require_input_viewer(runner, id, viewer).await?;
             crate::runner::grid::check_input(runner, id, viewer).await?;
             let last_paste_only = runner.paste_only(id).await;
             crate::runner::enter::enter_gate(*blocked, *from_composer, last_paste_only)?;
@@ -346,8 +393,8 @@ async fn dispatch_inner<S: Supervisor>(
                 .viewer_pump(id, viewer)
                 .await
                 .ok_or_else(|| RunnerError::NoViewer(format!("no viewer `{viewer}` for {id}")))?;
-            pump.write(vec![0x0d]).await?;
-            runner.set_paste_only(id, false).await;
+            type_bytes(&pump, vec![0x0d]).await?;
+            note_paste_only(runner, id, false).await;
             Ok(serde_json::to_value(&EmptyData {})
                 .map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
@@ -407,6 +454,39 @@ async fn dispatch_inner<S: Supervisor>(
                 owner: state.owner.clone(),
             })
             .map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // The daemon asks this before it mints a WebSocket ticket, on every
+        // connect of every tab: a look at the holder socket, no process. A
+        // stale socket exists, exactly as it is listed.
+        Request::Exists { id } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            Ok(serde_json::to_value(&ExistsData {
+                exists: runner.holder_socket(id).exists(),
+            })
+            .map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // The label and the pin go to the holder as they are asked for; the
+        // label text is the operator's and is never logged.
+        Request::SetMeta { id, label, pinned } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let data = meta::set_meta(runner, id, label.as_deref(), *pinned).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // SEARCH: one text in every terminal. Only its length and the counts
+        // may reach a log line, never the text or a hit.
+        Request::Search { text } => {
+            let data = search::search(runner, text).await?;
+            tracing::debug!(
+                text_len = text.len(),
+                searched = data.searched,
+                skipped = data.skipped,
+                "search finished"
+            );
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         Request::Typed { id, viewer } => {
             if !valid_id(id) {
@@ -521,10 +601,12 @@ async fn dispatch_inner<S: Supervisor>(
         Request::TermSessions {} => {
             let entries = discovery::list_sessions(runner).await;
             let dir = term_sessions::sessions_dir();
+            let omp = crate::runner::tail::omp_agent_dir();
             let out = blocking(move || {
-                Ok(term_sessions::attest_all(
+                Ok(term_sessions::attest_all_with(
                     &entries,
                     dir.as_deref(),
+                    omp.as_deref(),
                     std::path::Path::new("/proc"),
                 ))
             })
@@ -569,6 +651,31 @@ async fn dispatch_inner<S: Supervisor>(
                 }
             })
             .await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // EXEC: one command line in the launch cwd, outside the harness.
+        // The command is judged before the session is looked up (a lookup
+        // runs tmux) and before anything is spawned. Every outcome of a run
+        // is an `ok` reply; only an invalid command or an unknown session
+        // is an error.
+        Request::Exec {
+            id,
+            command,
+            shell,
+            timeout_secs,
+        } => {
+            exec::validate_command(command)?;
+            let (cwd, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let spec = exec::ExecSpec::for_runner(cwd, command.clone(), *shell, *timeout_secs);
+            let data = exec::exec(&runner.exec_slots, spec).await?;
+            // Never the command text or its output: its length and the
+            // outcome are all a log line may carry.
+            tracing::debug!(
+                id,
+                command_len = command.len(),
+                state = ?data.state,
+                "exec finished"
+            );
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // `fs_get` carries raw bytes after its header line (the `media`
@@ -687,6 +794,7 @@ mod parse_tests {
                 from: None,
                 epoch: None,
                 mseq: None,
+                history: None,
             }
         );
         let kill = parse_request(br#"{"v":1,"op":"kill","id":"abcd1234","grace_secs":null}"#)
@@ -719,10 +827,44 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
+        assert!(parse_request(br#"{"op":"search","text":"needle"}"#).is_ok());
         assert!(parse_request(
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
         .is_ok());
+        assert!(
+            parse_request(br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh"}"#).is_ok()
+        );
+    }
+
+    /// EXEC: the envelope strip keeps the op's own string `id`, the optional
+    /// `timeout_secs` defaults to `None`, and the shell set is closed.
+    #[test]
+    fn exec_parses_with_its_session_id_and_a_closed_shell_set() {
+        let req = parse_request(
+            br#"{"v":1,"op":"exec","id":"abcd1234","command":"make test","shell":"zsh"}"#,
+        )
+        .expect("exec");
+        assert_eq!(
+            req,
+            Request::Exec {
+                id: "abcd1234".to_string(),
+                command: "make test".to_string(),
+                shell: crate::wire::ExecShell::Zsh,
+                timeout_secs: None,
+            }
+        );
+        for bad in [
+            &br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#[..],
+            br#"{"op":"exec","id":"abcd1234","command":"ls"}"#,
+            br#"{"op":"exec","id":"abcd1234","shell":"sh"}"#,
+            br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/"}"#,
+            br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","timeout_secs":-1}"#,
+        ] {
+            let err = parse_request(bad).expect_err("must be refused");
+            assert_eq!(err.code(), "bad-request");
+        }
     }
 }
 
@@ -763,7 +905,7 @@ mod kill_reply_tests {
         body: &str,
     ) -> Runner<crate::runner::supervisor::fake::FakeSupervisor> {
         let script = root.join("tmux.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::write_script::write_script(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::runner::config::RunnerConfig::test_config(
             root.join("run"),
@@ -818,5 +960,268 @@ mod kill_reply_tests {
             ),
             Response::Err { code, message } => panic!("live kill failed ({code}): {message}"),
         }
+    }
+
+    /// BPH-A4: the `reap` op parses, reaps a stale entry, and answers a
+    /// holder that responds with the typed `not-stale` code, leaving the
+    /// entry in place.
+    #[tokio::test]
+    async fn reap_replies_stale_removed_and_refuses_an_answering_holder_as_not_stale() {
+        let reap = parse_request(br#"{"v":1,"op":"reap","id":"abcd1234"}"#).expect("reap parses");
+        assert_eq!(
+            reap,
+            Request::Reap {
+                id: "abcd1234".to_string()
+            }
+        );
+        let root = tempfile::tempdir().unwrap();
+        let runner = runner_with_tmux(root.path(), "echo 'no server running' >&2; exit 1");
+        let sdir = runner.sessions_dir();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(sdir.join("abcd1234.sock")).unwrap());
+        match dispatch(&runner, &reap).await {
+            Response::Ok { data } => assert_eq!(data, json!({"stale_removed": true})),
+            Response::Err { code, message } => panic!("reap failed ({code}): {message}"),
+        }
+        assert!(!sdir.join("abcd1234").exists() && !sdir.join("abcd1234.sock").exists());
+
+        let root = tempfile::tempdir().unwrap();
+        let runner = runner_with_tmux(root.path(), "echo 'kb: 1 windows'; exit 0");
+        let sdir = runner.sessions_dir();
+        std::fs::create_dir_all(sdir.join("abcd1234")).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(sdir.join("abcd1234.sock")).unwrap());
+        match dispatch(&runner, &reap).await {
+            Response::Err { code, .. } => assert_eq!(code, "not-stale"),
+            Response::Ok { data } => panic!("an answering holder was reaped: {data}"),
+        }
+        assert!(sdir.join("abcd1234").exists() && sdir.join("abcd1234.sock").exists());
+    }
+}
+
+/// What each terminal action starts on a host with three terminals: one log
+/// line per tmux process ([`discovery::fake_host`]).
+#[cfg(test)]
+mod process_count_tests {
+    use super::*;
+    use crate::runner::discovery::fake_host::{FakeHost, IDS};
+    use crate::wire::KeyInput;
+
+    fn open(id: &str) -> Request {
+        Request::ViewerOpen {
+            id: id.to_string(),
+            viewer: "spa".to_string(),
+        }
+    }
+
+    fn key(id: &str, name: &str) -> Request {
+        Request::Keys {
+            id: id.to_string(),
+            viewer: "spa".to_string(),
+            input: KeyInput::Named {
+                named: vec![name.to_string()],
+            },
+        }
+    }
+
+    fn paste(id: &str, text: &str) -> Request {
+        Request::Paste {
+            id: id.to_string(),
+            viewer: "spa".to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    fn enter(id: &str) -> Request {
+        Request::Enter {
+            id: id.to_string(),
+            viewer: "spa".to_string(),
+            blocked: false,
+            from_composer: true,
+        }
+    }
+
+    async fn ok(host: &FakeHost, req: Request) -> Value {
+        match dispatch(&host.runner, &req).await {
+            Response::Ok { data } => data,
+            Response::Err { code, message } => panic!("{req:?} failed ({code}): {message}"),
+        }
+    }
+
+    async fn refused(host: &FakeHost, req: Request) -> String {
+        match dispatch(&host.runner, &req).await {
+            Response::Err { code, .. } => code,
+            Response::Ok { data } => panic!("{req:?} must be refused, got {data}"),
+        }
+    }
+
+    /// The processes `req` starts.
+    async fn started_by(host: &FakeHost, req: Request) -> Vec<String> {
+        let before = host.calls().len();
+        ok(host, req).await;
+        host.calls().split_off(before)
+    }
+
+    #[tokio::test]
+    async fn a_first_viewer_open_touches_only_its_own_terminal() {
+        let host = FakeHost::new(&[]);
+        ok(&host, open(IDS[1])).await;
+        host.client_attached().await;
+        let calls = host.calls();
+        // Describe, attach, record the viewer set.
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        for call in &calls {
+            assert!(call.contains(&format!("{}.sock", IDS[1])), "{calls:?}");
+        }
+        assert_eq!(
+            host.runner
+                .viewer_winsize(IDS[1], "spa")
+                .await
+                .map(Result::unwrap),
+            Some((132, 37, 132 * 9, 37 * 18)),
+            "the client starts at the pane's own grid"
+        );
+    }
+
+    #[tokio::test]
+    async fn keys_on_an_open_viewer_start_no_process() {
+        let host = FakeHost::new(&[]);
+        ok(&host, open(IDS[0])).await;
+        host.client_attached().await;
+        let opened = host.calls();
+        // The web relay's sequence for each key: open, then type.
+        for name in ["Up", "y"] {
+            assert_eq!(ok(&host, open(IDS[0])).await, json!({"viewer": "spa"}));
+            ok(&host, key(IDS[0], name)).await;
+        }
+        host.typed(b"\x1b[Ay").await;
+        assert_eq!(host.calls(), opened, "an open viewer types for free");
+    }
+
+    #[tokio::test]
+    async fn a_paste_is_one_process_and_its_flag_is_written_only_on_a_change() {
+        let mut host = FakeHost::new(&[]);
+        host.runner.cfg.enter_max_wait_ms = 0;
+        let id = IDS[0];
+        ok(&host, open(id)).await;
+        host.client_attached().await;
+        assert_eq!(started_by(&host, paste(id, "hello")).await.len(), 1);
+        // `/` latches the flag: one durable write, once.
+        let latched = started_by(&host, paste(id, "/help")).await;
+        assert_eq!(latched.len(), 2, "{latched:?}");
+        assert!(latched[1].ends_with("@kb_paste_only 1"), "{latched:?}");
+        assert_eq!(started_by(&host, paste(id, "/clear")).await.len(), 1);
+        // The composer Enter stays refused, and the refusal starts nothing.
+        let before = host.calls();
+        assert_eq!(refused(&host, enter(id)).await, "paste-only");
+        assert_eq!(host.calls(), before);
+        // A key clears it: one durable write, once.
+        let cleared = started_by(&host, key(id, "y")).await;
+        assert_eq!(cleared.len(), 1, "{cleared:?}");
+        assert!(cleared[0].ends_with("@kb_paste_only 0"), "{cleared:?}");
+        assert!(started_by(&host, key(id, "y")).await.is_empty());
+        // Enter now reaches its quiet wait (this host has no anchor, so the
+        // output never counts as quiet) without a process of its own.
+        let before = host.calls();
+        assert_eq!(refused(&host, enter(id)).await, "busy");
+        assert_eq!(host.calls(), before);
+    }
+
+    #[tokio::test]
+    async fn a_take_size_asks_only_its_own_terminal() {
+        let host = FakeHost::new(&[]);
+        let calls = started_by(
+            &host,
+            Request::TakeSize {
+                id: IDS[2].to_string(),
+                cols: 90,
+                rows: 30,
+                owner: "kb-term".to_string(),
+                force: false,
+            },
+        )
+        .await;
+        // Liveness, grid, owner, resize, record the owner.
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        for call in &calls {
+            assert!(call.contains(&format!("{}.sock", IDS[2])), "{calls:?}");
+        }
+    }
+
+    /// Skipping the question on an open viewer loses no refusal: an absent
+    /// viewer, an absent terminal and one that ended under an open viewer
+    /// each keep their answer.
+    #[tokio::test]
+    async fn input_keeps_its_no_session_and_no_viewer_answers() {
+        let host = FakeHost::new(&[]);
+        let [a, b, c] = IDS;
+        for req in [key(a, "y"), paste(a, "x"), enter(a)] {
+            let before = host.calls().len();
+            assert_eq!(refused(&host, req).await, "no-viewer");
+            assert_eq!(host.calls().len(), before + 1, "asks its own terminal");
+        }
+        let before = host.calls().len();
+        for req in [
+            open("dddd4444"),
+            key("dddd4444", "y"),
+            paste("dddd4444", "x"),
+            enter("dddd4444"),
+        ] {
+            assert_eq!(refused(&host, req).await, "no-session");
+        }
+        assert_eq!(host.calls().len(), before, "no socket, no process");
+
+        for id in [a, b, c] {
+            ok(&host, open(id)).await;
+        }
+        // `a`: the socket is gone (a kill, or a holder that ended cleanly).
+        std::fs::remove_file(host.runner.holder_socket(a)).unwrap();
+        // `b` and `c`: the hidden client's pty closed.
+        for id in [b, c] {
+            host.runner.viewer_pump(id, "spa").await.unwrap().close();
+        }
+        // The holder still answers: the viewer is registered, its pty shut.
+        assert_eq!(refused(&host, key(c, "y")).await, "busy-pty");
+        host.stop_answering();
+        for id in [a, b] {
+            for req in [open(id), key(id, "y"), paste(id, "x"), enter(id)] {
+                assert_eq!(refused(&host, req).await, "no-session");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_label_or_pin_write_is_one_process_on_its_own_terminal() {
+        let host = FakeHost::new(&[("@kb_label", "release")]);
+        let set = |id: &str| Request::SetMeta {
+            id: id.to_string(),
+            label: Some("release".to_string()),
+            pinned: Some(false),
+        };
+        assert_eq!(
+            ok(&host, set(IDS[2])).await,
+            json!({"label": "release", "pinned": false})
+        );
+        let calls = host.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains(&format!("{}.sock", IDS[2])), "{calls:?}");
+        assert_eq!(refused(&host, set("../aaaa1111")).await, "invalid-id");
+        assert_eq!(refused(&host, set("dddd4444")).await, "not-found");
+        assert_eq!(host.calls().len(), 1, "a refusal starts nothing");
+    }
+
+    /// `exists` answers as the listing would, from the socket alone: a
+    /// holder that no longer answers is still listed, so it still exists.
+    #[tokio::test]
+    async fn exists_looks_at_the_socket_and_starts_nothing() {
+        let host = FakeHost::new(&[]);
+        let ask = |id: &str| Request::Exists { id: id.to_string() };
+        assert_eq!(ok(&host, ask(IDS[0])).await, json!({"exists": true}));
+        host.stop_answering();
+        assert_eq!(ok(&host, ask(IDS[0])).await, json!({"exists": true}));
+        std::fs::remove_file(host.runner.holder_socket(IDS[0])).unwrap();
+        assert_eq!(ok(&host, ask(IDS[0])).await, json!({"exists": false}));
+        assert_eq!(refused(&host, ask("abc")).await, "invalid-id");
+        assert_eq!(refused(&host, ask("../aaaa1111")).await, "invalid-id");
+        assert!(host.calls().is_empty());
     }
 }

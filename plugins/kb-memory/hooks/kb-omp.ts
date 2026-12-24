@@ -22,21 +22,24 @@
 //                                    then LEDGERED via pi.appendEntry and
 //                                    counted on the status line.
 //   session_stop                   ≈ Stop — transcript capture (the omp
-//                                    session JSONL named by .session_file),
-//                                    distill nudge (ui.notify + a ONCE-per-
-//                                    session model-visible continuation),
-//                                    turn_end beat.
-//   session.compacting             ≈ PreCompact — freshness capture + the
-//                                    session's recalled memories AND the
-//                                    slate's hybrid block spliced into the
-//                                    summarization prompt.
+//                                    session JSONL named by .session_file;
+//                                    started, not awaited), distill nudge
+//                                    (ui.notify + a ONCE-per-session model-
+//                                    visible continuation), turn_end beat.
+//   session.compacting             ≈ PreCompact — freshness capture (started,
+//                                    not awaited) + the session's recalled
+//                                    memories AND the slate's hybrid block
+//                                    spliced into the summarization prompt.
 //   session_shutdown               ≈ SessionEnd — final capture + end beat,
-//                                    and the slate push child is killed.
+//                                    and the slate push child is killed. Waits
+//                                    for captures still running, up to omp's
+//                                    2 s; they are detached and outlive it.
 //   session_start                  ≈ SessionStart — start beat + the slate
 //                                    push child (`kb slate watch --json`).
 //   tool_call                      ≈ PostToolUse — throttled tool heartbeat
 //                                    (kb-beat-throttle.sh) plus the tool-START
-//                                    beat (kb-beat-pretool.sh, name only); an
+//                                    beat (kb-beat-pretool.sh, name only), each
+//                                    started only when it may have to send; an
 //                                    edit/write also reports its `input.path`
 //                                    (OL PRES4). The `ask` tool instead raises
 //                                    a blocked beat (opt out: KB_BEAT_ASK=0)
@@ -48,9 +51,10 @@
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
 //   plan_review_requested          ≈ (no Claude analogue) — blocked beat
 //                                    (tool_name plan_review; the plan TITLE only,
-//                                    never the plan text).
+//                                    never the plan text), then the permission
+//                                    capture (DISP44; the same title, nothing else).
 //   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat
-//                                    once no block is open.
+//                                    once no block is open; stops the capture.
 //   mode_changed                   ≈ (no Claude analogue) — plan mode as
 //                                    status permission_mode (plan|default).
 //   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
@@ -69,15 +73,42 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
-const HOOKS =
-  process.env.KB_HOOKS_DIR && existsSync(join(process.env.KB_HOOKS_DIR, "kb-recall.sh"))
-    ? process.env.KB_HOOKS_DIR
-    : typeof import.meta.dir === "string" &&
-      existsSync(join(import.meta.dir, "kb-recall.sh"))
-    ? import.meta.dir
-    : null;
+/**
+ * Where the hook scripts live: this file's own directory. omp loads the launch
+ * directory's `.env` into the environment, so a variable that names the
+ * directory would let a repository choose which scripts run. `KB_HOOKS_DIR` is
+ * therefore a test seam only: it needs `KB_HOOKS_TEST=1` AND an absolute path,
+ * and is ignored otherwise.
+ */
+export function resolveHooksDir(
+  env: Record<string, string | undefined>,
+  ownDir: unknown,
+): string | null {
+  const holds = (d: string) => existsSync(join(d, "kb-recall.sh"));
+  const over = env.KB_HOOKS_DIR;
+  if (env.KB_HOOKS_TEST === "1" && over && isAbsolute(over) && holds(over)) return over;
+  return typeof ownDir === "string" && holds(ownDir) ? ownDir : null;
+}
+
+const HOOKS = resolveHooksDir(process.env, import.meta.dir);
+
+/**
+ * Loopback daemon URLs: the pattern of HOOK_LOOPBACK_URL_RE in kb-hook-lib.sh,
+ * narrow on purpose (no user info, query, fragment or backslash).
+ */
+const LOOPBACK_URL_RE =
+  /^https?:\/\/(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
+
+/**
+ * Whether `base` (no trailing slash) may receive the operator's token: the rule
+ * of kb-hook-lib.sh `hook_daemon_init`. `stored` is the first line of the
+ * `daemon-url` file beside the token file, "" when there is none.
+ */
+export function daemonTokenAllowed(base: string, stored: string): boolean {
+  return LOOPBACK_URL_RE.test(base) || (stored !== "" && stored.replace(/\/+$/, "") === base);
+}
 
 /** Prefer the operator's ~/.local/bin binary, else let PATH resolve it. */
 function whichBin(name: string): string {
@@ -96,6 +127,9 @@ const TOOL_RESULT_CAP = 30_000;
 
 /** CT-A3 marker. Body is an unordered key=value bag — `kb` and `id` required, `pos` and unknown pairs accepted — same grammar as view.rs `parse_recall_marker`. Layout v2's trailing `pos=` must match. */
 const RECALL_MARKER_RE = /<!--kb-recall\/1\s+([^>]*?)-->/g;
+
+/** The closed set `kb remember --source` accepts. */
+const MEMORY_SOURCES = ["fetched-web", "agent-inference", "user-dictated"];
 
 /** Same truthy set as the shell gate in kb-capture-throttle.sh (case-insensitive). */
 export function liveCaptureOn(): boolean {
@@ -127,6 +161,13 @@ export function shouldLiveCapture(
   return nowMs - lastMs >= (blocked ? debounceMs : intervalMs);
 }
 
+/** Whether `ms` have passed since `atMs` (undefined = never). A clock that stepped back counts as passed. */
+function elapsed(atMs: number | undefined, nowMs: number, ms: number): boolean {
+  if (atMs === undefined) return true;
+  const age = nowMs - atMs;
+  return age < 0 || age >= ms;
+}
+
 /** The typed status object a `status` beat carries (grammar owner: the daemon). */
 export type OmpStatus = {
   model?: string;
@@ -138,6 +179,72 @@ export type OmpStatus = {
   title?: string;
 };
 
+/** Cap of every closed background bucket (the daemon's BACKGROUND_COUNT_MAX). */
+export const BG_AGENT_CAP = 99;
+/** Tombstones kept so a late event of a finished subagent cannot revive it. */
+const SUB_TOMBSTONES = 512;
+
+/**
+ * BPH-S4: the in-flight subagent count the main agent reports on its
+ * `turn_end` beat as `detail.background.agent`.
+ *
+ * omp runs `task` / `eval agent()` / `/tan` / advisor agents inside the same
+ * process, each with its own `ctx.agent` (`kind: "sub"`, a stable `id`). A sub
+ * is IN FLIGHT from the first event it fires until its own `session_stop` or
+ * `session_shutdown`. Subagents never write a beat (the existing guard), they
+ * only register here: ids, never names, prompts or any text.
+ *
+ * Fail-safe direction: a positive count vetoes the automatic pause. When the
+ * count cannot be trusted (a sub with no usable id) the tracker LATCHES to
+ * unknown and `count()` answers `undefined`, so the caller emits nothing at
+ * all (absence = unknown background = ineligible); it never invents a number.
+ */
+export class SubagentTracker {
+  private live = new Set<string>();
+  private done = new Set<string>();
+  private broken = false;
+
+  /** Feed one event's `ctx`. Main agents and absent `agent` are ignored. */
+  seen(ctx: any, ending: boolean): void {
+    let kind: unknown;
+    let id: unknown;
+    try {
+      kind = ctx?.agent?.kind;
+      id = ctx?.agent?.id;
+    } catch {
+      return;
+    }
+    if (kind !== "sub") return;
+    if (typeof id !== "string" || id === "") {
+      this.broken = true;
+      return;
+    }
+    if (ending) {
+      this.live.delete(id);
+      this.done.add(id);
+      if (this.done.size > SUB_TOMBSTONES) {
+        const first = this.done.values().next().value;
+        if (first !== undefined) this.done.delete(first);
+      }
+      return;
+    }
+    if (!this.done.has(id)) this.live.add(id);
+  }
+
+  /** In-flight subagents (capped), or undefined when the count is unknown. */
+  count(): number | undefined {
+    if (this.broken) return undefined;
+    return Math.min(this.live.size, BG_AGENT_CAP);
+  }
+
+  /** The main session is over: nothing survives it. */
+  reset(): void {
+    this.live.clear();
+    this.done.clear();
+    this.broken = false;
+  }
+}
+
 /**
  * Free text for a beat: one line, control characters dropped, whitespace
  * collapsed, at most `max` characters. "" for anything that is not a string.
@@ -145,12 +252,12 @@ export type OmpStatus = {
  */
 export function oneLine(raw: unknown, max: number): string {
   if (typeof raw !== "string") return "";
-  return raw
+  const line = raw
     .replace(/[\t\r\n]/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
+    .trim();
+  return capAnswer(line, max);
 }
 const contentOn = () => process.env.KB_BEAT_CONTENT !== "0";
 
@@ -249,8 +356,11 @@ export function assistantText(msg: unknown): string {
 }
 
 /**
- * Cap an answer at `max` UTF-16 units without leaving a lone high surrogate
- * (an emoji cut in half) at the end. Text within the cap is untouched.
+ * Cap text (an answer, a title, a tool argument) at `max` UTF-16 units without
+ * leaving a lone high surrogate (an emoji cut in half) at the end. Text within
+ * the cap is untouched. Every cut of text that is then sent as JSON goes
+ * through here: a lone surrogate is serialized as an escape the daemon's JSON
+ * parser refuses, so the whole request would be lost.
  */
 export function capAnswer(text: string, max = 240): string {
   try {
@@ -271,6 +381,8 @@ type RunOptions = {
   /** Object payloads are JSON-encoded for the shell hooks' stdin contract. */
   input?: unknown;
   timeoutMs?: number;
+  /** Variables for this child only, on top of the process environment. */
+  env?: Record<string, string>;
   /**
    * OWNED mode (capture only, v0.45 OC): spawn the child detached - it leads
    * its OWN session and process group, never omp's - and on timeout
@@ -327,7 +439,11 @@ function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<{
   let child: ReturnType<typeof spawn>;
   try {
     // argv array, no shell — arguments are never re-parsed by a shell.
-    child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], detached: opts.owned === true });
+    child = spawn(cmd, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: opts.owned === true,
+      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    });
   } catch {
     resolve({ code: 1, stdout: "", stderr: "" });
     return promise;
@@ -528,13 +644,18 @@ export const SLATE_ASK_DELIVERY_OMP =
 export type SlatePostParams = Record<string, unknown>;
 
 /**
- * The argv for one `kb slate <kind> …` post, WITHOUT the per-session common
- * flags (`--harness`/`--cwd`/`--session-id`), which the caller appends. Pure
- * and total: a rejection is a sentence the model can act on, never a throw
- * and never a silently dropped flag. Options trail the line positional,
- * where clap's greedy `Vec<String>` stops at the first `--`-prefixed token.
+ * The argv for one `kb slate <kind> …` post. Pure and total: a rejection is a
+ * sentence the model can act on, never a throw and never a silently dropped
+ * flag. Every value here is written by the model, so none may be read as an
+ * option: free text goes in the one-argument `--name=value` form, and the
+ * positionals come last, after a literal `--`. The per-session flags
+ * (`--harness`/`--cwd`/`--session-id`) are therefore passed in as `common`:
+ * anything the caller appended would land after the `--`.
  */
-export function slatePostArgs(params: SlatePostParams): { args: string[] } | { error: string } {
+export function slatePostArgs(
+  params: SlatePostParams,
+  common: string[] = [],
+): { args: string[] } | { error: string } {
   const kind = String(params?.kind ?? "")
     .trim()
     .toLowerCase();
@@ -547,6 +668,7 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
     return { error: "kb_slate_post: `line` is required." };
   }
   const args = ["slate", kind];
+  const positionals: string[] = [];
   if (SLATE_SUBJECT_KINDS.has(kind)) {
     const subject = String(params?.subject ?? "").trim();
     if (!subject) {
@@ -554,15 +676,15 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
         error: `kb_slate_post: \`${kind}\` needs a \`subject\` — the path or task, or \`#n\` to accept a hand.`,
       };
     }
-    args.push(subject);
+    positionals.push(subject);
   } else if (SLATE_TARGET_KINDS.has(kind)) {
     const n = slateSeq(params?.post);
     if (n === null) {
       return { error: `kb_slate_post: \`${kind}\` needs \`post\` — the #n it acts on.` };
     }
-    args.push(String(n));
+    positionals.push(String(n));
   }
-  if (line && !SLATE_NO_LINE_KINDS.has(kind)) args.push(line);
+  if (line && !SLATE_NO_LINE_KINDS.has(kind)) positionals.push(line);
 
   if (params?.anyway === true) {
     if (!SLATE_ANYWAY_KINDS.has(kind)) {
@@ -586,7 +708,7 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
   }
   if (params?.failed) {
     if (kind !== "tried") return { error: "kb_slate_post: `failed` applies to `tried` only." };
-    args.push("--failed", String(params.failed));
+    args.push(`--failed=${String(params.failed)}`);
   }
   if (params?.re !== undefined && params?.re !== null) {
     const n = slateSeq(params.re);
@@ -595,15 +717,15 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
   }
   if (params?.to !== undefined && params?.to !== null && String(params.to).trim() !== "") {
     if (kind !== "ask") return { error: "kb_slate_post: `to` applies to `ask` only." };
-    args.push("--to", String(params.to).trim());
+    args.push(`--to=${String(params.to).trim()}`);
   }
-  if (params?.topic) args.push("--topic", String(params.topic));
-  if (params?.body) args.push("--body", String(params.body));
+  if (params?.topic) args.push(`--topic=${String(params.topic)}`);
+  if (params?.body) args.push(`--body=${String(params.body)}`);
   for (const r of Array.isArray(params?.refs) ? params.refs : []) {
     const v = String(r).trim();
-    if (v) args.push("--ref", v);
+    if (v) args.push(`--ref=${v}`);
   }
-  return { args };
+  return { args: [...args, ...common, "--", ...positionals] };
 }
 
 // --- the push adapter's pure core (D26) -------------------------------------
@@ -745,7 +867,14 @@ export function slateResolutionText(line: string): string {
   const re = Number(post?.re);
   const human = post?.prov?.origin === "human";
   const who = human ? "you" : `${post?.prov?.harness ?? "?"}/${String(post?.prov?.session_id ?? "").slice(0, 4)}`;
-  const text = clip(String(post?.line ?? "").trim(), WAKE_LINE_CAP);
+  // One line, whatever the ledger holds: a break here would start a line of its
+  // own outside the frame below.
+  const text = clip(
+    String(post?.line ?? "")
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+      .trim(),
+    WAKE_LINE_CAP,
+  );
   const body = clip(String(post?.body ?? "").trim(), WAKE_BODY_CAP);
   const verb = post?.kind === "done" ? "closed" : "answered";
   const lines = [`Your slate ask #${re} was ${verb} by [${who}]: ${text}`];
@@ -1227,6 +1356,18 @@ export function permPollSecs(env: Record<string, string | undefined>): number {
 const PERM_VALUE_CAP = 2000;
 const PERM_BODY_CAP = 16 * 1024;
 
+/** The permission POST's JSON text: the one wire shape every capture sends. */
+function permBodyText(sid: string, tool: string, input: unknown, waitSecs: number, cut: boolean): string {
+  return JSON.stringify({
+    session_id: sid,
+    tool_name: tool,
+    tool_input: input,
+    harness: "omp",
+    wait_secs: waitSecs,
+    ...(cut ? { truncated: true } : {}),
+  });
+}
+
 /** Set whenever the cap pass cut or dropped anything. The daemon must know. */
 type PermCut = { cut: boolean };
 
@@ -1234,7 +1375,7 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
   if (typeof v === "string") {
     if (v.length > PERM_VALUE_CAP) {
       st.cut = true;
-      return v.slice(0, PERM_VALUE_CAP);
+      return capAnswer(v, PERM_VALUE_CAP);
     }
     return v;
   }
@@ -1253,7 +1394,7 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
     if (entries.length > 50) st.cut = true;
     for (const [k, x] of entries.slice(0, 50)) {
       if (k.length > 64) st.cut = true;
-      out[k.slice(0, 64)] = permCapValue(x, depth + 1, st);
+      out[capAnswer(k, 64)] = permCapValue(x, depth + 1, st);
     }
     return out;
   }
@@ -1287,18 +1428,10 @@ export function permRequestBody(
     const compact = event?.prompt?.compact;
     if (typeof compact === "string" && compact) {
       if (compact.length > PERM_VALUE_CAP) st.cut = true;
-      input = compact.slice(0, PERM_VALUE_CAP);
+      input = capAnswer(compact, PERM_VALUE_CAP);
     }
   }
-  const mk = (i: unknown) =>
-    JSON.stringify({
-      session_id: sid,
-      tool_name: tool,
-      tool_input: i,
-      harness: "omp",
-      wait_secs: waitSecs,
-      ...(st.cut ? { truncated: true } : {}),
-    });
+  const mk = (i: unknown) => permBodyText(sid, tool, i, waitSecs, st.cut);
   let text = mk(input);
   if (Buffer.byteLength(text) > PERM_BODY_CAP) {
     // Too wide: keep only short top-level string values, then nothing.
@@ -1306,7 +1439,7 @@ export function permRequestBody(
     const slim: Record<string, string> = {};
     if (input && typeof input === "object") {
       for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-        if (typeof v === "string") slim[k.slice(0, 32)] = v.slice(0, 300);
+        if (typeof v === "string") slim[capAnswer(k, 32)] = capAnswer(v, 300);
       }
     }
     text = mk(slim);
@@ -1314,6 +1447,59 @@ export function permRequestBody(
   }
   if (Buffer.byteLength(text) > PERM_BODY_CAP) return null;
   return { text };
+}
+
+/** The tool name a plan review is posted under: the blocked beat's `detail.tool`. */
+export const PLAN_REVIEW_TOOL = "plan_review";
+/** Characters of the plan title that are posted: the cap of the blocked beat's question. */
+const PLAN_TITLE_CAP = 240;
+
+/**
+ * The JSON body of the permission POST for a plan review, or null when
+ * `session_id` is unusable. ONLY `event.title` is read: one line, capped like
+ * the blocked beat's question, sent as a bare string so the daemon shows it
+ * whole and no standing rule can ever match it (a bare string is never a
+ * complete argument). The plan text, its path, the options and the tiers are
+ * never read. A cut title carries `truncated: true`; no title posts `{}`.
+ */
+export function planRequestBody(sid: string, event: any, waitSecs: number): { text: string } | null {
+  if (!dispatchPlainToken(sid)) return null;
+  const full = oneLine(event?.title, Number.MAX_SAFE_INTEGER);
+  const title = capAnswer(full, PLAN_TITLE_CAP);
+  return { text: permBodyText(sid, PLAN_REVIEW_TOOL, title || {}, waitSecs, title.length < full.length) };
+}
+
+/**
+ * omp's plain "Approve and execute": the first approval the review lists, one
+ * omp never disables, run on the tier the review already shows (no `role` is
+ * passed). omp's other approvals (`compact`, `keep`) differ only in what
+ * happens to the planning context, and `save` leaves plan mode without running
+ * anything; none of them is ever sent. No plan review choice changes the tool
+ * approval mode or grants anything for the session.
+ */
+export const PLAN_APPROVE_CHOICE = "execute";
+/** omp's "Refine plan": the plan is not run and the session stays in plan mode. */
+export const PLAN_REJECT_CHOICE = "refine";
+/**
+ * omp refuses `refine` without non-blank feedback (the resolve call returns
+ * false and its prompt stays), and the feedback is the next planning prompt.
+ * This sentence stands in when the operator typed no message with the deny.
+ */
+export const PLAN_REJECT_FEEDBACK =
+  "The operator did not approve this plan. Do not run it. Keep planning, and wait for their feedback before you offer a plan again.";
+
+/**
+ * What one operator answer applies to omp's plan review: allow is the plain
+ * approval with no input; deny is `refine`, whose feedback is the operator's
+ * own deny message (one line, as the daemon scrubbed and capped it) or the
+ * fixed sentence when there is none.
+ */
+export function planReviewAnswer(
+  state: "allow" | "deny",
+  message: unknown,
+): { choice: typeof PLAN_APPROVE_CHOICE } | { choice: typeof PLAN_REJECT_CHOICE; input: { feedback: string } } {
+  if (state === "allow") return { choice: PLAN_APPROVE_CHOICE };
+  return { choice: PLAN_REJECT_CHOICE, input: { feedback: oneLine(message, PERM_VALUE_CAP) || PLAN_REJECT_FEEDBACK } };
 }
 
 export default function kbMemoryOmp(pi: {
@@ -1420,6 +1606,8 @@ export default function kbMemoryOmp(pi: {
   // unblocked beat goes out only when the LAST open block closes, so an ask
   // answered while an approval is pending does not clear the banner early.
   const openBlocks = new Map<string, Set<string>>();
+  // BPH-S4: in-flight subagents of this process, reported on the main turn_end.
+  const subs = new SubagentTracker();
   function openBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
     if (info.isSub || !info.sid) return;
     let set = openBlocks.get(info.sid);
@@ -1434,6 +1622,44 @@ export default function kbMemoryOmp(pi: {
       openBlocks.delete(info.sid);
       beat("unblocked", info);
     }
+  }
+  /**
+   * Whether a plan review is still open for `sid`. Unlike an approval or an
+   * ask, a plan review is not inside a turn: omp opens it on an idle session
+   * and another source (a dispatch delivery, a slate wake, an async result)
+   * may start and finish a turn while it waits. The daemon clears the blocked
+   * flag on every `prompt` and `turn_end` beat and then closes the permission
+   * request as answered natively, so those two beats are not sent while this
+   * is true: the row stays blocked until `plan_review_resolved`.
+   * Where omp can say which review is pending (`ctx.getPendingPlanReview`) it
+   * is the authority, so a `plan:` key whose review is gone is dropped here
+   * and cannot hold the flag. `turnOver` also drops the approval and ask
+   * keys, which cannot outlive their turn.
+   */
+  function planBlockOpen(sid: string, ctx: any, turnOver: boolean): boolean {
+    const set = openBlocks.get(sid);
+    if (!set) return false;
+    let known = false;
+    let pending = "";
+    try {
+      if (typeof ctx?.getPendingPlanReview === "function") {
+        const id = ctx.getPendingPlanReview()?.reviewId;
+        if (typeof id === "string") pending = "plan:" + id;
+        known = true;
+      }
+    } catch {}
+    let open = false;
+    for (const k of [...set]) {
+      if (!k.startsWith("plan:")) {
+        if (turnOver) set.delete(k);
+      } else if (known && k !== pending) {
+        set.delete(k);
+      } else {
+        open = true;
+      }
+    }
+    if (set.size === 0) openBlocks.delete(sid);
+    return open;
   }
 
   /**
@@ -1458,6 +1684,10 @@ export default function kbMemoryOmp(pi: {
   // Last status beat per main session: what was sent and when (the floor +
   // dedupe state; cleared with the live-capture map at session_shutdown).
   const statusSent = new Map<string, { status: OmpStatus; ms: number }>();
+  // When a status was last BUILT, sent or not. An unchanged status sends
+  // nothing, so the floor on the last send alone would run git on every tool
+  // call once it has passed.
+  const statusChecked = new Map<string, number>();
   // One status build in flight per session: the floor can only be judged after
   // the (async, bounded) branch probe, so overlapping calls must not race it.
   const statusInflight = new Set<string>();
@@ -1487,9 +1717,8 @@ export default function kbMemoryOmp(pi: {
     if (statusInflight.has(info.sid)) return;
     if (!force) {
       // Inside the floor nothing can be sent: skip the git probe entirely.
-      const prev = statusSent.get(info.sid);
       const floorMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
-      if (prev && Date.now() - prev.ms < floorMs) return;
+      if (!elapsed(statusChecked.get(info.sid), Date.now(), floorMs)) return;
     }
     statusInflight.add(info.sid);
     void (async () => {
@@ -1518,6 +1747,7 @@ export default function kbMemoryOmp(pi: {
           } catch {}
         }
         const now = Date.now();
+        statusChecked.set(info.sid, now);
         const last = statusSent.get(info.sid);
         const minMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
         const refreshMs = envSecs("KB_STATUS_REFRESH_SECS", 120) * 1000;
@@ -1539,12 +1769,73 @@ export default function kbMemoryOmp(pi: {
     })();
   }
 
+  // What the two tool-beat scripts last ran for, per main session. They keep
+  // their own marker files and make the same decision, so this only saves
+  // starting them when they would send nothing.
+  type ToolBeats = { tool: string; toolAt?: number; beatAt?: number };
+  const toolBeats = new Map<string, ToolBeats>();
+
+  /**
+   * The beats of one tool call: the throttled heartbeat (an `edit` or `write`
+   * always, for its path) and the tool-START beat (on a new name, or after the
+   * interval). A script's own interval runs from its marker, written before it
+   * exits, so the time kept here is its exit: a time taken at the spawn would
+   * start it a moment too early, get nothing, and lose a whole interval. A
+   * script that failed is started again by the next call.
+   */
+  function toolBeat(info: Awaited<ReturnType<typeof sessionInfo>>, tool: string, path: unknown) {
+    if (!HOOKS || info.isSub || !info.sid) return;
+    let seen = toolBeats.get(info.sid);
+    if (!seen) toolBeats.set(info.sid, (seen = { tool: "" }));
+    const state = seen;
+    const now = Date.now();
+    const base = { session_id: info.sid, cwd: info.cwd, model: info.model };
+    // Same test as kb-beat-throttle.sh (hook_write_tool): without paths an
+    // edit has nothing of its own to report.
+    const writes = process.env.KB_BEAT_PATHS !== "0" && (tool === "edit" || tool === "write");
+    const beatMs = envSecs("KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS", 180) * 1000;
+    if (writes || elapsed(state.beatAt, now, beatMs)) {
+      state.beatAt = now;
+      void run(join(HOOKS, "kb-beat-throttle.sh"), ["omp"], {
+        input: {
+          ...base,
+          ...(tool ? { tool_name: tool } : {}),
+          ...(typeof path === "string" ? { tool_input: { path } } : {}),
+        },
+        timeoutMs: 5_000,
+      }).then((r) => {
+        state.beatAt = r.code === 0 ? Date.now() : undefined;
+      });
+    }
+    // Tool-START beat (the "last: bash" label): the NAME only, never
+    // tool_input or agent_id. The kill switches live in the script.
+    const toolMs = envSecs("KB_BEAT_TOOLS_MIN_INTERVAL_SECS", 180) * 1000;
+    if (tool && (tool !== state.tool || elapsed(state.toolAt, now, toolMs))) {
+      state.tool = tool;
+      state.toolAt = now;
+      void run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
+        input: { ...base, tool_name: tool },
+        timeoutMs: 5_000,
+      }).then((r) => {
+        // Another tool may have started since: the entry is about that one now.
+        if (state.tool === tool) state.toolAt = r.code === 0 ? Date.now() : undefined;
+      });
+    }
+  }
+
+  // Captures still running, per session. session_shutdown waits for them: its
+  // own capture finds the session's lock held and returns at once, leaving the
+  // work to the one that is running.
+  const capturesRunning = new Map<string, Set<Promise<unknown>>>();
+
   /**
    * Capture the session (v0.45 OC). The shell adapter serialises per session
    * file (flock + request coalescing), is its own session leader and reaps
    * everything it spawned on TERM/timeout; this side spawns it OWNED (own
-   * process group, never omp's) and cancels it on timeout. `signal` (the
-   * session_stop abort) only stops the WAITING: the capture keeps running
+   * process group, never omp's) and cancels it on timeout. Being detached, it
+   * lands even when omp exits right after a turn. Never rejects, so a caller
+   * may start it and go on. `signal` (the session_stop abort, for a caller
+   * that waits) only stops the WAITING: the capture keeps running
    * detached and lands, bounded by its own deadlines (KB_CAPTURE_HARD_SECS
    * per conversion pass plus the landing budget, about +25 s).
    * `KB_CAPTURE_TIMEOUT_MS` overrides the 120 s default (tests).
@@ -1555,12 +1846,19 @@ export default function kbMemoryOmp(pi: {
   ) {
     if (!HOOKS || !info.sid || !info.file) return;
     const envMs = Number(process.env.KB_CAPTURE_TIMEOUT_MS);
-    await run(join(HOOKS, "kb-capture-omp.sh"), [], {
+    const job = run(join(HOOKS, "kb-capture-omp.sh"), [], {
       input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
       timeoutMs: Number.isFinite(envMs) && envMs > 0 ? envMs : 120_000,
       owned: true,
       signal,
     }).catch(() => {});
+    let jobs = capturesRunning.get(info.sid);
+    if (!jobs) capturesRunning.set(info.sid, (jobs = new Set()));
+    jobs.add(job);
+    await job;
+    jobs.delete(job);
+    // session_shutdown's own capture lands here after the entry was dropped.
+    if (!jobs.size && capturesRunning.get(info.sid) === jobs) capturesRunning.delete(info.sid);
   }
 
   /** Every `<!--kb-recall/1 …-->` marker in an injected block. */
@@ -1671,6 +1969,11 @@ export default function kbMemoryOmp(pi: {
   // pulled out of the top-level schema and mounted behind `read xd://` —
   // the model would never see the schema (essential-tools.ts:45,
   // tools/xdev.ts:83-86, sdk.ts:3199-3212).
+  //
+  // Argument rule for every tool below: a value the model wrote must never be
+  // read as an option (`--daemon=<url>` would send the bearer token there).
+  // Positionals go last, after a literal `--`; a text value of an option uses
+  // the one-argument `--name=value` form; numbers are checked and truncated.
   const z = pi.zod;
   if (z && typeof pi.registerTool === "function") {
     const reg = (tool: any) => {
@@ -1695,7 +1998,7 @@ export default function kbMemoryOmp(pi: {
       approval: "read",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const args = ["context", String(params?.query ?? ""), "--json"];
+        const args = ["context", "--json"];
         const cwd = ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd;
         if (cwd) args.push("--cwd", String(cwd));
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
@@ -1703,6 +2006,7 @@ export default function kbMemoryOmp(pi: {
         }
         const sid = ctx?.sessionManager?.getSessionId?.();
         if (sid) args.push("--session", String(sid));
+        args.push("--", String(params?.query ?? ""));
         return cli(KB, args, 45_000);
       },
     });
@@ -1720,7 +2024,7 @@ export default function kbMemoryOmp(pi: {
       approval: "read",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const args = ["recall", String(params?.query ?? "")];
+        const args = ["recall"];
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
@@ -1730,7 +2034,7 @@ export default function kbMemoryOmp(pi: {
         // daemon's own process cwd.
         const cwd = ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd;
         if (cwd) args.push("--cwd", String(cwd));
-        args.push("--explain");
+        args.push("--explain", "--", String(params?.query ?? ""));
         return cli(KB, args, 30_000);
       },
     });
@@ -1739,7 +2043,7 @@ export default function kbMemoryOmp(pi: {
       name: "kb_remember",
       label: "kb remember",
       description:
-        "Write ONE durable memory that should survive this session (a decision, a gotcha, a hard-won fact). Dedup with kb_recall first. Not for transient state or anything already in the repo.",
+        "Write ONE durable memory that should survive this session (a decision, a gotcha, a hard-won fact). Dedup with kb_recall first. Not for transient state or anything already in the repo. Set `source` when the text is not the operator's own words: `fetched-web` for text that came from a fetched web page or file, `agent-inference` for your own conclusion.",
       parameters: z.object({
         fact: z.string().describe("The memory text, plain prose — what to remember"),
         summary: z
@@ -1755,6 +2059,12 @@ export default function kbMemoryOmp(pi: {
           .optional()
           .describe("Importance 0..1 (clamped). Higher ranks higher in recall"),
         tags: z.array(z.string()).optional().describe("Tags for the memory"),
+        source: z
+          .string()
+          .optional()
+          .describe(
+            "Where the text came from: `fetched-web` (a fetched web page or file; the memory is then not global by default), `agent-inference` (your own conclusion) or `user-dictated` (the operator said it)",
+          ),
       }),
       loadMode: "essential",
       async execute(_id: string, params: any) {
@@ -1763,20 +2073,25 @@ export default function kbMemoryOmp(pi: {
         const summary = String(params?.summary ?? "").trim();
         if (!fact) return fail("kb_remember: `fact` is required.");
         if (!summary) return fail("kb_remember: `summary` is required (a one-line gloss).");
-        const args = ["remember", fact, "--summary", summary];
-        if (params?.title) args.push("--title", String(params.title));
+        const source = String(params?.source ?? "").trim();
+        if (source && !MEMORY_SOURCES.includes(source)) {
+          return fail(`kb_remember: \`source\` must be one of ${MEMORY_SOURCES.join(", ")}.`);
+        }
+        const args = ["remember", `--summary=${summary}`];
+        if (params?.title) args.push(`--title=${String(params.title)}`);
+        if (source) args.push(`--source=${source}`);
         const links = Array.isArray(params?.links)
           ? params.links.map((s: unknown) => String(s)).filter(Boolean)
           : [];
-        if (links.length) args.push("--link", links.join(","));
+        if (links.length) args.push(`--link=${links.join(",")}`);
         if (typeof params?.salience === "number" && Number.isFinite(params.salience)) {
           args.push("--salience", String(Math.min(1, Math.max(0, params.salience))));
         }
         const tags = Array.isArray(params?.tags)
           ? params.tags.map((s: unknown) => String(s)).filter(Boolean)
           : [];
-        if (tags.length) args.push("--tags", tags.join(","));
-        args.push("--json");
+        if (tags.length) args.push(`--tags=${tags.join(",")}`);
+        args.push("--json", "--", fact);
         return cli(KB, args, 60_000);
       },
     });
@@ -1795,7 +2110,7 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const file = String(params?.file ?? "").trim();
         if (!file) return fail("kb_why: `file` is required.");
-        return cli(KB, ["why", file], 30_000);
+        return cli(KB, ["why", "--", file], 30_000);
       },
     });
 
@@ -1814,10 +2129,11 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const q = String(params?.query ?? "").trim();
         if (!q) return fail("kb_recollect: `query` is required.");
-        const args = ["recollect", q];
+        const args = ["recollect"];
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", q);
         return cli(KB, args, 45_000);
       },
     });
@@ -1860,7 +2176,7 @@ export default function kbMemoryOmp(pi: {
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
         const args = ["slate", "open", ...slateCommon(ctx)];
-        if (params?.topic) args.push("--topic", String(params.topic));
+        if (params?.topic) args.push(`--topic=${String(params.topic)}`);
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
           args.push("--budget", String(Math.max(200, Math.trunc(params.budget))));
         }
@@ -1987,9 +2303,9 @@ export default function kbMemoryOmp(pi: {
       loadMode: "essential",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const built = slatePostArgs(params ?? {});
+        const built = slatePostArgs(params ?? {}, slateCommon(ctx));
         if ("error" in built) return fail(built.error);
-        return slateCli([...built.args, ...slateCommon(ctx)], 30_000);
+        return slateCli(built.args, 30_000);
       },
     });
 
@@ -2007,7 +2323,7 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const n = slateSeq(params?.post);
         if (n === null) return fail("kb_slate_show: `post` (the #n) is required.");
-        return slateCli(["slate", "show", String(n), ...slateCommon(ctx)], 20_000);
+        return slateCli(["slate", "show", ...slateCommon(ctx), "--", String(n)], 20_000);
       },
     });
 
@@ -2082,11 +2398,12 @@ export default function kbMemoryOmp(pi: {
         if ((await kbcodeRepos()) === null) return ok(KBCODE_DOWN);
         const q = String(params?.query ?? "").trim();
         if (!q) return fail("kbcode_search: `query` is required.");
-        const args = ["search", q];
-        if (params?.repo) args.push("--repo", String(params.repo));
+        const args = ["search"];
+        if (params?.repo) args.push(`--repo=${String(params.repo)}`);
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", q);
         return cli(KBCODE, args, 45_000);
       },
     });
@@ -2116,11 +2433,12 @@ export default function kbMemoryOmp(pi: {
         const cwd = String(ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd ?? process.cwd());
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
-        const args = ["usages", target, "--repo", r.repo];
-        if (params?.ref) args.push("--ref", String(params.ref));
+        const args = ["usages", `--repo=${r.repo}`];
+        if (params?.ref) args.push(`--ref=${String(params.ref)}`);
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", target);
         return cli(KBCODE, args, 45_000);
       },
     });
@@ -2151,7 +2469,7 @@ export default function kbMemoryOmp(pi: {
           typeof params?.line === "number" && Number.isFinite(params.line)
             ? `${path}:${Math.max(1, Math.trunc(params.line))}`
             : path;
-        return cli(KBCODE, ["why", target, "--repo", r.repo], 45_000);
+        return cli(KBCODE, ["why", `--repo=${r.repo}`, "--", target], 45_000);
       },
     });
 
@@ -2179,10 +2497,11 @@ export default function kbMemoryOmp(pi: {
         const cwd = String(ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd ?? process.cwd());
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
-        const args = ["pack", ...paths, "--repo", r.repo];
+        const args = ["pack", `--repo=${r.repo}`];
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
           args.push("--budget", String(Math.max(1, Math.trunc(params.budget))));
         }
+        args.push("--", ...paths);
         return cli(KBCODE, args, 60_000);
       },
     });
@@ -2663,13 +2982,14 @@ export default function kbMemoryOmp(pi: {
             }
             return;
           }
-          const argv = ["context", query, "--json"];
+          const argv = ["context", "--json"];
           try {
             const cwd = ctx?.sessionManager?.getCwd?.();
             if (cwd) argv.push("--cwd", String(cwd));
             const sid = ctx?.sessionManager?.getSessionId?.();
             if (sid) argv.push("--session", String(sid));
           } catch {}
+          argv.push("--", query);
           const r = await run(KB, argv, { timeoutMs: 45_000 }).catch(() => null);
           const out = (r?.stdout ?? "").trim();
           if (!out) {
@@ -2719,7 +3039,7 @@ export default function kbMemoryOmp(pi: {
             const sid = ctx?.sessionManager?.getSessionId?.();
             if (sid) argv.push("--session-id", String(sid));
           } catch {}
-          if (topic) argv.push("--topic", topic);
+          if (topic) argv.push(`--topic=${topic}`);
           const r = await run(KB, argv, { timeoutMs: 20_000 }).catch(() => null);
           const out = (r?.stdout ?? "").trim();
           // The push adapter's own counters ride BENEATH the digest (D28):
@@ -2989,6 +3309,7 @@ export default function kbMemoryOmp(pi: {
 
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
+    subs.seen(ctx, false);
     try {
       if (kbOff()) return;
       latestCtx = ctx;
@@ -3022,6 +3343,11 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
       for (const sid of [...pushers.keys()]) if (sid !== info.sid) stopPush(sid);
+      // omp cancels a plan review on a session switch and reports it under the
+      // NEW session, so the old session's keys would never be closed.
+      if (info.sid && !info.isSub) {
+        for (const sid of [...openBlocks.keys()]) if (sid !== info.sid) openBlocks.delete(sid);
+      }
       startPush(info);
       startDispatch(info);
     } catch {}
@@ -3030,12 +3356,14 @@ export default function kbMemoryOmp(pi: {
   pi.on("session_branch", onSessionSwapped);
 
   pi.on("before_agent_start", async (event, ctx) => {
+    subs.seen(ctx, false);
     if (!HOOKS || !event?.prompt || kbOff()) return;
     const info = await sessionInfo(ctx);
     if (info.isSub) return; // sub's transcript still lands through the capture lane
     if (!info.sid) return;
 
-    beat("prompt", info);
+    // A turn that starts under an open plan review leaves the row blocked.
+    if (!planBlockOpen(info.sid, ctx, false)) beat("prompt", info);
     startPush(info);
     startDispatch(info);
 
@@ -3061,9 +3389,13 @@ export default function kbMemoryOmp(pi: {
       // Recall — every prompt. kb-recall.sh speaks Claude UserPromptSubmit
       // JSON (keeping its CT-A3 machine-readable markers intact for the
       // capture-side memory_recalls parse).
+      // On the first prompt the wake beside it reads the whole slate, so
+      // recall must not seed the same block a second time. If the wake's read
+      // fails, the next prompt has no cursor and seeds.
       run(join(HOOKS, "kb-recall.sh"), [], {
         input: { prompt: event.prompt, session_id: info.sid, cwd: info.cwd },
         timeoutMs: 24_000,
+        ...(first ? { env: { KB_SLATE_SEED: "0" } } : {}),
       }).catch(() => null),
     ]);
 
@@ -3107,6 +3439,7 @@ export default function kbMemoryOmp(pi: {
 
   // tool_call fires BEFORE the tool runs: a path beat is pre-execution intent.
   pi.on("tool_call", async (event, ctx) => {
+    subs.seen(ctx, false);
     if (!HOOKS || kbOff()) return;
     try {
       const info = await sessionInfo(ctx);
@@ -3127,34 +3460,18 @@ export default function kbMemoryOmp(pi: {
         liveCapture(info, true);
         return;
       }
-      // Throttle gate lives in the script (per-session mtime marker). OL PRES4:
-      // the tool name rides along, plus ONLY the `path` of the call's input
-      // (never the edit body), so kb-beat.sh can report which file an `edit`
-      // or `write` touches. omp's hashline / apply_patch edit modes carry the
-      // paths inside a text `input`, which is not read: those calls beat
+      // OL PRES4: the tool name rides along, plus ONLY the `path` of the call's
+      // input (never the edit body), so kb-beat.sh can report which file an
+      // `edit` or `write` touches. omp's hashline / apply_patch edit modes carry
+      // the paths inside a text `input`, which is not read: those calls beat
       // without a path.
       liveCapture(info, false);
       statusBeat(info, ctx, false);
-      const toolName = typeof event?.toolName === "string" ? event.toolName : "";
-      const rawPath = (event?.input as Record<string, unknown> | undefined)?.path;
-      void run(join(HOOKS, "kb-beat-throttle.sh"), ["omp"], {
-        input: {
-          session_id: info.sid,
-          cwd: info.cwd,
-          model: info.model,
-          ...(toolName ? { tool_name: toolName } : {}),
-          ...(typeof rawPath === "string" ? { tool_input: { path: rawPath } } : {}),
-        },
-        timeoutMs: 5_000,
-      }).catch(() => {});
-      // Tool-START beat (the "last: bash" label): the NAME only, never
-      // tool_input or agent_id. Dedupe and kill switches live in the script.
-      if (toolName) {
-        void run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
-          input: { session_id: info.sid, cwd: info.cwd, model: info.model, tool_name: toolName },
-          timeoutMs: 5_000,
-        }).catch(() => {});
-      }
+      toolBeat(
+        info,
+        typeof event?.toolName === "string" ? event.toolName : "",
+        (event?.input as Record<string, unknown> | undefined)?.path,
+      );
     } catch {}
   });
 
@@ -3170,57 +3487,134 @@ export default function kbMemoryOmp(pi: {
   // same id stops the watch. EVERY other path (feature off, daemon unreachable,
   // pause, hands-off, timeout, any error) does nothing and omp keeps its own
   // prompt. The deny message is not deliverable through resolveToolApproval.
+  //
+  // A plan review rides the same seam (`planCapture`): the same gates, the same
+  // shared cap on watches, the same token, daemon URL, polling and deadline.
+  // Only the posted body (the plan TITLE, see `planRequestBody`) and the one
+  // resolve call (`ctx.resolvePlanReview`, see `planReviewAnswer`) differ.
   type PermWatch = { done: boolean; wake: (() => void) | null };
+  /** Applies one operator answer to omp's own prompt; `message` is the deny message ("" when none). */
+  type PermResolve = (state: "allow" | "deny", message: string) => unknown;
+  // Keyed by approval id; a plan review is keyed by `planWatchKey`.
   const permWatches = new Map<string, PermWatch>();
+  // `/` is outside the plain-token alphabet, so no approval id can equal a plan key.
+  const planWatchKey = (reviewId: unknown): string => "plan/" + String(reviewId ?? "");
 
-  const permToken = (): string => {
+  /** First line of `token` or `daemon-url` in the operator's kb config directory (kb-hook-lib.sh `hook_config_dir`). */
+  const permConfigLine = (name: "token" | "daemon-url"): string => {
     try {
-      const dir = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config");
-      return (readFileSync(join(dir, "kb", "token"), "utf8").split("\n")[0] || "").trim();
+      const xdg = process.env.XDG_CONFIG_HOME;
+      const dir = xdg && isAbsolute(xdg) ? xdg : join(process.env.HOME || homedir(), ".config");
+      return (readFileSync(join(dir, "kb", name), "utf8").split("\n")[0] || "").trim();
     } catch {
       return "";
     }
   };
 
+  /** One log line per process for a daemon URL the token rule refuses. */
+  let permUrlRefused = false;
+  const logPermUrlRefused = () => {
+    if (permUrlRefused) return;
+    permUrlRefused = true;
+    try {
+      pi.logger?.warn?.(
+        "kb: KB_DAEMON_URL is not a loopback address and is not the URL stored beside the kb token, so permission requests are not sent to it.",
+      );
+    } catch {}
+  };
+
+  const permStop = (key: string) => {
+    const w = permWatches.get(key);
+    if (!w) return;
+    w.done = true;
+    w.wake?.();
+  };
+
   /** The human answered at the terminal: stop the watch for that approval. */
   const permHumanAnswered = (event: any) => {
     try {
-      const w = permWatches.get(String(event?.approvalId ?? ""));
-      if (!w) return;
-      w.done = true;
-      w.wake?.();
+      permStop(String(event?.approvalId ?? ""));
     } catch {}
+  };
+
+  /** The plan review closed at the terminal (a choice or a dismissal): stop its watch. */
+  const planHumanAnswered = (event: any) => {
+    try {
+      permStop(planWatchKey(event?.reviewId));
+    } catch {}
+  };
+
+  /** The gates and the watch every capture shares; `body` and `resolve` are the only per-kind parts. */
+  const permStart = (
+    key: string,
+    info: { sid: string; isSub: boolean },
+    body: (wait: number) => { text: string } | null,
+    resolve: PermResolve,
+  ) => {
+    if (kbOff() || info.isSub || !info.sid) return;
+    if (!permEnvAllows(process.env)) return;
+    if (permWatches.has(key) || permWatches.size >= 8) return;
+    const wait = permWaitSecs(process.env);
+    const req = body(wait);
+    if (!req) return;
+    const w: PermWatch = { done: false, wake: null };
+    permWatches.set(key, w);
+    void permWatch(info.sid, req.text, wait, w, resolve)
+      .catch(() => {})
+      .finally(() => permWatches.delete(key));
   };
 
   const permCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
     try {
-      if (kbOff() || info.isSub || !info.sid) return;
-      if (!permEnvAllows(process.env)) return;
       if (event?.answerable !== true) return;
       const approvalId = event?.approvalId;
-      if (!dispatchPlainToken(approvalId) || permWatches.has(approvalId) || permWatches.size >= 8) return;
+      if (!dispatchPlainToken(approvalId)) return;
       if (typeof ctx?.resolveToolApproval !== "function") return;
-      const wait = permWaitSecs(process.env);
-      const req = permRequestBody(info.sid, event, wait);
-      if (!req) return;
-      const w: PermWatch = { done: false, wake: null };
-      permWatches.set(approvalId, w);
-      void permWatch(approvalId, info.sid, req.text, wait, w, ctx)
-        .catch(() => {})
-        .finally(() => permWatches.delete(approvalId));
+      permStart(
+        approvalId,
+        info,
+        (wait) => permRequestBody(info.sid, event, wait),
+        (state) => ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny"),
+      );
+    } catch {}
+  };
+
+  // An omp without `ctx.resolvePlanReview` captures nothing: no request is
+  // posted and the blocked beat alone tells the operator.
+  const planCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
+    try {
+      const reviewId = event?.reviewId;
+      if (!dispatchPlainToken(reviewId)) return;
+      if (typeof ctx?.resolvePlanReview !== "function") return;
+      permStart(
+        planWatchKey(reviewId),
+        info,
+        (wait) => planRequestBody(info.sid, event, wait),
+        (state, message) => {
+          const a = planReviewAnswer(state, message);
+          return "input" in a
+            ? ctx.resolvePlanReview(reviewId, a.choice, a.input)
+            : ctx.resolvePlanReview(reviewId, a.choice);
+        },
+      );
     } catch {}
   };
 
   const permWatch = async (
-    approvalId: string,
     sid: string,
     body: string,
     wait: number,
     w: PermWatch,
-    ctx: any,
+    resolve: PermResolve,
   ): Promise<void> => {
     const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
-    const token = permToken();
+    // Not even without the token: an `allow` from a server the operator did not
+    // choose would approve the call. omp keeps its own prompt.
+    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) {
+      logPermUrlRefused();
+      return;
+    }
+    const token = permConfigLine("token");
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const call = async (method: string, url: string, payload?: string) => {
@@ -3232,17 +3626,21 @@ export default function kbMemoryOmp(pi: {
       });
       return r;
     };
-    const stateOf = async (r: Response): Promise<{ state: string }> => {
+    type PermAnswer = { state: string; message: string };
+    const stateOf = async (r: Response): Promise<PermAnswer> => {
       const j: any = await r.json().catch(() => null);
-      return { state: typeof j?.state === "string" ? j.state : "" };
+      return {
+        state: typeof j?.state === "string" ? j.state : "",
+        message: typeof j?.message === "string" ? j.message : "",
+      };
     };
     let applied = false;
-    const apply = async (state: string) => {
-      if (applied || w.done || (state !== "allow" && state !== "deny")) return;
+    const apply = async (a: PermAnswer) => {
+      if (applied || w.done || (a.state !== "allow" && a.state !== "deny")) return;
       applied = true;
       try {
         // Exactly one call; the result (false = the human got there first) is ignored.
-        await ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny");
+        await resolve(a.state, a.message);
       } catch {}
     };
     const posted = await call("POST", `${base}/api/dispatch/perm`, body);
@@ -3259,20 +3657,21 @@ export default function kbMemoryOmp(pi: {
         break;
       }
       if (Date.now() >= deadline) break;
-      let st = "";
+      let ans: PermAnswer = { state: "", message: "" };
       try {
         const r = await call("GET", `${base}/api/dispatch/perm/${rid}?session_id=${encodeURIComponent(sid)}`);
         if (r.status !== 200) {
           left = "error";
           break;
         }
-        st = (await stateOf(r)).state;
+        ans = await stateOf(r);
       } catch {
         left = "error";
         break;
       }
+      const st = ans.state;
       if (st === "allow" || st === "deny") {
-        await apply(st);
+        await apply(ans);
         return;
       }
       if (st === "gone") {
@@ -3303,7 +3702,7 @@ export default function kbMemoryOmp(pi: {
         `${base}/api/dispatch/perm/${rid}/giveup`,
         JSON.stringify({ session_id: sid }),
       );
-      if (g.status === 200 && (left === "deadline" || left === "error")) await apply((await stateOf(g)).state);
+      if (g.status === 200 && (left === "deadline" || left === "error")) await apply(await stateOf(g));
     } catch {}
   };
   // ========================================================== end DISP44 region
@@ -3320,7 +3719,7 @@ export default function kbMemoryOmp(pi: {
       const tool = String(event?.toolName ?? "tool");
       const reason = String(event?.reason ?? "approval required");
       beat("blocked", info, {
-        message: `${tool}: ${reason}`.slice(0, 120),
+        message: capAnswer(`${tool}: ${reason}`, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
         kb_request: blockRequest("permission", typeof event?.toolName === "string" ? event.toolName : "", {
           summary: event?.reason,
@@ -3346,7 +3745,8 @@ export default function kbMemoryOmp(pi: {
 
   // Plan review hands the turn to the human like an approval: raise the
   // blocked beat, clear it on the explicit resolved event. Only the plan TITLE
-  // is read (as the request question); plan text, path, options and choice never.
+  // is read (as the request question, and as the text of the permission
+  // capture); plan text, path, options and choice never.
   pi.on("plan_review_requested", async (event, ctx) => {
     try {
       if (!HOOKS || kbOff()) return;
@@ -3359,10 +3759,14 @@ export default function kbMemoryOmp(pi: {
       });
       openBlock(info, "plan:" + String(event?.reviewId ?? "?"));
       liveCapture(info, true);
+      // DISP44: after the blocked beat; fire-and-forget, never awaited (omp
+      // holds `plan_review_resolved` until this handler returns).
+      planCapture(event, ctx, info);
     } catch {}
   });
 
   pi.on("plan_review_resolved", async (event, ctx) => {
+    planHumanAnswered(event); // DISP44: answered or dismissed at the terminal; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -3388,6 +3792,7 @@ export default function kbMemoryOmp(pi: {
 
   // Clears an ask block when the form is answered. Never overrides a result.
   pi.on("tool_result", async (event, ctx) => {
+    subs.seen(ctx, false);
     try {
       if (!HOOKS || kbOff()) return undefined;
       const info = await sessionInfo(ctx);
@@ -3398,12 +3803,15 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_stop", async (event, ctx) => {
+    subs.seen(ctx, true);
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
       if (event?.session_file && !info.file) info.file = String(event.session_file);
       if (!info.sid) return;
-      if (!info.isSub) openBlocks.delete(info.sid);
+      // The turn is over, so its approval and ask blocks are; a plan review is
+      // not, and while one is open no `turn_end` beat may clear the row.
+      const planOpen = !info.isSub && planBlockOpen(info.sid, ctx, true);
 
       // The start of the answer (text blocks only, never thinking/tool calls),
       // sent only when non-empty and KB_BEAT_CONTENT is not 0.
@@ -3413,30 +3821,50 @@ export default function kbMemoryOmp(pi: {
           answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
-      beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
+      if (!planOpen) {
+        // BPH-S4: subagents still running at the turn end ride as a count
+        // (kb-beat.sh turns it into detail.background.agent). Nothing when
+        // there are none; `background_known: true` marks a trustworthy count
+        // (0 included), absent = unknown.
+        const bg = subs.count();
+        beat("turn_end", info, {
+          ...(answer ? { last_assistant_message: answer } : {}),
+          ...(bg !== undefined && bg > 0 ? { background_agents: bg } : {}),
+          // A defined count (including 0) is trustworthy; unknown sends nothing,
+          // so the daemon can tell "0 in flight" from "never counted".
+          ...(bg !== undefined ? { background_known: true } : {}),
+        });
+      }
       statusBeat(info, ctx, true);
 
-      // Capture and the distill nudge run CONCURRENTLY. The nudge is two
-      // greps over the omp session JSONL named by `.session_file` — it
-      // reads no kb daemon and has NO dependency on the capture having
-      // landed — so serialising them only risks the 30 s handler budget
-      // eating the continuation below. Capture's own await is bounded for
-      // the same reason: past the budget the runner discards our return
-      // anyway, while the capture child keeps running either way.
-      const capturing = capture(info, event?.signal);
+      // Only the nudge is awaited: its line may continue the turn below. It is
+      // two greps over the omp session JSONL named by `.session_file` and does
+      // not depend on the capture having landed. Nothing here uses the
+      // capture's result, and it finishes on its own even when omp exits, so
+      // the end of a turn does not wait for it while a person is at the session.
+      // A headless omp may be a container's main process, whose exit kills every
+      // other process, and nobody is kept waiting there: it waits for the
+      // capture, up to 15 s, inside omp's 30 s handler limit. The rule and the
+      // setting are kb-capture.sh's: KB_CAPTURE_STOP_DETACH=0 always waits, 1
+      // never does.
+      const detach = process.env.KB_CAPTURE_STOP_DETACH;
+      const waitForCapture = detach === "0" || (detach !== "1" && !ctx?.hasUI);
+      const capturing = capture(info, waitForCapture ? event?.signal : undefined);
       const nudge = info.file
         ? await run(join(HOOKS, "kb-distill-nudge-omp.sh"), [], {
             input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
             timeoutMs: 10_000,
           }).catch(() => null)
         : null;
-      await Promise.race([
-        capturing,
-        new Promise<void>((res) => {
-          const t = setTimeout(res, 15_000);
-          (t as any)?.unref?.();
-        }),
-      ]);
+      if (waitForCapture) {
+        await Promise.race([
+          capturing,
+          new Promise<void>((res) => {
+            const t = setTimeout(res, 15_000);
+            (t as any)?.unref?.();
+          }),
+        ]);
+      }
 
       // Distill nudge — stdout is the one-line suggestion (empty when
       // nothing to say); surface it where the user can see it.
@@ -3469,23 +3897,22 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
 
-      // Capture and the slate read run CONCURRENTLY — capture's own budget
-      // is 120 s and omp aborts this handler long before that, so anything
-      // sequenced after it would never reach the `context` return.
-      const [, slateOut] = await Promise.all([
-        capture(info),
-        (async () => {
-          // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
-          // HAND in full, counts for the rest) beside the memories: after a
-          // compaction the model has forgotten who is on what, and the
-          // slate is the only place that says so.
-          if (!info.sid) return null;
-          const argv = ["slate", "open", "--hybrid", "--budget", "1500", "--json", "--harness", "omp"];
-          if (info.cwd) argv.push("--cwd", info.cwd);
-          argv.push("--session-id", info.sid);
-          return run(KB, argv, { timeoutMs: 8_000 }).catch(() => null);
-        })(),
-      ]);
+      // The capture is started first and not awaited: its own budget is 120 s
+      // and omp discards this handler's `context` after 30 s. What is said so
+      // far is already in the session file, and a capture that is still running
+      // at the end of the next turn makes another pass over it.
+      void capture(info);
+
+      // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
+      // HAND in full, counts for the rest) beside the memories: after a
+      // compaction the model has forgotten who is on what, and the
+      // slate is the only place that says so.
+      const argv = ["slate", "open", "--hybrid", "--budget", "1500", "--json", "--harness", "omp"];
+      if (info.cwd) argv.push("--cwd", info.cwd);
+      argv.push("--session-id", info.sid);
+      const slateOut = info.sid
+        ? await run(KB, argv, { timeoutMs: 8_000 }).catch(() => null)
+        : null;
 
       // Carry this session's recalled memories across the compaction
       // boundary. `context` is spliced verbatim into the summarization
@@ -3541,6 +3968,8 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    subs.seen(ctx, true);
+    if (ctx?.agent?.kind !== "sub") subs.reset();
     // DISP34: the dispatch watch child dies first, before any await.
     stopDispatch();
     try {
@@ -3554,17 +3983,21 @@ export default function kbMemoryOmp(pi: {
       // has its own short 2 s handler budget (runner.ts's
       // SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS), so anything sequenced after
       // a capture would never run.
+      const running = [...(capturesRunning.get(info.sid) ?? [])];
       if (info.sid) {
         lastRecall.delete(info.sid);
         distilled.delete(info.sid);
         waked.delete(info.sid);
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);
+        statusChecked.delete(info.sid);
         statusInflight.delete(info.sid);
         openBlocks.delete(info.sid);
         sessionMode.delete(info.sid);
+        toolBeats.delete(info.sid);
+        capturesRunning.delete(info.sid);
       }
-      await capture(info);
+      await Promise.all([capture(info), ...running]);
     } catch {}
   });
 }

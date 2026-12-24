@@ -1,46 +1,34 @@
-// HUBSWITCH — the frame around one terminal's page: on desktop a collapsible
-// switcher column beside the shell; on a phone no column (the phone switcher
-// lives in the panel's own chrome). HubFrame sits OUTSIDE
-// `<TermShell key={termId}>`, so switching terminals keeps the column mounted
-// (and its scroll position) while the shell remounts.
+// HUBSWITCH — the frame around one terminal's page: on desktop a switcher
+// column beside the shell, either the open list or a mini rail of state marks
+// (never hidden: the terminals stay in sight and one click away); on a phone
+// no column (the phone switcher lives in the panel's own chrome). Switching
+// terminals keeps the column mounted, and so its scroll position.
+//
+// With two terminals side by side, `termId` is the active one and a row or mark
+// opens its terminal in that one's place (`split/splitPage.ts`). The links keep
+// the terminal's own address (a new tab opens it alone), so the click is taken
+// here, for the list and the rail alike, before the link follows it.
+//
+// Two things decide the column: what the operator chose (stored) and the room
+// the terminal has (`paneRoom.ts`, never stored). A list that gives way to a
+// narrow window is the mini rail until there is room again.
 
-import { useCallback, useId, useState, type ReactElement, type ReactNode } from "react";
+import { useId, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
-import { StateMark, STATE_MARK_LABELS } from "@kb/ui/StateMark";
 import { usePhonePanel } from "../../hooks/useIsMobile";
+import { HubRail } from "./HubRail";
 import { HubSwitcher } from "./HubSwitcher";
+import { announceLayout } from "../layoutSignal";
+import { readList, writeChoice } from "../sideChoice";
+import { chooseSide, useSideRoom } from "../usePaneRoom";
+import { openTerminal, splitPage } from "../split/splitPage";
+import { opensHere } from "./railModel";
 import { SWITCH_OPEN_KEY } from "./switchModel";
+import { switchNavOptions } from "./termHub";
 import { useSwitchKeys } from "./useSwitchKeys";
 import { useSwitchRows } from "./useSwitchRows";
 import "../../styles/hubSwitcher.css";
-
-/**
- * Three states. A stored choice ("1" open list, "0" closed handle) always wins. With no stored choice a wide
- * window (1600 and up) shows a narrow rail of state marks instead of the full column; a narrower one stays a
- * closed icon handle. The rail never writes storage: only a click on it does (and stores "1").
- */
-export const SWITCH_AUTO_OPEN_MIN_WIDTH = 1600;
-
-type SwitchMode = "open" | "closed" | "rail";
-
-function readMode(): SwitchMode {
-  try {
-    const v = window.localStorage.getItem(SWITCH_OPEN_KEY);
-    if (v === "1") return "open";
-    if (v === "0") return "closed";
-  } catch {
-    // fall through to the width default
-  }
-  return window.innerWidth >= SWITCH_AUTO_OPEN_MIN_WIDTH ? "rail" : "closed";
-}
-
-function writeOpen(open: boolean): void {
-  try {
-    window.localStorage.setItem(SWITCH_OPEN_KEY, open ? "1" : "0");
-  } catch {
-    // storage unavailable: the choice just does not persist
-  }
-}
 
 /** Mounts the `terminals` key scope; a component so a phone frame can leave it out. */
 function SwitchKeys({ termId }: { termId: string | null }): null {
@@ -52,21 +40,44 @@ function SwitchKeys({ termId }: { termId: string | null }): null {
 /**
  * The wrapper and the children's position are the same on a phone and on
  * desktop, so rotating across the breakpoint never remounts the shell (and
- * its terminal socket); only the aside and the key scope come and go.
+ * its terminal socket); only the aside and the key scope come and go. `panes` is
+ * how many terminals stand side by side in `children`: each needs its own room.
  */
-export function HubFrame({ termId, children }: { termId: string | null; children: ReactNode }): ReactElement {
+export function HubFrame({ termId, panes = 1, children }: { termId: string | null; panes?: number; children: ReactNode }): ReactElement {
   const phone = usePhonePanel();
-  const [mode, setMode] = useState<SwitchMode>(readMode);
+  const [chosen, setChosen] = useState<boolean>(readList);
   const panelId = useId();
+  const sideRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const mode = useSideRoom("left", chosen ? "open" : "mini", {
+    phone,
+    panes,
+    termId,
+    element: () => sideRef.current,
+    // The content is about to be replaced: a focus inside it goes to the handle, which stays.
+    onOwnChange: () => {
+      if (sideRef.current?.contains(document.activeElement)) toggleRef.current?.focus();
+    },
+  });
   const open = mode === "open";
-  const rail = mode === "rail";
-  const toggle = useCallback(() => {
-    setMode((m) => {
-      const next = m === "open" ? "closed" : "open";
-      writeOpen(next === "open");
-      return next;
-    });
-  }, []);
+  const rail = !open && !phone;
+  // It turns round what is shown, which in a narrow window may not be what is stored.
+  const toggle = (): void => {
+    announceLayout("left-column");
+    chooseSide("left", open ? "mini" : "open");
+    setChosen(!open);
+    writeChoice(SWITCH_OPEN_KEY, open ? "0" : "1");
+  };
+  const handle = open ? "Collapse terminals" : "Expand terminals";
+  const navigate = useNavigate();
+  const location = useLocation();
+  const openInPane = (e: MouseEvent<HTMLElement>): void => {
+    if (splitPage() === null || !opensHere(e) || e.altKey) return;
+    const id = (e.target as Element).closest<HTMLElement>("a[data-term]")?.dataset.term;
+    if (id === undefined) return;
+    e.preventDefault();
+    openTerminal(navigate, id, switchNavOptions(location.state));
+  };
   return (
     <div
       className="kb-hubframe"
@@ -76,20 +87,21 @@ export function HubFrame({ termId, children }: { termId: string | null; children
       data-testid={phone ? undefined : "hub-frame"}
     >
       {phone ? null : (
-        <aside className="kb-hubframe__side">
+        <aside ref={sideRef} className="kb-hubframe__side" onClickCapture={openInPane}>
           <button
+            ref={toggleRef}
             type="button"
             className="kb-hubframe__toggle"
             data-testid="hub-switch-toggle"
             aria-expanded={open}
             aria-controls={panelId}
-            aria-label={open ? "Hide terminals" : "Terminals"}
-            title={open ? "Hide terminals" : "Terminals"}
+            aria-label={handle}
+            title={handle}
             onClick={toggle}
           >
-            <Icon.TerminalHub aria-hidden="true" />
+            <Icon.PanelLeft aria-hidden="true" />
           </button>
-          {rail ? <HubRail currentId={termId} onOpen={toggle} /> : null}
+          {rail ? <HubRail currentId={termId} /> : null}
           <div id={panelId} className="kb-hubframe__panel" hidden={!open}>
             {open ? <HubSwitcher currentId={termId} /> : null}
           </div>
@@ -97,41 +109,6 @@ export function HubFrame({ termId, children }: { termId: string | null; children
       )}
       <div className="kb-hubframe__main">{children}</div>
       {phone ? null : <SwitchKeys termId={termId} />}
-    </div>
-  );
-}
-
-/**
- * The 44 px rail: one state mark per terminal (needs-you first, as the list orders them), the name in a tooltip,
- * and a needs-you count on the handle's column. A click anywhere on it opens the full list and stores that choice.
- */
-function HubRail({ currentId, onOpen }: { currentId: string | null; onOpen: () => void }): ReactElement {
-  const rows = useSwitchRows();
-  const needs = rows.filter((r) => r.tier === "needs").length;
-  return (
-    <div className="kb-hubrail" data-testid="hub-rail" role="group" aria-label="Terminals">
-      {needs > 0 ? (
-        <span className="kb-hubrail__needs" data-testid="hub-rail-needs" title={`${needs} need you`}>
-          {needs}
-          <span className="kb-hubrail__sr"> need you</span>
-        </span>
-      ) : null}
-      {rows.map((r) => (
-        <button
-          key={r.term.id}
-          type="button"
-          className="kb-hubrail__mark"
-          data-testid="hub-rail-mark"
-          data-term={r.term.id}
-          data-tier={r.tier}
-          aria-current={r.term.id === currentId ? "page" : undefined}
-          aria-label={`${r.title}, ${STATE_MARK_LABELS[r.tier]}`}
-          title={r.title}
-          onClick={onOpen}
-        >
-          <StateMark state={r.tier} />
-        </button>
-      ))}
     </div>
   );
 }

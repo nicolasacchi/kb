@@ -4,9 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- The SECOND Vite entry (vite.config.ts build.rollupOptions.input).
-         Loaded ONLY inside `<iframe sandbox="allow-scripts">` from the slate
-         board, so it has an opaque origin: no cookies, no storage, no parent
-         DOM. It bundles mermaid; the SPA bundle does not. -->
+         Loaded ONLY inside `<iframe sandbox="allow-scripts">`, so it has an
+         opaque origin: no cookies, no storage, no parent DOM. As a diagram's own
+         frame it only shows a drawing; as `#renderer`, the page's one hidden
+         frame, it loads mermaid and draws for all of them. The SPA bundle never
+         carries mermaid. -->
     <title>sketch</title>
     <style>
       :root { color-scheme: light dark; }

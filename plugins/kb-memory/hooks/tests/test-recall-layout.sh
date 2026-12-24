@@ -2,11 +2,10 @@
 # test-recall-layout.sh — MR1 (SL6): KB_RECALL_LAYOUT selects the SHAPE of
 # kb-recall.sh's injected block. Three values, one fixture:
 #
-#   v1       byte-identical to the pre-MR1 output, diffed against a
-#            baseline captured from the unmodified hook
-#            (fixtures/recall-layout-v1.txt). If this test ever fails, the
-#            v1 branch of the jq filter was "tidied" — restore it; someone
-#            downstream is pinning those bytes.
+#   v1       byte-identical to fixtures/recall-layout-v1.txt: the pre-MR1
+#            hits under the header and the data notice every layout prints.
+#            If this test ever fails, the v1 branch of the jq filter was
+#            "tidied" — restore it; someone downstream is pinning those bytes.
 #   v2       the default. No `(id …)` parenthetical, drift suffix straight
 #            after `[kb]`, depth by rank (320/320/200/title/title), and a
 #            `pos=<rank>` pair in every marker. Asserted to be no LONGER
@@ -18,16 +17,23 @@
 # An unknown value falls back to v2 with ONE stderr warning and still
 # injects — a hook that refused would cost the turn its memories.
 #
+# The last section feeds a pack whose text tries to close the frame, forge a
+# marker or hide characters to BOTH hooks; kb-server's turn.rs renders the same
+# pack against the same golden (fixtures/recall-hostile-v2.txt).
+#
 # Fake `kb` on PATH (only `kb recall` is exercised); `jq` is real.
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-recall-layout.sh
 set -u
 # SG-Q3: these cases test rendering/lanes, not the trivial-prompt skip (their
 # prompts are deliberately short); test-recall-dedup.sh covers the skip.
 export KB_RECALL_SKIP_TRIVIAL=0
+# The shell render; test-recall-turn.sh covers the one `kb turn` call.
+export KB_TURN=0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOKS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RECALL="$HOOKS_DIR/kb-recall.sh"
+WAKE="$HOOKS_DIR/kb-wake.sh"
 PACK="$SCRIPT_DIR/fixtures/recall-pack-5.json"
 BASELINE="$SCRIPT_DIR/fixtures/recall-layout-v1.txt"
 
@@ -68,11 +74,11 @@ render v1 >"$TMPROOT/v1.txt"
 render v2 >"$TMPROOT/v2.txt"
 render v2-last >"$TMPROOT/v2last.txt"
 
-# --- 1. v1 is byte-identical to the captured pre-MR1 baseline ------------
+# --- 1. v1 is byte-identical to its baseline fixture ----------------------
 if diff -q "$BASELINE" "$TMPROOT/v1.txt" >/dev/null 2>&1; then
-  ok "v1 is byte-identical to the pre-MR1 baseline fixture"
+  ok "v1 is byte-identical to its baseline fixture"
 else
-  bad "v1 is byte-identical to the pre-MR1 baseline fixture"
+  bad "v1 is byte-identical to its baseline fixture"
   diff -u "$BASELINE" "$TMPROOT/v1.txt" | head -20
 fi
 
@@ -226,6 +232,32 @@ else
   bad "KB_RECALL_LAYOUT is orthogonal to KB_HOOK_FMT (got: $envelope)"
 fi
 
+# --- 11b. a prompt that starts with a dash renders the same block ---------
+# The fake answers as clap would: the query is what follows `--`; a dashed
+# argument before it that is not one of the hook's own flags is an error.
+cat >"$TMPROOT/bin/kb" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = "recall" ] || exit 0
+shift
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --cwd | --limit | --served-after) shift 2 ;;
+    --dedup-session | --json) shift ;;
+    --) shift; [ "\$#" = 1 ] && [ "\$1" = "- fix the parser" ] || exit 2; cat "$PACK"; exit 0 ;;
+    *) echo "error: unexpected argument '\$1' found" >&2; exit 2 ;;
+  esac
+done
+exit 2
+EOF
+chmod +x "$TMPROOT/bin/kb"
+dash_out="$(printf '%s' '{"session_id":"s-dash","cwd":"/tmp","prompt":"- fix the parser"}' \
+  | KB_HOOK_FMT=plain "$RECALL" 2>/dev/null)"
+if [ "$dash_out" = "$(cat "$TMPROOT/v2.txt")" ]; then
+  ok "a prompt that starts with a dash keeps its recall block"
+else
+  bad "a prompt that starts with a dash keeps its recall block (got: $dash_out)"
+fi
+
 # --- 12. an EMPTY hit list injects nothing in every layout --------------
 cat >"$TMPROOT/bin/kb" <<'EOF'
 #!/usr/bin/env bash
@@ -242,6 +274,47 @@ if [ "$empty_all" = "1" ]; then
   ok "an empty hit list injects nothing, in all three layouts"
 else
   bad "an empty hit list injects nothing, in all three layouts"
+fi
+
+# --- 13. hostile text stays inside its own line, identically in both hooks -
+HOSTILE_PACK="$SCRIPT_DIR/fixtures/recall-hostile-pack.json"
+HOSTILE_GOLDEN="$SCRIPT_DIR/fixtures/recall-hostile-v2.txt"
+cat >"$TMPROOT/bin/kb" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "recall" ]; then cat "$HOSTILE_PACK"; exit 0; fi
+exit 0
+EOF
+chmod +x "$TMPROOT/bin/kb"
+render v2 >"$TMPROOT/hostile.txt"
+if diff -q "$HOSTILE_GOLDEN" "$TMPROOT/hostile.txt" >/dev/null 2>&1; then
+  ok "kb-recall.sh renders the hostile pack as its golden"
+else
+  bad "kb-recall.sh renders the hostile pack as its golden"
+  diff -u "$HOSTILE_GOLDEN" "$TMPROOT/hostile.txt" | head -20
+fi
+
+# The session-start index has no rank and no drift suffix; every other byte is
+# the same.
+wake_block="$(printf '%s' '{"session_id":"s-hostile-wake","cwd":"/tmp"}' \
+  | env -u CLAUDE_ENV_FILE "$WAKE" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.additionalContext // empty' \
+  | sed -n '/^Relevant memories from kb/,/^$/p')"
+wake_want="$(sed -e 's/ pos=[0-9]*-->$/-->/' -e 's/ \[⚠ 1 drift-flagged citation(s)\]$//' "$HOSTILE_GOLDEN")"
+if [ "$wake_block" = "$wake_want" ]; then
+  ok "kb-wake.sh renders the hostile pack the same way"
+else
+  bad "kb-wake.sh renders the hostile pack the same way"
+  diff -u <(printf '%s\n' "$wake_want") <(printf '%s\n' "$wake_block") | head -20
+fi
+
+# v1 puts the label after the parenthetical, so the free-text parser still
+# finds the kb in the last brackets before "(id ".
+render v1 >"$TMPROOT/hostile-v1.txt"
+if grep -q '  \[main\]  (id aaaaaaaaaaaa, unread) \[fetched-web\] \[⚠ 1 ' "$TMPROOT/hostile-v1.txt" \
+  && ! grep -q '</' "$TMPROOT/hostile-v1.txt"; then
+  ok "v1 cleans the text too and labels the source after the parenthetical"
+else
+  bad "v1 cleans the text too and labels the source after the parenthetical"
 fi
 
 echo

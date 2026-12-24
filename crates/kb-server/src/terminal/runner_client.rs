@@ -13,7 +13,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-use super::wire::{RunnerReply, RunnerRequest};
+use super::wire::{
+    RunnerReply, RunnerRequest, EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS,
+    EXEC_MIN_TIMEOUT_SECS,
+};
 
 /// Hard ceiling on one runner reply (a `history`/`read` payload is
 /// terminal bytes; the runner truncates at 16 MiB, so a legal reply
@@ -72,6 +75,11 @@ pub(crate) enum RunnerError {
     BadReply,
 }
 
+/// What the relay waits beyond an `exec`'s own wall-clock limit: the runner
+/// ends an overrunning command, reaps it and writes the reply after the
+/// limit has passed.
+const EXEC_REPLY_SLACK: Duration = Duration::from_secs(15);
+
 /// A per-request runner client. Cheap: a path plus a timeout, so the
 /// handler builds one from the current config for every call.
 #[derive(Clone)]
@@ -86,19 +94,24 @@ pub(crate) struct UnixRunner {
 /// to `enter_max_wait_ms` (5 s) + quiet, `kill` polls the exit-keys
 /// grace (5 s default) plus two 2 s supervisory sleeps and a possible
 /// 10 s systemctl stop, `launch` stacks the holder poll, anchor polls
-/// and up to the 10 s tap wait, and `list` spawns ~8 tmux subprocesses
-/// per session. A flat 5 s base would race successful ops and then
+/// and up to the 10 s tap wait, and `list` starts one tmux process per
+/// session. A flat 5 s base would race successful ops and then
 /// report 503 while the runner kept mutating. Input ops (paste,
 /// keys) and the other single-step ops use the base; `list` gets 30 s
 /// (a large session count is the slow case); `launch`/`kill`/
-/// `read`/`history` get 60 s.
+/// `read`/`history` get 60 s. `exec` is the one op whose floor depends
+/// on the request: the command's own limit (as the runner applies it)
+/// plus [`EXEC_REPLY_SLACK`].
 fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
     let floor = match req {
         RunnerRequest::Launch { .. }
         | RunnerRequest::Kill { .. }
+        | RunnerRequest::Reap { .. }
         | RunnerRequest::Read { .. }
         | RunnerRequest::History { .. } => Duration::from_secs(60),
         RunnerRequest::Enter { .. } => Duration::from_secs(15),
+        // SEARCH — the runner stops by itself after 2 s.
+        RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
         // relay's must not be the shorter of the two.
         RunnerRequest::Upload { .. } => Duration::from_secs(10),
@@ -118,6 +131,14 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
+        // EXEC — the runner answers only when the command ends or its
+        // limit passes, so the relay must outlast that limit.
+        RunnerRequest::Exec { timeout_secs, .. } => {
+            let limit = timeout_secs
+                .unwrap_or(EXEC_DEFAULT_TIMEOUT_SECS)
+                .clamp(EXEC_MIN_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS);
+            Duration::from_secs(limit) + EXEC_REPLY_SLACK
+        }
         _ => base,
     };
     floor.max(base)
@@ -404,7 +425,8 @@ impl UnixRunner {
 /// 8-byte BE offset header + payload, exactly as the tap emitted
 /// them); `Text` bodies are the frame's UTF-8 text. Both are relayed
 /// byte-for-byte — kb-server never re-chunks, re-orders or inspects
-/// the payload.
+/// the payload. The one change on the way to a browser that asked for it
+/// is the compression of large binary frames (`deflate`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StreamItem {
     Binary(Vec<u8>),
@@ -603,10 +625,11 @@ impl TermStream {
     }
 }
 
-/// The resume coordinates a browser reconnect carries on the upgrade
-/// query (`from`, `epoch`, `mseq`), forwarded to the runner verbatim:
-/// the relay never interprets them, the tap decides resume vs full join.
-/// `epoch` and `mseq` are only meaningful with `from`.
+/// What a browser asks for on the upgrade query: the resume coordinates of
+/// a reconnect (`from`, `epoch`, `mseq`) and how much history it wants,
+/// forwarded to the runner verbatim. The relay never interprets them, the
+/// tap decides resume vs full join. `epoch` and `mseq` are only meaningful
+/// with `from`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StreamResume {
     /// Absolute byte offset to resume from; `None` = a full join.
@@ -615,6 +638,21 @@ pub(crate) struct StreamResume {
     pub(crate) epoch: Option<String>,
     /// Newest marker sequence the client applied.
     pub(crate) mseq: Option<u64>,
+    /// Most history lines a full join sends; `None` = all of them.
+    pub(crate) history: Option<u32>,
+}
+
+/// Why one dial of the `stream` op did not open.
+enum DialError {
+    /// An older runner does not know the `history` field.
+    HistoryUnknown,
+    Stream(StreamError),
+}
+
+impl From<StreamError> for DialError {
+    fn from(e: StreamError) -> Self {
+        DialError::Stream(e)
+    }
 }
 
 impl UnixRunner {
@@ -623,16 +661,38 @@ impl UnixRunner {
     /// live spliced connection. The runner answers the request line
     /// first, so a runner refusal surfaces here as `NotFound` (or
     /// `BadReply`) rather than mid-relay.
+    ///
+    /// An older runner refuses a request that names a history. It is dialled
+    /// once more without it: the browser then gets all of it, as it always
+    /// did from that runner.
     pub(crate) async fn open_stream(
         &self,
         id: &str,
         resume: &StreamResume,
     ) -> Result<TermStream, StreamError> {
+        let mut opened = self.dial_stream(id, resume, resume.history).await;
+        if matches!(opened, Err(DialError::HistoryUnknown)) {
+            opened = self.dial_stream(id, resume, None).await;
+        }
+        opened.map_err(|e| match e {
+            DialError::Stream(e) => e,
+            DialError::HistoryUnknown => StreamError::BadReply,
+        })
+    }
+
+    /// One connection and one `stream` request for [`Self::open_stream`].
+    async fn dial_stream(
+        &self,
+        id: &str,
+        resume: &StreamResume,
+        history: Option<u32>,
+    ) -> Result<TermStream, DialError> {
         let req = RunnerRequest::Stream {
             id: id.to_string(),
             from: resume.from,
             epoch: resume.epoch.clone(),
             mseq: resume.mseq,
+            history,
         };
         let line = serde_json::to_string(&req).map_err(|_| StreamError::BadReply)?;
         let mut stream = tokio::net::UnixStream::connect(&self.path)
@@ -664,12 +724,19 @@ impl UnixRunner {
             RunnerReply::Err { code, .. }
                 if code == "not-found" || code == "no-session" || code == "invalid-id" =>
             {
-                return Err(StreamError::NotFound);
+                return Err(StreamError::NotFound.into());
             }
             RunnerReply::Err { code, .. } if code == "too-many-viewers" => {
-                return Err(StreamError::TooManyViewers);
+                return Err(StreamError::TooManyViewers.into());
             }
-            RunnerReply::Err { .. } => return Err(StreamError::BadReply),
+            RunnerReply::Err { code, message }
+                if history.is_some()
+                    && code == "bad-request"
+                    && message.contains("unknown field `history`") =>
+            {
+                return Err(DialError::HistoryUnknown);
+            }
+            RunnerReply::Err { .. } => return Err(StreamError::BadReply.into()),
         };
         // Any bytes the reply read buffered past the newline are the
         // first spliced envelopes; seed the stream with them.
@@ -1038,6 +1105,28 @@ mod tests {
             ) >= Duration::from_secs(15)
         );
         assert!(op_budget(&RunnerRequest::List {}, base) >= Duration::from_secs(30));
+        // EXEC: the command's own limit plus 15 s, with the runner's
+        // default (30) and clamp (1..=120) applied, never below the base.
+        let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "true".to_string(),
+            shell: super::super::wire::ExecShell::Sh,
+            timeout_secs,
+        };
+        assert_eq!(op_budget(&exec(None), base), Duration::from_secs(45));
+        assert_eq!(op_budget(&exec(Some(1)), base), Duration::from_secs(16));
+        assert_eq!(op_budget(&exec(Some(60)), base), Duration::from_secs(75));
+        assert_eq!(op_budget(&exec(Some(120)), base), Duration::from_secs(135));
+        assert_eq!(op_budget(&exec(Some(0)), base), Duration::from_secs(16));
+        assert_eq!(
+            op_budget(&exec(Some(u64::MAX)), base),
+            Duration::from_secs(135)
+        );
+        assert_eq!(
+            op_budget(&exec(Some(1)), Duration::from_secs(60)),
+            Duration::from_secs(60),
+            "an operator-raised base wins over a short exec floor"
+        );
         assert_eq!(
             op_budget(
                 &RunnerRequest::Paste {
@@ -1154,6 +1243,49 @@ mod tests {
             Err(StreamError::NotFound) => {}
             Ok(_) => panic!("expected NotFound, got Ok"),
             Err(e) => panic!("expected NotFound, got {e:?}"),
+        }
+    }
+
+    /// An older runner refuses the `history` field: one more dial without it
+    /// opens the stream. A runner that knows it is dialled once.
+    #[tokio::test]
+    async fn stream_open_drops_the_history_only_for_a_runner_that_does_not_know_it() {
+        const OK: &str = "{\"status\":\"ok\",\"data\":{\"viewer\":\"ws-test0001\"}}\n";
+        const UNKNOWN: &str = "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown field `history`, expected one of `id`, `from`, `epoch`, `mseq`\"}\n";
+        for (old, histories) in [(true, vec![Some(2000), None]), (false, vec![Some(2000)])] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("runner.sock");
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            let dials = histories.len();
+            let task = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..dials {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(req["from"], 7, "the resume is asked for each time");
+                    let history = req.get("history").and_then(|v| v.as_u64());
+                    let reply = if old && history.is_some() {
+                        UNKNOWN
+                    } else {
+                        OK
+                    };
+                    reader.write_all(reply.as_bytes()).await.unwrap();
+                    seen.push(history);
+                }
+                seen
+            });
+            let runner = UnixRunner::new(sock, Duration::from_secs(5));
+            let resume = StreamResume {
+                from: Some(7),
+                history: Some(2000),
+                ..StreamResume::default()
+            };
+            let opened = runner.open_stream("abcd1234", &resume).await;
+            assert!(opened.is_ok(), "old {old}: {:?}", opened.err());
+            assert_eq!(task.await.unwrap(), histories, "old {old}");
         }
     }
 

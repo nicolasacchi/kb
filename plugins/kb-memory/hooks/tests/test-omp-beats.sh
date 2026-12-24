@@ -70,7 +70,7 @@ for h in kb-beat.sh kb-beat-throttle.sh kb-beat-pretool.sh; do
 body="$(cat | tr -d '\n')"
 printf 'CALL %s %s %s\n' "$(basename "$0")" "$*" "$body" >>"$KB_BEAT_CALLS"
 printf 'PPID=%s TERM=%s\n' "$PPID" "${KB_TERM_ID:-}" >>"$KB_BEAT_PPID_LOG"
-exit 0
+exit "${KB_STUB_RC:-0}"
 STUB
   chmod +x "$TMPROOT/hooks/$h"
 done
@@ -105,8 +105,10 @@ exit 0
 STUB
 chmod +x "$TMPROOT/bin/git"
 
+export KB_HOOKS_TEST=1 # without it the extension ignores KB_HOOKS_DIR
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_CODE_HOOKS_DIR="$TMPROOT/code-hooks"
+export KB_CODE_HOOKS_DIR_TEST=1
 export KB_TEST_CWD="$TMPROOT/repo"
 export KB_CODE_OMP_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-omp.ts"
 export KB_CODE_ANN_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-annotations-omp.ts"
@@ -392,7 +394,7 @@ test("the kb-code omp twins only publish identity for the main agent", async () 
   const sub: any = { cwd: process.env.KB_TEST_CWD!, agent: { kind: "sub", id: "s", name: "explore", depth: 1, parentId: "m" }, sessionManager: { getSessionId: () => "omp-sub-9" } };
   const main: any = { cwd: process.env.KB_TEST_CWD!, agent: { kind: "main", id: "m", name: "main", depth: 0 }, sessionManager: { getSessionId: () => "omp-main-9" } };
   const evt: any = { toolName: "edit", isError: false, input: { path: "a.rs" }, content: [] };
-  for (const [mod, label, sentinel, marker] of [[codeOmp, "kb-code-omp", "SENTINEL-PROVENANCE-BLOCK", "[kb-code provenance]"], [codeAnn, "kb-code-annotations", "SENTINEL-OPERATOR-FLAG-BLOCK", "[kb-code operator flags]"]] as const) {
+  for (const [mod, label, sentinel, marker] of [[codeOmp, "kb-code-omp", "SENTINEL-PROVENANCE-BLOCK", "[kb-code provenance]"], [codeAnn, "kb-code-annotations", "SENTINEL-OPERATOR-FLAG-BLOCK", "[kb-code flags]"]] as const) {
     delete process.env.KB_SESSION_ID;
     const t1 = makeToolPi();
     mod.default(t1.pi);
@@ -662,6 +664,131 @@ test("status inside the floor spawns no git; past it exactly one (SRVMIN)", asyn
   } finally {
     delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
   }
+});
+
+/** Runs `fn` with a clock the test moves; the real one is restored after. */
+async function withClock(fn: (advance: (secs: number) => void) => Promise<void>) {
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try {
+    await fn((secs) => { ahead += secs * 1000; });
+  } finally {
+    Date.now = real;
+  }
+}
+
+test("an unchanged status runs git once per floor, not once per tool call", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const GIT = process.env.KB_GIT_CALLS!;
+  const gitN = () => readFileSync(GIT, "utf8").split("\n").filter((l) => l.startsWith("GIT")).length;
+  const evt = { type: "tool_call", toolName: "read", input: {} };
+  await withClock(async (advance) => {
+    const h = makePi();
+    const c = modelCtx("omp-unchanged-1");
+    const step = async () => {
+      await h.get("tool_call")(evt, c);
+      await Bun.sleep(400); // the build is fire-and-forget: let its git answer
+    };
+    writeFileSync(GIT, "");
+    await step(); // first: sent
+    expect(gitN()).toBe(1);
+    advance(6); // past the 5 s floor of the send: checked, nothing changed
+    await step();
+    expect(gitN()).toBe(2);
+    advance(2); // past the floor of the send, inside the floor of the check
+    await step();
+    expect(gitN()).toBe(2);
+    c.model = { id: "synthetic-model-2" };
+    advance(4); // a real change waits for the floor of the last check at most
+    await step();
+    expect(gitN()).toBe(3);
+  });
+  const sent = await statusLines("omp-unchanged-1");
+  expect(sent.map((p) => p.status.model)).toEqual(["synthetic-model-1", "synthetic-model-2"]);
+});
+
+// ---- the tool-beat scripts start only when they may have something to send ---
+const toolCall = (toolName: string, path?: string): any => ({
+  type: "tool_call", toolName, input: path === undefined ? {} : { path },
+});
+/** [heartbeat scripts, tool-start scripts] started so far for `sid`. */
+async function spawned(sid: string): Promise<[number, number]> {
+  const own = (await calls()).filter((l) => payload(l).session_id === sid);
+  return [
+    own.filter((l) => l.includes("kb-beat-throttle.sh omp")).length,
+    own.filter((l) => l.includes("kb-beat-pretool.sh omp")).length,
+  ];
+}
+
+test("a repeated tool starts no beat script; a new name, an edit and a write do", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-quiet-1");
+  for (let i = 0; i < 5; i++) await h.get("tool_call")(toolCall("read", "a.rs"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([1, 1]);
+  await h.get("tool_call")(toolCall("bash"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([1, 2]);
+  // Every edit reports its own file, also under a name already sent.
+  await h.get("tool_call")(toolCall("edit", "a.rs"), c);
+  await h.get("tool_call")(toolCall("edit", "b.rs"), c);
+  await h.get("tool_call")(toolCall("write", "c.rs"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([4, 4]);
+  const paths = (await calls())
+    .filter((l) => l.includes("kb-beat-throttle.sh omp"))
+    .map((l) => payload(l).tool_input?.path)
+    .sort();
+  expect(paths).toEqual(["a.rs", "a.rs", "b.rs", "c.rs"]);
+});
+
+test("KB_BEAT_PATHS=0 makes an edit an ordinary, throttled call", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  await withEnv({ KB_BEAT_PATHS: "0" }, async () => {
+    const h = makePi();
+    const c = modelCtx("omp-quiet-nopaths");
+    for (let i = 0; i < 3; i++) await h.get("tool_call")(toolCall("edit", "a.rs"), c);
+    expect(await spawned("omp-quiet-nopaths")).toEqual([1, 1]);
+  });
+});
+
+test("the same tool beats again after 180 s, and per session", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  await withClock(async (advance) => {
+    const h = makePi();
+    const c = modelCtx("omp-quiet-2");
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([1, 1]);
+    advance(150);
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([1, 1]);
+    await h.get("tool_call")(toolCall("bash"), modelCtx("omp-quiet-3"));
+    expect(await spawned("omp-quiet-3")).toEqual([1, 1]);
+    advance(31);
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([2, 2]);
+  });
+});
+
+test("session_shutdown forgets the last tool; a script that failed is started again", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-quiet-4");
+  await h.get("tool_call")(toolCall("bash"), c);
+  await h.get("session_shutdown")({}, c);
+  await h.get("tool_call")(toolCall("bash"), c);
+  expect(await spawned("omp-quiet-4")).toEqual([2, 2]);
+  await withEnv({ KB_STUB_RC: "1" }, async () => {
+    const f = modelCtx("omp-quiet-5");
+    await h.get("tool_call")(toolCall("bash"), f);
+    expect(await spawned("omp-quiet-5")).toEqual([1, 1]);
+    await h.get("tool_call")(toolCall("bash"), f);
+    expect(await spawned("omp-quiet-5")).toEqual([2, 2]);
+  });
 });
 
 // ---- OMP-HOOK-A: tool-start beat, final-answer line, blocked tool name -------
@@ -1054,6 +1181,128 @@ test("plan review and approval overlap: one unblocked after both close", async (
   expect(unblockedOf(await calls()).length).toBe(1);
 });
 
+// The daemon clears the blocked flag on every lifecycle beat except `blocked`
+// and `tool`, and then closes the plan's permission request as answered at the
+// terminal. A plan review outlives turns, so none of these may go out while one
+// is open.
+const clearingOf = (l: string[]) => l.filter((x) => /kb-beat\.sh omp (start|prompt|turn_end|unblocked|end)\b/.test(x));
+const countOf = (l: string[], event: string) => l.filter((x) => x.includes(`kb-beat.sh omp ${event} `)).length;
+const turnStart: any = { type: "before_agent_start", prompt: "p" };
+const turnStop: any = { type: "session_stop", session_file: "" };
+
+test("a turn that starts and ends under an open plan review sends no clearing beat: the session stays blocked", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  // Two turns from another source (a dispatch delivery, a slate wake) while omp still waits on the plan.
+  for (let i = 0; i < 2; i++) {
+    await h.get("before_agent_start")(turnStart, mainCtx);
+    await h.get("session_stop")(turnStop, mainCtx);
+  }
+  let l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  expect(clearingOf(l)).toEqual([]);
+  // The review closes: the one unblocked beat, and the session beats as before.
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  l = await calls();
+  expect(clearingOf(l).length).toBe(1);
+  expect(unblockedOf(l).length).toBe(1);
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(1);
+  expect(blockedOf(l).length).toBe(1);
+});
+
+test("session_stop under an open plan review drops the turn's ask block and keeps the plan block", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  // The ask died with its turn: its late result closes nothing.
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  expect(clearingOf(await calls())).toEqual([]);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  const l = await calls();
+  expect(unblockedOf(l).length).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(0);
+});
+
+test("an approval or ask block alone never holds prompt or turn_end", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  let l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(1);
+  // session_stop dropped both keys silently, as before.
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  l = await calls();
+  expect(unblockedOf(l).length).toBe(0);
+});
+
+test("omp's pending review is the authority: a plan key whose review is gone holds nothing", async () => {
+  const pendingCtx = (id: unknown): any => ({
+    ...mainCtx,
+    getPendingPlanReview: () => (id ? { reviewId: id, planContent: "PLAN-BODY-MARKER" } : undefined),
+  });
+  await resetLog();
+  let h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("before_agent_start")(turnStart, pendingCtx("r1"));
+  await h.get("session_stop")(turnStop, pendingCtx("r1"));
+  expect(clearingOf(await calls())).toEqual([]);
+  // omp no longer holds that review (another one, or none): the key is dropped and the beat goes.
+  await h.get("session_stop")(turnStop, pendingCtx("other"));
+  let l = await calls();
+  expect(countOf(l, "turn_end")).toBe(1);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+
+  await resetLog();
+  h = makePi();
+  await h.get("plan_review_requested")(planReq("r2"), mainCtx);
+  await h.get("before_agent_start")(turnStart, pendingCtx(undefined));
+  l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+
+  // An omp that cannot say (the call throws) leaves the bookkeeping in charge.
+  await resetLog();
+  h = makePi();
+  await h.get("plan_review_requested")(planReq("r3"), mainCtx);
+  const throwing: any = { ...mainCtx, getPendingPlanReview: () => { throw new Error("boom"); } };
+  await h.get("before_agent_start")(turnStart, throwing);
+  await h.get("session_stop")(turnStop, throwing);
+  expect(clearingOf(await calls())).toEqual([]);
+  expect(readFileSync(CALLS, "utf8")).not.toContain("PLAN-BODY");
+});
+
+test("a session switch drops the old session's plan block; a subagent's switch does not", async () => {
+  const other: any = {
+    ...mainCtx,
+    sessionManager: { getSessionId: () => "omp-main-2", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  };
+  await resetLog();
+  let h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("session_switch")({ type: "session_switch" }, subCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  expect(countOf(await calls(), "turn_end")).toBe(0);
+  await h.get("session_switch")({ type: "session_switch" }, other);
+  // Back on the first session later in the same process: nothing is held.
+  await h.get("session_stop")(turnStop, mainCtx);
+  const l = await calls();
+  expect(countOf(l, "turn_end")).toBe(1);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+});
+
 test("plan_review_resolved with no matching open key logs nothing", async () => {
   await resetLog();
   const h = makePi();
@@ -1178,6 +1427,91 @@ test("session_stop's answer has no lone surrogate at the cap", async () => {
   expect(/[\uD800-\uDBFF]$/.test(p.last_assistant_message)).toBe(false);
 });
 
+
+// ---- BPH-S4: in-flight subagent count on the main turn_end beat ----------
+function subOf(id: string): any {
+  return {
+    cwd: process.env.KB_TEST_CWD!,
+    hasUI: false,
+    agent: { kind: "sub", id, name: "task", depth: 1, parentId: "m" },
+    sessionManager: { getSessionId: () => "omp-bg-main", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  };
+}
+const bgMain: any = {
+  cwd: process.env.KB_TEST_CWD!,
+  hasUI: false,
+  agent: { kind: "main", id: "m", name: "main", depth: 0 },
+  sessionManager: { getSessionId: () => "omp-bg-main", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+};
+async function bgTurnEnd(running: number, finished: number, extra?: (h: Map<string, any>) => Promise<void>): Promise<any> {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  for (let i = 0; i < running + finished; i++) {
+    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: { path: "a.rs" } }, subOf("sub-" + i));
+  }
+  for (let i = 0; i < finished; i++) await h.get("session_stop")({ session_file: "" }, subOf("sub-" + i));
+  if (extra) await extra(h);
+  await h.get("session_stop")({ session_file: "" }, bgMain);
+  const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp turn_end"));
+  expect(l.length).toBe(1);
+  return payload(l[0]);
+}
+
+test("BPH-S4: 0 in-flight subagents sends no background count", async () => {
+  const p = await bgTurnEnd(0, 0);
+  expect("background_agents" in p).toBe(false);
+  // a tracked zero is a KNOWN zero, distinguishable from "never counted"
+  expect(p.background_known).toBe(true);
+});
+
+test("BPH-S4: 4 in-flight subagents are reported as background_agents=4", async () => {
+  const p = await bgTurnEnd(4, 0);
+  expect(p.background_agents).toBe(4);
+  expect(p.background_known).toBe(true);
+});
+
+test("BPH-S4: 9 in-flight subagents are reported as background_agents=9", async () => {
+  const p = await bgTurnEnd(9, 0);
+  expect(p.background_agents).toBe(9);
+});
+
+test("BPH-S4: finished subagents are not counted", async () => {
+  const p = await bgTurnEnd(4, 5);
+  expect(p.background_agents).toBe(4);
+  const q = await bgTurnEnd(0, 3);
+  expect("background_agents" in q).toBe(false);
+});
+
+test("BPH-S4: a late event of a finished subagent does not revive it", async () => {
+  const p = await bgTurnEnd(0, 2, async (h) => {
+    await h.get("tool_result")({ type: "tool_result", toolName: "read", toolCallId: "x" }, subOf("sub-0"));
+  });
+  expect("background_agents" in p).toBe(false);
+});
+
+test("BPH-S4: a subagent with no usable id makes the count unknown: nothing is sent", async () => {
+  const p = await bgTurnEnd(4, 0, async (h) => {
+    const anon: any = subOf("");
+    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: { path: "a.rs" } }, anon);
+  });
+  expect("background_agents" in p).toBe(false);
+  expect("background_known" in p).toBe(false);
+});
+
+test("BPH-S4: SubagentTracker counts ids, caps at 99, ignores main agents and resets", () => {
+  const t = new M.SubagentTracker();
+  t.seen({ agent: { kind: "main", id: "m" } }, false);
+  t.seen({}, false);
+  expect(t.count()).toBe(0);
+  for (let i = 0; i < 150; i++) t.seen({ agent: { kind: "sub", id: "s" + i } }, false);
+  expect(t.count()).toBe(99);
+  t.seen({ agent: { kind: "sub", id: "s0" } }, true);
+  t.seen({ agent: { kind: "sub", id: "s0" } }, false);
+  t.reset();
+  expect(t.count()).toBe(0);
+});
+
 TS
 
 if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" KB_STATUS_START_DELAY_MS=0 \
@@ -1188,6 +1522,40 @@ else
   sed -n '1,80p' "$TMPROOT/bun.log"
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun.log" | sed 's/^/        /'
+
+# kb-code's two extensions run the scripts beside them. omp loads a project's
+# `.env`, so a KB_CODE_HOOKS_DIR on its own, or a relative one, must not name
+# other scripts. The daemon URL has no listener: the shipped hook stays silent.
+cat >"$TMPROOT/hooks-dir.ts" <<'TS'
+const out: string[] = [];
+for (const ts of [process.env.KB_CODE_OMP_TS!, process.env.KB_CODE_ANN_TS!]) {
+  const handlers = new Map<string, any>();
+  (await import(ts)).default({ on: (event: string, fn: any) => handlers.set(event, fn) });
+  const cwd = process.env.KB_TEST_CWD!;
+  const ctx = { cwd, sessionManager: { getSessionId: () => "omp-hooks-dir" } };
+  const result = await handlers.get("tool_result")(
+    { toolName: "edit", input: { path: `${cwd}/a.rs` }, content: [], isError: false },
+    ctx,
+  );
+  out.push(result === undefined ? "own" : "override");
+}
+console.log(out.join(" "));
+export {};
+TS
+printf 'x\n' >"$KB_TEST_CWD/a.rs"
+hooks_dir_used() { # <KB_CODE_HOOKS_DIR> <KB_CODE_HOOKS_DIR_TEST>
+  (cd "$TMPROOT" && HOME="$TMPROOT" XDG_CACHE_HOME="$TMPROOT/cache" KB_CODE_DAEMON_URL="http://127.0.0.1:1" \
+    KB_CODE_HOOKS_DIR="$1" KB_CODE_HOOKS_DIR_TEST="$2" bun run "$TMPROOT/hooks-dir.ts" 2>&1)
+}
+check_hooks_dir() { # <desc> <expected> <actual>
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (expected [$2], got [$3])"; fi
+}
+check_hooks_dir "KB_CODE_HOOKS_DIR: absolute, with the test flag, is used" \
+  "override override" "$(hooks_dir_used "$TMPROOT/code-hooks" 1)"
+check_hooks_dir "KB_CODE_HOOKS_DIR: a relative value is ignored" \
+  "own own" "$(hooks_dir_used "code-hooks" 1)"
+check_hooks_dir "KB_CODE_HOOKS_DIR: ignored without the test flag" \
+  "own own" "$(hooks_dir_used "$TMPROOT/code-hooks" "")"
 
 echo
 echo "passed=$PASS failed=$FAIL"

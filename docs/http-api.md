@@ -23,7 +23,11 @@ GET  /healthz                               unauthenticated liveness probe → {
 GET  /api/identity                          daemon name + version + kbs, plus
                                             the caller's resolved `user`,
                                             `identity_source` (header|token|
-                                            legacy|loopback) and the configured
+                                            legacy|loopback|unauthenticated;
+                                            the last is a caller with no
+                                            credential that is not on loopback,
+                                            admitted only by
+                                            `KB_ALLOW_NO_AUTH=1`) and the configured
                                             `operator` (v0.34). Also the
                                             kb-sibling/1 HELLO: `build_sha`,
                                             `sibling_protocol` ("kb-sibling/1"),
@@ -60,12 +64,18 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             handshakes here before its first
                                             call and fails closed on a mismatch;
                                             /healthz stays pure liveness.
-                                            `terminal` is `{enabled, files}`
-                                            (`files` is `null` or `{kb,
+                                            `terminal` is `{enabled, files,
+                                            exec}` (`files` is `null` or `{kb,
                                             federated}`): the `[terminal]` /
                                             `[terminal.files]` names and flags
                                             only, never a path or a count;
                                             `kb doctor --hooks` reads it.
+                                            `exec` is true only when the tier
+                                            is enabled and `[terminal] exec`
+                                            is true (`POST
+                                            /api/terms/{id}/exec` is on); a
+                                            config flag, never a grant, and
+                                            absent on an older daemon.
                                             `share` is `{configured, token_present}`
                                             (two booleans): `[share.cloudflare]`
                                             or `[share.github]` is configured,
@@ -115,9 +125,16 @@ GET  /api/kb/{kb}/docs[?offset=N&limit=N&projection=slim|default|atlas
                                             (never-opened = absent from the
                                             rollup; the antilibrary facet).
                                             READ3: the rollup counts the
-                                            caller's BROWSER visits only; an
+                                            caller's own visits only, in the
+                                            web app or through a reader link
+                                            that reads as them; an
                                             agent `kb cat`/`get`/`read` leaves
-                                            the artifact never-opened.
+                                            the artifact never-opened. The state
+                                            is the mark on the document, else a
+                                            reading-list override, else the
+                                            furthest point by words (read from
+                                            95%); read_pct is that point, so
+                                            opening again never lowers it.
                                             CT-F4: default rows also carry
                                             session_residue — how many OTHER
                                             memories were born in this doc's own
@@ -147,18 +164,37 @@ POST /api/kb/{kb}/docs/{id}/move            move/rename ONE artifact. Body:
                                             old_source_rel, new_source_rel}.
                                             409 target exists · 404 unknown ·
                                             400 escape/invalid. Parent dirs are
-                                            created (no mkdir op).
+                                            created (no mkdir op). `to` names a
+                                            file inside the corpus: 400 for an
+                                            absolute path, a `..` part, a
+                                            trailing `/`, a part that starts with
+                                            a dot, or an extension the kb does
+                                            not index. `//` and `/./` are
+                                            collapsed, and links are followed,
+                                            before the id is derived. Also 409
+                                            when comments or attachments of
+                                            another document are stored for the
+                                            target.
 POST /api/kb/{kb}/folders/rename            batch-relocate every artifact under
                                             {from} to {to} (deterministic order,
                                             stop-on-first-error; completed items
                                             stay consistent). Returns {moved:[…]}.
+                                            Every target name follows the `move`
+                                            rules and is checked before the first
+                                            file moves.
 PATCH /api/kb/{kb}/artifacts/{id}/meta      edit kb-tags / kb-category in the
                                             artifact's source ({tags?:[],
                                             category?:""}); rewrites the HTML
                                             <meta> or .md frontmatter in place
                                             (byte-preserving) then re-indexes.
                                             Returns the effective {tags,
-                                            kb_category} after re-parse.
+                                            kb_category} after re-parse. 400 when
+                                            a value has a line break or another
+                                            control character. 404 when the file
+                                            is outside the corpus folder; the
+                                            same holds for `…/content`, `DELETE
+                                            …/artifacts/{id}` and the notes
+                                            routes.
 PUT  /api/kb/{kb}/artifacts/{id}/content    replace-in-place: ONE multipart
                                             file. Extension must resolve via
                                             the kb's ext map AND the same
@@ -241,14 +277,27 @@ GET  /api/kb/{kb}/artifacts/{id}/diff[?from=&to=&mode=text|raw]
                                             (defaults: most recent prior
                                             version → working tree; mode=text
                                             is rendered prose, raw is source
-                                            bytes). Returns {from, to, mode,
+                                            text). A caller that is not on
+                                            loopback gets both modes after the
+                                            kb's outbound scrub, applied to
+                                            each side before the diff: the
+                                            prompt template dropped (with
+                                            strip_kb_prompt), redactions
+                                            applied, and a captured
+                                            transcript's secrets and long
+                                            random strings masked. Returns
+                                            {from, to, mode,
                                             hunks:[{old_start, new_start,
                                             lines:[{tag, old_lineno,
-                                            new_lineno, text}]}]}.
+                                            new_lineno, text}]}]}. An `index:<n>`
+                                            ref opens only this artifact's own
+                                            snapshots (400 otherwise).
 GET  /api/kb/{kb}/artifacts/{id}/since-visit
                                             OL IDEA2: what changed in this
                                             artifact since the CALLER'S last
-                                            web VISIT (a visit, never a
+                                            VISIT, in the web app or through a
+                                            reader link that reads as them (a
+                                            visit, never a
                                             "read": agent `kb cat/get/read`
                                             opens don't count). Returns
                                             {state, mode, reason?, baseline?,
@@ -258,7 +307,7 @@ GET  /api/kb/{kb}/artifacts/{id}/since-visit
                                             state: no_visit | unchanged |
                                             changed | changed_no_delta |
                                             unavailable. Baseline = a visit's
-                                            START: the caller's newest web
+                                            START: the caller's newest
                                             visit if finished (no open for
                                             30 min), else the visit in
                                             progress when the doc changed
@@ -314,15 +363,30 @@ POST   /api/kb/{kb}/share                   publish a source-relative file/folde
                                             no_scrub}. Runs the engine server-side
                                             (deploy + gate); returns {name, url,
                                             host, gate, danglers, files, updated}.
+                                            A file target adds only the page assets
+                                            it loads (never another document, a
+                                            hidden file or a file outside the
+                                            corpus); a folder target leaves out
+                                            hidden files and .kbblob originals. Each
+                                            file left out is a warning in the
+                                            daemon log.
                                             Host API tokens come from the daemon's
                                             environment. 400 on a bad host/gate
                                             combo or unconfigured host; 502 on an
                                             upstream Cloudflare/GitHub failure.
+POST   /api/kb/{kb}/share/export            stage the target (scrub, relativize in-share
+                                            links, render Markdown) and return a
+                                            self-contained offline `.zip`. No host,
+                                            registry row or tokens; `host`, `gate`,
+                                            `public` and `update` are ignored.
+                                            Body: {target, links, no_scrub,
+                                            include_comments}.
 POST   /api/kb/{kb}/share/export/page       stage ONE artifact uncompressed in
                                             its native format. Body: {target,
                                             no_scrub}. Returns the bytes (HTML:
                                             scrubbed standalone .html; Markdown:
-                                            raw .md source) with Content-Type +
+                                            .md source without its kb-prompt
+                                            template) with Content-Type +
                                             Content-Disposition attachment; the
                                             x-kb-share-danglers header lists
                                             cross-artifact links dead offline.
@@ -344,7 +408,16 @@ GET    /api/kb/{kb}/shares                  list recorded shares (newest-first).
 DELETE /api/kb/{kb}/shares/{name}           revoke: tear down host objects + drop
                                             the registry row. 404 if unknown.
 POST /api/kb/{kb}/sources/{src}/reindex     trigger reindex
-POST /api/kb/{kb}/reindex                   reindex every source in the kb
+POST /api/kb/{kb}/reindex                   reindex every source in the kb.
+                                            Both take optional booleans, as
+                                            query params or JSON fields, off by
+                                            default: re_embed (embed again
+                                            instead of reusing vectors) and
+                                            accept_deletes (for this run, delete
+                                            the documents of missing files that
+                                            the daemon keeps; see
+                                            last_reconcile_held_by in the stats;
+                                            409 while the folder is missing)
 POST /api/kb/{kb}/sources/{src}/{pause,resume}
                                             v0.24 D6: paused is ENFORCED at the
                                             ingest gate (watcher + reconcile +
@@ -354,7 +427,10 @@ GET    /api/kb/{kb}/exclusions              v0.24 X3: per-file exclusions (path,
 POST   /api/kb/{kb}/exclusions              exclude {path, note?} — KeepUserData
                                             cascade (comments + history survive)
 DELETE /api/kb/{kb}/exclusions/{path}       re-include + forced reindex; {path}
-                                            is ONE percent-encoded segment (%2F)
+                                            is ONE percent-encoded segment (%2F).
+                                            Reindexes only a path that was
+                                            excluded, has an indexed extension
+                                            and lies inside the corpus
 GET  /api/kb/{kb}/errors                    list open errors
 POST /api/kb/{kb}/errors/{err}/{dismiss,apply-fix}
 GET  /api/kb/{kb}/runs[?limit=N]            v0.6 R1: recent indexing runs.
@@ -385,36 +461,98 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # A second, narrow trust boundary for a dumb reading client (an e-reader
 # browser). Served ONLY when the request's Host equals `[reader] hostname`;
 # on any other Host these paths are the ordinary unknown routes. The reader
-# Host is refused (403) on every other surface, /api included, and no header
+# Host answers 403 on /api, /capture and /metrics; every other path on it,
+# /healthz included, is the one empty 404. No header
 # is read for identity (`Cookie` is read for display preferences only,
-# `Origin`/`Sec-Fetch-Site` only to refuse a foreign comment post). The
+# `Origin`/`Sec-Fetch-Site` only to refuse a foreign form post). The
 # credential is the token in the path.
-#   GET /r/{token}/                           home: the corpora this token may read
-#   GET /r/{token}/k/{kb}/                    corpus list, `?page=N`
-#   GET /r/{token}/k/{kb}/search?q=...        keyword search in ONE corpus
-#   GET /r/{token}/k/{kb}/d/{doc-id}          reading view (sanitised, redacted); for a
-#                                             token with the comments grant, also the
-#                                             public comments and a form; `?sent=<cid>`
-#   POST /r/{token}/k/{kb}/d/{doc-id}/comment add ONE comment (urlencoded form: `text` up
-#                                             to 4000 chars, `quote` up to 500); the only
-#                                             write, opt-in per token AND per corpus
-#                                             (`[reader] comment_corpora`); 303 to
-#                                             `...?sent=<cid>#kbr-c-<cid>` on success
+#
+# Two opt-in grants add routes. COMMENTS: the token's own grant and the corpus
+# in `[reader] comment_corpora`. READING: the token's `reads_as` user listed in
+# `[reader] reading_users`, and the corpus's `reading_progress`. A request whose
+# grant is missing gets the same empty 404 as an unknown path.
+#
+# Pages (GET, HEAD), under /r/{token}:
+#   /                             home: the corpora this token may read; with the
+#                                 reading grant also what to go on with, new
+#                                 answers and new documents, else the 20 most
+#                                 recent documents
+#   /search?q=...                 keyword search in every corpus of the token, 10
+#                                 hits each, grouped by corpus
+#   /comments                     my comments: the public threads this link takes
+#                                 part in, new answers first (COMMENTS)
+#   /k/{kb}/                      corpus list, `?page=N`, `?tag=T`, and (READING)
+#                                 `?show=all|unread|started|read|changed`
+#   /k/{kb}/search?q=...          keyword search in ONE corpus, 20 hits
+#   /k/{kb}/d/{doc-id}            one page of the document (sanitised, redacted).
+#                                 `?p=N` names a page, from 1. Without it the
+#                                 document opens at the place of the user the link
+#                                 reads as (303), else at page 1. `?h=ID` answers
+#                                 303 to the page and heading a link from another
+#                                 document names (page 1 when it is unknown).
+#                                 `?n=changed` shows the notice after a page turn
+#                                 that found a newer file
+#   /k/{kb}/d/{doc-id}/contents   the headings, each with its page
+#   /k/{kb}/d/{doc-id}/comments   the public comments and their forms (COMMENTS);
+#                                 `?s=N` only those on section N (from 1);
+#                                 `?sent=<cid>`, `?replied=<cid>` show the notice
+#                                 after a comment or a reply was saved
+#
+# Forms (POST, application/x-www-form-urlencoded), under /r/{token}:
+#   /k/{kb}/d/{doc-id}/turn       (READING) `from` = the page that was read, `v` =
+#                                 the file version its page carried. Marks that
+#                                 page as read and answers 303 to the next one;
+#                                 on the last page the document is finished.
+#                                 Sending it twice changes nothing more. `v` of
+#                                 another version: nothing is marked, 303 to the
+#                                 place with `&n=changed`
+#   /k/{kb}/d/{doc-id}/mark       (READING) `to` = read|unread, `from` = the page
+#                                 to return to; 303
+#   /k/{kb}/d/{doc-id}/comment    (COMMENTS) `text` up to 4000 characters, `quote`
+#                                 up to 500; `s` = section number with `v`, absent
+#                                 = the whole document. 303 to
+#                                 `.../comments?sent=<cid>#kbr-c-<cid>`
+#   /k/{kb}/d/{doc-id}/comment/{cid}/reply
+#                                 (COMMENTS) `text`, to any public comment; 303 to
+#                                 `.../comments?replied=<cid>#kbr-c-<cid>`
+#   /k/{kb}/d/{doc-id}/comment/{cid}/status
+#                                 (COMMENTS) `to` = resolved|open; only a comment
+#                                 written through this link, or by the user it
+#                                 reads as where it has the READING grant; 303
+#   /comments/seen                (both, in at least one corpus) every answer up
+#                                 to now counts as seen; 303
+#
+# With the reading grant, a GET of a document page records the visit (source
+# `reader`), and a GET of its comments marks its answers as seen; only the forms
+# move the place, the percentage or the mark. A HEAD records nothing.
+#
 # Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
 # document page), `at=end`; a valid one answers 303 to the clean URL with a
 # `Set-Cookie: kbr_view=f<size>a<0|1>; Path=/r/; Max-Age=31536000; HttpOnly;
-# SameSite=Lax` (display preference only, never part of the gate).
-# GET and HEAD, plus that one POST; every page also answers without its trailing slash (and
+# SameSite=Lax` (display preference only, never part of the gate); with
+# `[reader] frame_ancestors` set it ends in `HttpOnly; Secure; SameSite=None`.
+# Every page also answers without its trailing slash (and
 # those slash-less home/corpus URLs print the token into their relative links,
 # by design, so the page can be bookmarked). Every denial (bad/expired/revoked
 # token, a token granting nothing, unlisted or memory-scope corpus, unknown
-# path, any other path on that Host including /healthz) is the same empty 404.
-# The other statuses are 303 (a preference change, a saved comment), 429 (a
-# budget; Retry-After) and a bare 500 when a corpus listing fails, and, only to
-# a token that holds the comments grant, a bare empty 408 (the body did not
-# arrive in time; no page) and 409/413/422 pages of the comment form (the typed
-# text is kept); /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
-# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. See configuration.md.
+# path, a missing grant, somebody else's comment, a foreign `Origin`, any other
+# path on that Host including /healthz) is the same empty 404.
+# The other statuses are 303 (as above, and a preference change), 429 (a
+# budget; Retry-After) and a bare 500 when a corpus listing or a store fails,
+# and, only to a token that holds the grant of the form, a bare empty 408 (the
+# body did not arrive in time; no page) and the 409/413/422/429/500 pages of the
+# comment and reply forms, which keep the typed text (413 cannot). 409 means
+# one of three things: the document already has 100 open comments from reader
+# links; the comment already has 30 replies from reader links; or the document
+# changed while the comment on a section was written, and the form now offers the
+# whole document. Comments and replies share the hourly budget
+# `[reader] comments_per_hour`. /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
+# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. No page can frame them
+# (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) unless `[reader] frame_ancestors`
+# is set: every response of the reader itself (not the 403s above) then names the
+# listed origins in `frame-ancestors` and carries no `X-Frame-Options`, so only those
+# origins can frame it in a browser that reads `frame-ancestors`, and any page can in
+# an older one. See configuration.md.
 
 # v0.6+ H — per-user activity log (history)
 GET  /api/kb/{kb}/history[?limit=N&before=UNIX&kind=open|search|comment|all]
@@ -423,10 +561,19 @@ GET  /api/kb/{kb}/history[?limit=N&before=UNIX&kind=open|search|comment|all]
                                             search queries (5s dedup), and
                                             comments authored. open + comment
                                             rows enriched with the artifact
-                                            title via lance.
+                                            title via lance. An open row's
+                                            `source` is web, reader (a visit
+                                            through a reader link; its scroll
+                                            fields count words, not pixels) or
+                                            cli. The CALLER'S own open rows
+                                            carry `read_pct` and `read_state`:
+                                            how far they got in the document
+                                            over all visits, as every list
+                                            shows it.
 POST /api/kb/{kb}/history/open              register an artifact-view visit.
                                             body: {artifact_id}; returns
-                                            {visit_id, scroll_y}. 30-min gap
+                                            {visit_id, scroll_y, reading?,
+                                            place?}. 30-min gap
                                             rule: re-opening within the window
                                             bumps the same row + returns its
                                             scroll for the runtime to resume.
@@ -436,7 +583,24 @@ POST /api/kb/{kb}/history/open              register an artifact-view visit.
                                             visit (`kb cat/get/read`), so the
                                             browser visit stays its own row.
                                             A "cli" open still resumes the
-                                            newest row of any source.
+                                            newest row of any source, but does
+                                            not extend a person's visit. A mark
+                                            as unread, or a move of the place on
+                                            the reader surface, ends the web
+                                            visit begun before it: the next open
+                                            is a new visit at offset 0 and says
+                                            place_moved=true (omitted when
+                                            false).
+                                            place = {section_id?, pct, max_pct,
+                                            mark?, state}: where the caller is
+                                            in this document, from any earlier
+                                            visit in the web app or on the
+                                            reader. section_id is the live
+                                            heading id; pct is the place and
+                                            max_pct the furthest point, both by
+                                            words. Absent when nothing is known
+                                            yet or the kb has
+                                            reading_progress=false.
 POST /api/kb/{kb}/history/scroll            UPDATE scroll on an open visit.
                                             body: {visit_id, scroll_y,
                                             scroll_max}; 204 No Content, or
@@ -448,21 +612,49 @@ POST /api/kb/{kb}/history/search            record a search query (dedup'd
 # RP — reading-progress (per-section dwell, read vs skim, stop-point)
 POST /api/kb/{kb}/history/reading           per-section reading beacon. body:
                                             {visit_id, artifact_id, sections[],
-                                            active_ms, last_section} (cumulative
+                                            active_ms, last_section,
+                                            reached_end?} (cumulative
                                             per visit; server max-merges). 204;
                                             404 stale visit; no-op 204 when the
                                             kb has reading_progress=false. No SSE.
+                                            reached_end=true: the end of the
+                                            document has been in view, so the
+                                            furthest point is 100%. The beacon
+                                            also moves the caller's place, which
+                                            a reader link that reads as them
+                                            shares.
                                             (history/open also echoes the prior
                                             reading state for seed-on-open.)
+PUT  /api/kb/{kb}/artifacts/{id}/mark       mark a document read or unread by hand,
+                                            for the caller. body: {mark: "read" |
+                                            "unread" | null}; the key is
+                                            required, null clears the mark.
+                                            Returns the place (as history/open).
+                                            read shows 100%; unread shows 0% and
+                                            takes the place to the start, and
+                                            clearing it brings the earlier place
+                                            back. The mark comes before
+                                            everything else the lists derive the
+                                            state from. 404 unknown artifact;
+                                            400 when the kb has
+                                            reading_progress=false. Emits
+                                            history.recorded without an id.
 GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             reading summary merged across visits:
-                                            completion % (furthest scroll),
-                                            words-weighted read %, active time,
+                                            completion % (furthest point by
+                                            words), state, mark (when set by
+                                            hand), words-weighted read %, active time,
                                             stop-point, and per-section
                                             read/skim/unseen + interest ranking.
                                             ?lite omits the per-section breakdown.
 GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             [&scope=one|all][&limit=N][&detail=full]
+                                            [&deadline_ms=N]
+                                            limit defaults to 20 and is capped at 200.
+                                            deadline_ms is an optional federated budget
+                                            in ms: an arm that misses it is dropped and
+                                            named in degraded[] (error_class: timeout);
+                                            scope=one is not bounded by it.
                                             Q-track filters (all optional, csv where
                                             multi): category, folder, tags, exclude_tags,
                                             status, severity, caps, since=day|week|month|year
@@ -493,7 +685,7 @@ GET  /api/kb/{kb}/slo                       CT-F5 corpus-health SLOs: five
                                             (code-ref path shape, orphan
                                             kb_session docs, recall-ledger
                                             parse-failure rate, capture
-                                            freshness), each with value +
+                                            freshness, recall coverage), each with value +
                                             optional [kb.*.slo] target +
                                             ok|warn|unknown. SURFACED, NEVER
                                             ENFORCED — nothing changes
@@ -517,8 +709,18 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             embedder_respawn_count, v0.24 T1,
                                             1 Hz-ticker-refreshed); the detailed
                                             block (per-search-stage, per-kb,
-                                            ingest pipeline) is non-null only
-                                            when [server] metrics = true.
+                                            ingest pipeline, `slowest_routes`)
+                                            is non-null only when [server]
+                                            metrics = true. `slowest_routes`:
+                                            the 40 routes with the most total
+                                            time since boot, each named by
+                                            method and registered route
+                                            (`GET /api/kb/{kb}/docs`, never a
+                                            real path) with count, total_ms,
+                                            max_ms, p50/p95/p99 and buckets.
+                                            Storage kind `maintenance` = index
+                                            updates and compaction, which run
+                                            beside the queue.
                                             curl-able companion to the
                                             metrics.tick SSE.
 GET  /api/settings                          ui prefs (theme/accent/density/
@@ -627,14 +829,46 @@ GET  /api/kb/ui                            OL S1: kb's `theme_family` +
 GET  /api/config                            running kb.toml as JSON + its
                                             source path + share-token env
                                             presence (names only) + the
-                                            embedding-model registry
+                                            embedding-model registry. A caller
+                                            that may not change locked keys
+                                            (see PUT) reads `(hidden by kb)`
+                                            in place of `webhooks.url`,
+                                            `backup.remote_cmd`,
+                                            `backup.remote_dest` and each
+                                            `kb.*.outbound` redaction pattern
 PUT  /api/config                            validate + write the whole config
                                             back to its source file (comments
                                             preserved), then restart the daemon
                                             in-process to apply; rolls back to
                                             last-good if the new config won't
-                                            boot. A changed [daemon] name or an
+                                            boot, and puts the previous file back
+                                            on disk. A changed [daemon] name or an
                                             unbindable addr is rejected (400).
+                                            Only the open keys listed in
+                                            docs/configuration.md "Who may change
+                                            a key over HTTP" may be changed by
+                                            every caller. A body that differs from
+                                            what GET shows this caller in any
+                                            other key is accepted only from a
+                                            caller the terminal tier admits by
+                                            identity (the live `[terminal]
+                                            refuse_token_callers` rule: no bearer
+                                            or registry-token caller by default;
+                                            no Origin or intent header is asked
+                                            for). Any other caller gets 403 with
+                                            the first such key in `detail`:
+                                            `urn:kb:errors:terminal-config-locked`
+                                            for a `[terminal]` key,
+                                            `urn:kb:errors:config-locked` for any
+                                            other, before anything is validated,
+                                            written or restarted. A changed
+                                            `backup.remote_cmd` is 403
+                                            `urn:kb:errors:config-locked` for
+                                            every caller: edit the file. Hidden
+                                            values sent back as `(hidden by kb)`
+                                            keep their real value; from a caller
+                                            that is shown the real values that
+                                            text is a 400
 GET  /api/log-level                         L2: current FILE-layer log filter
                                             {filter, installed, env}; filter
                                             is null when the daemon process
@@ -1368,6 +1602,20 @@ GET  /api/sessions/{session_id}/comments    R5 — open review comments on the
                                             Cross-kb. Each comment carries
                                             `user` when stored (`...@reader` =
                                             a reader-link comment).
+GET  /api/sessions/threads                  sessions clustered into continued-effort
+                                            threads (grouped by folder, split on
+                                            time gaps), newest first.
+GET  /api/sessions/{session_id}/files       the files the session read, edited or
+                                            wrote; in-corpus files carry a link
+                                            target and title.
+GET  /api/sessions/{session_id}/decisions   the session's decisions log, in order.
+GET  /api/sessions/{session_id}/commits     the git actions the session produced,
+                                            in order.
+GET  /api/sessions/{session_id}/export      stream `<sid>.kbsession.zip`. A
+                                            non-loopback caller always gets the
+                                            secrets scrub floor (headers
+                                            `x-kb-session-scrubbed`,
+                                            `x-kb-redactions`).
 GET  /api/sessions/{session_id}/commits/{sha}/files
                                             MI-W4.6 — the provenance thread's
                                             3rd hop: the files `sha` (one of
@@ -1442,8 +1690,9 @@ GET  /api/sessions/{session_id}/replay      W3.R-b — the `session-replay/1`
                                             the timeline is built (#4), with
                                             `x-kb-session-scrubbed` /
                                             `x-kb-redactions` on the response.
-                                            LRU-cached on (kb, artifact_id,
-                                            mtime_unix, scrub-posture).
+                                            LRU-cached, one entry per session
+                                            and scrub posture, replaced by a
+                                            newer capture.
                                             CLI: `kb sessions replay <id>`
                                             (`--json` = this wire verbatim).
                                             R7/S6: `?from_seq=&limit=` is a
@@ -1500,9 +1749,10 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             capture-scoped (#11), scrub-first
                                             then interpret, same fail-closed
                                             non-loopback floor as `/replay`
-                                            (#4). LRU-cached on (kb,
-                                            artifact_id, mtime_unix,
-                                            scrub-posture) — the FULL view is
+                                            (#4). LRU-cached, one entry per
+                                            session (a segmented one as a
+                                            whole) and scrub posture, replaced
+                                            by a newer capture — the FULL view is
                                             what's cached; `?fields=`/`?turns=`
                                             are response-time projections.
                                             `?fields=conversation` (opt-in,
@@ -1874,8 +2124,13 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             forced-scrub floor (`cwd`
                                             collapsed to its basename,
                                             `last_line` and `detail_reason`
-                                            re-capped, and `resume` rebuilt
-                                            without `--cwd`) rather than a 403.
+                                            secrets-scrubbed and re-capped, and
+                                            `resume` rebuilt without `--cwd`)
+                                            rather than a 403. Both texts are
+                                            scrubbed at the beat too, so the
+                                            loopback read carries no known
+                                            secret shape either; a token that
+                                            survives the scrub drops the field.
                                             A blocked row also carries
                                             `blocked_tool?` and
                                             `blocked_since_unix?`, and
@@ -1995,6 +2250,10 @@ GET  /api/terms                             SPA-only terminal relays
                                             never be. Architecture and
                                             the security model:
                                             docs/kb-term.md.
+# Runner errors: a refusal of what the caller sent keeps the runner's own
+# words. A failure on the host (`io`, `tap-timeout`, `tmux-*`, `internal`, an
+# unknown code), and any message that names an absolute path, is answered with
+# fixed words; the runner's text is in the daemon log.
 GET    /api/terms                           Relay the runner's session
                                             list as `{"terms":[...],
                                             "max_terms":N,
@@ -2032,7 +2291,20 @@ GET    /api/terms                           Relay the runner's session
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
                                             rows, never verified, never
-                                            persisted.
+                                            persisted. A row also
+                                            carries `label` (string or
+                                            `null`), `pinned` (bool)
+                                            and `title` (string or
+                                            `null`: the title the
+                                            program set on its own
+                                            terminal, cleaned, at most
+                                            120 characters, `null` when
+                                            there is none or it is the
+                                            machine's host name). All
+                                            three keys are ABSENT when
+                                            they are not known: an
+                                            older runner, or a stale
+                                            row.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
@@ -2104,8 +2376,8 @@ POST   /api/terms                           Launch: body `{harness,
                                             never prompt or handoff
                                             text, never the full cwd).
 POST   /api/terms/{id}/ticket               Mint a single-use
-                                            WebSocket ticket: the runner's
-                                            list must contain `id` (else
+                                            WebSocket ticket: the runner
+                                            must have terminal `id` (else
                                             404, nothing minted). Returns
                                             `{"ticket","expires_in",
                                             "term"}` — the ticket exists
@@ -2338,9 +2610,14 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             file where a directory was
                                             wanted is 422
                                             `urn:kb:errors:terminal-not-a-file`,
-                                            a missing path 404. `path` over
-                                            4096 bytes, with a NUL, or a
-                                            `root` other than `cwd`/`up`/
+                                            a missing path 404, a file the
+                                            kernel keeps answering "try again"
+                                            for (another process holds a lease
+                                            on it) is 409
+                                            `urn:kb:errors:terminal-conflict`.
+                                            `path` over 4096 bytes, with a
+                                            NUL, or a `root` other than
+                                            `cwd`/`up`/
                                             `browse:<n>` is
                                             400 and the runner is not
                                             dialled. Terminal-tier read gate
@@ -2508,16 +2785,116 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             defended. `Cache-Control:
                                             no-store`; nothing persisted,
                                             no SSE event.
+POST   /api/terms/{id}/exec                 Run ONE command line on the
+                                            terminal's host, in the
+                                            terminal's launch directory,
+                                            outside the agent. Off unless
+                                            `[terminal] exec = true`. Body
+                                            `{command, shell,
+                                            timeout_secs?}`: `command` is
+                                            one line, not empty after
+                                            trimming, at most 2000 bytes,
+                                            with no newline, carriage
+                                            return, NUL or other control
+                                            character except tab, and
+                                            none of the characters that
+                                            change how a line reads
+                                            without being seen (U+2028,
+                                            U+2029, the direction marks
+                                            and overrides U+200E, U+200F,
+                                            U+061C, U+202A..U+202E and
+                                            U+2066..U+2069, the
+                                            zero-width U+200B..U+200D,
+                                            U+2060 and U+FEFF, and the
+                                            tag block U+E0000..U+E007F);
+                                            `shell`
+                                            is `sh`, `bash` or `zsh`;
+                                            `timeout_secs` is the time
+                                            limit in seconds (30 when
+                                            absent, clamped to 1..=120).
+                                            Order of checks: the terminal
+                                            mutation gate first (tier
+                                            enabled else a bodiless 404,
+                                            exact Origin, the
+                                            `X-Kb-Intent: terminal`
+                                            header, no token callers, no
+                                            loopback bypass), so a refused
+                                            caller learns nothing about
+                                            this route; then `[terminal]
+                                            exec`, which when off answers
+                                            404
+                                            `urn:kb:errors:terminal-exec-disabled`;
+                                            then the id, the body size
+                                            (over 8 KiB is 413), the body
+                                            shape, the command rule and
+                                            the shell (400, unknown fields
+                                            included). A refused or
+                                            malformed request never dials
+                                            the runner. Relays the runner
+                                            op `exec`: the runner starts
+                                            `<shell> -c <command>` with no
+                                            terminal and no stdin, and the
+                                            relay waits for the command's
+                                            own limit plus 15 s. The pane
+                                            is not touched, so no viewer
+                                            is opened and this is not
+                                            operator input. The answer is
+                                            200 `{"state","exit_code",
+                                            "signal","output","truncated",
+                                            "duration_ms"}` with `state`
+                                            one of `exited` (`exit_code`
+                                            is the status, non-zero
+                                            included), `signaled`
+                                            (`signal` is the number),
+                                            `timed-out` (the limit passed
+                                            and the runner ended the
+                                            command; `signal` is the one
+                                            it took), `shell-not-found`
+                                            (the shell is not on the
+                                            runner's PATH; nothing ran),
+                                            `busy` (two commands are
+                                            already running on this
+                                            runner; nothing ran) and
+                                            `runner-too-old` (see below).
+                                            `exit_code` and `signal` are
+                                            `null` when they do not
+                                            apply. `output` is standard
+                                            output and standard error
+                                            together, cut at 256 KiB with
+                                            `truncated: true`.
+                                            `duration_ms` is the wall
+                                            time (0 when nothing ran).
+                                            Errors: 404 unknown terminal,
+                                            runner down 503. Version
+                                            skew: a runner that predates
+                                            `exec` answers a `bad-request`
+                                            naming the unknown variant
+                                            `exec`, which the relay turns
+                                            into a 200
+                                            `{"state":"runner-too-old"}`
+                                            with empty output (any other
+                                            `bad-request` stays 400):
+                                            update the host `kb-termd`.
+                                            The command and its output
+                                            are never logged, never put
+                                            on an event or SSE frame and
+                                            never stored; one log line
+                                            carries the terminal id, the
+                                            command's byte length, the
+                                            state and the duration.
+                                            `Cache-Control: no-store`.
 GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             Conversation view: what the bound session's
                                             transcript holds beyond the last capture,
                                             including the turn in progress.
-                                            Query `?after=<turn id>&from=<offset>`
-                                            only (`after` is `t-` plus 12 lowercase
-                                            hex; `from` an unsigned integer); any
-                                            other parameter, `?raw` and `?scrub`
-                                            included, is 400: the live lane's raw
-                                            and scrub variants do not exist here.
+                                            Query `?after=<turn id>&from=<offset>
+                                            &cursor=<cursor>` only (`after` is `t-`
+                                            plus 12 lowercase hex; `from` an unsigned
+                                            integer; `cursor` the value a previous
+                                            answer carried); any other parameter,
+                                            `?raw` and `?scrub` included, is 400: the
+                                            live lane's raw and scrub variants do not
+                                            exist here.
                                             `gate_read` is the first statement (tier
                                             enabled else a bodiless 404, the
                                             `X-Kb-Intent: terminal` header,
@@ -2536,7 +2913,25 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             no-store` for an expected state:
                                             `{schema, available, reason?,
                                             session_id?, turns, capture_newest_turn_id,
-                                            next_from, size, gap, as_of_unix}`.
+                                            next_from, size, gap, cursor?, unchanged?,
+                                            delta?, as_of_unix}`.
+                                            `cursor` is opaque and names what the
+                                            caller now holds. A poll that sends it
+                                            back is answered `unchanged:true` with
+                                            `turns: []` when no turn changed, or
+                                            `delta:true` with only the turns closed
+                                            since and the turn still being written:
+                                            drop the `provisional` turns held, then
+                                            append. The other fields are always
+                                            current. An answer with neither flag is
+                                            complete and replaces what is held: the
+                                            caller sent no cursor, or one that is
+                                            malformed, for another `after`, or from
+                                            before a rewritten transcript, a daemon
+                                            restart or an evicted cache slot. Send a
+                                            `cursor` only when the last answer
+                                            carried one: a daemon that predates it
+                                            answers the parameter with 400.
                                             `available:false` carries a closed
                                             `reason`: `unbound` (no verified
                                             binding), `unsupported-harness` (a
@@ -2549,7 +2944,9 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             session, answers anything unexpected,
                                             or is unreachable: update the host
                                             `kb-termd`).
-                                            `turns` are the `/view` turn JSON plus
+                                            `turns` are the `/view` turn JSON without
+                                            a tool call's `input_view`, every result
+                                            body whole, plus
                                             `provisional` (the turn is still being
                                             written; the same id, now closed, comes
                                             back on a later poll) and `stable` (the
@@ -2654,7 +3051,8 @@ POST   /api/terms/{id}/enter                Body `{viewer?}`. While the
                                             (same for paste/keys) so
                                             input works without an
                                             explicit viewer-open call.
-POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
+POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?,
+                                            prompt?}` —
                                             1..=32 entries from a CLOSED
                                             vocabulary (the runner's key
                                             table): `Esc Tab S-Tab Enter
@@ -2664,7 +3062,45 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
                                             name is 400
                                             `urn:kb:errors:bad-key`;
                                             more than 32 entries is
-                                            400.
+                                            400. `prompt` is for keys that
+                                            answer a question: the `token` that
+                                            `GET /api/terms/{id}/read` gave with
+                                            the prompt. In this request, and
+                                            under one lock per terminal (which
+                                            `POST /api/dispatch/keys-answer`
+                                            takes too), the relay reads the
+                                            screen, makes the token again and
+                                            writes the keys only if they are
+                                            equal; else 409
+                                            `urn:kb:errors:term-prompt-changed`.
+                                            A screen that cannot be read is 409
+                                            `urn:kb:errors:term-screen-unread`;
+                                            a prompt that got its answer in the
+                                            last 30 s, and that no read since has
+                                            seen gone, is 409
+                                            `urn:kb:errors:term-prompt-answered`;
+                                            a prompt whose program shows only a part
+                                            of what it asks about takes `Esc` alone,
+                                            any other key is 409
+                                            `urn:kb:errors:term-prompt-abridged`;
+                                            and within 1 s of a key or a text that
+                                            somebody typed there an answer is 409
+                                            `urn:kb:errors:term-just-typed`.
+                                            No refusal writes a key or repeats
+                                            the screen. Without `prompt` the
+                                            keys go to whatever is there, as
+                                            those of the key bar do.
+                                            `paste`, `enter` and
+                                            `keys` for one terminal go
+                                            to the runner one after the
+                                            other, in the order the
+                                            daemon got them. An Enter
+                                            that waits for a quiet pane
+                                            holds nobody up, so a later
+                                            key can arrive before it. A
+                                            request that waits 10 s for
+                                            the ones before it is a 503
+                                            and nothing is written.
 POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             successful kill also closes
                                             the relay's `spa` viewer
@@ -2683,7 +3119,98 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             answers with any other
                                             tmux error, or not at all
                                             in time, removes nothing
-                                            and fails.
+                                            and fails. `?only=stale`
+                                            (BPH-A4) makes it a
+                                            reap-only removal: the
+                                            runner `reap` op removes
+                                            the leftovers only when no
+                                            holder answers, and a
+                                            holder that answers is 409
+                                            `urn:kb:errors:terminal-not-stale`
+                                            with nothing removed (no
+                                            key sent, no unit
+                                            stopped). A runner that
+                                            predates the op is 409
+                                            `urn:kb:errors:terminal-reap-unsupported`;
+                                            the route never falls back
+                                            to a kill. Any other
+                                            `only` value is 400. The
+                                            SPA sends it for every
+                                            row listed `stale`.
+PATCH  /api/terms/{id}                      Write the terminal's label
+                                            and pin: body `{label?,
+                                            pinned?}`, at least one of
+                                            them (else 400, as for any
+                                            other key). An absent key
+                                            is left as it is; `label`
+                                            `null` or empty clears it.
+                                            Runner op `set_meta`: both
+                                            are options of the
+                                            terminal's own tmux holder,
+                                            so they live as long as it
+                                            does and every device sees
+                                            them; the daemon stores
+                                            nothing. The runner removes
+                                            control, zero-width and
+                                            text-direction characters,
+                                            trims the label and cuts it
+                                            at 40 characters, so the
+                                            answer is what was kept:
+                                            200 `{"label": string|null,
+                                            "pinned": bool}`. Emits one
+                                            `term.state` (`{id,
+                                            state}`, no label in it).
+                                            404 unknown terminal or one
+                                            whose holder is dead (a
+                                            holder that hangs is 502,
+                                            the runner's 5 s tmux
+                                            limit, or 503 when the
+                                            daemon's own limit comes
+                                            first); 409
+                                            `urn:kb:errors:terminal-runner-too-old`
+                                            from a runner that predates
+                                            the op (matched on its
+                                            unknown-variant message
+                                            only; any other
+                                            `bad-request` stays 400).
+POST   /api/terms/search                    Look for one text in the
+                                            screens and the scroll-back
+                                            of every terminal. Body
+                                            `{text}` (8 KiB at most, 413):
+                                            2 to 200 characters, no
+                                            control character (else 400,
+                                            which never repeats the
+                                            text); plain, compared
+                                            without regard to case. The
+                                            text is in the body because
+                                            it is content: never in a
+                                            URL, a log line or an event.
+                                            Runner op `search`; 200
+                                            `{"terms": [{"id", "hits":
+                                            [{"text", "from_end"}],
+                                            "more"}], "searched",
+                                            "skipped"}`: the terminals
+                                            with a hit; at most five
+                                            lines each, newest first, cut
+                                            to 240 characters around the
+                                            match; `from_end` 0 is the
+                                            last line with text; `more`
+                                            when older lines hold it too;
+                                            `skipped` counts terminals
+                                            that did not answer or were
+                                            not reached in the runner's
+                                            2 s. Searched are at most the
+                                            last 5000 lines of the screen
+                                            and its scroll-back; the
+                                            alternate screen counts as the
+                                            newest lines, before it the
+                                            screen it hides. 409
+                                            `urn:kb:errors:terminal-conflict`
+                                            while another search runs;
+                                            409
+                                            `urn:kb:errors:terminal-runner-too-old`
+                                            from a runner that predates
+                                            the op.
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:
@@ -2695,6 +3222,23 @@ POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (409) instead of being
                                             stomped.
 GET    /api/terms/{id}/read                 Relay the runner read.
+                                            While the bound session reports that
+                                            it asks, `prompt` is what its screen
+                                            asks: `{lines, token, abridged}`, the
+                                            lines from the question to the last option
+                                            without the box around them (no
+                                            clock, no status line) and the token
+                                            that names exactly these lines, for
+                                            `POST …/keys`. `abridged`: the program
+                                            itself left a part of the command out.
+                                            `null` when nobody asks or no whole
+                                            prompt is found on the screen (only the
+                                            prompts of claude and omp are known).
+                                            `prompt_cut` is true when one is there
+                                            and not all of it: its top border or its
+                                            first options are off the screen, or it
+                                            has more than 40 lines, or more than 500
+                                            characters in one.
 GET    /api/terms/{id}/history              Relay the runner history.
 GET    /api/terms/{id}/grid                 Relay the runner grid
                                             report (`cols`, `rows`,
@@ -2710,7 +3254,8 @@ POST   /api/terms/{id}/viewer-close         Body `{}`. Closes the
 GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             stream upgrade (T12).
                                             `?ticket=<t>&from=<offset>
-                                            &epoch=<e>&mseq=<n>` (all
+                                            &epoch=<e>&mseq=<n>
+                                            &history=<lines>` (all
                                             optional except ticket). A
                                             resume carries the tap
                                             epoch the client's last
@@ -2719,12 +3264,21 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             and the newest marker seq it
                                             applied (`mseq`: decimal, at
                                             most 2^53-1; 0/absent =
-                                            none). The relay forwards
-                                            them to the runner's
+                                            none). `history` is the most
+                                            history lines a full join
+                                            sends (decimal, below 2^32;
+                                            absent = all of them), with
+                                            or without `from`; a seed
+                                            that left lines out carries
+                                            `partial: true`. The relay
+                                            forwards them to the runner's
                                             `stream` request (`{id, from,
-                                            epoch?, mseq?}`, both new
-                                            keys optional and omitted
-                                            when absent) and the runner
+                                            epoch?, mseq?, history?}`,
+                                            the last three omitted when
+                                            absent; a runner that does
+                                            not know `history` is asked
+                                            again without it) and the
+                                            runner
                                             puts them into the tap's
                                             `ResumeFrom`: the tap
                                             resumes from its ring only
@@ -2748,8 +3302,9 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             (403) -> missing ticket /
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
-                                            `epoch`/`mseq` parse (400)
-                                            -> socket cap 16 (503) ->
+                                            `epoch`/`mseq`/`history`
+                                            parse (400)
+                                            -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;
                                             every failure is the same
@@ -2774,7 +3329,16 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             byte-for-byte (binary frames
                                             keep their 8-byte BE offset
                                             header; text frames pass
-                                            through verbatim, in order);
+                                            through verbatim, in order).
+                                            With `&deflate=1` (any other
+                                            value counts as absent) a
+                                            binary frame of 16 KiB or
+                                            more that shrinks is sent
+                                            as `[offset, top bit
+                                            set][4-byte big-endian
+                                            payload length][payload as
+                                            raw deflate]`; order and
+                                            offsets do not change. And
                                             a join the tap defers with
                                             `error{busy}` before the
                                             first `hello`, `seed` or binary
@@ -2864,7 +3428,11 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             It closes 1012 on daemon
                                             restart (reason `service
                                             restart`), 1013 for a slow
-                                            consumer (`slow consumer`),
+                                            consumer (`slow consumer`:
+                                            one frame not taken for
+                                            30 s, or the tap's
+                                            `too-far-behind` error,
+                                            which is forwarded first),
                                             1011 when the
                                             upstream ends (1000 after
                                             an `exit` frame), and 1001
@@ -2881,18 +3449,25 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `{id, state, cols?, rows?,
                                             grid_owner?}` with `state`
                                             `"live" | "ended"` only on
-                                            a `sizechanged` frame or on
-                                            ended.
-                                            Two more kinds, both
+                                            a `sizechanged` frame, on
+                                            ended, on a written label
+                                            or pin, or when another
+                                            session is bound to the
+                                            terminal (never per
+                                            beat).
+                                            Three more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
                                             `{project, rev}` (the
-                                            prompt queue changed) and
+                                            prompt queue changed),
                                             `term.commands` `{rev}` (the
                                             command catalogue overlay
-                                            changed). Neither carries
-                                            prompt or catalogue text;
+                                            changed) and
+                                            `term.launches` `{rev}` (the
+                                            saved launches changed).
+                                            None carries prompt,
+                                            catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
                                             timed-out runner → 503
@@ -3144,7 +3719,7 @@ GET  /api/slates/{slug}/posts[?since=&limit=]   RAW Post[] after a sequence numb
 GET  /api/slates/{slug}/posts/{id-or-seq}   one post unfolded: the body, its refs as display strings, and the thread beneath it (answers, done, drops, the edit that replaced it). `post:#n` resolves to that post's line, `kb:<kb>/<id>` and `mem:<id>` to a title, `session:<sid>` to the newest capture's title; `path:`/`job:`/`commit:`/`plan:` render verbatim with `resolved:false` — the daemon has no tree and never guesses.
 GET  /api/slates/{slug}/delta[?since=&session=&budget=&limit=&kinds=]   the per-prompt lane: `{posts, hides:[{hide,by,reason,who,why}], text, truncated, filtered}`. `?kinds=` (D26) is a csv over the twelve kind words that narrows the posts AND the hides (a hide passes when its TARGET carries one of the kinds) and renders `text` from the narrowed set — the push adapters ask for `now,warn,hand,ask,answer` and leave found/idea/tried pull-only; an unknown word is a 400 `bad-kind`, never a silently empty delta, and an absent/empty `?kinds=` is `filtered:false`. `hides` is what makes a delta consumer's fold agree with a full projection (a later post can hide an earlier one). NO echo line and no digest header (the full digest's job); a non-empty `text` opens with the two-line untrusted-data frame — the digest's own sentence without its legend, counted inside `budget` — and an empty delta is still `""`. With `?session=`, new answers and other sessions' non-abandoned dones on that session's OWN asks (resolved over the edit chain) render in full right after the frame as `ANSWER #n → your ask #m · [who age · operator's answer|input to weigh]: <line>` (body capped at 600 chars) and `DONE #n closed your ask #m · [who age]: <line>`; the session's own posts are excluded and `?kinds=` narrows them too. Hooks and `kb slate delta` read this, never `…/posts`.
 GET  /api/slates/{slug}/history[?since=&limit=] dropped and SUPERSEDED posts only, newest first, each naming the hiding post, its author and its reason. A `done` closes an item, it does not tombstone it, so it is never here. Current generation only; the archives are for distill.
-POST /api/slates/{slug}/posts               append any of the twelve kinds (now·warn·take·done·hand·ask·answer·found·idea·tried·drop·mark). Creates the slate on first post — there is no create verb. UNDER THE PER-SLUG LOCK: read meta → mint seq → validate → conflict + live-author checks against the #11 live registry → O_APPEND + fsync → atomic meta → project before/after at the DEFAULT budget → 201 `{post, displaced[≤5], displaced_total, nudge, head_seq}`. `displaced` is the poster's only feedback loop with the finite surface and never blocks the write (D18: room is never a reason to refuse a post); NOW, WARN, unacknowledged HAND and pinned posts are never displaced. Refusals are problem+json carrying `code` as an RFC 7807 extension member AND as `detail`'s `<code>: <text>` prefix: 409 slate-taken (with `holder{seq,line,harness,session_short,age_secs,liveness}`) · 409 slate-live-author · 409 slate-closed · 413 slate-full + the size/count caps · 429 slate-rate · 400 bad-to (an `ask` whose `to` is not `you`, a harness or `any`; `hand --to` is not validated) / pin-is-human / no-ascii-art / already-done / kind-mismatch / bad-ref / ask-needs-question / found-needs-ref / self-mark / unknown-harness. A duplicate plain `mark` by the same session returns 200 with the EXISTING post and writes nothing. A post with no session id is stamped `origin: unattributed`, never refused; `prov.user` comes from the resolved Identity (attribution, not authorization).
+POST /api/slates/{slug}/posts               append any of the twelve kinds (now·warn·take·done·hand·ask·answer·found·idea·tried·drop·mark). Creates the slate on first post — there is no create verb. UNDER THE PER-SLUG LOCK: read meta → mint seq → validate → conflict + live-author checks against the #11 live registry → O_APPEND + fsync → atomic meta → project before/after at the DEFAULT budget → 201 `{post, displaced[≤5], displaced_total, nudge, head_seq}`. `displaced` is the poster's only feedback loop with the finite surface and never blocks the write (D18: room is never a reason to refuse a post); NOW, WARN, unacknowledged HAND and pinned posts are never displaced. Refusals are problem+json carrying `code` as an RFC 7807 extension member AND as `detail`'s `<code>: <text>` prefix: 409 slate-taken (with `holder{seq,line,harness,session_short,age_secs,liveness}`) · 409 slate-live-author · 409 slate-closed · 413 slate-full + the size/count caps · 429 slate-rate · 400 bad-to (an `ask` whose `to` is not `you`, a harness or `any`; `hand --to` is not validated) / pin-is-human / no-ascii-art / already-done / kind-mismatch / bad-ref / ask-needs-question / found-needs-ref / self-mark / unknown-harness / control-char (a line break, a tab or another control character in any text field but `body`, which may hold line breaks and tabs only). The size caps, in characters: `line` 200, `body` 2,000, `topic`, `to` and `prov.harness` 40, `subject` 200, each ref 512, `failed` and `abandoned` 500, `prov.session_id`, `prov.model` and `prov.job_id` 200, `prov.cwd` 1,024 (413 line-too-long / body-too-long / field-too-long). A duplicate plain `mark` by the same session returns 200 with the EXISTING post and writes nothing. A post with no session id is stamped `origin: unattributed`, never refused; `prov.user` comes from the resolved Identity (attribution, not authorization).
 POST /api/slates/{slug}/asks/close         v0.44 F10: body `{ref, line, prov}` — append a `done` for EVERY open ask carrying the typed `ref` (a distill ask is `session:<sid>`), the open set decided INSIDE the per-slug lock (an ask is closed by a `done` that is not `--abandoned`, by an `answer`, or by a drop; a dropped closer closes nothing). Answers `{closed:[{ask_seq,done_seq}], head_seq}`; nothing open, or no such slate, is `closed:[]` with 200 — never an error, so concurrent callers all succeed and exactly one `done` lands. One `slate.updated` per appended done. CLI: `kb sessions distilled`. 409 slate-closed only when something WOULD be closed; 400 bad-ref. If a later `done` fails after earlier ones committed, the earlier ones are still announced and answered: the error status carries `{closed:[…committed…], head_seq, error}` and re-running the call closes the rest.
 POST /api/slates/{slug}/close               append a terminal `now` (topic null) with `{line, prov}` and set `closed_unix` — appends refuse 409 slate-closed until reopen.
 POST /api/slates/{slug}/reopen              clear `closed_unix`; appends NOTHING.
@@ -3164,16 +3739,43 @@ DELETE /api/slates/{slug}?purge=true        LOOPBACK-ONLY hard delete of the who
 # and is an EMPTY 404 (like an unknown route, checked per request before the
 # body is parsed and the ledger is opened) unless `[dispatch] enabled = true`.
 # The two GETs write nothing and emit nothing; the POST writes the ledger.
+# Who may act without a tap. Every POST under /api/dispatch, and the hook
+# polls, refuse a request whose `Origin` is not the app's own: 403
+# `terminal-origin-refused` (or the router's `origin-refused`), nothing
+# recorded. A request with no `Origin` (hooks, extensions, the CLI) passes. An
+# agent's `start`, `send`, `reply` or `resume` is free only when ALL of these
+# hold: the verb's own chain rule; the session it names holds a kb-term
+# terminal that the runner vouched for (a silent session keeps it, an ended one
+# does not, and a beat alone proves nothing); and the request does not come
+# from another address with a token or with no credential. `[dispatch]
+# token_agents_free = true` lifts the last rule for token callers. Everything
+# else is `pending-operator`, and the answer says which rule held it.
+# Sessions the runner has not vouched for share ONE rate budget (6 acts a
+# minute) and ONE children budget (3 open terminals), so a new session id
+# buys nothing. At most 8 acts of one session, and 64 in all, may wait for the
+# operator at a time: one more is a 429 `pending-cap`, recorded without its
+# text. A text with a line that starts with `[kb-dispatch` is a 400: only the
+# daemon writes that line. An act that the pause, a rate cap, the depth cap or
+# a switched-off terminal tier refuses is recorded without its text too.
+#
+# The ledger starts a new file when it has grown by 8 MiB. The old file stays
+# as an archive. The operator's policy goes on: the pause, the hands-off
+# sessions, the standing rules and the stopped chains are copied into the new
+# file with their own ids. So is every act that waits for the operator or for
+# its delivery, so it can still be answered. Settled acts stay in the archive,
+# and these reads no longer list them. A rule's `use_count` starts again at 0.
 GET  /api/dispatch[?session=&state=&root=&kind=&limit=&cursor=]
                                             acts, NEWEST first: `{items:[act…], next_cursor}`. Each act carries `at` (when it was recorded) and `state_at` (unix seconds, always present: when its derived `state` was reached, else `at`). Acts are the kinds start|send|answer|ask|stop|resume|reply|rule|policy; approve, deny and outcome rows are NOT items, they feed an act's derived `state` and its `thread`. Filters AND together and an unknown value or parameter is a 400 `bad-filter`, never ignored: `session` = a CLAIMED sender (`from.id` of a session actor) or the target `to.session_id`, plus every act whose parent chain passes through one; `state` = csv of pending-operator|queued|delivered|seen|replied|refused|refused:<reason>|expired|cancelled|ended (`refused` matches every `refused:*`); `root` = `d-<n>`; `kind` = csv of the act kinds. `limit` default 50, clamped to 200; `cursor` = a seq, exclusive; `next_cursor` is null at the end. Each item carries the stored row plus `actor {label, kind, id, harness, strength}` (`label` is `operator` or `claimed`, from the STORED strength only; there is no `verified`), `root`, derived `state`, `unconfirmed` (a `seen` resting on an unconfirmed outcome) and `text`: ONE line the daemon renders (actor label, harness, session id, target, kind, state, parent/root) that the CLI prints verbatim. Off loopback the stored free text (`body.scrubbed`, `answers.*`, reasons) is re-scrubbed with the secrets floor before it leaves; `body.len` and `sha256` stay the stored values. CLI: `kb dispatch ls`.
+                                            A waiting `start` also carries `cwd`, the full directory it would start in, but only on a read that passes the terminal tier's read gate (`X-Kb-Intent: terminal`, no token caller), here and on `GET /api/dispatch/{id}`. It is kept in memory only, never in the ledger, and is gone once the act is answered. Everyone else sees `to.cwd_basename`.
+                                            A waiting act carries `text_redacted: true` when the secrets scrub changed its text, so the text you read is not all of what would run or be sent, and a waiting permission request carries `target_unclear: true` when a file tool's input names more than one place. Both are absent otherwise. `consent_note` says the same in plain words.
 GET  /api/dispatch/{id}                     one act (`d-<seq>`): the same fields plus `children` (id, kind, state, text, in seq order), `thread` (every row whose `of` is this act: approve|deny|stop|outcome, each with `at`, `actor`, `state`, `reason`) and `text` (the act line, then the thread and children). 404 `dispatch-unknown` for an absent id, a malformed id or a row that is not an act. CLI: `kb dispatch show|wait`.
-POST /api/dispatch                          `{kind:"start", harness:"claude"|"omp", cwd, prompt, session_id?, parent_session?}` (unknown fields refused): start a NEW session. Same `auth_bearer` as the reads, plus `[terminal] enabled` (else the act is recorded and refused `terminal-disabled`, 409). The caller is classified by the terminal-tier gate: a request that passes it (SPA Origin + `X-Kb-Intent: terminal`, no token) is the OPERATOR (`strength: operator`); anything else is a claimed agent (`session_id` as sender, none = `kind: unknown`; always `claimed`, never `verified`). The ledger row is appended FIRST (scrubbed body, `to{harness, cwd_basename}`, `parent`/`depth`/`root`); a failed append launches nothing (500). Consent: the operator is free; an agent is free only for a NEW child terminal of its own chain (its `session_id` is live in the registry and `parent_session` is absent or equal); anything else is `pending-operator`: recorded, 202, nothing launched. Caps, all derived from the ledger under one lock shared with `POST /api/terms` (start lock first, then the launch lock): depth 3 (a child of `d-N` is at `depth(d-N)+1`, a new agent root at 1) -> 429 `depth-cap`; 3 concurrent children per root -> 429 `children-cap` (an agent that is not itself a dispatched child has no root, so its own open starts are counted instead); 6 acts per minute per sender, refused ones counted -> 429 `rate-cap`; `[terminal] max_terms` with the same count as the launch route -> 429 `terminal-cap`; a global pause -> 503 `dispatch-paused`. The operator is exempt from depth, children and rate, never from `max_terms`. The operator label rests on the terminal-tier gate (Origin plus intent header), which a local process of the same user can forge: such a caller is labelled `operator` and is exempt from those three caps, so they bound honest agents, not a hostile local process. A refusal appends `outcome{refused, <reason>}` after the act. The terminal is created through the runner (the daemon spawns no process); the first prompt is pasted ONLY after the child's `start` beat has bound a session to the terminal, the session is not `blocked` and has been quiet for 3 s (no beat in that time; the `working` state itself is not a condition, because a start beat holds a session `working` for its whole stall window). It is never typed into a trust dialog or any blocked state: a blocked target ends `refused:target-blocked` (409 for a synchronous refusal); a child that never bound a session and went quiet within 60 s of the launch ends `refused:not-ready` (a refusal detail and the CLI line add a fixed hint chosen by the reason alone, no terminal byte read: the harness may be waiting at its folder-trust prompt for a directory it has not trusted; nothing was blocked; the ledger outcome row records the terminal id, the read routes do not expose it, and the CLI says the terminal was left open in kb-term) and the terminal is left running for the operator. The new terminal is made known to the daemon's binding directory at launch (the runner's pane pid, else a runner list), so the child's `start` beat binds without any browser listing terminals. The pasted text is `[kb-dispatch d-N from <harness> session <id> (claimed)]` (or `from operator`) on line 1, then the prompt. `session_id`/`parent_session` must be plain tokens (no space, control or shell metacharacter, at most 128 bytes) and the prompt 1..=31.5 KiB, with no control character other than tab and newline (CR and ESC included) else 400 `bad-request`. A text whose very first character is `/` is a slash command (operator ruling 2026-12-13): it must be a single line (a multi-line text starting with `/` is 400 `bad-request`) and for `kind=start` it is pasted ALONE, with no marker line, because the harness reads a slash command only when it is the first thing in the input; the attribution stays in the ledger row (sender, target, scrubbed text) and on the board. A text with leading whitespace before the `/`, or a `/` later on, is ordinary text and keeps the marker line. A slash text takes the same consent tiers, caps and refusals as any other text. A text starting with `@` is accepted like any other text (operator ruling 2026-12-14): the daemon passes it through verbatim after the marker line and says nothing about what the harness does with it. A start that fails after its act row is written (not launchable, ledger error) closes the row with `outcome{refused, invalid-request|not-launchable|ledger-error}`; a 500 detail never carries an internal error string. `202 {id, state, text}`: `text` is rendered by the daemon (the act line and `wait: kb dispatch wait d-N`). One audit log line per act (id, kind, sender, harness, cwd basename, final reason), never the prompt. CLI: `kb dispatch new`.
-POST /api/dispatch                          `{kind:"send", to, text, session_id?}` · `{kind:"stop", of, session_id?}` · `{kind:"reply", of, text, session_id?}` (unknown fields refused; `kind=start` is unchanged). `to` is a session id or the start act `d-N` that made it (its bound child); `of` is an act id `d-N`; `text` is 1..=31.5 KiB under the start prompt's character rules (no control character but tab and newline: 400 `bad-request`, nothing written). A text whose very first character is `/` is a slash command (operator ruling 2026-12-13): it must be a single line (a multi-line text starting with `/` is 400 `bad-request`) and it is pasted ALONE, with no marker line, because the harness reads a slash command only when it is the first thing in the input; the attribution stays in the ledger row (sender, target, scrubbed text) and on the board. A text with leading whitespace before the `/`, or a `/` later on, is ordinary text and keeps the marker line. A slash text takes the same consent tiers, caps and refusals as any other text. A text starting with `@` is accepted (operator ruling 2026-12-14) and passed through verbatim after the marker line; the daemon does not interpret it. Same `auth_bearer`, same empty 404 when `[dispatch]` is off, same caller classification (the terminal-tier gate passing = operator, anything else a CLAIMED agent), same per-sender rate cap and start lock. The act row is appended FIRST; every refusal appends `outcome{refused, <reason>}` after it. Own chain only: an agent that is a session the live registry knows is free to `send` to a DESCENDANT (a child it started, bound by the delivered row's `to.session_id`, and theirs, three levels at most), to `reply` as the recipient of the act it answers (the text goes to that act's sender; an act the operator sent has no session to answer: 409 `no-reply-target`), and to `stop` an act it sent while it is still `queued` or a start whose bound child descends from it; the operator is free for any session. Everything else is recorded `pending-operator`: 202, nothing delivered, nothing cancelled (the tap that releases it is not part of this release; approving such an act appends the row and delivers nothing). A stop that waits for the operator is written without `of` (the act it names is in `parent`), so it cannot cancel anything. A free `send`/`reply` is pasted through the delivery service into the target's kb-term terminal, `[kb-dispatch d-N from <harness> session <id> (claimed)]` (or `from operator`) on line 1; a busy target holds the act `queued` and it is typed at the target's next `turn_end` beat within 15 minutes, else it expires. After a daemon restart the registry is empty and an idle child never beats, so a `send`, `interrupt` or `ask` (and an operator approve of one) first re-derives the target's binding from the RUNNER's attestation (op `term_sessions`: the harness's own per-process record matched to the pane pid, cwd and start time; claude only; never the ledger or the cwd hint; nothing persisted): a session the runner does not attest, a terminal it no longer lists or an old runner leaves `unknown-target` as before; a `reply` re-derives the answered act's sender the same way. The CLAIMED sender (a `session_id` the live registry has no terminal for) is re-derived through the same call, for every verb except `answer` and for `kind=start`, so an agent that was mid-turn across the restart still counts as a session the registry knows: it stays `claimed` strength, its act line names the attested harness, an unattested sender (or an omp one, which has no attestation) keeps `pending-operator`, and an operator caller makes no sender call. A request the global pause or the rate cap refuses makes no runner call. Refusals, in order, each with its own problem type: global pause 503 `dispatch-paused` (`send` and `reply` only: a `stop` is admitted during a pause, operator ruling 2026-12-13, because it types nothing and only takes work away); rate cap 429 `rate-cap`; sending to yourself 409 `self-direction`; an unknown session or unknown `d-N` 404 `unknown-target` (a start not yet bound to a session: 409 `unknown-target`); a registry-known session that is not running in kb-term 409 `not-in-kb-term`; a stopped chain 409 `target-stopped`; the same sender, target and body within 60 s (refused, cancelled and expired acts ignored) 409 `duplicate`; an open send/ask path from the target back to the sender (A to B to A, A to B to C to A, replies are never edges) 409 `cycle`; a blocked target 409 `target-blocked`; a hands-off session 409 `hands-off`; a terminal whose input line still holds text an earlier delivery left there and could not clear 409 `input-dirty`. The daemon submits every text it composed (start, send, reply, resume, ask, interrupt) with the explicit key path, so a slash or `@` text is submitted like any other. Before every paste of dispatch text the daemon sends ONE Ctrl-U on the hidden viewer, so an operator's unsent draft in that terminal is discarded (it is never submitted glued in front of the text); a failed Ctrl-U pastes nothing, marks the terminal dirty in memory and refuses `input-dirty`, and the next delivery's Ctrl-U clears the mark when it succeeds; a blocked target gets no Ctrl-U (it is refused `target-blocked` first), and answer keys for a permission or question dialog send none. If the Enter is refused after the paste (anything but `busy`), the daemon sends ONE more Ctrl-U to clear the line it filled and records `refused:<reason>`; when that cleanup fails too the terminal is marked dirty in memory and each later delivery to it is refused `input-dirty` until its Ctrl-U succeeds. A `busy` Enter keeps the paste and retries only the Enter, with no cleanup. `stop`: a queued act is cancelled now and its held text dropped (including your own start while it is still `queued`, its terminal left running); a RUNNING own child is not interrupted and no key is sent and no terminal is killed, the stop is recorded and no further act is delivered to that child or its descendants; a final act is 409 `not-stoppable` and its detail names the act's final state (`d-N already ended: refused:not-ready`); an unknown `of` is 404 `dispatch-unknown` with no row. A delivered `send` becomes `seen` with `unconfirmed` at the target's next `prompt` or `turn_end` beat (the beat carries no prompt text, so our message cannot be told from the operator typing; the pending list is memory only and a restart drops it), and an act becomes `replied` when a live `reply` row names it. `202 {id, state, text}` like start. CLI: `kb dispatch send|stop|reply|wait --until`.
+POST /api/dispatch                          `{kind:"start", harness:"claude"|"omp", cwd, prompt, session_id?, parent_session?}` (unknown fields refused): start a NEW session. Same `auth_bearer` as the reads, plus `[terminal] enabled` (else the act is recorded and refused `terminal-disabled`, 409). The caller is classified by the terminal-tier gate: a request that passes it (SPA Origin + `X-Kb-Intent: terminal`, no token) is the OPERATOR (`strength: operator`); anything else is a claimed agent (`session_id` as sender, none = `kind: unknown`; always `claimed`, never `verified`). The ledger row is appended FIRST (scrubbed body, `to{harness, cwd_basename}`, `parent`/`depth`/`root`); a failed append launches nothing (500). Consent: the operator is free; an agent is free only for a NEW child terminal of its own chain (`parent_session` is absent or equal to its `session_id`, and the rules of "Who may act without a tap" above hold); anything else is `pending-operator`: recorded, 202, nothing launched. Caps, all derived from the ledger under one lock shared with `POST /api/terms` (start lock first, then the launch lock): depth 3 (a child of `d-N` is at `depth(d-N)+1`, a new agent root at 1) -> 429 `depth-cap`; 3 concurrent children per root -> 429 `children-cap` (an agent that is not itself a dispatched child has no root, so its own open starts are counted instead); 6 acts per minute per sender, refused ones counted -> 429 `rate-cap`; `[terminal] max_terms` with the same count as the launch route -> 429 `terminal-cap`; a global pause -> 503 `dispatch-paused`. The operator is exempt from depth, children and rate, never from `max_terms`. The operator label rests on the terminal-tier gate (Origin plus intent header), which a local process of the same user can forge: such a caller is labelled `operator` and is exempt from those three caps, so they bound honest agents, not a hostile local process. A refusal appends `outcome{refused, <reason>}` after the act. The terminal is created through the runner (the daemon spawns no process); the first prompt is pasted ONLY after the child's `start` beat has bound a session to the terminal, the session is not `blocked` and has been quiet for 3 s (no beat in that time; the `working` state itself is not a condition, because a start beat holds a session `working` for its whole stall window). It is never typed into a trust dialog or any blocked state: a blocked target ends `refused:target-blocked` (409 for a synchronous refusal); a child that never bound a session and went quiet within 60 s of the launch ends `refused:not-ready` (a refusal detail and the CLI line add a fixed hint chosen by the reason alone, no terminal byte read: the harness may be waiting at its folder-trust prompt for a directory it has not trusted; nothing was blocked; the ledger outcome row records the terminal id, the read routes do not expose it, and the CLI says the terminal was left open in kb-term) and the terminal is left running for the operator. The new terminal is made known to the daemon's binding directory at launch (the runner's pane pid, else a runner list), so the child's `start` beat binds without any browser listing terminals. The pasted text is `[kb-dispatch d-N from <harness> session <id> (claimed)]` (or `from operator`) on line 1, then the prompt. `session_id`/`parent_session` must be plain tokens (no space, control or shell metacharacter, at most 128 bytes) and the prompt 1..=31.5 KiB, with no control character other than tab and newline (CR and ESC included) else 400 `bad-request`. A text whose very first character is `/` is a slash command (operator ruling 2026-12-13): it must be a single line (a multi-line text starting with `/` is 400 `bad-request`) and for `kind=start` it is pasted ALONE, with no marker line, because the harness reads a slash command only when it is the first thing in the input; the attribution stays in the ledger row (sender, target, scrubbed text) and on the board. A text with leading whitespace before the `/`, or a `/` later on, is ordinary text and keeps the marker line. A slash text takes the same consent tiers, caps and refusals as any other text. A text starting with `@` is accepted like any other text (operator ruling 2026-12-14): the daemon passes it through verbatim after the marker line and says nothing about what the harness does with it. A start that fails after its act row is written (not launchable, ledger error) closes the row with `outcome{refused, invalid-request|not-launchable|ledger-error}`; a 500 detail never carries an internal error string. `202 {id, state, text}`: `text` is rendered by the daemon (the act line and `wait: kb dispatch wait d-N`). One audit log line per act (id, kind, sender, harness, cwd basename, final reason), never the prompt. CLI: `kb dispatch new`.
+POST /api/dispatch                          `{kind:"send", to, text, session_id?}` · `{kind:"stop", of, session_id?}` · `{kind:"reply", of, text, session_id?}` (unknown fields refused; `kind=start` is unchanged). `to` is a session id or the start act `d-N` that made it (its bound child); `of` is an act id `d-N`; `text` is 1..=31.5 KiB under the start prompt's character rules (no control character but tab and newline: 400 `bad-request`, nothing written). A text whose very first character is `/` is a slash command (operator ruling 2026-12-13): it must be a single line (a multi-line text starting with `/` is 400 `bad-request`) and it is pasted ALONE, with no marker line, because the harness reads a slash command only when it is the first thing in the input; the attribution stays in the ledger row (sender, target, scrubbed text) and on the board. A text with leading whitespace before the `/`, or a `/` later on, is ordinary text and keeps the marker line. A slash text takes the same consent tiers, caps and refusals as any other text. A text starting with `@` is accepted (operator ruling 2026-12-14) and passed through verbatim after the marker line; the daemon does not interpret it. Same `auth_bearer`, same empty 404 when `[dispatch]` is off, same caller classification (the terminal-tier gate passing = operator, anything else a CLAIMED agent), same per-sender rate cap and start lock. The act row is appended FIRST; every refusal appends `outcome{refused, <reason>}` after it. Own chain only (`send` and `reply` also need the rules of "Who may act without a tap" above; `stop` needs only a session the live registry knows): an agent is free to `send` to a DESCENDANT (a child it started, bound by the delivered row's `to.session_id`, and theirs, three levels at most), to `reply` as the recipient of the act it answers (the text goes to that act's sender; an act the operator sent has no session to answer: 409 `no-reply-target`), and to `stop` an act it sent while it is still `queued` or a start whose bound child descends from it; the operator is free for any session. Everything else is recorded `pending-operator`: 202, nothing delivered, nothing cancelled (the tap that releases it is not part of this release; approving such an act appends the row and delivers nothing). A stop that waits for the operator is written without `of` (the act it names is in `parent`), so it cannot cancel anything. A free `send`/`reply` is pasted through the delivery service into the target's kb-term terminal, `[kb-dispatch d-N from <harness> session <id> (claimed)]` (or `from operator`) on line 1; a busy target holds the act `queued` and it is typed at the target's next `turn_end` beat within 15 minutes, else it expires. After a daemon restart the registry is empty and an idle child never beats, so a `send`, `interrupt` or `ask` (and an operator approve of one) first re-derives the target's binding from the RUNNER's attestation (op `term_sessions`: the harness's own per-process record matched to the pane pid, cwd and start time; claude and omp; never the ledger or the cwd hint; nothing persisted): a session the runner does not attest, a terminal it no longer lists or an old runner leaves `unknown-target` as before; a `reply` re-derives the answered act's sender the same way. The CLAIMED sender (a `session_id` the live registry has no terminal for) is re-derived through the same call, for every verb except `answer` and for `kind=start`, so an agent that was mid-turn across the restart still counts as a session the registry knows: it stays `claimed` strength, its act line names the attested harness, an unattested sender keeps `pending-operator`, and an operator caller makes no sender call. A request the global pause or the rate cap refuses makes no runner call. Refusals, in order, each with its own problem type: global pause 503 `dispatch-paused` (`send` and `reply` only: a `stop` is admitted during a pause, operator ruling 2026-12-13, because it types nothing and only takes work away); rate cap 429 `rate-cap`; sending to yourself 409 `self-direction`; an unknown session or unknown `d-N` 404 `unknown-target` (a start not yet bound to a session: 409 `unknown-target`); a registry-known session that is not running in kb-term 409 `not-in-kb-term`; a stopped chain 409 `target-stopped`; the same sender, target and body within 60 s (refused, cancelled and expired acts ignored) 409 `duplicate`; an open send/ask path from the target back to the sender (A to B to A, A to B to C to A, replies are never edges) 409 `cycle`; a blocked target 409 `target-blocked`; a hands-off session 409 `hands-off`; a terminal whose input line still holds text an earlier delivery left there and could not clear 409 `input-dirty`. The daemon submits every text it composed (start, send, reply, resume, ask, interrupt) with the explicit key path, so a slash or `@` text is submitted like any other. Before every paste of dispatch text the daemon sends ONE Ctrl-U on the hidden viewer, so an operator's unsent draft in that terminal is discarded (it is never submitted glued in front of the text); a failed Ctrl-U pastes nothing, marks the terminal dirty in memory and refuses `input-dirty`, and the next delivery's Ctrl-U clears the mark when it succeeds; a blocked target gets no Ctrl-U (it is refused `target-blocked` first), and answer keys for a permission or question dialog send none. If the Enter is refused after the paste (anything but `busy`), the daemon sends ONE more Ctrl-U to clear the line it filled and records `refused:<reason>`; when that cleanup fails too the terminal is marked dirty in memory and each later delivery to it is refused `input-dirty` until its Ctrl-U succeeds. A `busy` Enter keeps the paste and retries only the Enter, with no cleanup. `stop`: a queued act is cancelled now and its held text dropped (including your own start while it is still `queued`, its terminal left running); a RUNNING own child is not interrupted and no key is sent and no terminal is killed, the stop is recorded and no further act is delivered to that child or its descendants; a final act is 409 `not-stoppable` and its detail names the act's final state (`d-N already ended: refused:not-ready`); an unknown `of` is 404 `dispatch-unknown` with no row. A delivered `send` becomes `seen` with `unconfirmed` at the target's next `prompt` or `turn_end` beat (the beat carries no prompt text, so our message cannot be told from the operator typing; the pending list is memory only and a restart drops it), and an act becomes `replied` when a live `reply` row names it. `202 {id, state, text}` like start. CLI: `kb dispatch send|stop|reply|wait --until`.
 POST /api/dispatch                          `{kind:"ask", to, text, session_id?}` (DISP36, a side question by linked fork; unknown fields refused). `to` is a registry-known session id or the start act `d-N` that made it (its bound child), running claude or omp (another harness: 409 `ask-unsupported`, the act closes); NO kb-term terminal is needed because nothing is ever pasted. Consent is `send`'s: the operator is free; an agent is free only to a DESCENDANT of its own chain; anything else is `pending-operator` (202, nothing runs until the operator's `approve`, which appends its row and delivers nothing). Same refusals, in order, as `send`: global pause 503 `dispatch-paused`, rate cap 429 `rate-cap` (asks count), `self-direction`, `unknown-target`, `ask-unsupported`, `target-stopped`, `duplicate`, `cycle`. The daemon spawns NOTHING and runs no model: the asking CLI runs the harness's own fork locally (`kb dispatch ask`). The act line and the 202 `text` carry `side-question of <session>`, and an ask act (and its answer) carries `side_question {of_session, fork_session_id?}`; this is a ledger label only, the fork session itself is an ordinary session and is never hidden or filtered in the sessions lists. `202 {id, state, text}` like send.
 POST /api/dispatch                          `{kind:"answer", of, options:[label,..], session_id?}` (DISP41, unknown fields refused): answer a Claude `AskUserQuestion` the ask hook recorded (`of` is the question act `d-N`). One `options` label per recorded question, in order, matched EXACTLY against the recorded set: a label that was not offered (free text, "Type something"), a wrong count or a case difference is 400 `option-not-offered`; multi-select questions are never recorded (400 `question-unsupported`). Nothing is written for a 400/404. Consent: the operator's tap (SPA gate) is `free`; ANY agent caller is recorded `pending-operator` (202, the consent card names the agent and the chosen option) and only `POST /api/dispatch/{id}/approve` releases it. Refusals after the answer row is written, each closing it with `outcome{refused, reason}`: global pause 503 `dispatch-paused`, rate cap 429, `self-direction` and `hands-off` (agents), and 409 `stale-block` when the question is no longer pending (already answered, expired, replaced by a newer question of the same session, or older than the hook's wait plus 10 s). When a question closes (answered, given up, expired or replaced), every answer still waiting on it is refused `stale-block`, so a late Approve finds a refused act. `202 {id, state, text}`. A bodiless 404 unless `[dispatch] enabled` and `[dispatch] ask_hook` are on. The `kb dispatch answer` verb posts this.
 POST /api/dispatch                          `{kind:"resume", to|of, text, session_id?}` (exactly one of `to`/`of`, a session id; unknown fields refused): launch a FINISHED session again and paste `text` into it (DISP32). The daemon starts the harness through the runner with the session's own resume id in the session's recorded working directory, then pastes the text exactly like `kind=start` (the same readiness gate: the child must bind and be quiet for 3 s, never into a blocked terminal; same marker line, a `/` text pasted alone; same `text` rules, an `@` text passed through verbatim). ANY chain member id of a long (segmented) session resolves to the same session: the raw harness id of the chain's TAIL part (an omp child resolves to its root session, an unsegmented session to itself); harness and cwd come from the tail part's capture. Same `auth_bearer`, caller classification, rate cap, start lock and `[terminal] max_terms` as `kind=start`; a resume holds a children slot like a start. The ledger row is `kind: resume` with `to{session_id: <raw id>, harness, cwd_basename}` and the scrubbed body; the raw text and the raw cwd stay in memory only. Refusals, in order: global pause 503 `dispatch-paused`, terminal tier off 409 `terminal-disabled`, depth 429 `depth-cap`, rate 429 `rate-cap`, resuming yourself 409 `self-direction`, no kb holds a capture of that id 404 `unknown-target`, the session is running (a live registry row, a bound kb-term terminal, or an earlier resume still launching) 409 `target-live` (use `send`), not claude or omp or no known absolute cwd 409 `resume-unsupported`, a transcript the daemon knows is too large (the live registry's capture note says `over_cap`, or reports more than 48 MiB; an unknown size is allowed) 409 `resume-over-cap`, the session (any id of its chain) is hands-off 409 `hands-off` or its chain was stopped 409 `target-stopped` (both re-checked when the operator approves), the session already reaches the sender through open acts 409 `cycle`, the same sender, session and body within 60 s 409 `duplicate`, then consent, then the caps (`terminal-cap`, `children-cap`). Consent: the operator, or an agent resuming a session that descends from its own chain, is free; anything else is `pending-operator` (202, nothing launched) and the approve route re-resolves the session and its cwd NOW, re-checks liveness and the caps, then launches (an edited `text` may be approved after a restart: the cwd is re-derived, so a lost raw text is not `text-lost` for a resume with an edited text). While a resume is `pending-operator` its act carries `resume_cost {bytes?, segments}`: the chain length and, only when the live registry knows it, the transcript size; computed at read time, never stored, never scored, no dollar figure. DISPFIX2 (operator rulings 2026-12-14): a STOPPED session is resumable by the OPERATOR. The operator's own resume, or the operator's approve of an agent's resume, first appends an operator `policy` row with reason `stop-lifted` (naming the session, `of` = the resume act; the board shows `stop lifted by operator` in the act's thread) and then launches; the lift clears that session and its sub-sessions until a NEWER stop is written. When that launch is not accepted (a cap or the runner refused it, or the service refused the act) the daemon appends an operator `policy` row with reason `stop-lift-undone` (same session, `of` = the resume act) and the session reads stopped again; a launch that is held or delivered keeps the lift. An agent's own free resume of a stopped session stays 409 `target-stopped`; an agent's resume of a stopped session that is not its own chain waits as `pending-operator` and its act carries `consent_note` saying plainly that approving lifts the stop. A binding whose terminal the runner no longer lists (killed with no `end` beat) does not count: the resume route re-lists the runner and treats that session as unbound, while a directory that was never refreshed keeps the binding. A session the registry has gone silent on (`presumed_ended` after hours of quiet) is NOT finished while a kb-term terminal is still bound to it: a `send` or `interrupt` reaches it and a resume is 409 `target-live` (the detail names `send`); with no terminal to consult (it runs outside kb-term) the registry's word stands, and the `consent_note` of a pending resume and the `target-finished` detail say that kb cannot see whether the old window is still open and that approving starts a second copy on the same transcript if it is. A resume of a session the registry shows running that no kb holds a capture of yet is 409 `target-live`, not `unknown-target`. An open interrupt counts as an edge of the `cycle` check, and a pending resume's cycle check is re-run when it is approved. `consent_note` (additive, only on a `pending-operator` act, derived at read time, never stored) also carries, on a pending `ask`, that approving runs a fork that costs tokens on the operator's account. Under the default `[dispatch] draft_guard = "clear"` a message is pasted after the readiness gate regardless of what the operator is typing; with `draft_guard = "hold"` it is held while the operator types into that terminal (DRAFTQ, see the row below). A `send` to a session that has ended (the registry says finished or presumed ended, or only a capture of it is known) is 409 `target-finished` with a hint naming `resume`, never held for an extension that is gone. `202 {id, state, text}` like start. The `text` is sorted like any slash text (see the DISPSLASH row): a panel opener is refused for every caller, and an unknown slash command waits for the operator even for a session of the sender's own chain. CLI: `kb dispatch resume`.
 POST /api/dispatch                          `{kind:"interrupt", to, text, session_id?}` (DISP33; unknown fields refused): ask to STOP the target's current turn and then deliver `text`. `to` and `text` follow `send` (a session id or the start act `d-N`; text 1..=31.5 KiB under the same character rules, a leading `/` slash command allowed and pasted alone, a leading `@` allowed and passed through verbatim after the marker line). An interrupt is NEVER free and is never granted by a standing rule: every caller, the operator's own SPA gesture and an agent's own child included, is recorded `pending-operator` (202, `{id, state, text}`); nothing is sent and no key reaches any runner until the operator approves it (`POST /api/dispatch/{id}/approve`, operator-only, as for any act; the ledger itself refuses to write an interrupt row with `consent: free`). Same `auth_bearer`, empty 404 when `[dispatch]` is off, caller classification, start lock and ledger-first order as `send`; the same refusals in the same order (pause 503, rate cap 429, self-direction, unknown target, not in kb-term, stopped chain, duplicate within 60 s, cycle) plus 409 `interrupt-unsupported` (the target's harness is not claude or omp: an interrupt was only observed on those two) and 409 `target-finished` (the session is over; the detail names `resume`, the verb that continues a finished session). On approve the target is re-resolved and every refusal is re-checked (pause, hands-off, stopped chain, blocked, finished): a WORKING claude or omp target in kb-term gets exactly one `Esc` key, then one Ctrl-U (the line is cleared before every paste, so a draft is discarded), then the usual paste and Enter, in that order; a blocked target is refused `target-blocked` with no key; a target that is not working (waiting, cold, stalled) gets one Ctrl-U then the plain paste, no Esc, and the act's `delivered` row says `not-working-plain-send`; after an Esc the `delivered` row says `unconfirmed` (no Interrupt beat is wired, so the act later reads `seen` (unconfirmed) at the target's next `prompt` or `turn_end` beat like any send). DISPINT: the `Esc` goes out once and the paste once; a busy Enter after them is retried every second by the delivery pass (not only at a `turn_end`, which may have fired mid-attempt), and a `prompt` beat for the target after the paste ends it `delivered` (`unconfirmed`) without another Enter. An interrupt whose text still was not submitted 60 s after the `Esc` (`INTERRUPT_SETTLE_SECS`) ends `refused` with reason `interrupt-not-confirmed` after one Ctrl-U cleanup of the input line; the 15-minute queue TTL still ends it `expired` (`ttl`) with the same cleanup. A busy answer from the runner holds the act like a send and the retry never sends a second Esc, and clears the line again only when the paste itself had not landed. An omp session OUTSIDE kb-term is held for its own extension (the act stays `queued` once approved) and its claim answer carries `interrupt: true`; the extension aborts the turn before it injects the text, or reports `failed` with reason `interrupt-unsupported` or `not-idle`. Approve may carry `{"text": ...}` to rewrite the message as for a send (`text-lost` after a daemon restart). CLI: `kb dispatch interrupt`; there is no approve verb.
-POST /api/dispatch                          DISPSLASH, slash commands in `send`, `reply`, `interrupt`, the `start` first prompt, the `resume` text and the operator's approve (edit or not): a text whose first character is `/` is sorted by ONE pure, table-driven function on its first token (lowercased; arguments never change the class; a name outside `[a-z0-9_-]`, such as `/a:b` or `//x`, is unknown) against the TARGET's harness into three closed classes. (1) FREE: `/compact` and `/clear` for claude, plus a catalogue command (`GET /api/terms/commands`) the operator authored in the overlay or a shipped `kb` group item (omp skills); shipped default `slash` items never count; omp has no built-in free name. Free texts follow the consent rules of the verb unchanged. (2) PANEL: a closed claude list of built-ins that open an interactive panel that only Esc closes (`/cost /config /model /help /resume /permissions /mcp /plugin /ide /export /tasks /bashes /sandbox`). Panel is checked FIRST and wins over the catalogue; a target whose harness is not known is checked against the claude panel names too (nothing is Free for it). It is refused for EVERY caller, the operator included: the act row is written, then `outcome{refused, slash-panel}`, 409 `urn:kb:errors:slash-panel` (`{id} refused: slash-panel; /name opens a panel in the terminal that only Esc closes, so it is not pasted`); nothing is pasted and no text is held; an approve re-classifies at approve time, because the catalogue may have changed, and refuses the same way. (3) UNKNOWN: everything else. An agent's act is `pending-operator` even for a child of its own chain (202, raw text held in memory), and its `consent_note` (derived at read time from the scrubbed body, the target harness and one catalogue snapshot per read) says "This command is not known to kb and may open a panel that only Esc closes."; approving it delivers it. The operator's own send, start, reply or resume delivers with no second tap. HOLD AFTER A SLASH: the daemon cannot see whether a delivered slash command left a panel open, so after ANY delivered slash text the NEXT paste to that terminal is held (the act stays `queued`) until a `prompt` or `turn_end` beat of the bound session strictly after the delivery shows the target took input, or until 20 s have passed (`SLASH_SETTLE_SECS`); past the window the later act is delivered anyway and its `delivered` row says `unconfirmed-after-slash`, so the board says it may not have landed. That reason wins over `not-working-plain-send` on an interrupt that was a plain send and was released after the window. The mark is memory only (a restart or a ended session drops it); the queue TTL still ends a hold `expired`; an interrupt that already sent its Esc is not held; the daemon never sends Esc on its own initiative. DISPSLASH2: a `working` target that stays `working` after a delivered slash command with no beat of any kind (tool, status, prompt or turn) for 20 s since the delivery and since its last beat is delivered anyway and flagged `unconfirmed-after-slash`, within the window plus one 1 s tick (a command that ran no turn sends no `turn_end`); a `turn_end` releases it at once with no flag, a recent beat keeps it held, a `blocked` target still refuses `target-blocked`, and the queue TTL still ends the hold `expired`. The record of the slash delivery lasts only for its aftermath: it is dropped when any later non-slash text is delivered to that terminal, when a `turn_end` arrives, and is ignored once older than the queue TTL. Because `/clear` and `/compact` post no `prompt` beat from the hook and `/clear` sends no `turn_end`, the settle window is always the release path after `/clear`: the next send waits the full 20 s and is flagged `unconfirmed-after-slash`.
+POST /api/dispatch                          DISPSLASH, slash commands in `send`, `reply`, `interrupt`, the `start` first prompt, the `resume` text and the operator's approve (edit or not): a text whose first character is `/` is sorted by ONE pure, table-driven function on its first token (lowercased; arguments never change the class; a name outside `[a-z0-9_-]`, such as `/a:b` or `//x`, is unknown) against the TARGET's harness into three closed classes. (1) FREE: `/compact` and `/clear` for claude, plus a catalogue command (`GET /api/terms/commands`) the operator authored in the overlay or a shipped `kb` group item (omp skills); shipped default `slash` items never count; omp has no built-in free name. A bare free command follows the consent rules of the verb unchanged. An agent's free command WITH words after it (`/compact keep the plan`) is always `pending-operator`, because it is pasted alone and the words would reach the session with no line that names their sender; its `consent_note` says "The words after this command reach the session with no line that names their sender.". (2) PANEL: a closed claude list of built-ins that open an interactive panel that only Esc closes (`/cost /config /model /help /resume /permissions /mcp /plugin /ide /export /tasks /bashes /sandbox`). Panel is checked FIRST and wins over the catalogue; a target whose harness is not known is checked against the claude panel names too (nothing is Free for it). It is refused for EVERY caller, the operator included: the act row is written, then `outcome{refused, slash-panel}`, 409 `urn:kb:errors:slash-panel` (`{id} refused: slash-panel; /name opens a panel in the terminal that only Esc closes, so it is not pasted`); nothing is pasted and no text is held; an approve re-classifies at approve time, because the catalogue may have changed, and refuses the same way. (3) UNKNOWN: everything else. An agent's act is `pending-operator` even for a child of its own chain (202, raw text held in memory), and its `consent_note` (derived at read time from the scrubbed body, the target harness and one catalogue snapshot per read) says "This command is not known to kb and may open a panel that only Esc closes."; approving it delivers it. The operator's own send, start, reply or resume delivers with no second tap. HOLD AFTER A SLASH: the daemon cannot see whether a delivered slash command left a panel open, so after ANY delivered slash text the NEXT paste to that terminal is held (the act stays `queued`) until a `prompt` or `turn_end` beat of the bound session strictly after the delivery shows the target took input, or until 20 s have passed (`SLASH_SETTLE_SECS`); past the window the later act is delivered anyway and its `delivered` row says `unconfirmed-after-slash`, so the board says it may not have landed. That reason wins over `not-working-plain-send` on an interrupt that was a plain send and was released after the window. The mark is memory only (a restart or a ended session drops it); the queue TTL still ends a hold `expired`; an interrupt that already sent its Esc is not held; the daemon never sends Esc on its own initiative. DISPSLASH2: a `working` target that stays `working` after a delivered slash command with no beat of any kind (tool, status, prompt or turn) for 20 s since the delivery and since its last beat is delivered anyway and flagged `unconfirmed-after-slash`, within the window plus one 1 s tick (a command that ran no turn sends no `turn_end`); a `turn_end` releases it at once with no flag, a recent beat keeps it held, a `blocked` target still refuses `target-blocked`, and the queue TTL still ends the hold `expired`. The record of the slash delivery lasts only for its aftermath: it is dropped when any later non-slash text is delivered to that terminal, when a `turn_end` arrives, and is ignored once older than the queue TTL. Because `/clear` and `/compact` post no `prompt` beat from the hook and `/clear` sends no `turn_end`, the settle window is always the release path after `/clear`: the next send waits the full 20 s and is flagged `unconfirmed-after-slash`.
 POST /api/dispatch                          DRAFTQ, the draft guard for a `send`, `reply`, `interrupt`, `start` first prompt or `resume` text (`[dispatch] draft_guard`, default `clear`: the one Ctrl-U before every paste, unchanged). With `hold`, while the daemon's own relay saw operator input for the target terminal in the last 20 seconds (a browser keystroke frame on the terminal WebSocket, or the composer's paste, Enter or keys route; pane text is never read) the daemon sends nothing to it, no Esc, no Ctrl-U, no paste, no Enter: the act stays `queued`, the delivery service appends ONE `outcome{queued, reason:"held:operator-typing"}` row for it (never one per retry), and every act read (`GET /api/dispatch`, `GET /api/dispatch/{id}`, `kb dispatch show`) carries `hold_reason:"held:operator-typing"` on that queued act and the same words in its `text`. The hold is retried every second and at the target's `turn_end`, is released the moment the terminal has been quiet for 20 seconds (the held act is then delivered with its one Ctrl-U as usual, so a draft is lost once the operator stops typing), and ends `expired` at the 15 minute queue TTL. It never applies to an Enter-only retry, an answer key, a kill or a launch. Typing from a client that does not go through kb (an ssh tmux attach) is not seen.
                                             # SSE: dispatch.updated {seq, id, kind, of?, root, state, from_session?, to_session?, act_from_session?, act_to_session?}
                                             # is emitted by the WRITE path ONCE PER APPEND, never per read (#24).
@@ -3195,10 +3797,10 @@ POST /api/dispatch                          DRAFTQ, the draft guard for a `send`
 # delivers anything (below). Errors are problem+json: `dispatch-unknown` 404
 # (absent id, malformed id or a row that is not an act), `dispatch-not-pending`
 # 409, `dispatch-bad-request` 400, `expired` 409, `text-lost` 409,
-# `payload-too-large` 413. 200 body: `{ids:[<new row ids>], state?}`; a
+# `text-redacted` 409, `payload-too-large` 413. 200 body: `{ids:[<new row ids>], state?}`; a
 # no-op (already paused, already hands-off, nothing left to stop) is a 200
 # with `ids: []`, no row and no event.
-POST /api/dispatch/{id}/approve             the operator's tap RELEASES a `pending-operator` act (any other state is a 409 `dispatch-not-pending`; an `expired` one is 409 `expired`). Optional body `{"text": "..."}` edits the text first (send, reply, interrupt, start and resume only; the same character rules as the original, a 400 `dispatch-bad-request` before anything is written; `text` on a stop is a 400). The approve row is appended (an edit rides it as the scrubbed new text with `reason: "edited"`), then the act goes through the SAME path as a free act of its kind: a send/reply re-resolves its target NOW and the delivery service re-checks pause, hands-off, blocked, stopped and busy (a busy target holds it `queued` until its next turn end; the pasted marker line still names the ORIGINAL sender and, after an edit, adds `edited by operator`); a start re-runs the launch block with the terminal and children caps; a stop writes a NEW operator stop row that carries `of` (the only row that cancels; the stranger's pending stop row never carries it), cancels the act if it was not delivered, or closes the running child's chain. 200 `{ids:[approve row id, (the new stop row id)], state}` where `state` is the FINAL derived state, which may be `refused:<reason>` (the approve row stays: an honest audit). The raw text of a pending act is held in the delivery service's memory only (the ledger keeps the scrubbed copy and `body.sha256` hashes THAT, so it cannot show the raw text equals the stored one); after a daemon restart the text is gone and an approve answers 409 `text-lost`, writes nothing and never delivers the scrubbed copy: deny the act, or approve it with an edited `text` (a start also lost its raw cwd, so it is always `text-lost`). A pending act expires 5 minutes after it was recorded: the daemon's 1 s loop writes `outcome{expired, reason: "pending-expired"}` and drops the held text; an approve past the window writes that row itself and answers 409 `expired`. Each act carries `expires_at` (unix seconds, only while `pending-operator`) and, after an edit, `edited {at, body}`. The ONLY writer of an approve row. CLI: none (`kb dispatch ls --pending` only lists).
+POST /api/dispatch/{id}/approve             the operator's tap RELEASES a `pending-operator` act (any other state is a 409 `dispatch-not-pending`; an `expired` one is 409 `expired`). When the act carries `text_redacted`, an approve without an edited text is 409 `text-redacted` and writes nothing: the card hides a part of what would be sent. An approve with your own `text`, or a deny, works. Optional body `{"text": "..."}` edits the text first (send, reply, interrupt, start and resume only; the same character rules as the original, a 400 `dispatch-bad-request` before anything is written; `text` on a stop is a 400). The approve row is appended (an edit rides it as the scrubbed new text with `reason: "edited"`), then the act goes through the SAME path as a free act of its kind: a send/reply re-resolves its target NOW and the delivery service re-checks pause, hands-off, blocked, stopped and busy (a busy target holds it `queued` until its next turn end; the pasted marker line still names the ORIGINAL sender and, after an edit, adds `edited by operator`); a start re-runs the launch block with the terminal and children caps; a stop writes a NEW operator stop row that carries `of` (the only row that cancels; the stranger's pending stop row never carries it), cancels the act if it was not delivered, or closes the running child's chain. 200 `{ids:[approve row id, (the new stop row id)], state}` where `state` is the FINAL derived state, which may be `refused:<reason>` (the approve row stays: an honest audit). The raw text of a pending act is held in the delivery service's memory only (the ledger keeps the scrubbed copy and `body.sha256` hashes THAT, so it cannot show the raw text equals the stored one); after a daemon restart the text is gone and an approve answers 409 `text-lost`, writes nothing and never delivers the scrubbed copy: deny the act, or approve it with an edited `text` (a start also lost its raw cwd, so it is always `text-lost`). A pending act expires 5 minutes after it was recorded: the daemon's 1 s loop writes `outcome{expired, reason: "pending-expired"}` and drops the held text; an approve past the window writes that row itself and answers 409 `expired`. Each act carries `expires_at` (unix seconds, only while `pending-operator`) and, after an edit, `edited {at, body}`. The ONLY writer of an approve row. CLI: none (`kb dispatch ls --pending` only lists).
 POST /api/dispatch/{id}/deny                deny a `pending-operator` or `queued` act; appends one `deny` row (the act reads `refused:denied`) and drops any held text.
 POST /api/dispatch/{id}/claim               the omp extension seam (DISP35), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon; the answer carries the act's raw text, which no ledger read holds, so only the named session's caller gets it): body `{session_id}` (unknown fields refused). The target session's own extension takes the text of an act held for it, ONCE: `200 {id, text}` where `text` is the daemon-composed injection (the `[kb-dispatch d-N from ...]` marker line, then the raw text; a slash command alone, no marker). The text leaves the daemon's memory before the answer returns and never touches disk or a log; the ledger gets one `outcome{queued, reason: claimed}` row from the claiming session (claimed strength, never `operator`, whatever the request carries) and the act stays `queued`. An act is held only when a FREE act (the operator's, or an agent's on its own chain) is sent to a registry-known omp session that is not bound to a kb-term terminal; for 15 minutes, then `expired`. A session still in kb-term's bind window is held too; once its terminal binds, the sweeper closes the act `refused:bound-to-kb-term` (within seconds). 403 `not-target` (not addressed to that session), 403 `loopback-only` (a non-loopback client without the daemon token, XFF walked; the hold is untouched), 404 `dispatch-unknown`, 409 `claim-refused` (`already-claimed`, `not-queued`, `not-held`, `expired`), 409 `bound-to-kb-term` (the session runs in kb-term; the runner paste is its only path, no double delivery), 409 `hands-off` / `target-stopped` (the act is closed), 429 `rate-cap` (claim and report attempts, refused ones included: `2 x 6` a minute per session, except a 403 `not-target` or `not-claimer`, which is refunded so a caller naming another session's id cannot burn that session's budget), 503 `dispatch-paused`, 400 on a bad body. Same `auth_bearer`; an EMPTY 404 when `[dispatch]` is off.
 POST /api/dispatch/{id}/report              the omp extension seam (DISP35), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon): body `{session_id, outcome: "delivered"|"failed", reason?}` (unknown fields refused). Only the session that claimed the act, once. `delivered` appends `outcome{delivered}` (the act derives `delivered`); `failed` appends `outcome{refused, reason}` with a reason from the closed set `extension-failed` (default) | `not-idle` | `send-error` | `unsupported` (the act derives `refused:<reason>`); `delivered` takes no reason, anything else is a 400. `200 {id, state}`. 403 `not-claimer`, 403 `loopback-only`, 404 `dispatch-unknown`, 409 `claim-refused` (never claimed, already reported, no longer queued), 429 `rate-cap`. Admitted during a global pause (it types nothing and records what already happened). A claim with no report stays `queued` until the 15-minute limit, then `expired`.
@@ -3209,14 +3811,14 @@ POST /api/dispatch/{id}/report              the omp extension seam (DISP35), LOO
 POST /api/dispatch/pause                    pause all dispatch (a `policy` row, reason `pause`); `state` is `paused`.
 POST /api/dispatch/resume                   lift the pause (reason `unpause`); `state` is `running`.
 POST /api/dispatch/hands-off                body `{session_id, on}` (`session_id` a plain token: letters, digits, `-` `_` `.`, at most 128; anything else is a 400): mark one session hands-off or lift it (a `policy` row, reason `hands-off`/`hands-on`, `to.session_id`).
-POST /api/dispatch/perm                     DISP42, the Claude permission hook (`plugins/kb-memory/hooks/kb-perm.sh`), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon): body `{session_id, tool_name, tool_input, wait_secs?}` (unknown fields refused; `wait_secs` is the wait the hook will use, clamped to 5..300, default 120). A bodiless 404 (before the body is read) unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. The caller is always a CLAIMED agent session, never the operator. Refusals in order: 403 `loopback-only` (XFF walked), 400 on a bad body (session id and tool name must be plain tokens), 503 `dispatch-paused`, 409 `hands-off`, 429 `rate-cap` (shared with claim and report; a permission request counts once, so twelve a minute pass and the thirteenth is refused), then the standing rules are consulted (DISP43, see `POST /api/dispatch/rules`), then 503 `queue-full`, and ONE `answer` row is appended: `consent: operator`, `from` the session, `to` that session, `reason: permission`, `answers{tool, args_scrubbed, args_sha}` and no text body. `args` is the Bash `command`, the `file_path` of Write|Edit|Read|MultiEdit|NotebookEdit, else a one-line summary of the input's keys and string values; it is scrubbed with the secrets floor FIRST and then capped (2000 bytes, 200 for a summary, a visible `...[truncated]` marker). Raw `tool_input` is never stored. A Bash call that carries `dangerouslyDisableSandbox: true` (the JSON boolean, nothing else) is NEVER answered by an allow rule (a deny rule still applies, and a matching allow rule leaves the request `pending-operator`): the stored argument ends with ` [sandbox off]` and the card carries a fixed `consent_note` saying the call asks to run outside the sandbox. `run_in_background: true` does not change the verdict (the rule answers the same command); the stored argument ends with ` [background]` so the board and `kb dispatch show` name it. Both words are appended after the cap and are not part of the argument rules match on. `202 {id, state: "pending-operator"}`; when a standing rule answers it, `202 {id, state: "allow"|"deny", rule_id}` and no card is ever queued (see the rules below). A second identical command is a NEW request; a newer request of the same session closes every older one still waiting `ended` with `outcome{ended, answered-natively}`. A daemon restart ends every request still waiting at BOOT (`outcome{expired, restart}`, so no card outlives it; a poll answers `gone`). The daemon also closes a request itself 10 s after the `wait_secs` the hook announced (`outcome{expired, hook-lost}`), so a killed hook cannot leave a live card. The consent window is five minutes. DISP44 adds an optional body field `harness` (`claude` or `omp`, anything else 400): it labels the card's target only when the live registry knows no harness for the session (the registry wins), so an omp extension that posts before its first beat shows as omp; omp's lower-case `bash` (`command`) and file tools (`path`) show their argument like the Claude ones. DISP44 also adds an optional `truncated` boolean (default false): the caller sets it whenever it cut or dropped any part of the input before posting, and the daemon then treats the argument as incomplete whatever its length (no standing rule can answer it, and the card shows the `...[truncated]` marker). The omp extension (`kb-omp.ts`) posts from `tool_approval_requested`, which fires only when a native omp prompt exists, and applies the operator's Allow once or Deny to that prompt with `resolveToolApproval` (one call, never a session grant; the deny message cannot be delivered that way and the omp card does not offer one). The human answering in the terminal first wins and closes the card `answered-natively`.
+POST /api/dispatch/perm                     DISP42, the Claude permission hook (`plugins/kb-memory/hooks/kb-perm.sh`), LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon): body `{session_id, tool_name, tool_input, wait_secs?}` (unknown fields refused; `wait_secs` is the wait the hook will use, clamped to 5..300, default 120). A bodiless 404 (before the body is read) unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. The caller is always a CLAIMED agent session, never the operator. Refusals in order: 403 `loopback-only` (XFF walked), 400 on a bad body (session id and tool name must be plain tokens), 503 `dispatch-paused`, 409 `hands-off`, 429 `rate-cap` (shared with claim and report; a permission request counts once, so twelve a minute pass and the thirteenth is refused), then the standing rules are consulted (DISP43, see `POST /api/dispatch/rules`), then 503 `queue-full`, and ONE `answer` row is appended: `consent: operator`, `from` the session, `to` that session, `reason: permission`, `answers{tool, args_scrubbed, args_sha}` and no text body. `args` is the Bash `command`, the path of a file tool, else a one-line summary of the input's keys and string values. The path is read from the key the harness reads: `file_path` for the Claude names (Write, Edit, Read, MultiEdit; `notebook_path` for NotebookEdit), `path` for omp's lower-case names. When a file tool's input names another place too (the other key, a rename target, a list of paths, or omp's text `input`), kb cannot tell which file the call acts on: the card shows every place as `key=value` lines, the act carries `target_unclear: true`, and no standing rule answers it. Invisible characters (zero-width, bidirectional overrides and the like) are shown as `\u{202E}`, and no allow rule answers a call that holds one. When the scrub changed the text the act carries `text_redacted: true` and cannot be allowed here (see `perm-decision`). The text is scrubbed with the secrets floor FIRST and then capped (2000 bytes, 200 for a summary, a visible `...[truncated]` marker). Raw `tool_input` is never stored. A Bash call that carries `dangerouslyDisableSandbox: true` (the JSON boolean, nothing else) is NEVER answered by an allow rule (a deny rule still applies, and a matching allow rule leaves the request `pending-operator`): the stored argument ends with ` [sandbox off]` and the card carries a fixed `consent_note` saying the call asks to run outside the sandbox. `run_in_background: true` does not change the verdict (the rule answers the same command); the stored argument ends with ` [background]` so the board and `kb dispatch show` name it. Both words are appended after the cap and are not part of the argument rules match on. `202 {id, state: "pending-operator"}`; when a standing rule answers it, `202 {id, state: "allow"|"deny", rule_id}` and no card is ever queued (see the rules below). A second identical command is a NEW request; a newer request of the same session closes every older one still waiting `ended` with `outcome{ended, answered-natively}`. A daemon restart ends every request still waiting at BOOT (`outcome{expired, restart}`, so no card outlives it; a poll answers `gone`). The daemon also closes a request itself 10 s after the `wait_secs` the hook announced (`outcome{expired, hook-lost}`), so a killed hook cannot leave a live card. The consent window is five minutes. DISP44 adds an optional body field `harness` (`claude` or `omp`, anything else 400): it labels the card's target only when the live registry knows no harness for the session (the registry wins), so an omp extension that posts before its first beat shows as omp; omp's lower-case `bash` (`command`) and file tools (`path`) show their argument like the Claude ones. DISP44 also adds an optional `truncated` boolean (default false): the caller sets it whenever it cut or dropped any part of the input before posting, and the daemon then treats the argument as incomplete whatever its length (no standing rule can answer it, and the card shows the `...[truncated]` marker). The omp extension (`kb-omp.ts`) posts from `tool_approval_requested`, which fires only when a native omp prompt exists, and applies the operator's Allow once or Deny to that prompt with `resolveToolApproval` (one call, never a session grant; the deny message cannot be delivered that way and the omp card does not offer one). The human answering in the terminal first wins and closes the card `answered-natively`.
 GET  /api/dispatch/perm/{id}?session_id=    DISP42, LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon), same 404 rule: the hook's poll, `{state: "pending"|"allow"|"deny"|"gone", message?}`. `allow` covers ONE call (the first read of it appends `outcome{delivered}` once); `deny` carries the operator's one-line message (scrubbed, 200 chars, in memory only, never written to the ledger) when there is one; `gone` means nothing can answer it here any more: the act was closed, replaced by a newer request, expired, or the session's registry row went from blocked to not blocked (the human answered at the native dialog; the daemon then appends `outcome{ended, answered-natively}` once). A request is only judged answered natively after its row was seen blocked at least once, so a blocked beat that arrives late cannot close it. A global pause does NOT turn a waiting request `gone`: the operator may still tap. A session id that does not match the request is a 404.
 POST /api/dispatch/perm/{id}/giveup         DISP42, LOOPBACK OR THE DAEMON TOKEN (a host caller of a containerised daemon), same 404 rule: body `{session_id}`. The hook is leaving without an answer (its deadline, its parent gone, a signal, a poll error). It is a FINAL POLL, so a decision tapped in the last second is returned (`{state: "allow"|"deny", message?}`) instead of lost; a request still waiting is closed `outcome{expired, hook-timeout}` and answers `gone`, so its card leaves Needs you and a later tap is refused 409 `stale-block`. A request already answered natively is closed `answered-natively` as for a poll. A request that is already closed answers `gone` and writes nothing more; another session's id is a 404.
-POST /api/dispatch/{id}/perm-decision       DISP42, OPERATOR ONLY (the terminal-tier gate, like approve and deny: token callers refused, no loopback bypass): body `{decision: "allow"|"deny", tool, args_sha, message?}` (a message goes with a deny only). `{id}` is the permission request, or an agent's proposal on it (then the decision applies to the request). Compare-and-set under the start lock: the act must still be `pending-operator` and `{id, tool, args_sha}` must equal the stored row, else 409 `stale-block` with nothing written (also for a request answered natively, replaced, or lost to a restart); an expired one is 409 `expired`. `allow` appends the operator's `approve` row, `deny` the `deny` row. A generic `POST /api/dispatch/{id}/approve` on a permission request is 409 `perm-needs-decision` (it has no compare-and-set); a generic deny still closes it. `200 {ids, state}`.
+POST /api/dispatch/{id}/perm-decision       DISP42, OPERATOR ONLY (the terminal-tier gate, like approve and deny: token callers refused, no loopback bypass): body `{decision: "allow"|"deny", tool, args_sha, message?}` (a message goes with a deny only). `{id}` is the permission request, or an agent's proposal on it (then the decision applies to the request). `allow` on a request that carries `text_redacted` is 409 `text-redacted` with nothing written: the card hides a part of the call, so answer in the terminal or deny it here. Compare-and-set under the start lock: the act must still be `pending-operator` and `{id, tool, args_sha}` must equal the stored row, else 409 `stale-block` with nothing written (also for a request answered natively, replaced, or lost to a restart); an expired one is 409 `expired`. `allow` appends the operator's `approve` row, `deny` the `deny` row. A generic `POST /api/dispatch/{id}/approve` on a permission request is 409 `perm-needs-decision` (it has no compare-and-set); a generic deny still closes it. `200 {ids, state}`.
 POST /api/dispatch/{id}/permit              DISP42: an AGENT proposes a decision on a permission request: body `{decision: "allow"|"deny", session_id}` (unknown fields refused). Same `auth_bearer` as send, a bodiless 404 when `[dispatch]` is off, claimed strength always. The body names the proposing session: `session_id` is REQUIRED (an anonymous proposal is 400 `session-required`; the CLI maps it to exit 3). It NEVER decides: it appends a second `answer` row (`parent` = the request, `reason: proposed-allow|proposed-deny`, `consent: operator`, `from` the named agent) that waits for the operator, who resolves it with `perm-decision` on the proposal id. Refusals in order: 400 on a bad body (an oversize or malformed body, a decision that is not allow or deny, a missing session id (`session-required`) or a non-token one), 404 `dispatch-unknown` (a malformed id), 503 `dispatch-paused`, 429 `rate-cap`, 404 `dispatch-unknown` (no such request), 409 `self-direction` (a session cannot propose on its own request), 409 `dispatch-not-pending`, 409 `duplicate` (that agent already has a proposal waiting on it), 409 `stale-block` (the daemon restarted since the request: it can no longer be answered here). The proposal's `answers.args_sha` is computed from the same text the request's row was, so the operator's decision on the proposal compares against one hash. A proposal is cancelled when its request closes. `202 {id, state, text}`. CLI: `kb dispatch permit <d-N> --allow|--deny`.
-GET  /api/dispatch/keys-offer?session_id=   DISP45, OPERATOR ONLY (the terminal tier's read gate: intent header, token callers refused, no loopback bypass), a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] keys_fallback` are on. What the board may offer for a session blocked on a PERMISSION dialog while NO hook request is pending for it: `200 {keys_offer: null | {session_id, tool, args_sha, blocked_since_unix, allow_label?, deny_label?, deny_note?, why?}}`. `null` = no card (not blocked, not a permission, not in a kb-term terminal, or a hook request is waiting: the normal permission card answers then). `tool`, `args_sha` (SHA-256 of the scrubbed request summary, computed by the daemon) and `blocked_since_unix` come from the live registry's blocked request and are what the card sends back verbatim. `allow_label`/`deny_label` are present exactly when a key may be sent; `why` exactly when none may (`no key map for claude 2.2`, `harness version unknown (claude)`, `no key map for the Edit tool`, `already answered`). The key map is a closed table in code: Claude Code 2.1, Bash only; the harness version is read from the session's transcript under `[sessions] live_transcripts_dir`, and without it no key is sent. No CLI verb.
-POST /api/dispatch/keys-answer              DISP45, OPERATOR ONLY (`operator_gate`, like `perm-decision`: token callers refused, no loopback bypass, never an agent; an agent's proposal stays pending-operator on `permit` and sends no key), a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] keys_fallback` are on. Body `{session_id, decision: "allow"|"deny", tool, args_sha, blocked_since_unix}` (unknown fields refused, 8 KiB cap), the values `keys-offer` returned. The daemon writes ONE single-use key into the session's terminal: `1` (the plain Yes) for allow, Esc for deny (Esc also interrupts the turn); never an always-allow, don't-ask-again or auto-mode option. Refusals, none of which sends a key: 400 (bad body), 409 `already-answered` (a block gets one key sequence, even after a failed write; a daemon restart empties the memory and the registry compare is the backstop), 409 `stale-dialog` (the session is not live or no longer blocked, the tool, hash or block instant differ from the registry now, the registry changed between the tap and the write, or the terminal is gone), 409 `hook-pending` (a hook request for the session is waiting: the hook path wins), 422 `no-key-map` (a question or plan dialog, no terminal, a harness, version family or tool outside the table, or an unreadable version; the reason is in `detail`), 409 `keys-refused` (the runner refused the key), 502 `runner-unavailable`. The compare runs at tap time and again immediately before the write; the terminal is the verified binding only (a session whose pane a newer session took gets no key). A hook request that arrives in the instant between the hook check and the write is not re-read (the re-read is the registry's), a narrow window stated rather than closed. A terminal the delivery service marked dirty is not refused (the key is not text). `200 {state: "sent", decision}`. One audit log line per answer (`keys-allowed`, `keys-denied`, `keys-refused:<why>`: session, terminal and tool, never an argument); no ledger row. No CLI verb.
-POST /api/dispatch/rules                    DISP43, OPERATOR ONLY (the terminal-tier gate, like `perm-decision`: token callers refused, no loopback bypass, so an agent can never create a rule): a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. Body `{scope: {kind: "session"|"harness"|"project", value}, tool, arg_field, match: "exact"|"prefix", effect: "allow"|"deny", pattern, expires_in_secs, note?}` (unknown fields refused). A rule has ONE scope because a permission request's sender and target are the same session (`project` is the working directory's basename). `tool` is Bash (`arg_field: command`) or Write|Edit|Read|MultiEdit|NotebookEdit (`arg_field: file_path`). `exact` matches the whole RAW argument byte for byte. `prefix` on a Bash command matches when the argument starts with the pattern at a token boundary AND the remainder holds none of `; & | ` backtick `$ ( ) < >`, a newline or a carriage return (so `npm test && rm -rf /` never matches a rule for `npm test`; a prefix pattern that itself holds one of those is refused); `prefix` on a file path matches on a path-component boundary after lexical normalisation and never across `..` (the root alone is not a usable pattern; symlinks are not resolved). Glob is NOT built. For a Bash `command`, runs of spaces and tabs count as one space in both the argument and the pattern, for `exact` and `prefix` and for allow and deny alike (a newline or carriage return is never collapsed); a quoted (`'rm' -rf x`), env-prefixed (`FOO=1 rm -rf x`), path or aliased variant of a command is a different string and is NOT matched, so a deny rule is a convenience for the operator, not a guard. Matching runs on the raw argument held in memory, never on the scrubbed text, and no rule matches when the request's argument was cut by the 2000-byte cap. A matching deny wins over any allow; an expired (`now >= expires_at`), revoked or malformed rule never matches. `expires_in_secs` is required and 1..=86400 (24 h). Refusals, nothing appended: 400 `rule-invalid` (shape, enum, glob, unsafe prefix, note over 200 chars or not one line), 400 `rule-ttl`, 400 `rule-secret` (a pattern, note or scope the secrets floor would change; the message never echoes it), 409 `rule-duplicate` (an identical ACTIVE rule exists, same scope, tool, field, match, effect and pattern; the detail names its id, nothing appended; expiry and note are not compared, an expired or revoked twin does not block; checked after validation and before the cap), 409 `rule-limit` (50 active). `200 {id, expires_at}`: the id is the create row's id (`d-N`). Storage is the ledger, no new kind: a `rule` row, `from` the operator, `consent: free`, `reason: rule-create`, the rule's JSON as its body; the active set is derived on every request. A rule never leaves the daemon: kb writes no Claude or omp settings.
+GET  /api/dispatch/keys-offer?session_id=   DISP45, OPERATOR ONLY (the terminal tier's read gate: intent header, token callers refused, no loopback bypass), a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] keys_fallback` are on. What the board may offer for a session blocked on a PERMISSION dialog while NO hook request is pending for it: `200 {keys_offer: null | {session_id, tool, args_sha, blocked_since_unix, allow_label?, deny_label?, deny_note?, text_redacted?, consent_note?, why?}}`. `text_redacted: true` = the secrets scrub changed the summary the card shows, so Allow once is refused (`keys-answer`) and Deny works; `consent_note` says so in plain words. `null` = no card (not blocked, not a permission, not in a kb-term terminal, or a hook request is waiting: the normal permission card answers then). `tool`, `args_sha` (SHA-256 of the scrubbed request summary, computed by the daemon) and `blocked_since_unix` come from the live registry's blocked request and are what the card sends back verbatim. `allow_label`/`deny_label` are present exactly when a key may be sent; `why` exactly when none may (`no key map for claude 2.2`, `harness version unknown (claude)`, `no key map for the Edit tool`, `already answered`). The key map is a closed table in code: Claude Code 2.1, Bash only; the harness version is read from the session's transcript under `[sessions] live_transcripts_dir`, and without it no key is sent. No CLI verb.
+POST /api/dispatch/keys-answer              DISP45, OPERATOR ONLY (`operator_gate`, like `perm-decision`: token callers refused, no loopback bypass, never an agent; an agent's proposal stays pending-operator on `permit` and sends no key), a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] keys_fallback` are on. Body `{session_id, decision: "allow"|"deny", tool, args_sha, blocked_since_unix}` (unknown fields refused, 8 KiB cap), the values `keys-offer` returned. The daemon writes ONE single-use key into the session's terminal: `1` (the plain Yes) for allow, Esc for deny (Esc also interrupts the turn); never an always-allow, don't-ask-again or auto-mode option. The dialog has to be on the terminal's screen, and for allow it has to show the command of the block, whole (else 409 `stale-dialog`; a screen that cannot be read, a dialog that does not fit on it, or a key that somebody typed there within the last second is 409 `keys-refused`), and a prompt that was just answered from the Terminals page or the phone is 409 `already-answered`. Refusals, none of which sends a key: 400 (bad body), 409 `already-answered` (a block gets one key sequence, even after a failed write; a daemon restart empties the memory and the registry compare is the backstop), 409 `stale-dialog` (the session is not live or no longer blocked, the tool, hash or block instant differ from the registry now, the registry changed between the tap and the write, or the terminal is gone), 409 `hook-pending` (a hook request for the session is waiting: the hook path wins), 409 `text-redacted` (an allow when the secrets scrub changed the summary: answer in the terminal, or deny; the block's one key is not spent), 422 `no-key-map` (a question or plan dialog, no terminal, a harness, version family or tool outside the table, or an unreadable version; the reason is in `detail`), 409 `keys-refused` (the runner refused the key), 502 `runner-unavailable`. The compare runs at tap time and again immediately before the write; the terminal is the verified binding only (a session whose pane a newer session took gets no key). A hook request that arrives in the instant between the hook check and the write is not re-read (the re-read is the registry's), a narrow window stated rather than closed. A terminal the delivery service marked dirty is not refused (the key is not text). `200 {state: "sent", decision}`. One audit log line per answer (`keys-allowed`, `keys-denied`, `keys-refused:<why>`: session, terminal and tool, never an argument); no ledger row. No CLI verb.
+POST /api/dispatch/rules                    DISP43, OPERATOR ONLY (the terminal-tier gate, like `perm-decision`: token callers refused, no loopback bypass, so an agent can never create a rule): a bodiless 404 unless `[dispatch] enabled` AND `[dispatch] permission_hook` are on. Body `{scope: {kind: "session"|"harness"|"project", value}, tool, arg_field, match: "exact"|"prefix", effect: "allow"|"deny", pattern, expires_in_secs, note?}` (unknown fields refused). A rule has ONE scope because a permission request's sender and target are the same session (`project` is the working directory's basename). `tool` is Bash (`arg_field: command`) or Write|Edit|Read|MultiEdit|NotebookEdit (`arg_field: file_path`). `exact` matches the whole RAW argument byte for byte. `prefix` on a Bash command matches when the argument starts with the pattern at a token boundary AND the remainder holds none of `; & | ` backtick `$ ( ) < >`, a newline or a carriage return (so `npm test && rm -rf /` never matches a rule for `npm test`; a prefix pattern that itself holds one of those is refused); `prefix` on a file path matches on a path-component boundary after lexical normalisation and never across `..` (the root alone is not a usable pattern; symlinks are not resolved). Glob is NOT built. For a Bash `command`, runs of spaces and tabs count as one space in both the argument and the pattern, for `exact` and `prefix` and for allow and deny alike (a newline or carriage return is never collapsed); a quoted (`'rm' -rf x`), env-prefixed (`FOO=1 rm -rf x`), path or aliased variant of a command is a different string and is NOT matched, so a deny rule is a convenience for the operator, not a guard. Matching runs on the raw argument held in memory, never on the scrubbed text, and no rule matches when the request's argument was cut by the 2000-byte cap or when a file tool's input names more than one place. No allow rule matches an argument that holds an invisible character; a deny rule still does. A matching deny wins over any allow; an expired (`now >= expires_at`), revoked or malformed rule never matches. `expires_in_secs` is required and 1..=86400 (24 h). Refusals, nothing appended: 400 `rule-invalid` (shape, enum, glob, unsafe prefix, note over 200 chars or not one line), 400 `rule-ttl`, 400 `rule-secret` (a pattern, note or scope the secrets floor would change; the message never echoes it), 409 `rule-duplicate` (an identical ACTIVE rule exists, same scope, tool, field, match, effect and pattern; the detail names its id, nothing appended; expiry and note are not compared, an expired or revoked twin does not block; checked after validation and before the cap), 409 `rule-limit` (50 active). `200 {id, expires_at}`: the id is the create row's id (`d-N`). Storage is the ledger, no new kind: a `rule` row, `from` the operator, `consent: free`, `reason: rule-create`, the rule's JSON as its body; the active set is derived on every request. A rule never leaves the daemon: kb writes no Claude or omp settings.
 POST /api/dispatch/rules/{id}/revoke        DISP43, OPERATOR ONLY, same gate and same 404 rule: appends a `rule` row (`of` the rule, `reason: rule-revoke`), `200 {ids, state: "revoked"}`; revoking a rule already revoked answers `200 {ids: []}` and writes nothing, an unknown id is 404 `dispatch-unknown`. Effective on the very next permission request (the active set is re-derived under the lock requests take).
 GET  /api/dispatch/rules                    DISP43, the plain bearer (like every dispatch read, so `kb dispatch rules` works), same 404 rule: `{rules: [{id, scope, tool, arg_field, match, effect, pattern, note, created_at, created_by, expires_at, remaining_secs, state: "active"|"expired"|"revoked", use_count}]}`, newest first, active rules plus the expired or revoked of the last day; `use_count` counts the approve/deny rows that name the rule. Every text was checked scrub-stable at creation and is scrubbed again on the way out. A decision a rule made is an `approve`/`deny` row from the creating operator (`claimed` strength: standing consent, not a live gesture) with `rule_id` and `reason: rule`; `GET /api/dispatch` carries it on the act as `decided_by_rule {rule_id, decision}` and the thread text reads "d-N allowed by rule d-M".
 POST /api/dispatch/{root}/stop-chain        one `stop` row per undelivered (`pending-operator` or `queued`) act in the root's thread, deepest first, each firing its own event. A delivered act is NOT stopped and no live terminal is killed.
@@ -3305,6 +3907,15 @@ PATCH  /api/kb/{kb}/review/{id}/comments/{cid}/meta           v0.40 TN1/TN2: set
 DELETE /api/kb/{kb}/review/{id}/comments/{cid}/replies/{rid}  delete a reply
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/resolve        resolve one
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/unresolve      reopen one
+POST   /api/kb/{kb}/review/{id}/comments/{cid}/keep   copy one comment into the proposal
+                                            queue (`kb-proposal/1`, source
+                                            comment). Does not approve, ingest or
+                                            delete the comment; a private note is
+                                            409.
+POST   /api/kb/{kb}/comments/{id}/keep      keep one comment as a memory (one
+                                            insert per comment id; a second call
+                                            adds nothing). 404 when the comment is
+                                            missing.
 POST   /api/kb/{kb}/review/{id}/resolve-all                   bulk resolve
 POST   /api/kb/{kb}/review/{id}/unresolve-all                 bulk reopen
 POST   /api/kb/{kb}/review/{id}/apply                         v0.19: atomic batch of
@@ -3320,6 +3931,8 @@ POST   /api/kb/{kb}/review/{id}/import[?force=]               v0.19: write a who
                                             ids/statuses/replies/timestamps. Refuses to
                                             overwrite existing non-empty comments unless
                                             force=true; re-pins the artifact ref.
+                                            400 when a comment, reply or attachment
+                                            id is malformed; nothing is written.
                                             Never removes a private note (even with
                                             force); `imported` counts the PUBLIC
                                             comments after the merge.
@@ -3333,6 +3946,9 @@ DELETE /api/kb/{kb}/review/{id}/comments/{cid}/replies/{rid}/attachments/{aid}  
                                             add/reply gain attachment_ids[] to
                                             adopt staged blobs; body markdown
                                             embeds them with ![](attachment:aid).
+                                            An id is adopted once: 400 when it
+                                            already belongs to a comment. A blob
+                                            whose comment is gone is a 404.
 GET  /api/kb/{kb}/reviews[?folder=&status=open|resolved|all&author=you|claude&stale=&visibility=public|all]
                                             list/query comments across a kb.
                                             v0.40 TN2: second and last
@@ -3449,14 +4065,22 @@ GET  /api/events[?types=glob,glob&filter=run:ID,kb:NAME,artifact:ID,slug:SLUG]
                                             frames. Frame data is enveloped:
                                             {payload:{…}, ts, v}.
 GET  /api/events.schema.json                event-type registry (the
-                                            authoritative list; ~30 types)
+                                            authoritative list of every event
+                                            type; this page names only the ones
+                                            with their own section, and
+                                            `[webhooks] types` draws on that list)
 GET  /api/events/schema/{kind}/{version}    per-type payload schema
                                             # history.recorded — v0.6+ H, fires
                                             # on every history INSERT (open's
                                             # 30-min bumps + scroll updates
                                             # are silent); payload carries
                                             # {kb, kind, id, artifact_id?,
-                                            # query?, comment_id?}.
+                                            # query?, comment_id?}. A page turn
+                                            # or a mark on the reader fires it
+                                            # too, as {kb, kind: "open",
+                                            # artifact_id, user} without an id:
+                                            # no new visit, but what the user
+                                            # has read moved.
 
 # v0.44 F6 — the per-prompt turn block
 GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
@@ -3481,7 +4105,13 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             `text` is the hook's v2 recall
                                             block (golden-pinned against
                                             kb-recall.sh) plus the scent
-                                            wrapper. project/visible_to narrow
+                                            wrapper. Titles (at most 200 chars)
+                                            and summaries are printed as one
+                                            cleaned line, and a hit whose
+                                            `source` is fetched-web or
+                                            agent-inference carries that label;
+                                            `recalled[].title` is the stored
+                                            title. project/visible_to narrow
                                             recall like `kb recall --scope
                                             auto` (scope=all + both fields);
                                             project is a csv of CANDIDATES
@@ -3490,7 +4120,11 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             daemon's own [kb.*] config (no
                                             storage): the first configured one
                                             wins, none fails OPEN to unscoped
-                                            recall.
+                                            recall. The confirmed pair scopes
+                                            the scent too, as memory_project /
+                                            memory_visible_to on /api/context:
+                                            it counts this project's memories
+                                            and names its slate items in play.
                                             lanes= is a csv of
                                             recall|context|slate (absent =
                                             recall + context, plus slate when
@@ -3504,7 +4138,9 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             other lanes with a blank line, and
                                             `head_seq` is what the CLIENT
                                             advances its own cursor to (this
-                                            route writes no cursor). slate=
+                                            route writes no cursor; `kb turn`
+                                            reports it through POST
+                                            /api/slates/{slug}/cursor). slate=
                                             is the slug (cwd -> slug lives in
                                             the CLI); an unknown slate is
                                             empty text, no head_seq; lanes=slate
@@ -4012,8 +4648,8 @@ GET    /api/memory/triage[?kb=NAME&limit=N] MI-W4.4 — the bounded, DERIVED
                                             triage`'s data source). Gathers
                                             candidates from the SAME reads
                                             census/dupes/lineage already use
-                                            (list_docs + pinned set per
-                                            corpus, the corpus-local reverse
+                                            (the shared document rows + pinned
+                                            set per corpus, the corpus-local reverse
                                             kb-supersedes map, the MI-W3.1
                                             duplicate scan at its own 0.90
                                             default threshold, and the
@@ -4162,7 +4798,9 @@ POST   /api/kb/{kb}/lists/{id}/import        ?format=md|json&mode=replace|append
 GET    /api/notes[?folder=&status=]         cross-kb notes fan-out
 GET    /api/kb/{kb}/notes[?folder=&status=] per-kb notes list
 GET    /api/kb/{kb}/notes/{id}              one note (raw body_md + counts)
-POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?}
+POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?};
+                                            400 when a part of `folder` starts with a dot
+                                            or the folder leads outside the corpus
 PATCH  /api/kb/{kb}/notes/{id}              update {title?,body_md?,status?,tags?}
 POST   /api/kb/{kb}/notes/{id}/toggle       flip Nth checklist item {index,on}
 POST   /api/kb/{kb}/notes/{id}/tasks        append a task {text}
@@ -4269,7 +4907,11 @@ POST   /api/kb/{kb}/capture                 multipart: files[] (0..n) +
                                             max_request_bytes, default 64
                                             MiB — a multi-file batch's total
                                             size, checked up front against
-                                            Content-Length); 409 on a
+                                            Content-Length); 400 on more
+                                            than 50 files in one request (a
+                                            fixed cap) or when the capture
+                                            folder is a link that leads
+                                            outside the corpus; 409 on a
                                             read-only corpus.
 POST   /capture                             the Web Share Target action
                                             (`manifest.webmanifest`'s
@@ -4361,6 +5003,8 @@ POST   /api/terms/{id}/paste                paste text [terminal]
 POST   /api/terms/{id}/enter                mark entered [terminal]
 POST   /api/terms/{id}/keys                 send keys [terminal]
 POST   /api/terms/{id}/kill                 kill terminal [terminal]
+PATCH  /api/terms/{id}                      write the label and the pin [terminal]
+POST   /api/terms/search                    one text in every terminal, in the body [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]
@@ -4368,6 +5012,7 @@ GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
+POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]
@@ -4435,6 +5080,43 @@ DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             last item deletes the ledger
                                             file: rev 0 again, and the
                                             project's slot is free [terminal]
+GET    /api/term-launches                   the saved launches {rev, items:[{id,
+                                            name, harness, cwd, renderer?,
+                                            prompt?}]} + ETag "<rev>"; rev 0 and
+                                            no items when there are none. One
+                                            daemon-wide list (schema
+                                            `kb-term-launches/1`, one 0600 file
+                                            in the state dir, packed by backup),
+                                            gated and stored like the prompt
+                                            queue; its text is never logged,
+                                            evented or indexed [terminal]
+POST   /api/term-launches                   append {name, harness, cwd,
+                                            renderer?, prompt?}: 201 + the list.
+                                            name 1..60 characters after trim;
+                                            harness, cwd and renderer as in
+                                            `POST /api/terms` (`classic` is kept
+                                            as absent); prompt as a queued
+                                            prompt, and one line. A bad field is
+                                            400 `bad-launch`, the 51st 409
+                                            `launches-full`. The folder is not
+                                            looked up and nothing is launched. No
+                                            If-Match (adds commute) [terminal]
+PATCH  /api/term-launches/{id}              {name?, harness?, cwd?, renderer?,
+                                            prompt?} (>=1): If-Match REQUIRED
+                                            (428 without, 412 `launches-stale` +
+                                            current ETag and a numeric `rev`
+                                            when stale); `renderer` `classic` and
+                                            an empty `prompt` clear theirs; a
+                                            no-op does not bump, write or emit;
+                                            404 `launch-not-found` [terminal]
+DELETE /api/term-launches/{id}              remove one, answer the list;
+                                            If-Match honoured when sent (412
+                                            when stale). An emptied list keeps
+                                            its file and its `rev`. A file with
+                                            an unknown schema is left untouched:
+                                            500 `launches-corrupt` (`launches-io`
+                                            when it cannot be read or written)
+                                            on every route [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:
@@ -4465,18 +5147,183 @@ DELETE /api/terms/commands                  reset to the defaults (an empty
                                             sent; a no-op when already empty
                                             [terminal]
 
+# guest — the operator's view of the guest tier (GAPI1). `[guest]` absent or off:
+# EVERY route below is a bodiless 404 as the terminal tier's (no body, no
+# content type naming the feature; an unknown `/api` path is a problem+json 404,
+# so the two differ) and nothing is created on disk. Enabled but
+# refused at boot: the overview says `state: "unmounted"` with the problems, the
+# others answer a 409 problem. Pause NARROWS (plain `auth_bearer`); resume WIDENS
+# and is gated in the handler by the guest gate: exact Origin (absent fails
+# closed), `X-Kb-Intent: guest`, token callers refused unless
+# `[guest] refuse_token_callers = false`; no loopback bypass, and `[terminal]`
+# plays no part. Refusals are 403 problem+json (`guest-origin-refused`,
+# `guest-intent-required`, `guest-token-refused`). A pause needs none of that
+# for a caller with no `Origin` (the CLI, an agent); a request that carries an
+# `Origin` is accepted only when it is the app's own (the configured parent
+# origin or the request's own Host): an artifact page's origin and any foreign
+# site get a 403 (`origin-refused`, from the check every state-changing request
+# passes first), so a browser request must come from the app itself to pause.
+GET    /api/guest                           the board's one read: `{state: "mounted", problems, hostname,
+                                            ceiling, blocked[{kb, why}], drops{enabled, why_not},
+                                            store{ok, why}, paused_all, ledger_unreadable,
+                                            pending_drops, head_seq{acts, access}, log_floor_at,
+                                            preauth{failures, throttled, dead_presentations, since},
+                                            edge_warning, budget_built, grants[]}`. A grant: `id, label,
+                                            created, expires, state` (live|expired|revoked|not-yet),
+                                            `paused{at, by, via, why}` (its own mark),
+                                            `effective_paused`, `drop`, `kbs{granted, effective,
+                                            blocked}`, `last_call_at`, `stats24h{calls, reads,
+                                            searches, lists, refusals, throttled, bytes_out,
+                                            distinct_docs}`, `budget{bytes{cap, used}, docs{cap,
+                                            used}}`, `networks[{net, first_at, last_at}]`,
+                                            `pending_drops`. No guest-authored text anywhere in it.
+                                            An unreadable token store is `store.ok = false` with no
+                                            grants, never an error (`store.ok` is whether THIS answer's
+                                            snapshot was readable). "Last call" is `last_call_at`: the
+                                            later of the 24 h aggregate and the persisted last-use time,
+                                            so it survives a restart; `networks` is only the 24 h before
+                                            the last start. Nothing says "online".
+                                            `sessions{enabled, projects[]}` says whether, and in which
+                                            projects, a key may follow sessions in progress; a grant's
+                                            `sessions` says whether this one may.
+GET    /api/guest/log[?kind=access|acts&grant=&verb=&kb=&doc=&status=&cursor=&limit=]
+                                            newest first; `limit` 1..200 (default 50); `cursor` = a seq
+                                            (exclusive), `next_cursor` is null at the end; `head_seq`
+                                            rides every page, `log_floor_at` the access log's. `status`
+                                            is a class digit (2-5, access only). A bad value or an
+                                            unknown parameter is a 400. An unreadable log is a 503 that
+                                            carries the stored reason, never an empty page. Access rows
+                                            carry no `q` (the guest's query) unless the request passes
+                                            the guest gate's READ rule (`X-Kb-Intent: guest`, exact
+                                            Origin when present, same-origin `Sec-Fetch-Site`, non-token
+                                            caller); `q_len` is there either way (`text_included`
+                                            says which). Acts rows hold no guest text. For `kind=acts`,
+                                            `verb` is the act KIND (`paused`, `resumed`, ...; any other
+                                            word is a 400) and `doc` the drop id.
+POST   /api/guest/pause                     `{grant?: "<8 hex>"|null, reason?}` null or absent is every
+                                            grant. Appends `paused` with `why: "manual"`; the
+                                            caller's `reason` (one line, up to 200) is stored as the
+                                            act's `reason`, never as `why`. `via` is `spa` only when the
+                                            request passes the full mutation verdict (Origin, intent,
+                                            caller class), else `api`. Already paused: 200,
+                                            `changed: false`, nothing written. Unknown grant id: 404.
+                                            Unreadable ledger: 503 with the stored reason; unreadable
+                                            token store: 503 for a specific id (only "everything" is
+                                            accepted). A pause is never a 409.
+POST   /api/guest/resume                    same body, GATED. `null` lifts the global pause only: a
+                                            grant paused on its own stays paused. Appends `resumed`
+                                            (`via: spa`) and rebuilds that grant's budget, so one fresh
+                                            budget follows (only a resume that names a grant;
+                                            a resume of everything restarts no budget). Not paused:
+                                            200, `changed: false`. Unreadable ledger or token store:
+                                            503. The ledger kept changing: 409 `guest-conflict`.
+                                            Each append emits one `guest.updated`; a GET emits nothing.
+
+# guest drops (GAPI2) — the operator decides on what a guest filed. A drop is a
+# Markdown file nothing reads; PROMOTE is the one door through which its text
+# becomes corpus text. Same `[guest]`-off / unmounted answers as above.
+# `reject` NARROWS (plain `auth_bearer`); `restore` and `promote` WIDEN and are
+# gated in the handler exactly like `resume`. Every mutation that carries an
+# `Origin` is accepted only when it is the app's own, `reject` included (an
+# artifact page can send a no-cors POST); one with no `Origin` (the CLI, an
+# agent) is admitted to `reject`. GUEST-AUTHORED TEXT (`title`, `note`, `tags`,
+# `body`) is in an answer only when the request passes the gate's READ rule
+# (`X-Kb-Intent: guest`, exact Origin when present, same-origin
+# `Sec-Fetch-Site`, non-token caller); on any other read the keys are ABSENT
+# (ids, states, sizes, hashes and the operator's own words are always there).
+# A mutation runs to its end whether or not its client waits, under the drops
+# lock, and answers 503 when the daemon is shutting down. Problem codes
+# (`type`): `guest-drop-not-found` 404, `guest-drop-state` 409 (the body names
+# the current state), `guest-drop-body-gone` 410, `drop-body-changed` 412,
+# `drop-body-refused` / `drop-title-changed` 409, `guest-promote-target` 400,
+# `guest-promote-partial` 409, `guest-conflict` 409, `guest-unavailable` 503.
+GET    /api/guest/drops[?state=pending|promoted|rejected|withdrawn&grant=&cursor=&limit=]
+                                            newest first; `limit` 1..100 (default 50); `next_cursor` is
+                                            null at the end. `{drops[], next_cursor, head_seq,
+                                            text_included}`. A drop: `id, grant, grant_label, state,
+                                            created, bytes, sha256, decided{at, by, via, reason?},
+                                            promoted{kb, rel, id}, rejected_via_api, grant_state`
+                                            (`live|expired|revoked|not-yet|unknown`: a pending drop of
+                                            a dead grant is FLAGGED, never auto-rejected) and, gated
+                                            only, `title, note, tags`. An unreadable ledger or drop
+                                            store is a 503 with a fixed sentence (the error goes to the
+                                            daemon log, never into the answer: it can name a path).
+GET    /api/guest/drops/{id}                the same record plus `promote_targets[{kb, capture_dir,
+                                            readable_by}]` (every corpus that maps `md` to the Markdown
+                                            pipeline, except a memory-scope corpus, a `memory*` or
+                                            `sessions*` corpus, one whose default search category is a
+                                            memory category and the terminal files corpus;
+                                            `readable_by` lists `reader` / `guest` for a kb inside
+                                            that boundary's ceiling: promoting there republishes the
+                                            text to those links) and, gated only, `body`: the stored
+                                            Markdown, verbatim. A promoted drop has no `body` (deleted
+                                            at promote) and `promoted` says where it went. A PENDING
+                                            drop whose promote wrote its file and did not record its
+                                            act carries `unfinished_promote{kb, rel}`. Unknown or
+                                            malformed id: 404 problem.
+POST   /api/guest/drops/{id}/reject         `{reason?}` (one line, up to 200: it is shown TO THE GUEST).
+                                            Pending only, else 409 naming the state; 409
+                                            `guest-promote-partial` (naming kb and path) while an
+                                            unfinished promote's file `guest-drop-<id>.md` is in the
+                                            capture directory of ANY configured kb: finish the promote
+                                            or delete that file, then reject. Appends
+                                            `drop-rejected`; `via` is `spa` only when the request passes
+                                            the full mutation verdict, else `api` and the drop is
+                                            flagged `rejected_via_api` (a gated Restore undoes it). The
+                                            body stays (the daemon purges it 30 days after the
+                                            decision). Emits one `guest.updated`.
+POST   /api/guest/drops/{id}/restore        GATED. Rejected only (409 otherwise); 410 when the body was
+                                            purged. Appends `drop-restored`: the drop is pending again.
+POST   /api/guest/drops/{id}/promote        GATED. `{kb, sha256, tags?}`. Under the drops lock: the drop
+                                            is pending and `kb` one of its `promote_targets` (400
+                                            otherwise); `sha256` equals the record's AND the stored body
+                                            hashes to it (412 `drop-body-changed`: look again); the body
+                                            is re-judged by the CURRENT drop rules (409
+                                            `drop-body-refused`, e.g. a link with no scheme stored
+                                            before that rule). The file is `compose_promoted`'s output
+                                            (a front matter the daemon wrote holding only `title:`, then
+                                            the body verbatim) written by `capture` into the kb's
+                                            capture directory as `guest-drop-<id>.md`
+                                            (category `capture`, tags `guest-drop`, a provenance tag
+                                            from `<label>-<grant id>-guest`, then the operator's own).
+                                            Then the act `drop-promoted {kb, rel, id}` and the deletion
+                                            of the drop's body (its record stays). 200 `{kb, rel, id}`.
+                                            A second promote into the same kb is 200 with the recorded
+                                            target and writes nothing; into another kb 409. A promote
+                                            that stopped after writing the file leaves it (never
+                                            deleted here); retrying the same promote completes it, and
+                                            a promote into another kb, a reject and the guest's own
+                                            withdraw (`unavailable`: a guest is told nothing of the
+                                            corpus) are refused until then. When the ledger's head
+                                            keeps moving the act is appended unconditionally once the
+                                            drop is re-read as still pending. The drops lock is
+                                            released before the indexer is told of the file.
+
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
+POST   /api/kb/{kb}/quarantine/restore      body {path}, the path of an open error
+                                            row exactly as listed (404 for any
+                                            other path): clear its open errors,
+                                            remove its sidecar and ask the indexer
+                                            to retry it. Returns {path,
+                                            errors_cleared, sidecar_removed};
+                                            emits `quarantine.restored`.
+POST   /api/kb/{kb}/quarantine/restore-all  the same for every quarantined path of
+                                            the kb. Returns {kb, restored[]}.
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
-POST   /api/kb/{kb}/history/purge           wipe the history table
+POST   /api/kb/{kb}/history/purge           wipe the history table and every
+                                            reading place and mark
 DELETE /api/kb/{kb}                         drop a kb's transient data (lance +
-                                            sqlite history/errors/edges; keeps
+                                            sqlite history/reading places/
+                                            errors/edges; keeps
                                             shares + .review user state)
 POST   /api/shutdown                        graceful daemon shutdown (loopback)
 
 GET  /                                      SPA shell
 GET  /a/{kb}/{id}                           SPA permalink (no-cache)
-GET  /assets/*                              hashed SPA assets (immutable cache)
+GET  /assets/*                              hashed SPA assets (immutable cache;
+                                            brotli or gzip when the request's
+                                            Accept-Encoding allows it)
 
 GET  /                                      with Host=<id>.artifacts.localhost
                                             (or the v2-qualified
@@ -4534,16 +5381,17 @@ GET  /_kb/fonts/<name>.woff2                the house fonts (Source Serif 4,
                                             subdomains only; immutable, 1y
 ```
 
-The Origin allowlist accepts `localhost:4000` (back-compat), any `*.artifacts.localhost`, the daemon's own `Host:` (same-origin SPA → daemon), and any `localhost`/`127.0.0.1` when `KB_DEV_ORIGIN_ANY=1`. Errors are RFC 7807 `application/problem+json`.
+The Origin allowlist checks every POST, PUT, PATCH and DELETE that carries an `Origin`. It accepts the configured `parent_origin` (default `http://localhost:4000`), an `Origin` equal to the request's own `Host:` (same-origin SPA → daemon), and any `localhost`/`127.0.0.1` port when `KB_DEV_ORIGIN_ANY=1`. An artifact page's origin (any host under `[server] artifact_host_suffix`, default `*.artifacts.localhost`) is always refused, and so is every other origin: `403` `urn:kb:errors:origin-refused`. Errors are RFC 7807 `application/problem+json`.
 
 ## Guest surface (`/g/v1`)
 
 The guest Host (`[guest] hostname`) is a third trust boundary beside the
-operator tier and `[reader]`. It answers four read calls for an agent holding
-a `kbg_` token and nothing else; they are NOT `.route(`s: one outermost layer
-(`guest_boundary`) diverts the whole Host before routing, so no operator
-route can be reached on it. Every call is `GET` with `Authorization: Bearer
-kbg_...`.
+operator tier and `[reader]`. It answers four read calls, three drop calls for
+a grant that may drop, and two session calls for a grant that may follow
+sessions, for an agent holding a `kbg_` token and nothing else;
+they are NOT `.route(`s: one outermost layer (`guest_boundary`) diverts the
+whole Host before routing, so no operator route can be reached on it. Every call
+carries `Authorization: Bearer kbg_...`.
 
 ```
 GET /g/v1/                       identity: the grant, its corpora, limits, what is left, the calls
@@ -4561,10 +5409,31 @@ GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
                                  had to leave headings out (absent otherwise)
       ?format=json               the same window as JSON
       ?rev=<X-Kb-Rev>            a stale rev is 409 doc-changed
+GET /g/v1/sessions               sessions in progress (only with the sessions grant)
+GET /g/v1/sessions/{id}          one session's conversation: text/plain, newest part
+      ?limit=                    bytes, 1024 to [guest] max_read_bytes, default 16384
+      ?before=<cursor>           the part just older than a cursor
+      ?after=<cursor>            what is newer than a cursor
 ```
 
 `kb` may be left out of search and list only when the grant holds exactly one
 corpus; otherwise it is required.
+
+`limit` on search defaults to 10 (maximum 20). A read with no `limit` returns
+16384 bytes, never more than `[guest] max_read_bytes`. For how to let an
+outside agent in, see [guest-agents.md](guest-agents.md).
+
+Search answers only from text the caller may read: a document is a hit only
+when EVERY term of the query appears in its title or body as an exact word
+(the index's own analysis: case and plurals fold, nothing else; no typo
+tolerance, and a term that exists only in a document's kb-prompt matches
+nothing) after the corpus's outbound redaction rules were applied, so a term
+inside a redacted span does not match. Use two to four specific terms. The
+access row stores `q_len` always and the query text `q` only when the query
+touched nothing withheld: a query the corpus rules would rewrite, or one
+that matched a candidate only through redacted text, leaves its length and
+no text. The snippet is the document's excerpt after redaction, cut short of
+the stored excerpt's end.
 
 A read answers headers `X-Kb-Doc` (`kb/id`), `X-Kb-Rev`, `X-Kb-Bytes`
 (`start-end/total`, end exclusive) and `X-Kb-Next-Offset` while there is more;
@@ -4588,10 +5457,129 @@ grant once (one `paused` act) with at most one answer past the cap; a
 `resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
 `bad-request`) delivered no document and does not count toward
 `docs_per_day`. A revoked token stops at once, also for calls already queued
-behind the grant's lock: they answer the one `401` with no row.
+behind the grant's lock, or that time out waiting for it: they answer the
+one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
+
+### Sessions in progress (`/g/v1/sessions`)
+
+Only for a key issued with `--sessions` while `[guest] session_roots` is not
+empty. Otherwise both calls are `unknown-verb` and the identity call says
+nothing of them.
+
+`GET /g/v1/sessions` answers `{as_of, sessions[], terminals[],
+terminals_known, note}`. A session: `id, project, harness, state` (`working`,
+`stalled`, `waiting`, `cold`), `since_secs, name, branch?, model?,
+in_terminal, last_line?, waiting_for? {kind, tool?, summary?, question?,
+options?}, background? {agent, shell, other}`. `waiting_for.kind` is
+`permission`, `question`, `plan`, or `unspecified` when the harness only said
+that it waits. Those waiting for the operator come first; at most 100.
+`project` is the last component of the configured directory, never a path.
+`terminals` are kb terminals under a listed directory that no live session
+holds (`project, harness, started, ended`), without their ids;
+`terminals_known: false` means terminals are off or the runner did not answer.
+
+`GET /g/v1/sessions/{id}` answers `text/plain`: a header (state, name, what it
+is waiting for, `source:` says what the text is made of, then `older:` and
+`newer:`), then one block per message, command or question, each headed by
+who, when (UTC) and its cursor (`t-` plus 12 hex characters, a dot, a number).
+Without a cursor it is the newest part that fits. A long message, input or
+output is cut and says by how much. A cursor that is gone answers the newest
+part and says so. The headers `X-Kb-First` and `X-Kb-Last` carry the two
+cursors: poll with `?after=` the last one. It stops before a call that has no
+result yet, so the next poll shows that call again with its result; with
+nothing new the answer says `nothing new` and gives the same cursor back.
+
+A session is readable only while the live registry holds it as in progress AND
+its working directory is one of `session_roots` or below it, AND so is the
+directory most of its captured transcript was written in; decided again on
+every call. A session that ended, one elsewhere, an unknown id and a malformed
+one are the same `not-found`. Every answer passes the secrets, home-path and
+entropy scrub. Private reasoning, memory notes given to the session, calls to
+kb's own tools, and the results of commands that asked kb or were too long to
+check are left out. The interpreter, the capture and the terminal tail
+are the ones the operator's own pages use (`/api/sessions/{id}/view`,
+`/api/terms/{id}/conversation/tail`); nothing is stored. A session read counts
+as a read of one document in the daily allowances; its access row holds the
+session id and the project name, never a word of the text.
+
+### Drops (`/g/v1/drops`)
+
+A drop is a Markdown document a guest files for the operator's review. It is
+INERT: a file pair under the daemon's state directory that no search, recall,
+context, slate, dispatch or index path reads, and it is not in the knowledge
+base until the operator promotes it. A grant may drop when its record carries
+`drop` AND `[guest] drops = true`; otherwise the three calls answer
+`drop-disabled` (403), and identity and `unknown-verb` list four verbs instead
+of seven.
+
+```
+POST   /g/v1/drops?title=&tags=&note=   file a drop: Content-Type: text/markdown, the raw body
+GET    /g/v1/drops                      your own drops, newest first (ETag / If-None-Match)
+DELETE /g/v1/drops/{id}                 withdraw one of your own PENDING drops
+```
+
+The submit is refused in this order: `drop-disabled`; a `Content-Type` that is
+not `text/markdown` (`bad-request`); a declared `Content-Length` over
+`[guest] max_drop_bytes` (`drop-too-large`, answered without reading the body);
+a body that grows past it while it is read (`drop-too-large`) or does not
+arrive within 20 s IN TOTAL, not per chunk (`bad-request`); then the drop rules (`drop-bad-chars`,
+`drop-front-matter`, `drop-html`, `drop-no-title`, 422); then `drop-quota`
+(429) when the grant already has `max_pending_drops` pending drops or filed
+`drops_per_day` in the last 24 h. The body is read by the submit only, after
+every other gate; a grant that is paused (or over a budget) is answered
+`paused` before a body byte is read, and a pause or a revocation that lands
+while the body is arriving is honoured (`paused`, or the one `401` with no
+row). A drop's links must be a full `http://` or `https://` address, a
+`mailto:` one, or a `#fragment` of the page: a link or autolink with no scheme
+(`/path`, `//host/path`, `other.md`, an empty destination) or with `http:` or
+`https:` and no `//host` after it (`https:/path`, `https:path`, `https:?q=1`)
+is `drop-html`. A body shorter than its declared `Content-Length` (a
+connection that closed early) is `bad-request`, never a drop. `201` carries `{id, state: "pending", sha256, bytes,
+duplicate: false, quota: {pending_left, today_left}, message}`; the same body
+filed twice while the first is still pending answers `200` with the existing
+id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
+filed again as a new drop.
+
+`GET /g/v1/drops` returns only the caller's drops: `{id, title, state,
+created, decided_at?, reason?, promoted?}`, `state` one of `pending`,
+`promoted`, `rejected`, `withdrawn`. `reason` is the operator's one line on a
+rejection; `promoted {kb, id}` appears only when that corpus is in the caller's
+own grant; who decided is never shown. An `If-None-Match` equal to the `ETag`
+answers `304` with an empty body. A read also deletes the body (never the
+record) of the caller's rejected or withdrawn drops decided more than 30 days
+ago. The daemon does this whether or not the guest ever returns, even once its
+token has expired or been revoked: a sweep at boot and then hourly deletes the
+body (never the record) of every rejected or withdrawn drop decided more than
+30 days ago, and removes what can never become a drop once it is more than an
+hour old: temp files, a body with no record and a record that does not parse
+(an interrupted write leaves such files). The body of a PROMOTED drop that is
+still on disk (the promote's own delete failed) goes at the next sweep; a
+pending drop is never touched, no record ever is, and neither is a complete drop (a record that parses) the ledger says
+nothing about: the sweep keeps it and reports it in one warning. A call
+admitted by a daemon that is shutting down or restarting does not act: it
+answers `unavailable`.
+
+`DELETE` of a malformed id (one that is not `d-` and eight hex characters),
+an unknown id, another grant's drop and a drop that is no longer pending are
+one and the same `404 not-found`; the withdrawn body is kept. An EMPTY id
+(`DELETE /g/v1/drops/`) or one with a `/` in it names no verb of this surface
+and answers `404 unknown-verb`. Every drop call leaves one access row (a `304`
+too): the list is verb `drops` and never counts as presence, the submit is
+`drop` and the withdraw `withdraw`, both calls and refusals and never reads.
+An access row carries the drop id and the byte count; an act carries the drop
+id, the sha256 and the byte count; neither carries the title, note, tags or
+body.
+
+A call runs to its end when its client hangs up: its work, its access row and
+the grant's lock are held until the row is stored. A grant's call waits at most
+30 s for the grant's lock and answers `unavailable` (with its row) past it. A
+call that waited is decided again from the grant's record as it is after the
+wait: a record rewritten meanwhile (the drop right removed, a corpus removed)
+applies to it. A submit and a withdraw each write one acts row and fire one
+`guest.updated`; the list fires none.
 
 ## Instrumentation events
 
@@ -4611,7 +5599,9 @@ corpus state. The reader's Settings → Traffic page, its degraded chip, and
   `embedder_respawn_count` (cumulative subprocess respawns; a climbing value
   flags a crash-looping embedder). The last two come from a proactive 1 Hz
   liveness probe that `try_wait`s each embedder and respawns an idle-dead one
-  *before* the next search rather than on the user's request.
+  *before* the next search rather than on the user's request. A model that
+  cannot start is tried less and less often by the probe (1 s, doubling to
+  5 min); a search or an index pass still tries at once.
 - **`index.embedding`** — carries an `index.embedding.bytes` field with the
   body byte count about to be embedded; consumers sum it per daemon.
 

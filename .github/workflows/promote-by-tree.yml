@@ -1,0 +1,79 @@
+# Tree-equivalence promotion (BPH-A5). When a squash-merge lands on main and its
+# exact git TREE is the tree its pull request's last successful `ci` run tested
+# (merge(base, head) of that run), image it at once through build-image.yml
+# instead of waiting for main's own full ci run (over an hour when queued).
+#
+# NOT a gate change: main's own ci run still runs to completion and stays the
+# record; release.yml's verify-ci still requires THAT green push run, so a
+# promoted image can be deployed but never tagged on the strength of a PR run.
+# Any mismatch, missing run, non-success run, or a run older than the PR's final
+# head = no promotion; the normal green-push path images the commit later.
+#
+# Trust: triggers on `push` to main only (never pull_request / workflow_run, so
+# no fork-controlled context), reads with a read-only token, no secrets. The
+# decision script is the one at the pushed sha. Only the job that pushes the
+# finished image (image.yml) holds `packages: write`, and only when the
+# decision says promote.
+name: promote-by-tree
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: promote-by-tree-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  decide:
+    name: tree equivalence decision
+    if: github.repository == 'nicolasacchi/kb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      promote: ${{ steps.d.outputs.promote }}
+      from: ${{ steps.d.outputs.from }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide
+        id: d
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Any failure to gather is "no promotion", never a red main.
+          if out="$(python3 -I scripts/ci/tree-equiv.py gather "$REPO" "$SHA")"; then :; else
+            out='{"promote": false, "reason": "gather failed", "label": ""}'
+          fi
+          echo "$out"
+          promote="$(jq -r '.promote' <<<"$out")"
+          from="$(jq -r '.label' <<<"$out")"
+          { echo "promote=${promote}"; echo "from=${from}"; } >> "$GITHUB_OUTPUT"
+          echo "tree-equivalence: $(jq -r '.reason' <<<"$out")" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: image (promoted)
+    needs: decide
+    if: needs.decide.outputs.promote == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      sha: ${{ github.sha }}
+      promoted_from: ${{ needs.decide.outputs.from }}

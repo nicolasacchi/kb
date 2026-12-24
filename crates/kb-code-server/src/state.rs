@@ -265,6 +265,9 @@ pub struct AppState {
     /// IO-bound host at once. A `tokio::sync::Semaphore` (not a std one):
     /// the wait must park a FUTURE, never a blocking-pool thread.
     pub git_fanout: Arc<tokio::sync::Semaphore>,
+    /// One permit per open `GET /api/events` stream
+    /// ([`crate::routes::MAX_EVENT_STREAMS`]).
+    pub event_streams: Arc<tokio::sync::Semaphore>,
     /// V70-A2 (SEC-15) — `<state>/kb-code/scratch`, the root every
     /// per-request `merge-tree --write-tree` object directory is created
     /// under (`history::scratch`). Never inside a browsed repo; swept for
@@ -318,6 +321,12 @@ impl AmbientGithub {
 
     pub(crate) fn with_key(&self, _key: &crate::reviews::ForgeKey) -> &crate::github::GithubClient {
         &self.0
+    }
+
+    /// Is `url` a page of the configured forge? Needs no credential, so it
+    /// asks for no [`crate::reviews::ForgeKey`].
+    pub(crate) fn is_web_url(&self, url: &str) -> bool {
+        self.0.is_web_url(url)
     }
 
     /// Tests only: the ambient client for fixtures that build their own

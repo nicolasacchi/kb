@@ -26,13 +26,13 @@ use kb_core::guest::access::{AccessLog, Aggregates, WINDOW_SECS};
 use kb_core::guest::acts::{
     drop_states, is_paused, pause_state, Act, ActsLedger, Conflict, DropStatus, NewAct, PauseView,
 };
-use kb_core::guest::drops::{DropCaps, DropStore};
+use kb_core::guest::drops::{id_ok, DropCaps, DropMeta, DropStore};
 use kb_core::guest::render::Code;
 use kb_core::paths::KbPaths;
 use kb_core::reader_tokens::{self, TokenRecord, TokenStore};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,139 @@ pub fn not_found() -> Response<Body> {
     resp
 }
 
+/// How long a call waits for its grant's lock before it answers
+/// `unavailable` (milliseconds). A body a guest never finishes holds the lock
+/// for up to the body timeout; sixty such submits a minute must not build an
+/// endless queue in front of the grant's own reads.
+pub const GRANT_LOCK_WAIT_MS: u64 = 30_000;
+/// The whole drop body must arrive within this long (milliseconds).
+pub const DROP_BODY_TIMEOUT_MS: u64 = 20_000;
+
+/// What a drop call needs to know about one filed drop without touching the
+/// disk: who filed it, when, and its body's hash and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedDrop {
+    pub grant: String,
+    pub created: i64,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// An in-memory index of every drop record in the store, built once at boot
+/// and updated where a drop is created or discarded (always under
+/// `drops_lock`). A submit's dedupe and quotas, identity and the list read this
+/// instead of listing and parsing every meta file of every grant, so one
+/// grant's drops never make another grant's calls slower, and one unreadable
+/// meta file does not take the others down. It says nothing about STATE: that
+/// comes from the acts ledger, and an entry with no `drop-submitted` act there
+/// is ignored by every counter.
+#[derive(Debug, Default)]
+pub struct DropIndex {
+    map: BTreeMap<String, IndexedDrop>,
+    /// The ids of each grant, so a grant's calls never scan other grants' drops.
+    by_grant: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl DropIndex {
+    /// Walk `dir` and index every readable `kb-guest-drop/1` record. A record
+    /// that cannot be read is skipped with one WARN (the drop id and the I/O
+    /// error only; the retention ticker looks again and heals the index); a
+    /// directory that cannot be listed gives an empty index.
+    pub fn build(store: &DropStore, dir: &Path) -> Self {
+        let mut idx = Self::default();
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", error = %e, "could not list the drop store to index it");
+                return idx;
+            }
+        };
+        for ent in rd.flatten() {
+            let name = ent.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                continue;
+            };
+            if !id_ok(id) {
+                continue;
+            }
+            match store.meta(id) {
+                Ok(Some(m)) => idx.insert(&m),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(target: "kb_server::guest", drop_id = %id, error = %e, "a drop record could not be read and is not indexed");
+                }
+            }
+        }
+        idx
+    }
+
+    pub fn insert(&mut self, m: &DropMeta) {
+        // An id re-inserted under another grant leaves its old grant's set.
+        self.remove(&m.id);
+        self.map.insert(
+            m.id.clone(),
+            IndexedDrop {
+                grant: m.grant.clone(),
+                created: m.created,
+                sha256: m.sha256.clone(),
+                bytes: m.bytes,
+            },
+        );
+        self.by_grant
+            .entry(m.grant.clone())
+            .or_default()
+            .insert(m.id.clone());
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        if let Some(old) = self.map.remove(id) {
+            if let Some(set) = self.by_grant.get_mut(&old.grant) {
+                set.remove(id);
+                if set.is_empty() {
+                    self.by_grant.remove(&old.grant);
+                }
+            }
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<IndexedDrop> {
+        self.map.get(id).cloned()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.map.contains_key(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Every drop `grant` filed, as `(id, entry)`.
+    pub fn of_grant(&self, grant: &str) -> Vec<(String, IndexedDrop)> {
+        self.by_grant
+            .get(grant)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.map.get(id).map(|d| (id.clone(), d.clone())))
+            .collect()
+    }
+
+    // --- GAPI2: what the operator's drop list adds ---
+
+    /// Every indexed drop as `(id, entry)`, in id order (a copy: the caller
+    /// sorts and pages it without holding the index's mutex).
+    pub fn all(&self) -> Vec<(String, IndexedDrop)> {
+        self.map
+            .iter()
+            .map(|(id, d)| (id.clone(), d.clone()))
+            .collect()
+    }
+}
+
 /// What `[guest]` resolved to at boot.
 pub enum GuestMount {
     /// `[guest]` absent or `enabled = false`: NOTHING is created on disk.
@@ -347,6 +480,27 @@ pub struct GuestRuntime {
     /// INFO-line limiters for refused traffic.
     pub(crate) dead_log: LogGate,
     pub(crate) throttle_log: LogGate,
+    // --- GHOST2R region: what the review round adds ---
+    /// The drop store's directory (the sweep and `discard_drop` name files in
+    /// it; the store itself keeps its path private).
+    pub(crate) drops_dir: PathBuf,
+    /// What the drop calls read instead of the disk. A LEAF std mutex, taken
+    /// under `drops_lock` (writes) or alone (reads), never across an `.await`.
+    pub(crate) drop_index: Mutex<DropIndex>,
+    /// The bound on waiting for a grant's lock (milliseconds); a field so a
+    /// test can shorten it. Defaults to [`GRANT_LOCK_WAIT_MS`].
+    pub(crate) grant_lock_wait_ms: AtomicU64,
+    /// The bound on reading a whole drop body (milliseconds); a field so a
+    /// test can shorten it. Defaults to [`DROP_BODY_TIMEOUT_MS`].
+    pub(crate) drop_body_timeout_ms: AtomicU64,
+    /// Limiter for the drop store's WARN lines (a full disk must not make a
+    /// guest write sixty lines a minute). Keyed by message and grant or drop id.
+    pub(crate) drop_log: LogGate,
+    // --- GAPI1 region: what the operator API adds ---
+    /// ONE permit: at most one overview / log disk read runs at a time (each
+    /// is a scan of up to a whole log), and a request that waits for it has
+    /// started nothing.
+    pub(crate) operator_reads: Arc<tokio::sync::Semaphore>,
 }
 
 fn now_secs() -> i64 {
@@ -354,7 +508,7 @@ fn now_secs() -> i64 {
 }
 
 /// `[reader] tokens_dir` as the reader runtime resolves it.
-fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
+pub fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
     if cfg.reader.tokens_dir.trim().is_empty() {
         state_dir.join("reader-tokens")
     } else {
@@ -364,9 +518,32 @@ fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
 
 /// The same directory by canonical path, falling back to the lexical path
 /// (with a trailing `/` dropped) for one that does not exist yet.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub fn same_dir(a: &Path, b: &Path) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.components().collect());
     canon(a) == canon(b)
+}
+
+/// The `[guest]` problems that leave the surface unmounted, as the daemon
+/// words them: every hard validation issue under `/guest` except a single
+/// refused corpus (`/guest/corpora/N`, which is just dropped from the
+/// ceiling). The CLI calls this too, so the two never disagree.
+pub fn hard_guest_problems(cfg: &KbConfig) -> Vec<String> {
+    cfg.validate()
+        .into_iter()
+        .filter(|i| i.is_hard())
+        .filter(|i| i.pointer.starts_with("/guest") && !i.pointer.starts_with("/guest/corpora/"))
+        .map(|i| format!("{}: {}", i.pointer, i.message))
+        .collect()
+}
+
+/// `[guest] tokens_dir` as the daemon resolves it: the configured path,
+/// else `<state>/guest-tokens`.
+pub fn guest_tokens_dir(cfg: &KbConfig, paths: &KbPaths) -> PathBuf {
+    if cfg.guest.tokens_dir.trim().is_empty() {
+        paths.guest_tokens_dir()
+    } else {
+        PathBuf::from(cfg.guest.tokens_dir.trim())
+    }
 }
 
 impl GuestMount {
@@ -380,24 +557,12 @@ impl GuestMount {
         // on it), so the daemon re-checks here: ANY hard `[guest]` problem
         // other than a single refused corpus (which is just dropped from the
         // ceiling below) leaves the surface unmounted.
-        let mut problems: Vec<String> = cfg
-            .validate()
-            .into_iter()
-            .filter(|i| i.is_hard())
-            .filter(|i| {
-                i.pointer.starts_with("/guest") && !i.pointer.starts_with("/guest/corpora/")
-            })
-            .map(|i| format!("{}: {}", i.pointer, i.message))
-            .collect();
+        let mut problems = hard_guest_problems(cfg);
         let hostname = normalize_host_label(&g.hostname);
         if hostname.is_none() {
             problems.push("/guest/hostname: `hostname` is unusable".to_string());
         }
-        let tokens_dir = if g.tokens_dir.trim().is_empty() {
-            paths.guest_tokens_dir()
-        } else {
-            PathBuf::from(g.tokens_dir.trim())
-        };
+        let tokens_dir = guest_tokens_dir(cfg, paths);
         // The guest store must never read the reader's directory: validation
         // compares the two configured strings, this compares the resolved
         // directories (an empty `[reader] tokens_dir` is `<state>/reader-tokens`).
@@ -462,10 +627,15 @@ impl GuestMount {
         if let Err(why) = &access {
             soft.push(format!("access log: {why}"));
         }
-        let drops = DropStore::open(&paths.guest_drops_dir()).map_err(|e| e.to_string());
+        let drops_dir = paths.guest_drops_dir();
+        let drops = DropStore::open(&drops_dir).map_err(|e| e.to_string());
         if let Err(why) = &drops {
             soft.push(format!("drop store: {why}"));
         }
+        let drop_index = match &drops {
+            Ok(store) => DropIndex::build(store, &drops_dir),
+            Err(_) => DropIndex::default(),
+        };
         for p in &soft {
             tracing::warn!("[guest] {p}");
         }
@@ -508,6 +678,12 @@ impl GuestMount {
             budget_scans: std::sync::atomic::AtomicU64::new(0),
             dead_log: LogGate::default(),
             throttle_log: LogGate::default(),
+            drops_dir,
+            drop_index: Mutex::new(drop_index),
+            grant_lock_wait_ms: AtomicU64::new(GRANT_LOCK_WAIT_MS),
+            drop_body_timeout_ms: AtomicU64::new(DROP_BODY_TIMEOUT_MS),
+            drop_log: LogGate::default(),
+            operator_reads: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
     }
 }
@@ -616,11 +792,33 @@ impl GuestRuntime {
         }
     }
 
+    /// When token `id` last called, from the persisted last-use map (loaded at
+    /// boot, so it reaches back past the 24 h the aggregate is rebuilt from).
+    /// Read-only.
+    pub fn last_used_at(&self, id: &str) -> Option<i64> {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .get(id)
+            .copied()
+    }
+
     /// The grant's call lock (created on first use). Cloned out of the map so
     /// the std mutex is released before anyone awaits the async one.
     pub fn grant_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut m = self.grant_locks.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(m.entry(id.to_string()).or_default())
+    }
+
+    /// How long a call waits for its grant's lock.
+    pub fn grant_lock_wait(&self) -> Duration {
+        Duration::from_millis(self.grant_lock_wait_ms.load(Ordering::Relaxed))
+    }
+
+    /// How long a drop body may take to arrive.
+    pub fn drop_body_timeout(&self) -> Duration {
+        Duration::from_millis(self.drop_body_timeout_ms.load(Ordering::Relaxed))
     }
 
     /// The daemon state directory (where last-use is persisted).
@@ -973,7 +1171,7 @@ memory_scope = "global"
         ("k".into(), format!("d{n}"), 1, 1, 1, String::new())
     }
 
-    fn entry(bytes: usize) -> TextEntry {
+    fn converted(bytes: usize) -> CachedText {
         let html = format!("<p>{}</p>", "x".repeat(bytes));
         let links = HashMap::new();
         let text = kb_core::guest::text::to_text(
@@ -985,18 +1183,22 @@ memory_scope = "global"
             },
         )
         .unwrap();
-        TextEntry::Ok(Arc::new(CachedText {
+        CachedText {
             text,
             rev: "r".into(),
-        }))
+        }
     }
 
     #[test]
     fn the_text_cache_stays_under_its_byte_bound_whatever_the_entry_count() {
         let mut c = TextCache::default();
         // Each entry is a few MiB: a handful cross 32 MiB long before 32 entries.
+        // Converting megabytes is slow in a debug build and the cache charges
+        // every entry in full, so one conversion serves all twelve keys.
+        let five_mib = Arc::new(converted(5 * 1024 * 1024));
+        assert!(five_mib.text.text().len() >= 5 * 1024 * 1024);
         for n in 0..12 {
-            c.insert(key(n), entry(5 * 1024 * 1024));
+            c.insert(key(n), TextEntry::Ok(Arc::clone(&five_mib)));
             assert!(
                 c.bytes() <= TEXT_CACHE_MAX_BYTES,
                 "{} bytes held after {n} inserts",
@@ -1005,9 +1207,12 @@ memory_scope = "global"
         }
         assert!(c.len() < 12, "the bound evicted something");
         assert!(c.get(&key(11)).is_some(), "the newest entry is kept");
-        // one entry larger than the whole bound is not kept at all
+        // one entry larger than the whole bound is not kept at all: the same
+        // text, with a revision that takes the two together one byte past it
+        let text = five_mib.text.clone();
+        let rev = "r".repeat(TEXT_CACHE_MAX_BYTES + 1 - text.text().len());
         let mut c = TextCache::default();
-        c.insert(key(0), entry(TEXT_CACHE_MAX_BYTES + 1));
+        c.insert(key(0), TextEntry::Ok(Arc::new(CachedText { text, rev })));
         assert_eq!(c.len(), 0);
         assert_eq!(c.bytes(), 0);
     }
@@ -1024,6 +1229,49 @@ memory_scope = "global"
             c.insert(key(n), TextEntry::Failed(Code::NotFound));
             assert!(c.len() <= TEXT_CACHE_MAX_ENTRIES);
         }
+    }
+
+    fn meta_of(id: &str, grant: &str) -> DropMeta {
+        DropMeta {
+            schema: "kb-guest-drop/1".into(),
+            id: id.into(),
+            grant: grant.into(),
+            label: "l".into(),
+            title: "t".into(),
+            note: None,
+            tags: Vec::new(),
+            sha256: "00".into(),
+            bytes: 1,
+            created: 1,
+            net: "n".into(),
+        }
+    }
+
+    /// E8: the index is keyed by grant, and removing or re-granting an id keeps
+    /// the per-grant sets true. Stop pruning `by_grant` in `remove` and the
+    /// empty-set assertion fails.
+    #[test]
+    fn the_drop_index_answers_a_grant_from_its_own_set() {
+        let mut ix = DropIndex::default();
+        ix.insert(&meta_of("d-00000001", "aaaaaaaa"));
+        ix.insert(&meta_of("d-00000002", "aaaaaaaa"));
+        ix.insert(&meta_of("d-00000003", "bbbbbbbb"));
+        let ids = |ix: &DropIndex, g: &str| -> Vec<String> {
+            ix.of_grant(g).into_iter().map(|(i, _)| i).collect()
+        };
+        assert_eq!(ids(&ix, "aaaaaaaa"), vec!["d-00000001", "d-00000002"]);
+        assert_eq!(ids(&ix, "bbbbbbbb"), vec!["d-00000003"]);
+        assert!(ids(&ix, "cccccccc").is_empty());
+        ix.remove("d-00000001");
+        assert_eq!(ids(&ix, "aaaaaaaa"), vec!["d-00000002"]);
+        // the same id filed again under another grant leaves the first set
+        ix.insert(&meta_of("d-00000002", "bbbbbbbb"));
+        assert!(ids(&ix, "aaaaaaaa").is_empty());
+        assert!(
+            !ix.by_grant.contains_key("aaaaaaaa"),
+            "an empty set is dropped"
+        );
+        assert_eq!(ix.len(), 2);
     }
 
     #[test]

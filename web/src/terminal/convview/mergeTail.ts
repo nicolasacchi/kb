@@ -112,7 +112,8 @@ export function mergeTail(held: readonly Turn[], tail: TailResult | undefined, c
 
 /**
  * Keep the previous object for every tail turn that says exactly what it said before, so a poll that
- * only grew the newest turn re-renders that one row (rows are memoised on turn identity).
+ * only grew the newest turn re-renders that one row (rows are memoised on turn identity). When nothing
+ * at all changed the previous merge itself comes back, so whatever is derived from it is not built again.
  */
 export function reuseTail(prev: MergedTail | undefined, next: MergedTail): MergedTail {
   if (!prev) return next;
@@ -126,5 +127,13 @@ export function reuseTail(prev: MergedTail | undefined, next: MergedTail): Merge
   const turns = next.turns.map(same);
   const replacements = new Map<string, TailTurnView>();
   for (const [k, v] of next.replacements) replacements.set(k, same(v));
-  return { ...next, turns, replacements };
+  const unchanged =
+    prev.gap === next.gap &&
+    prev.hidden === next.hidden &&
+    prev.provisionalId === next.provisionalId &&
+    prev.turns.length === turns.length &&
+    prev.turns.every((t, i) => t === turns[i]) &&
+    prev.replacements.size === replacements.size &&
+    [...replacements].every(([k, v]) => prev.replacements.get(k) === v);
+  return unchanged ? prev : { ...next, turns, replacements };
 }

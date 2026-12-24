@@ -1,0 +1,200 @@
+# SPA-only hotfix image (BPH-A3). Publishes
+#   ghcr.io/<owner>/kb:spa-hotfix-<base12>-<spa12>
+# = the daemon image that is ALREADY deployed (main-<base12>) plus a freshly
+# built web/dist layer (Dockerfile.spa-overlay). Ready in minutes; no Rust build.
+#
+# HOW TO USE (docs/self-host.md "Hotfix lanes"):
+#   1. cut `hotfix/<slug>` from the DEPLOYED sha, cherry-pick the web/ui fix;
+#   2. push it; the full ci sweep runs on the hotfix/** push (never cancelled);
+#   3. once that ci run is green:
+#        gh workflow run spa-hotfix.yml --ref hotfix/<slug> -f base_tag=main-<base12>
+#   4. deploy the printed tag with the usual redeploy script (pinned image),
+#      then merge the same fix to main normally.
+#
+# GATES (all fail closed, in this order):
+#   - dispatched on a `hotfix/**` ref of THIS repository (the ref input is the
+#     dispatch ref itself);
+#   - `base_tag` is exactly main-<12 hex>;
+#   - the dispatched sha has a SUCCESSFUL ci.yml `push` run on that hotfix
+#     branch (the same "green ci only" sentence as build-image.yml);
+#   - the base sha is an ANCESTOR of the hotfix head, and every file changed
+#     since it lives under web/ or ui/ (NOT web/src/api/generated/, which is
+#     derived from the daemon's wire): the HTTP contract cannot have moved;
+#   - the base image exists on ghcr.
+#
+# This partly reverses the v0.44 A15-3/A15-4 ruling that the SPA is baked into
+# the image from the SAME commit as the daemon. It is allowed for hotfixes ONLY,
+# because the gates above pin the daemon to the commit the SPA was cut from.
+#
+# TWO JOBS: `overlay` runs the gates and the npm build with a read-only token;
+# `publish` holds the package grant and builds nothing. It pulls the base image
+# first, so that the push sends the one new layer and not the whole image again.
+name: spa-hotfix
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Tag of the DEPLOYED daemon image, e.g. main-0123456789ab (the hotfix branch must be cut from that sha)"
+        type: string
+        required: true
+
+concurrency:
+  group: spa-hotfix
+  # Queue, never kill: an overlay in flight is minutes of work for an operator
+  # who is waiting for it.
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# Least privilege: nothing by default; the job declares its own grants.
+permissions: {}
+
+jobs:
+  overlay:
+    name: build SPA overlay (ghcr.io)
+    if: >-
+      github.repository == 'nicolasacchi/kb'
+      && startsWith(github.ref, 'refs/heads/hotfix/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      base: ${{ steps.build.outputs.base }}
+      ref: ${{ steps.build.outputs.ref }}
+      sum: ${{ steps.build.outputs.sum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Validate inputs, ci verdict, ancestry and path allowlist
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BASE_TAG" =~ ^main-[0-9a-f]{12}$ ]]; then
+            echo "base_tag must look like main-<12 hex>, got a different shape" >&2; exit 1
+          fi
+          BASE12="${BASE_TAG#main-}"
+          HEAD12="${HEAD_SHA:0:12}"
+          n="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$HEAD_SHA" \
+                 --branch "$REF_NAME" --event push --status success \
+                 --json databaseId --jq 'length')"
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "no successful ci.yml push run on $REF_NAME for $HEAD_SHA - refusing (wait for ci to go green)." >&2
+            exit 1
+          fi
+          BASE_FULL="$(git rev-parse --verify --quiet "${BASE12}^{commit}")" || {
+            echo "base sha $BASE12 is not in this repository" >&2; exit 1; }
+          if ! git merge-base --is-ancestor "$BASE_FULL" "$HEAD_SHA"; then
+            echo "base $BASE12 is not an ancestor of the hotfix head: cut the branch from the deployed sha" >&2
+            exit 1
+          fi
+          bad="$(git diff --name-only "$BASE_FULL" "$HEAD_SHA" \
+                   | grep -Ev '^(web|ui)/' || true)"
+          gen="$(git diff --name-only "$BASE_FULL" "$HEAD_SHA" \
+                   | grep -E '^web/src/api/generated/' || true)"
+          if [ -n "$bad" ] || [ -n "$gen" ]; then
+            echo "an SPA overlay may only carry web/ and ui/ changes (not web/src/api/generated/); offending paths:" >&2
+            printf '%s\n%s\n' "$bad" "$gen" | sed '/^$/d' | head -20 >&2
+            echo "Use a full hotfix image (push hotfix/** and let build-image publish hotfix-<sha12>) instead." >&2
+            exit 1
+          fi
+          VERSION="$(git describe --tags --match 'v[0-9]*' --always)"
+          {
+            echo "base12=${BASE12}"
+            echo "head12=${HEAD12}"
+            echo "version=${VERSION#v}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build + save the overlay
+        # The runner's own Docker builds it: a separate builder would be an
+        # image pulled by a movable tag. The base is read without a login, the
+        # package is public.
+        id: build
+        env:
+          REPO: ${{ github.repository }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          BASE12: ${{ steps.gate.outputs.base12 }}
+          HEAD12: ${{ steps.gate.outputs.head12 }}
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          base="${image}:${BASE_TAG}"
+          ref="${image}:spa-hotfix-${BASE12}-${HEAD12}"
+          docker buildx imagetools inspect "$base" >/dev/null \
+            || { echo "base image ${base} not found on ghcr" >&2; exit 1; }
+          docker build --provenance=false \
+            -f Dockerfile.spa-overlay \
+            --build-arg KB_BASE_IMAGE="$base" \
+            --build-arg KB_GIT_SHA="${BASE12}+spa.${HEAD12}" \
+            --build-arg KB_BUILD_VERSION="$VERSION" \
+            -t "$ref" \
+            .
+          mkdir -p "$RUNNER_TEMP/image"
+          docker save -o "$RUNNER_TEMP/image/image.tar" "$ref"
+          sum="$(sha256sum "$RUNNER_TEMP/image/image.tar" | cut -d' ' -f1)"
+          {
+            echo "base=${base}"
+            echo "ref=${ref}"
+            echo "sum=${sum}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the image to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spa-hotfix-image
+          path: ${{ runner.temp }}/image/image.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 3
+
+  publish:
+    name: publish SPA overlay (ghcr.io)
+    needs: overlay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    steps:
+      - name: Fetch the built image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spa-hotfix-image
+          path: image
+
+      - name: Compare it with the build job's sha256
+        env:
+          SUM: ${{ needs.overlay.outputs.sum }}
+        run: printf '%s  image/image.tar\n' "$SUM" | sha256sum -c -
+
+      - name: Push the overlay
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          BASE: ${{ needs.overlay.outputs.base }}
+          REF: ${{ needs.overlay.outputs.ref }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          # Pulled layers keep the digests they have on ghcr, so the push below
+          # finds them there. Without this every host would download the whole
+          # image again for a change of a few megabytes.
+          docker pull "$BASE"
+          docker load -i image/image.tar
+          docker push "$REF"
+          echo "pushed ${REF} (on top of ${BASE})" >> "$GITHUB_STEP_SUMMARY"

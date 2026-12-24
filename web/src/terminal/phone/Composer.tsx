@@ -13,6 +13,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement 
 import { createPortal } from "react-dom";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
+import { tellOnce } from "../inputLine";
 import { DriveError, sendText, type Drive } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
 import { CAPTION, planSend } from "./planSend";
@@ -89,8 +90,8 @@ export interface ComposerProps {
   bound: boolean;
   caption: string | null;
   onCaption: (text: string | null) => void;
-  /** `submit` is true when the send also pressed Enter (CVTYPE: only that closes the Conversation view). */
-  onTyped?: (submit?: boolean) => void;
+  /** Something was written to the session: a message, a paste or a picture's path. */
+  onTyped?: () => void;
   /** PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only. */
   onSent?: () => void;
   /**
@@ -192,8 +193,7 @@ export function Composer(props: ComposerProps) {
       const r = await sendText(drive, plan.text, { enter });
       if (r.kind === "declined") return;
       if (override === undefined) setText("");
-      if (enter) onTyped?.(true);
-      else onTyped?.();
+      onTyped?.();
       onSent?.();
       if (r.kind === "pasted-not-sent") {
         // The text IS in the pane: clear it, say so, and offer no resend.
@@ -211,7 +211,7 @@ export function Composer(props: ComposerProps) {
       // the one failure with its own words; the rest is a toast (invariant #32).
       if (e instanceof DriveError && e.type === "urn:kb:errors:terminal-refused") {
         onCaption(CAPTION.refuse);
-      } else {
+      } else if (tellOnce(e)) {
         toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
       }
     } finally {
@@ -242,7 +242,7 @@ export function Composer(props: ComposerProps) {
         onCaption(dropped > 0 ? `${CAPTION.pastedOnly} ${CAPTION.extraDropped(dropped)}` : CAPTION.pastedOnly);
       }
     } catch (e) {
-      toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
+      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not send the picture");
     } finally {
       attaching.current = false;
       setBusy(false);
@@ -261,7 +261,9 @@ export function Composer(props: ComposerProps) {
   // over a slot above the replies; without one it is the first thing in the form.
   const guard: ReactElement | null =
     shownCaption !== null ? (
-      <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
+      // `data-standing`: this sentence stays for as long as no session is bound (drive.css: where the room is short
+      // it is only announced).
+      <div className="kb-drive__caption" data-testid="kb-drive-caption" data-standing={shownCaption === CAPTION.unbound ? "" : undefined} role="status">
         {shownCaption}
       </div>
     ) : null;

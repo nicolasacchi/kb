@@ -19,7 +19,8 @@
 //! unsegmented session resolves to itself.
 //!
 //! Consent: the operator, or an agent resuming a session that is a
-//! DESCENDANT of its own chain ([`kb_core::dispatch::descendants`]) is free;
+//! DESCENDANT of its own chain ([`kb_core::dispatch::descendants`]) is free,
+//! the agent only with `dispatch_start::Standing::Verified`, as for a start;
 //! anything else is `pending-operator` and waits for the operator's approve,
 //! which re-resolves the session and its cwd NOW (`dispatch_ops`).
 //!
@@ -53,8 +54,8 @@ use crate::dispatch_delivery::{AuditCtx, PolicyView};
 use crate::routes::dispatch_api::ResumeCost;
 use crate::routes::dispatch_send::{accepted, append_act, hold_text_with_cwd, refused, Cx};
 use crate::routes::dispatch_start::{
-    compose_paste, cwd_basename, lineage, parse_harness, pre_refusal, start_reply, Launch,
-    LaunchCx, PreRefusal,
+    compose_paste, cwd_basename, lineage, parse_harness, pre_refusal, sender_verified, start_reply,
+    Launch, LaunchCx, PreRefusal,
 };
 use crate::routes::sessions::session_chain_parts;
 use crate::routes::terms::free_text;
@@ -390,30 +391,33 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
     };
     let lin = lineage(&cx.rows, cx.sender_sid.as_deref(), cx.operator);
     // Free: the operator, or a finished session of the sender's own chain.
-    let own = cx.known
-        && cx.sender_sid.as_deref().is_some_and(|me| {
-            let kids = descendants(&cx.rows, me);
-            kids.contains(sid)
-                || kids.contains(&raw)
-                || target
-                    .as_ref()
-                    .is_some_and(|t| t.members.iter().any(|m| kids.contains(m)))
-        });
+    let own = cx.sender_sid.as_deref().is_some_and(|me| {
+        let kids = descendants(&cx.rows, me);
+        kids.contains(sid)
+            || kids.contains(&raw)
+            || target
+                .as_ref()
+                .is_some_and(|t| t.members.iter().any(|m| kids.contains(m)))
+    });
     let class = crate::routes::dispatch_send::slash_class(cx, &to.harness, text).await;
-    let unknown_slash = class == crate::dispatch_slash::SlashClass::Unknown && !cx.operator;
-    let free = cx.operator || (own && !unknown_slash);
+    let free = cx.free(own, class, text);
     let consent = if free {
         Consent::Free
     } else {
         Consent::Operator
     };
+    let full = !free && cx.pending_full();
+    // Before the act row: an act this refuses is recorded without its words.
+    let verdict = pre_refusal(&cx.rows, &cx.actor, &lin, terminal_on, cx.now, |s| {
+        sender_verified(cx.state, s)
+    });
     let act = match append_act(
         cx,
         Kind::Resume,
         Some(to),
         lin.clone(),
         None,
-        Some(text.to_string()),
+        (!full && verdict.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -422,7 +426,7 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         Err(e) => return e,
     };
 
-    if let Some(v) = pre_refusal(&cx.rows, &cx.actor, &lin, terminal_on, cx.now) {
+    if let Some(v) = verdict {
         let reason = match v {
             PreRefusal::Paused => "dispatch-paused",
             PreRefusal::TerminalDisabled => "terminal-disabled",
@@ -477,18 +481,19 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
             return refused(cx, &act, "duplicate", None).await;
         }
     }
+    if full {
+        return refused(cx, &act, "pending-cap", None).await;
+    }
     if !free {
         hold_text_with_cwd(cx, &act, text, Some(cwd));
         AuditCtx::from_row(&act).emit("pending-operator");
         // The card's own paragraphs, said in the CLI text too.
-        let mut why = if unknown_slash {
-            String::from(
-                "waiting for the operator: this slash command is not known to kb and may open \
-                 a panel that only Esc closes",
-            )
-        } else {
-            String::from("waiting for the operator: that session is not one of your own chain")
-        };
+        let mut why = cx.waiting(
+            own,
+            class,
+            text,
+            "that session is not one of your own chain",
+        );
         if !stopped_among(&cx.rows, &ids).is_empty() {
             why.push_str(". ");
             why.push_str(crate::routes::dispatch_api::NOTE_STOPPED);
@@ -847,8 +852,8 @@ mod tests {
         // Both are still launching (`queued`): they count under the root and
         // for the sender that made them.
         assert_eq!(open_children(&rows, "d-9", &live), 2);
-        assert_eq!(open_own_starts(&rows, &actor("me"), &live), 2);
-        assert_eq!(open_own_starts(&rows, &actor("you"), &live), 0);
+        assert_eq!(open_own_starts(&rows, &actor("me"), &live, |_| true), 2);
+        assert_eq!(open_own_starts(&rows, &actor("you"), &live, |_| true), 0);
     }
 
     #[test]

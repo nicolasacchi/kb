@@ -786,9 +786,13 @@ pub async fn giveup(
     let parsed: GiveupBody = match serde_json::from_slice(&body) {
         Ok(b) => b,
         Err(_) => {
-            // The gate answers first: a disabled daemon never says more.
+            // The gate answers first: a disabled daemon never says more, and
+            // a page that is not the app's own is refused as for a good body.
             if gate_config(&state).await.is_none() {
                 return bodiless_404();
+            }
+            if let Err(e) = crate::routes::dispatch_start::page_origin_gate(&state, &headers) {
+                return e;
             }
             return bad_request("malformed giveup body");
         }

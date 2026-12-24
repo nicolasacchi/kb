@@ -51,7 +51,7 @@ interface HostProps {
   bracketPaste?: boolean | null;
   blocked?: boolean;
   bound?: boolean;
-  onTyped?: (submit?: boolean) => void;
+  onTyped?: () => void;
   onSent?: () => void;
 }
 
@@ -148,11 +148,14 @@ describe("Composer", () => {
     await send();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
     expect(caption()).toBe(CAPTION.holding);
+    // An answer, not the standing sentence.
+    expect(document.querySelector('[data-testid="kb-drive-caption"][data-standing]')).toBeNull();
   });
 
   it("an unbound terminal pastes but keeps Enter off, and says so", async () => {
     m = mount(<Host drive={mkDrive()} bound={false} />);
     expect(caption()).toBe(CAPTION.unbound);
+    expect(document.querySelector('[data-testid="kb-drive-caption"][data-standing]')).not.toBeNull();
     typeInto(input(), "hello");
     await send();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
@@ -605,6 +608,10 @@ describe("FUMINPHONE: picture paste hardening", () => {
       }),
     );
     await settle(12);
+    expect(calls).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    // Answer the paste too: the terminal's line would stay busy for the tests after this one.
+    release(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    await settle();
   });
 
   it("a multi-file paste uploads the first picture and says how many more were dropped", async () => {
@@ -748,26 +755,6 @@ describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typin
     await send();
     expect(onTyped).not.toHaveBeenCalled();
     expect(onSent).not.toHaveBeenCalled();
-  });
-});
-
-// CVTYPE: only a send that also pressed Enter reports `submit` (it closes the Conversation view).
-describe("Composer CVTYPE: onTyped(submit)", () => {
-  it("a plain message (pasted with Enter) reports submit", async () => {
-    const onTyped = vi.fn();
-    m = mount(<Host drive={mkDrive()} onTyped={onTyped} />);
-    typeInto(input(), "fix the failing test");
-    await send();
-    expect(onTyped).toHaveBeenCalledWith(true);
-  });
-
-  it("a slash command is pasted only: it reports no submit", async () => {
-    const onTyped = vi.fn();
-    m = mount(<Host drive={mkDrive()} onTyped={onTyped} />);
-    typeInto(input(), "/compact");
-    await send();
-    expect(onTyped).toHaveBeenCalledTimes(1);
-    expect(onTyped).toHaveBeenCalledWith();
   });
 });
 

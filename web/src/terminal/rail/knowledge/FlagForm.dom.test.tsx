@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { FlagForm } from "./FlagForm";
@@ -18,7 +19,11 @@ const outsider = (): HTMLElement => {
   return d;
 };
 const mount = (onCancel = vi.fn()) => {
-  render(<FlagForm title="m" onSubmit={async () => true} onCancel={onCancel} />);
+  function Host() {
+    const [text, setText] = useState("");
+    return <FlagForm title="m" reason={text} onReason={setText} busy={false} takeFocus onSubmit={() => undefined} onCancel={onCancel} />;
+  }
+  render(<Host />);
   return onCancel;
 };
 

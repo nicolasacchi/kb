@@ -34,6 +34,7 @@ import { MetaLine } from "../components/sessions/MetaLine";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
+import { needWord } from "../terminal/needs/needsYou";
 import { ViewBar, type Cluster, type Control } from "@kb/ui/ViewBar";
 import {
   fetchResearchRollup,
@@ -111,6 +112,7 @@ import { HandoffPanel } from "../components/HandoffPanel";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { buildHubUrl } from "../terminal/hub/termHub";
 import { DispatchLink } from "../components/dispatch/DispatchLink";
+import { GuestsLink } from "../components/guests/GuestsDoors";
 
 // DK-SESS-A - the icon of each desktop bar control (`bare`: icon only, the label stays as its name).
 const DESK_CONTROL_ICONS: Record<string, { icon: ReactNode; bare?: boolean }> = {
@@ -139,7 +141,7 @@ function TerminalsLink({ phone = false }: { phone?: boolean }) {
   const hub = useMemo(() => joinHub(terms, liveRows, loadPrefs()), [terms, liveRows]);
   const running = hub.filter((r) => r.tier !== "ended").length;
   const needs = hub.filter((r) => r.tier === "needs").length;
-  const label = running === 0 ? "Terminals" : `Terminals (${running} running, ${needs} need you)`;
+  const label = running === 0 ? "Terminals" : `Terminals (${running} running, ${needs} ${needWord(needs)})`;
   if (phone) {
     // PH2-SES-A - the head's trailing badge: the hub icon with the number that needs you (else the running
     // count); the full sentence is the accessible name.
@@ -262,7 +264,7 @@ export default function SessionsRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { rows, loading, loadingMore, error, loadMore, hasMore } = useSessions(
+  const { rows, loading, loadingMore, fetching, error, loadMore, hasMore } = useSessions(
     folder || undefined,
     query || undefined,
     true,
@@ -714,6 +716,8 @@ export default function SessionsRoute() {
               {identity?.terminal_admitted === true && <TerminalsLink phone />}
               {/* DISP14 - the Dispatch board door; renders only when GET /api/dispatch answers 200. */}
               <DispatchLink phone />
+              {/* GSPA1 - the Guests board door; renders only when /api/identity says [guest] is on. */}
+              <GuestsLink phone />
             </div>
             {searchOpen && (
               <div className="kb-ses__searchrow">
@@ -791,6 +795,8 @@ export default function SessionsRoute() {
               {identity?.terminal_admitted === true && <TerminalsLink />}
               {/* DISP14 - the Dispatch board door; renders only when GET /api/dispatch answers 200. */}
               <DispatchLink />
+              {/* GSPA1 - the Guests board door; renders only when /api/identity says [guest] is on. */}
+              <GuestsLink />
             </>
           }
         />
@@ -938,7 +944,7 @@ export default function SessionsRoute() {
                       type="button"
                       className="kb-ses__more-btn"
                       onClick={loadMore}
-                      disabled={loadingMore}
+                      disabled={fetching}
                       data-testid="sessions-load-more"
                     >
                       {loadingMore ? "loading…" : "load older sessions"}

@@ -17,14 +17,17 @@ use axum::{
     response::IntoResponse,
 };
 use kb_core::iframe::{
-    inject_annotator, inject_inline_head_script, inject_script, parse_artifact_host_id,
-    ArtifactHostId,
+    inject_annotator, inject_inline_head_script, inject_script, inline_script_json,
+    parse_artifact_host_id, ArtifactHostId,
 };
 use kb_core::review::{self, ReviewFile};
+use kb_core::scrub::OutboundCache;
 use kb_core::types::KbName;
+use regex::Regex;
+use std::borrow::Cow;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 const PROBE_PATH: &str = "/_kb/probe.js";
 const ANNOTATE_PATH: &str = "/_kb/annotate.js";
@@ -220,6 +223,22 @@ fn probe_js(target_origin: &str) -> String {
 ///    `kb-probe` ready ping before posting, so DOMContentLoaded has
 ///    already fired by the time we land here.
 ///
+/// 3. Say when the end of the document was in view (`reached_end` in
+///    `kb:reading`, sticky). Scrolling to the end is enough. Where the reader
+///    did not scroll (a document of one screen, or the page as `resume` put
+///    it) the end being visible proves nothing, so half the reading time of
+///    the text must have passed first, at most 20 s, and the last heading
+///    must be visible: a slide deck shows one of many screens.
+///
+/// The words of a section are counted like `kb_core::reader_pages` does: the
+/// texts from its heading (included) to the next one, so that the website and
+/// the reader surface agree on a percentage.
+///
+/// `resume` on `kb:scroll-to-id` is the parent continuing at the stored
+/// place. It never moves a page the reader has already scrolled, does nothing
+/// for a section on the first half screen, and answers `kb:resumed` when the
+/// page did move.
+///
 /// `target_origin` mirrors `probe_js`: `'*'` in default-dev,
 /// `parent_origin` in production. Cross-origin enforcement also
 /// happens on the parent (origin allow-listing in detail.tsx).
@@ -299,7 +318,10 @@ fn runtime_js(target_origin: &str) -> String {
     if (hoverA) clearHover();
     rResume();
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function() {{ snapshot(); emitActive(); }}, 500);
+    timer = setTimeout(function() {{
+      snapshot(); emitActive();
+      if (!eDone && atEnd()) snapshotReading();
+    }}, 500);
   }}
   window.addEventListener('scroll', onScroll, {{ passive: true }});
   // The 500ms debounce above can leave the parent's last-known offset
@@ -351,12 +373,11 @@ fn runtime_js(target_origin: &str) -> String {
     var el = document.getElementById(id);
     if (!el) return 0;
     var stop = nextId ? document.getElementById(nextId) : null;
-    var words = 0, node = el.nextSibling, guard = 0;
-    while (node && node !== stop && guard < 4000) {{
-      guard++;
-      var t = (node.textContent || '').trim();
-      if (t) words += t.split(/\s+/).length;
-      node = node.nextSibling;
+    var words = 0, node, walk = document.createTreeWalker(document.body, 4);
+    walk.currentNode = el;
+    while ((node = walk.nextNode()) && !(stop && stop.contains(node))) {{
+      var t = node.data.trim();
+      if (t && !node.parentNode.closest('script,style,noscript')) words += t.split(/\s+/).length;
     }}
     return words;
   }}
@@ -376,6 +397,20 @@ fn runtime_js(target_origin: &str) -> String {
       }};
     }}
   }}
+  var eDone = false, eY = 0, eBase = 0, eWords = -1;   // see runtime_js (3.)
+  function atEnd() {{
+    var d = document.documentElement, b = document.body, h = window.innerHeight, y = window.scrollY;
+    if (eDone || !b || !h) return eDone;
+    if (y + h < Math.max(d.scrollHeight, b.scrollHeight) - 48) return false;
+    if (Math.abs(y - eY) < 2) {{
+      var n = toc.length && document.getElementById(toc[toc.length - 1].id);
+      var r = n && n.getBoundingClientRect();
+      if (r && (!r.height || r.top > h)) return false;
+      if (eWords < 0) eWords = (b.innerText || '').split(/\s+/).length;
+      if (rActiveMs - eBase < Math.min(1000 + eWords * 150, 20000)) return false;
+    }}
+    return (eDone = true);
+  }}
   function snapshotReading() {{
     rAccrue();                         // settle the current section before reporting
     var sections = [];
@@ -390,7 +425,7 @@ fn runtime_js(target_origin: &str) -> String {
     try {{
       window.parent.postMessage({{
         kind: 'kb:reading', sections: sections,
-        active_ms: Math.round(rActiveMs), last_section: rCur
+        active_ms: Math.round(rActiveMs), last_section: rCur, reached_end: atEnd()
       }}, SEND);
     }} catch (e) {{}}
   }}
@@ -414,7 +449,10 @@ fn runtime_js(target_origin: &str) -> String {
   }} else {{
     requestAnimationFrame(function() {{ buildToc(); emitActive(); }});
   }}
-  window.addEventListener('load', function() {{ buildToc(); emitActive(); }});
+  window.addEventListener('load', function() {{
+    buildToc(); emitActive();
+    if (!toc.length) rResume();        // no section starts the clock
+  }});
 
   // Listen for parent's scroll-to resume message. requestAnimationFrame
   // defers one frame so layout has settled before scrollTo (the iframe
@@ -423,8 +461,8 @@ fn runtime_js(target_origin: &str) -> String {
     const data = ev && ev.data;
     if (!data) return;
     if (data.kind === 'kb:scroll-to') {{
-      const y = Number(data.y) || 0;
-      if (y <= 0) return;
+      const y = Number(data.y);
+      if (!(y >= 0)) return;
       requestAnimationFrame(function() {{
         try {{ window.scrollTo({{ top: y }}); }} catch (e) {{ window.scrollTo(0, y); }}
       }});
@@ -436,6 +474,13 @@ fn runtime_js(target_origin: &str) -> String {
       const el = document.getElementById(id);
       if (!el) return;
       requestAnimationFrame(function() {{
+        if (data.resume) {{
+          if (window.scrollY > 1 || el.getBoundingClientRect().top < window.innerHeight / 2) return;
+          el.scrollIntoView({{ behavior: 'instant', block: 'start' }});
+          eY = window.scrollY; eBase = rActiveMs;
+          window.parent.postMessage({{ kind: 'kb:resumed', id: id }}, SEND);
+          return;
+        }}
         try {{
           el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
         }} catch (e) {{
@@ -632,7 +677,7 @@ fn runtime_js(target_origin: &str) -> String {
   // goes to the parent, which whitelists it and runs its own handler. Closed
   // list, passive, bubble phase, never preventDefault. Only `r` (the reading
   // toggle) is silenced by the author's opt-out.
-  var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u'];
+  var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u', 'x'];
   document.addEventListener('keydown', function(e) {{
     if (FWD_KEYS.indexOf(e.key) < 0) return;
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -709,6 +754,9 @@ fn runtime_js(target_origin: &str) -> String {
   // Left to the browser these navigate the iframe out from under the
   // parent, desyncing every piece of SPA chrome; relayed as
   // `kb:link-open` the parent routes them like any other artifact open.
+  // A permalink MUST be relayed whenever the parent's origin is known: the
+  // SPA refuses to be framed, so a native navigation would end on the
+  // browser's error page inside this iframe.
   var HOST_REM = (function() {{
     try {{
       var d = location.host.indexOf('.');
@@ -720,10 +768,22 @@ fn runtime_js(target_origin: &str) -> String {
     var d = url.host.indexOf('.');
     return d > 0 && url.host.slice(d) === HOST_REM;
   }}
+  // The parent's origin for that decision. Without ancestorOrigins the
+  // referrer names it: the SPA sets no referrer policy, so the first page of
+  // the frame gets the SPA's origin. It names something else after a
+  // navigation inside the frame, so it is a hint for this one test and never
+  // a postMessage target: a wrong one could only drop messages.
+  var PARENT = SEND;
+  if (PARENT === '*' && window.parent !== window) {{
+    try {{
+      var ref = new URL(document.referrer).origin;
+      if (ref !== location.origin) PARENT = ref;
+    }} catch (e) {{}}
+  }}
   function isSpaPermalink(url) {{
     if (!/^\/a\/[^/]+\/.+/.test(url.pathname)) return false;
     if (url.origin === location.origin) return true;
-    return TARGET !== '*' && url.origin === TARGET;   // dev '*' -> native
+    return PARENT !== '*' && url.origin === PARENT;   // unknown parent -> native
   }}
 
   // kb back-button fix (A1) — a cross-artifact link makes THIS iframe do a
@@ -862,6 +922,7 @@ pub async fn serve(
     // own directory rather than the kb root. Without this, an artifact at
     // `<root>/foo/index.html` referencing `_assets/x.css` would 404 (the
     // daemon would look under `<root>/_assets/x.css`).
+    let entry = root_resolved.clone();
     let asset_base: PathBuf = match root_resolved.as_ref() {
         Some(p) => p
             .parent()
@@ -896,16 +957,21 @@ pub async fn serve(
         // Err (no file at this level) walks to the parent. The
         // `starts_with(&source_root)` guard stays the trust boundary
         // — walk-up only changes WHERE the resolver looks, never
-        // WHAT is reachable beyond source_root.
+        // WHAT is reachable beyond source_root. A file this host does not
+        // serve (`is_servable`) walks on exactly like a missing one, and so
+        // does a hidden link out of the root: the 400 would confirm it.
         let mut probe = asset_base.clone();
         let canon = loop {
             match probe.join(rel).canonicalize() {
-                Ok(p) if p.starts_with(&source_root) => break p,
-                Ok(_) => {
+                Ok(p)
+                    if !p.starts_with(&source_root)
+                        && !reaches_hidden(Path::new(rel), Path::new("")) =>
+                {
                     let err = kb_core::Error::BadRequest("path traversal".into());
                     return error_to_problem_json(&err);
                 }
-                Err(_) => {}
+                Ok(p) if is_servable(&p, entry.as_deref(), ctx) => break p,
+                Ok(_) | Err(_) => {}
             }
             if probe == source_root {
                 return (StatusCode::NOT_FOUND, "artifact not found").into_response();
@@ -946,8 +1012,9 @@ pub async fn serve(
     // FXUP — a stored terminal-upload original (`*.kbblob`) is operator
     // bytes with a sender-controlled type: never serve it on an artifact
     // origin, via the entry or the sibling-asset walk. The same 404 body as
-    // a missing file, so there is no existence oracle.
-    if is_kbblob(&resolved) {
+    // a missing file, so there is no existence oracle. `is_servable` again:
+    // the entry file did not go through the walk above.
+    if is_kbblob(&resolved) || !is_servable(&resolved, entry.as_deref(), ctx) {
         return (StatusCode::NOT_FOUND, "artifact not found").into_response();
     }
 
@@ -1000,16 +1067,6 @@ pub async fn serve(
         }
     }
 
-    let bytes = match then_text {
-        Some(t) => t.into_bytes(),
-        None => match std::fs::read(&resolved) {
-            Ok(b) => b,
-            Err(e) => {
-                return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
-            }
-        },
-    };
-
     let content_type = super::guess_content_type(&resolved);
     // Markdown artifacts render to a full HTML page HERE — BEFORE the scrub —
     // so the inline `<template id="kb-prompt">` strip and the probe/runtime/
@@ -1023,109 +1080,36 @@ pub async fn serve(
     // now renders here instead of falling through to raw bytes.
     let is_md = ctx.ext_map.is_markdown(&resolved);
     if is_md || content_type == "text/html; charset=utf-8" {
-        let src = match std::str::from_utf8(&bytes) {
-            Ok(s) => s,
-            Err(_) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "non-utf8 artifact").into_response();
-            }
-        };
-        let rendered_md: String;
-        let html: &str = if is_md {
-            // The page's own sheet, plus the house @font-face set - added HERE
-            // (not in render_page) because its /_kb/fonts/ URLs only resolve on
-            // an artifact host; shares and exports keep the plain page.
-            rendered_md = kb_core::markdown::render_page(src).replacen(
-                "</style>",
-                &format!("{}</style>", kb_core::markdown::HOUSE_FONT_FACES),
-                1,
-            );
-            &rendered_md
-        } else {
-            src
-        };
-
-        // v0.3 G3 — outbound scrubbing. Runs FIRST so probe/annotator
-        // injection doesn't accidentally leak through to the scrubbed
-        // bytes (the probe is dev infrastructure; we don't want it
-        // stripped, but we DO want kb-prompt + PII gone before any
-        // post-processing). Triggered only on non-loopback origins,
-        // gated by the per-kb outbound config.
-        let scrubbed_owned: String;
-        let scrubbed_html: &str = match (
-            &ctx.outbound,
-            crate::scrub::looks_non_loopback(
+        let input = RenderInput {
+            source: match then_text {
+                Some(text) => RenderSource::Text(text),
+                None => RenderSource::File(resolved.clone()),
+            },
+            is_md,
+            raw: wants_raw(&uri),
+            // Decided here, not in the blocking task: it needs the request's
+            // headers.
+            non_loopback: crate::scrub::looks_non_loopback(
                 Some(peer.ip()),
                 &headers,
                 &state.origin.trusted_proxies.load(),
             ),
-        ) {
-            (Some(cache), true) => {
-                scrubbed_owned = crate::scrub::scrub(html, cache);
-                &scrubbed_owned
+            outbound: ctx.outbound.clone(),
+            kb_name: ctx.kb_name.clone(),
+        };
+        let injected = match render_off_worker(input).await {
+            Ok(html) => html,
+            Err(RenderError::Read(e)) => {
+                return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
             }
-            _ => html,
-        };
-
-        // v0.14+ — captured Stop-hook transcripts (kb-category=memory-session)
-        // are stored as raw JSONL wrapped in <pre> for losslessness. Apply
-        // the session_render transform here so the reader gets structured
-        // HTML (user/assistant cards, collapsible tool cards) instead of a
-        // wall of JSON. Pure HTML→HTML; downstream probe/runtime/annotator
-        // injections still apply.
-        // A5 — `?raw=1` skips ONLY the session_render transform, serving the
-        // (still-scrubbed) raw <pre> JSONL transcript. The scrub above already
-        // ran, so raw NEVER bypasses the outbound kb-prompt strip (#5/#9).
-        let rendered_owned: String;
-        let working_html: &str = if wants_raw(&uri) {
-            scrubbed_html
-        } else {
-            match kb_core::session_render::render_if_session(scrubbed_html, ctx.kb_name.as_str()) {
-                Some(rendered) => {
-                    rendered_owned = rendered;
-                    &rendered_owned
-                }
-                None => scrubbed_html,
+            Err(RenderError::NotUtf8) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "non-utf8 artifact").into_response();
             }
+            Err(RenderError::Failed(e)) => return error_to_problem_json(&e),
         };
-
-        // READ1b - a page with no voice of its own (every memory artifact)
-        // gets kb's house reading sheet at serve time: head-only, source bytes
-        // never rewritten, deterministic. Markdown and session renders carry
-        // their own `<style>` and are skipped by construction, as is `?raw=1`.
-        let house_owned: String;
-        let working_html: &str = if is_md || wants_raw(&uri) {
-            working_html
-        } else {
-            match kb_core::iframe::inject_house_voice(working_html, house_inline_css(), HOUSE_AUTO)
-            {
-                Ok(Some(styled)) => {
-                    house_owned = styled;
-                    &house_owned
-                }
-                Ok(None) => working_html,
-                // Styling is decoration: a page the scanner cannot parse is
-                // served as it is rather than refused.
-                Err(e) => {
-                    tracing::warn!(error = %e, "house voice skipped: rewriter error");
-                    working_html
-                }
-            }
-        };
-
-        // First inject the probe (preserves v0.0.1 behaviour). Then
-        // the v0.6+ H3 runtime (scroll capture + resume — unconditional,
-        // same shape as the probe). Then, when the SPA toggled annotate
-        // mode, inject the v0.2 annotator (data block + deferred script).
-        // Three passes keeps each helper single-purpose; defer ordering
-        // preserves run order (probe → runtime → annotator).
-        let probed = match inject_script(working_html, PROBE_PATH) {
-            Ok(s) => s,
-            Err(e) => return error_to_problem_json(&e),
-        };
-        let injected = match inject_script(&probed, RUNTIME_PATH) {
-            Ok(s) => s,
-            Err(e) => return error_to_problem_json(&e),
-        };
+        // Then, when the SPA toggled annotate mode, inject the v0.2 annotator
+        // (data block + deferred script), after the probe and the runtime:
+        // defer ordering preserves run order (probe → runtime → annotator).
         // A historical render never carries the annotator: anchors are
         // cssPath/snippet on the ORIGINAL DOM (#6), so a comment authored
         // against an old body would anchor to a DOM the file no longer has.
@@ -1156,19 +1140,17 @@ pub async fn serve(
         // REL are templated raw and encoded in JS exactly like the SPA's
         // `artifactHref`, so the permalink matches what the SPA resolves.
         let rel = kb_core::paths::doc_rel_path(&resolved.to_string_lossy(), &source_root);
-        let kb_json = serde_json::to_string(ctx.kb_name.as_str()).unwrap_or_else(|_| "\"\"".into());
-        let rel_json = serde_json::to_string(&rel).unwrap_or_else(|_| "\"\"".into());
-        let spa_json =
-            serde_json::to_string(spa_origin_lit(&state.origin)).unwrap_or_else(|_| "\"\"".into());
+        let kb_json = script_literal(ctx.kb_name.as_str());
+        let rel_json = script_literal(&rel);
+        let spa_json = script_literal(spa_origin_lit(&state.origin));
         // A historical render opened as its own tab bounces to the wrapper
         // WITH its coordinate, so the new tab is the same moment in time.
-        let at_query_json = serde_json::to_string(
+        let at_query_json = script_literal(
             &historical
                 .as_ref()
                 .map(|h| format!("?at={}", h.at))
                 .unwrap_or_default(),
-        )
-        .unwrap_or_else(|_| "\"\"".into());
+        );
         let bounce_js = format!(
             "(function(){{\
                if(window.top!==window.self)return;\
@@ -1229,6 +1211,15 @@ pub async fn serve(
         }
         with_artifact_csp(resp, &state.origin)
     } else {
+        let bytes = match then_text {
+            Some(t) => t.into_bytes(),
+            None => match tokio::fs::read(&resolved).await {
+                Ok(b) => b,
+                Err(e) => {
+                    return (StatusCode::NOT_FOUND, format!("read failed: {e}")).into_response();
+                }
+            },
+        };
         let mut resp = (StatusCode::OK, bytes).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -1237,6 +1228,258 @@ pub async fn serve(
         );
         with_artifact_csp(resp, &state.origin)
     }
+}
+
+/// Where the source of a render comes from.
+enum RenderSource {
+    File(PathBuf),
+    /// An older version's text, already read (`?at=`).
+    Text(String),
+}
+
+/// Everything [`render_entry`] needs, owned, so it can run on another thread.
+/// Whatever depends on the request is decided before.
+struct RenderInput {
+    source: RenderSource,
+    is_md: bool,
+    /// `?raw=1`.
+    raw: bool,
+    /// The caller is not on loopback, so the page is scrubbed.
+    non_loopback: bool,
+    outbound: Option<Arc<OutboundCache>>,
+    kb_name: KbName,
+}
+
+enum RenderError {
+    Read(std::io::Error),
+    NotUtf8,
+    Failed(kb_core::Error),
+}
+
+/// [`render_entry`] off the async worker: a session capture is megabytes of
+/// transcript to read, scrub and render, and the worker has other requests.
+async fn render_off_worker(input: RenderInput) -> Result<String, RenderError> {
+    match tokio::task::spawn_blocking(move || render_entry(input)).await {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            let e = anyhow::anyhow!("artifact render join failed: {e}");
+            Err(RenderError::Failed(kb_core::Error::Internal(e)))
+        }
+    }
+}
+
+/// An HTML or Markdown page as the artifact host serves it, up to the probe
+/// and the runtime. The order of the steps is load-bearing: the scrub runs
+/// before anything is rendered from the page or added to it. Blocking.
+fn render_entry(input: RenderInput) -> Result<String, RenderError> {
+    let RenderInput {
+        source,
+        is_md,
+        raw,
+        non_loopback,
+        outbound,
+        kb_name,
+    } = input;
+    let bytes = match source {
+        RenderSource::Text(text) => text.into_bytes(),
+        RenderSource::File(path) => std::fs::read(path).map_err(RenderError::Read)?,
+    };
+    let src = std::str::from_utf8(&bytes).map_err(|_| RenderError::NotUtf8)?;
+    let rendered_md: String;
+    let html: &str = if is_md {
+        // The page's own sheet, plus the house @font-face set - added HERE
+        // (not in render_page) because its /_kb/fonts/ URLs only resolve on
+        // an artifact host; shares and exports keep the plain page.
+        rendered_md = kb_core::markdown::render_page(src).replacen(
+            "</style>",
+            &format!("{}</style>", kb_core::markdown::HOUSE_FONT_FACES),
+            1,
+        );
+        &rendered_md
+    } else {
+        src
+    };
+
+    // v0.3 G3 — outbound scrubbing. Runs FIRST so probe/annotator
+    // injection doesn't accidentally leak through to the scrubbed
+    // bytes (the probe is dev infrastructure; we don't want it
+    // stripped, but we DO want kb-prompt + PII gone before any
+    // post-processing). Triggered only on non-loopback origins; what
+    // runs is `outbound_html`'s decision (the per-kb outbound config,
+    // plus the transcript floor for a session capture).
+    let scrubbed: Cow<'_, str> = if non_loopback {
+        outbound_html(html, outbound.as_deref())
+    } else {
+        Cow::Borrowed(html)
+    };
+    let scrubbed_html: &str = &scrubbed;
+
+    // v0.14+ — captured Stop-hook transcripts (kb-category=memory-session)
+    // are stored as raw JSONL wrapped in <pre> for losslessness. Apply
+    // the session_render transform here so the reader gets structured
+    // HTML (user/assistant cards, collapsible tool cards) instead of a
+    // wall of JSON. Pure HTML→HTML; downstream probe/runtime/annotator
+    // injections still apply.
+    // A5 — `?raw=1` skips ONLY the session_render transform, serving the
+    // (still-scrubbed) raw <pre> JSONL transcript. The scrub above already
+    // ran, so raw NEVER bypasses the outbound kb-prompt strip (#5/#9).
+    let rendered_owned: String;
+    let working_html: &str = if raw {
+        scrubbed_html
+    } else {
+        match kb_core::session_render::render_if_session(scrubbed_html, kb_name.as_str()) {
+            Some(rendered) => {
+                rendered_owned = rendered;
+                &rendered_owned
+            }
+            None => scrubbed_html,
+        }
+    };
+
+    // READ1b - a page with no voice of its own (every memory artifact)
+    // gets kb's house reading sheet at serve time: head-only, source bytes
+    // never rewritten, deterministic. Markdown and session renders carry
+    // their own `<style>` and are skipped by construction, as is `?raw=1`.
+    let house_owned: String;
+    let working_html: &str = if is_md || raw {
+        working_html
+    } else {
+        match kb_core::iframe::inject_house_voice(working_html, house_inline_css(), HOUSE_AUTO) {
+            Ok(Some(styled)) => {
+                house_owned = styled;
+                &house_owned
+            }
+            Ok(None) => working_html,
+            // Styling is decoration: a page the scanner cannot parse is
+            // served as it is rather than refused.
+            Err(e) => {
+                tracing::warn!(error = %e, "house voice skipped: rewriter error");
+                working_html
+            }
+        }
+    };
+
+    // First inject the probe (preserves v0.0.1 behaviour). Then
+    // the v0.6+ H3 runtime (scroll capture + resume — unconditional,
+    // same shape as the probe). One pass each keeps the helper
+    // single-purpose.
+    let probed = inject_script(working_html, PROBE_PATH).map_err(RenderError::Failed)?;
+    inject_script(&probed, RUNTIME_PATH).map_err(RenderError::Failed)
+}
+
+/// A JS string literal for an inline `<script>` ([`inline_script_json`]).
+/// Serialising a `str` cannot fail; the fallback is the empty string.
+fn script_literal(value: &str) -> String {
+    inline_script_json(value).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// What a caller that is not on loopback may read of one document's HTML: the
+/// kb's `[outbound]` rules, and for a captured session transcript also the
+/// secrets and entropy layers that `GET /api/sessions/{id}/raw` forces on the
+/// same caller. The transcript layers need no `[outbound]` section.
+///
+/// The caller decides WHEN (`scrub::looks_non_loopback`); every route that
+/// hands out a document's HTML shares this one answer to WHAT.
+pub(super) fn outbound_html<'a>(html: &'a str, rules: Option<&OutboundCache>) -> Cow<'a, str> {
+    let floored = if kb_core::session_render::is_session_transcript(html) {
+        Cow::Owned(scrub_capture(html))
+    } else {
+        Cow::Borrowed(html)
+    };
+    match rules {
+        Some(cache) => Cow::Owned(crate::scrub::scrub(&floored, cache)),
+        None => floored,
+    }
+}
+
+/// [`outbound_html`] for a document's SOURCE file. An HTML artifact's source
+/// is its HTML. Markdown stays Markdown, with the inline prompt template cut
+/// and the redactions applied.
+pub(super) fn outbound_source<'a>(
+    src: &'a str,
+    is_markdown: bool,
+    rules: Option<&OutboundCache>,
+) -> Cow<'a, str> {
+    if !is_markdown {
+        return outbound_html(src, rules);
+    }
+    let Some(cache) = rules else {
+        return Cow::Borrowed(src);
+    };
+    let stripped = if cache.strip_kb_prompt {
+        cut_markdown_prompt(src)
+    } else {
+        Cow::Borrowed(src)
+    };
+    Cow::Owned(kb_core::reader_html::redact_text(&stripped, Some(cache)))
+}
+
+/// Run the transcript scrub over a whole capture page, one run of text
+/// between two `<` at a time. The transcript inside `<pre>` is HTML-escaped,
+/// so it is a single run; no rule's value stops at a tag by itself, so a page
+/// scrubbed in one piece could lose the `</title>` or `</pre>` after a value.
+/// The markers a redaction leaves hold no quote and none of `&<>`, so the
+/// JSON lines and the markup stay valid.
+fn scrub_capture(html: &str) -> String {
+    use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+    let opts = ScrubOptions {
+        secrets: true,
+        paths: false,
+        entropy: true,
+    };
+    let mut out = String::with_capacity(html.len());
+    for (i, run) in html.split('<').enumerate() {
+        if i > 0 {
+            out.push('<');
+        }
+        out.push_str(&scrub_transcript(run, &opts).0);
+    }
+    out
+}
+
+/// Cut the `<template id="kb-prompt">` element out of Markdown source.
+///
+/// The HTML stripper cannot run on Markdown: a `<script>` quoted in a code
+/// span would read as an open element and hide the template after it. So the
+/// rendered page decides whether there is a prompt at all (a template that is
+/// only quoted in code is not one), and the source is then cut by tag, nested
+/// templates included. An unclosed template is cut to the end of the file.
+fn cut_markdown_prompt(src: &str) -> Cow<'_, str> {
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<template\b[^>]*\bid\s*=\s*["']?kb-prompt\b[^>]*>"#)
+            .expect("valid prompt template regex")
+    });
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)</?template\b[^>]*>").expect("valid template tag regex"));
+    if !src.contains("kb-prompt") {
+        return Cow::Borrowed(src);
+    }
+    let page = kb_core::markdown::render_page(src);
+    if kb_core::reader_html::strip_kb_prompt(&page).is_ok_and(|stripped| stripped == page) {
+        return Cow::Borrowed(src);
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(start) = OPEN.find(rest) {
+        out.push_str(&rest[..start.start()]);
+        rest = &rest[start.end()..];
+        let mut depth = 1usize;
+        let mut end = rest.len();
+        for t in TAG.find_iter(rest) {
+            if t.as_str().starts_with("</") {
+                depth -= 1;
+            } else {
+                depth += 1;
+            }
+            if depth == 0 {
+                end = t.end();
+                break;
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// Serve `/_kb/reading.css` (READ1): the compiled-in stylesheet with a
@@ -1575,16 +1818,16 @@ fn trampoline_body(
     target_rel: &str,
     origin_cfg: &crate::state::OriginConfig,
 ) -> String {
-    let kb_json = serde_json::to_string(kb_name.as_str()).unwrap_or_else(|_| "\"\"".into());
-    let id_json = serde_json::to_string(target_id).unwrap_or_else(|_| "\"\"".into());
+    // Every value is encoded for an inline script: a file name may hold
+    // `</script>` or `<!--`.
+    let kb_json = script_literal(kb_name.as_str());
+    let id_json = script_literal(target_id);
     // Track U — the parent SPA navigates to the path-based permalink
     // `/a/<kb>/<path>`, so carry the target's source-relative path too.
-    let path_json = serde_json::to_string(target_rel).unwrap_or_else(|_| "\"\"".into());
+    let path_json = script_literal(target_rel);
     // postMessage targetOrigin: `'*'` for default-dev `parent_origin`,
-    // the configured origin in production. JSON-encoded so a real
-    // origin's quotes/backslashes can't break out of the script.
-    let target_json =
-        serde_json::to_string(postmessage_target(origin_cfg)).unwrap_or_else(|_| "\"*\"".into());
+    // the configured origin in production.
+    let target_json = script_literal(postmessage_target(origin_cfg));
     // Dev default: post to the immediate parent's real origin when the
     // browser reports it (`ancestorOrigins`), '*' only as the fallback.
     let send_expr = if postmessage_target(origin_cfg) == "*" {
@@ -1595,8 +1838,7 @@ fn trampoline_body(
     };
     // SPA origin for the top-level branch (empty in dev → derive from
     // location). Shared with the per-page bounce in `serve`.
-    let spa_json =
-        serde_json::to_string(spa_origin_lit(origin_cfg)).unwrap_or_else(|_| "\"\"".into());
+    let spa_json = script_literal(spa_origin_lit(origin_cfg));
     // Match the parent SPA's neutral background so the iframe doesn't
     // flash white during the parent-route re-mount. When loaded as a
     // top-level tab (ctrl/⌘/middle-click on a cross-folder link) there is
@@ -1644,6 +1886,50 @@ async fn resolve_by_id(
         return None;
     }
     Some(resolved)
+}
+
+/// True when `rel` goes through a dotfile or a dot-directory that `own_dir`
+/// is not already inside. Both are relative to the corpus root.
+fn reaches_hidden(rel: &Path, own_dir: &Path) -> bool {
+    let shared = rel
+        .components()
+        .zip(own_dir.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    rel.components().skip(shared).any(|c| match c {
+        Component::Normal(name) => name.as_encoded_bytes().starts_with(b"."),
+        _ => false,
+    })
+}
+
+/// May the host of the artifact `entry` serve this canonical path? An
+/// artifact host has no authentication and runs untrusted script on the same
+/// origin, so it serves its document and the assets beside it, never the rest
+/// of the directory: nothing the operator removed with `kb exclude`, and
+/// nothing under a hidden name (`.git/`, `.env`). A refusal must look like a
+/// missing file.
+///
+/// The indexer reads dot-directories, so an artifact may live in one
+/// (`.plans/a.html`). Its own document and its own directory's ordinary files
+/// are served; only a hidden name beyond that directory is refused. `entry` is
+/// `None` for a file-stem host, whose document sits at the corpus root.
+///
+/// All paths are canonical, so a link with an ordinary name does not get
+/// around it. kb's own dot-directories (`.review/`, `.attachments/`) live in
+/// the state directory and are served by `/api` routes, never from here.
+fn is_servable(path: &Path, entry: Option<&Path>, ctx: &crate::state::KbContext) -> bool {
+    let root = ctx.source_path.as_path();
+    if ctx.ingest.gate().is_excluded(path, root) {
+        return false;
+    }
+    if entry == Some(path) {
+        return true;
+    }
+    let own_dir = entry.and_then(Path::parent).unwrap_or(root);
+    match (path.strip_prefix(root), own_dir.strip_prefix(root)) {
+        (Ok(rel), Ok(own)) => !reaches_hidden(rel, own),
+        _ => false,
+    }
 }
 
 /// True when `p` is a stored file-upload original (`*.kbblob`, any case).
@@ -1751,6 +2037,43 @@ mod tests {
     use super::*;
     use crate::state::OriginConfig;
 
+    /// The page is read and rendered on a blocking thread. The source is a
+    /// named pipe, which blocks its reader until something writes to it, and
+    /// the writer waits for this (single) worker to do other work first. A
+    /// render on the worker leaves the writer waiting until it gives up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_source_does_not_hold_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("page.html");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+
+        let (worker_ran, wait) = std::sync::mpsc::channel::<()>();
+        let to = pipe.clone();
+        let writer = std::thread::spawn(move || {
+            let ran = wait.recv_timeout(std::time::Duration::from_secs(10));
+            std::fs::write(to, "<html><body><p>slow page</p></body></html>").unwrap();
+            ran.is_ok()
+        });
+        let render = tokio::spawn(render_off_worker(RenderInput {
+            source: RenderSource::File(pipe),
+            is_md: false,
+            raw: false,
+            non_loopback: false,
+            outbound: None,
+            kb_name: KbName::new("smoke").unwrap(),
+        }));
+        tokio::task::yield_now().await;
+        let _ = worker_ran.send(());
+
+        let Ok(html) = render.await.unwrap() else {
+            panic!("the page is readable");
+        };
+        assert!(html.contains("slow page") && html.contains(RUNTIME_PATH));
+        assert!(writer.join().unwrap(), "the render held the only worker");
+    }
+
     #[test]
     fn is_kbblob_matches_only_the_final_extension() {
         assert!(is_kbblob(Path::new("a/x.pdf.kbblob")));
@@ -1758,6 +2081,161 @@ mod tests {
         assert!(!is_kbblob(Path::new("a/x.kbblob.html")));
         assert!(!is_kbblob(Path::new("a/x.pdf")));
         assert!(!is_kbblob(Path::new("a/kbblob")));
+    }
+
+    #[test]
+    fn hidden_names_are_judged_from_the_artifacts_own_directory() {
+        for (own, refused, served) in [
+            (
+                "",
+                &[".env", ".git/config", "a/.secret/x.css", "a/b/.x.html"][..],
+                &[
+                    "",
+                    "index.html",
+                    "_assets/style.css",
+                    "a.b/c.min.css",
+                    "../a.css",
+                ][..],
+            ),
+            (
+                "notes",
+                &[
+                    ".env",
+                    ".git/config",
+                    "notes/.secret/x.css",
+                    ".plans/a.html",
+                ][..],
+                &["notes/x.css", "_assets/style.css"][..],
+            ),
+            (
+                ".plans",
+                &[
+                    ".plans/.env",
+                    ".env",
+                    ".git/config",
+                    ".plans2/x.css",
+                    "a/.plans/x.css",
+                ][..],
+                &[".plans/style.css", ".plans/img/x.png", "_assets/style.css"][..],
+            ),
+            (
+                ".plans/deep",
+                &[".plans/.env", ".plans/deep/.env"][..],
+                &[".plans/shared.css", ".plans/deep/x.css"][..],
+            ),
+        ] {
+            for rel in refused {
+                assert!(
+                    reaches_hidden(Path::new(rel), Path::new(own)),
+                    "{own:?} must not reach {rel:?}"
+                );
+            }
+            for rel in served {
+                assert!(
+                    !reaches_hidden(Path::new(rel), Path::new(own)),
+                    "{own:?} must reach {rel:?}"
+                );
+            }
+        }
+    }
+
+    /// 36 distinct characters: over the entropy layer's threshold, and no
+    /// secrets rule names it.
+    const HIGH_ENTROPY: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+    fn outbound_rules(strip_kb_prompt: bool, pattern: &str) -> OutboundCache {
+        OutboundCache {
+            strip_kb_prompt,
+            rules: vec![kb_core::scrub::CompiledRule {
+                regex: Regex::new(pattern).unwrap(),
+                replacement: "[gone]".to_string(),
+            }],
+        }
+    }
+
+    fn capture(title: &str, jsonl: &str) -> String {
+        let esc = jsonl
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        format!(
+            "<!DOCTYPE html><html><head><title>{title}</title>\
+             <meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><pre>{esc}</pre></body></html>"
+        )
+    }
+
+    #[test]
+    fn outbound_html_forces_the_transcript_floor_without_an_outbound_section() {
+        let line =
+            format!(r#"{{"text":"blob {HIGH_ENTROPY} and api_key=0123456789abcdef in <b> & co"}}"#);
+        // The title ends in an env-style secret, right before `</title>`.
+        let page = capture("run API_TOKEN=hunter2", &line);
+        let out = outbound_html(&page, None);
+        assert!(!out.contains(HIGH_ENTROPY), "{out}");
+        assert!(!out.contains("0123456789abcdef"), "{out}");
+        assert!(!out.contains("hunter2"), "{out}");
+        assert!(out.contains("[redacted:high-entropy]"), "{out}");
+        // The page is still a capture, and its transcript still parses.
+        assert!(out.contains("API_TOKEN=[masked]</title>"), "{out}");
+        let jsonl = kb_core::sessions::recover_jsonl_from_capture(&out).expect("a <pre>");
+        let v: serde_json::Value = serde_json::from_str(&jsonl).expect("valid JSON line");
+        assert!(v["text"].as_str().unwrap().ends_with("in <b> & co"), "{v}");
+        assert!(kb_core::session_render::render_if_session(&out, "smoke").is_some());
+    }
+
+    #[test]
+    fn outbound_html_leaves_other_documents_to_the_outbound_rules() {
+        let page = format!("<html><body><p>{HIGH_ENTROPY} Acme</p></body></html>");
+        assert!(matches!(outbound_html(&page, None), Cow::Borrowed(s) if s == page));
+        let rules = outbound_rules(false, "Acme");
+        assert_eq!(
+            outbound_html(&page, Some(&rules)),
+            page.replace("Acme", "[gone]")
+        );
+    }
+
+    #[test]
+    fn outbound_source_keeps_markdown_and_cuts_a_real_prompt() {
+        let rules = outbound_rules(true, "Acme");
+        // `<script>` in a code span would open a raw-text element for an
+        // HTML parser and hide the template from it.
+        let md = "# T\n\nUse `<script>` with *care*, Acme.\n\n\
+                  <template id=\"kb-prompt\">\nSECRET <template>inner</template> TAIL\n</template>\n\nend\n";
+        let out = outbound_source(md, true, Some(&rules));
+        assert_eq!(
+            out,
+            "# T\n\nUse `<script>` with *care*, [gone].\n\n\n\nend\n"
+        );
+        // Without the strip setting only the redactions run.
+        let out = outbound_source(md, true, Some(&outbound_rules(false, "Acme"))).into_owned();
+        assert!(out.contains("SECRET") && !out.contains("Acme"), "{out}");
+        // A template that is only quoted in code is not a prompt.
+        let quoted = "Put it in `<template id=\"kb-prompt\">` please.\n\nMore text.\n";
+        assert_eq!(outbound_source(quoted, true, Some(&rules)), quoted);
+        // An unclosed one is cut to the end.
+        let open = "text\n\n<template id='kb-prompt'>\nSECRET\n";
+        assert_eq!(outbound_source(open, true, Some(&rules)), "text\n\n");
+        // No outbound section: nothing to do.
+        assert!(matches!(outbound_source(md, true, None), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn trampoline_values_cannot_leave_the_script() {
+        let kb = KbName::new("canon").unwrap();
+        for parent in ["https://kb.example.com", ""] {
+            let body = trampoline_body(
+                &kb,
+                "abc123abc123",
+                "a/<!--<script></script><b>.html",
+                &origin_with_parent(parent),
+            );
+            let start = body.find("<script>").unwrap() + "<script>".len();
+            let script = &body[start..start + body[start..].find("</script>").unwrap()];
+            assert!(!script.contains('<'), "{script}");
+            assert!(script.contains(r"a/\u003c!--\u003cscript>"), "{script}");
+            assert!(script.ends_with("})();"), "{script}");
+        }
     }
 
     fn origin_with_parent(parent: &str) -> OriginConfig {
@@ -2059,9 +2537,18 @@ mod tests {
         assert!(js.contains("location.host.indexOf('.')"));
         assert!(js.contains("url.host.slice(d) === HOST_REM"));
         assert!(js.contains("isArtifactSubdomain(url) || isSpaPermalink(url)"));
-        // SPA permalinks only relay when the postMessage target is a real
-        // origin (or same-origin) — dev's '*' keeps native behaviour.
-        assert!(js.contains("TARGET !== '*' && url.origin === TARGET"));
+        // SPA permalinks relay whenever the parent's origin is known: the
+        // configured one, else ancestorOrigins, else the referrer unless it
+        // is the artifact's own origin. Only an unknown parent keeps native
+        // behaviour.
+        assert!(js.contains("var PARENT = SEND;"));
+        assert!(js.contains("if (PARENT === '*' && window.parent !== window) {"));
+        assert!(js.contains("var ref = new URL(document.referrer).origin;"));
+        assert!(js.contains("if (ref !== location.origin) PARENT = ref;"));
+        assert!(js.contains("return PARENT !== '*' && url.origin === PARENT;"));
+        // The referrer is a hint for that test only, never where a message goes.
+        assert_eq!(js.matches("document.referrer").count(), 1);
+        assert!(!js.contains(", PARENT)"));
         // A same-document link (bare '#hash' / the page itself) is excluded
         // BEFORE the shape test, so an artifact served at a path that looks
         // like `/a/<kb>/<rel>` keeps native hash scrolling.
@@ -2223,7 +2710,7 @@ mod tests {
     fn runtime_key_lane_forwards_a_closed_list_of_bare_reader_keys() {
         let lane = runtime_between("var FWD_KEYS", "function readReady");
         assert!(
-            lane.contains("var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u'];"),
+            lane.contains("var FWD_KEYS = ['r', 'o', 'b', '[', ']', 'n', 'p', 'u', 'x'];"),
             "{lane}"
         );
         for guard in [
@@ -2507,7 +2994,7 @@ mod tests {
             .filter(|l| !l.is_empty())
             .collect();
         assert_eq!(runtime_keys, spa_keys);
-        assert_eq!(runtime_keys.len(), 8);
+        assert_eq!(runtime_keys.len(), 9);
     }
 
     // --- IDEA6: the citation is the door ---------------------------------

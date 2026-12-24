@@ -79,7 +79,7 @@
 use super::{approx_tokens, map, read_working_tree_file};
 use crate::config::RepoEntry;
 use crate::provenance::{story, why};
-use crate::routes::{annotation_view, find_repo, safe_rel_path, ApiError};
+use crate::routes::{annotation_view, check_readable, find_repo, safe_rel_path, ApiError};
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
 use axum::extract::{Query, State};
@@ -322,7 +322,7 @@ pub async fn pack_route(
     // (`read_working_tree_file` enforces the built-in floor regardless —
     // see `security::secrets`' two-level split.)
     for p in &paths {
-        state.secret_policy.check(p)?;
+        check_readable(&state, repo, p, None)?;
     }
 
     let budget = params.budget.unwrap_or(DEFAULT_BUDGET).clamp(1, MAX_BUDGET);

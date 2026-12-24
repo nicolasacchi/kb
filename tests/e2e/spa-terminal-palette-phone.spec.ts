@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 
@@ -87,6 +87,14 @@ async function tapCentre(page: Page, sel: string): Promise<void> {
 
 const labels = (page: Page) => page.locator(`${SHEET} [data-testid="kb-cmdp-row"] .kb-cmdp__label`);
 
+/**
+ * Two taps less than about 300 ms apart are ONE double tap to the browser, wherever on the page the second
+ * one lands (its `click` has `detail` 2). The Commands row of More and the sheet's search field are tapped one
+ * after the other, and a double tap on an EMPTY field gives it the focus and no caret: nothing typed after
+ * it arrives. A reader's second tap is not that fast: the test waits the window out before it taps the field.
+ */
+const DOUBLE_TAP_MS = 400;
+
 test.describe("PALE2E phone commands sheet", () => {
   test("no header Commands button; the More sheet's Commands row opens the claude rows and a tap pastes once, no Enter", async ({ page }) => {
     const stats = await openPhone(page, "claude");
@@ -126,9 +134,11 @@ test.describe("PALE2E phone commands sheet", () => {
     await openCommands(page);
     await expect(page.locator(SHEET)).toBeVisible();
     const search = page.getByRole("combobox", { name: "Search commands" });
+    await page.waitForTimeout(DOUBLE_TAP_MS);
     await tapCentre(page, `${SHEET} input[type="search"]`);
     await expect(search).toBeFocused();
     await page.keyboard.type("clear");
+    await expect(search).toHaveValue("clear");
     await expect(labels(page)).toHaveText(["/pp-clear"]);
 
     await page.keyboard.press("Escape");

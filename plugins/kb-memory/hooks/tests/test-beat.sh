@@ -698,14 +698,28 @@ else
   bad "repeat Read with interval 0 (got: $o)"
 fi
 # the interval is a real clock: a marker older than the interval re-sends.
-touch -d '10 minutes ago' "$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)" 2>/dev/null \
-  || touch -t "$(date -d '10 minutes ago' +%Y%m%d%H%M.%S 2>/dev/null)" "$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)" 2>/dev/null
+ptmark="$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)"
+printf 'Read\n%s\n' "$(( $(date +%s) - 600 ))" >"$ptmark"
 o="$(pt "$(ptp s-pt1 Read)")"
 if [ "$(jget "$o" '.detail.tool')" = "Read" ]; then
   ok "a repeat Read past the default 180s interval sends"
 else
   bad "repeat Read past the interval (got: $o)"
 fi
+# a marker from before the epoch line (the bare name) is dated by its mtime.
+printf 'Read' >"$ptmark"
+o="$(pt "$(ptp s-pt1 Read)")"
+[ -z "$o" ] && ok "a fresh old-format marker still throttles" || bad "old-format marker ignored (got: $o)"
+touch -d "@$(( $(date +%s) - 600 ))" "$ptmark"
+o="$(pt "$(ptp s-pt1 Read)")"
+[ "$(jget "$o" '.detail.tool')" = "Read" ] && ok "an old-format marker past the interval sends" || bad "aged old-format marker (got: $o)"
+hbmark="$XDG_CACHE_HOME/kb/beat-heartbeat-$(hook_sid_key s-hb-old)"
+: >"$hbmark"
+touch -d "@$(( $(date +%s) - 600 ))" "$hbmark"
+o="$(tw s-hb-old Read)"
+[ "$(jget "$o" '.event')" = "tool" ] && ok "an old heartbeat marker past the interval sends" || bad "aged old heartbeat marker (got: $o)"
+o="$(tw s-hb-old Read)"
+[ -z "$o" ] && ok "and the marker it left throttles the next call" || bad "heartbeat after upgrade (got: $o)"
 
 # --- 36. subagent tool calls never name the parent's last tool --------------
 o="$(pt "$(jq -nc '{session_id:"s-pt2", cwd:"/tmp/p", tool_name:"Bash", agent_id:"agent-7"}')")"
@@ -977,6 +991,66 @@ else
   bad "KB_BEAT_BACKGROUND_0_omits_it (got: $g)"
 fi
 
+# --- BPH-S4: omp background_agents -> detail.background.agent -------------------
+# The omp extension counts its own in-flight subagents and sends the number;
+# the incident shapes are 0, 4 and 9 subagents.
+for n in 4 9; do
+  g="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgo-$n\",\"cwd\":\"/tmp/proj-bg\",\"background_agents\":$n}")"
+  if [ "$(jget "$g" '.detail.background | tostring')" = "{\"agent\":$n}" ]; then
+    ok "omp_background_agents_${n}_adds_detail_background"
+  else
+    bad "omp_background_agents_${n}_adds_detail_background (got: $g)"
+  fi
+done
+ref="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-0","cwd":"/tmp/proj-bg"}' | jq -cS 'del(.at, .pid)')"
+allsame=1
+for v in ',"background_agents":0' ',"background_agents":-3' ',"background_agents":"4"' ',"background_agents":1.5' ',"background_agents":null' ',"background_agents":[4]' ',"background_tasks":[{"type":"subagent"}]'; do
+  got="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgo-0\",\"cwd\":\"/tmp/proj-bg\"$v}")"
+  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
+  [ "$(jget "$got" 'has("detail")')" = "false" ] || { allsame=0; echo "  detail key for: $v"; }
+done
+if [ "$allsame" -eq 1 ]; then
+  ok "omp_background_agents_unusable_values_send_nothing (0, negative, string, float, null, array)"
+else
+  bad "omp_background_agents_unusable_values_send_nothing"
+fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":500}')"
+if [ "$(jget "$g" '.detail.background.agent')" = "99" ]; then ok "omp_background_agents_capped_at_99"; else bad "omp_background_agents_capped_at_99 (got: $g)"; fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}' KB_BEAT_BACKGROUND=0)"
+if [ "$(jget "$g" '.detail.background // "none"')" = "none" ]; then ok "omp_KB_BEAT_BACKGROUND_0_omits_it"; else bad "omp_KB_BEAT_BACKGROUND_0_omits_it (got: $g)"; fi
+leak=0
+for ev in tool prompt start end; do
+  g="$(beat_dryrun omp "$ev" '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}')"
+  [ "$(jget "$g" '.detail.background // "none"')" = "none" ] || { leak=1; echo "  leaked on omp $ev"; }
+done
+g="$(beat_dryrun codex turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}')"
+[ "$(jget "$g" '.detail.background // "none"')" = "none" ] || { leak=1; echo "  leaked on codex turn_end"; }
+if [ "$leak" -eq 0 ]; then ok "omp_background_only_on_omp_turn_end"; else bad "omp_background_only_on_omp_turn_end"; fi
+
+# BPH-S4: background_known marks a trustworthy count (0 included), strict boolean.
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgk-0","cwd":"/tmp/proj-bg","background_known":true}')"
+if [ "$(jget "$g" '.detail.background_known')" = "true" ] && [ "$(jget "$g" '.detail | has("background")')" = "false" ]; then
+  ok "omp_known_zero_sends_background_known_and_no_background"
+else
+  bad "omp_known_zero_sends_background_known_and_no_background (got: $g)"
+fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgk-4","cwd":"/tmp/proj-bg","background_agents":4,"background_known":true}')"
+if [ "$(jget "$g" '.detail.background_known')" = "true" ] && [ "$(jget "$g" '.detail.background.agent')" = "4" ]; then
+  ok "omp_known_with_count_sends_both"
+else
+  bad "omp_known_with_count_sends_both (got: $g)"
+fi
+unk=1
+for v in '' ',"background_known":"true"' ',"background_known":1' ',"background_known":false' ',"background_known":null'; do
+  g="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgk-u\",\"cwd\":\"/tmp/proj-bg\"$v}")"
+  [ "$(jget "$g" 'has("detail")')" = "false" ] || { unk=0; echo "  detail for: $v -> $g"; }
+done
+if [ "$unk" -eq 1 ]; then ok "omp_unknown_and_non_boolean_known_send_nothing"; else bad "omp_unknown_and_non_boolean_known_send_nothing"; fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgk-0","cwd":"/tmp/proj-bg","background_known":true}' KB_BEAT_BACKGROUND=0)"
+if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "omp_KB_BEAT_BACKGROUND_0_omits_known"; else bad "omp_KB_BEAT_BACKGROUND_0_omits_known (got: $g)"; fi
+g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_known":true}')"
+if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "background_known_is_omp_only"; else bad "background_known_is_omp_only (got: $g)"; fi
+
 # --- 55. KB_TERM_ID_echoes_as_term ------------------------------------------
 p='{"session_id":"s-term-1","cwd":"/tmp/proj-a","source":"startup"}'
 g_with="$(beat_dryrun claude start "$p" KB_TERM_ID=abc123)"
@@ -999,6 +1073,41 @@ if [ "$(jget "$g_with" '.term')" = "abc123" ] \
 else
   bad "KB_TERM_ID_echoes_as_term (got: $g_with)"
 fi
+
+# --- 55b. every beat names the harness's pid --------------------------------
+# The daemon binds a terminal only while a beat's pid is the pane's pid. A tool,
+# permission or question beat goes through a wrapper script: were that script's
+# pid sent, each tool call would lose the binding. `harness` stands in for the
+# harness: it prints its own pid, then runs one hook the way a harness does.
+harness="$TMPROOT/harness.sh"
+cat >"$harness" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$"
+"$@"
+exit 0
+SH
+chmod +x "$harness"
+# beat_pid_is_harness <name> <stdin-json> <hook> [args...]
+beat_pid_is_harness() {
+  local name="$1" stdin="$2" got want body
+  shift 2
+  got="$(printf '%s' "$stdin" | env KB_BEAT_DRYRUN=1 "$harness" "$@" 2>/dev/null)"
+  want="${got%%$'\n'*}"
+  body="${got#*$'\n'}"
+  if [ -n "$want" ] && [ "$(jget "$body" '.pid')" = "$want" ]; then
+    ok "$name: the beat names the harness's pid"
+  else
+    bad "$name: pid must be $want (got: $body)"
+  fi
+}
+pid_tool='"cwd":"/tmp/proj-a","tool_name":"Bash","tool_input":{"command":"true"}}'
+beat_pid_is_harness "kb-beat.sh prompt" '{"session_id":"s-pid-1","cwd":"/tmp/proj-a","prompt":"hi"}' "$BEAT" claude prompt
+beat_pid_is_harness "kb-beat-throttle.sh claude" "{\"session_id\":\"s-pid-2\",$pid_tool" "$BEAT_THROTTLE" claude
+beat_pid_is_harness "kb-beat-throttle.sh omp" "{\"session_id\":\"s-pid-3\",$pid_tool" "$BEAT_THROTTLE" omp
+beat_pid_is_harness "kb-beat-pretool.sh omp" "{\"session_id\":\"s-pid-4\",$pid_tool" "$HOOKS_DIR/kb-beat-pretool.sh" omp
+beat_pid_is_harness "kb-beat-pretool.sh question" \
+  '{"session_id":"s-pid-5","cwd":"/tmp/proj-a","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"q?"}]}}' \
+  "$HOOKS_DIR/kb-beat-pretool.sh" claude
 
 # --- 56. KB_TERM_ID_unset_omits_term ----------------------------------------
 if [ "$(printf '%s' "$g_without" | jq -r 'has("term")')" = "false" ]; then
@@ -1625,6 +1734,200 @@ g5_dry g5-r3 "first" >/dev/null
 g5_start g5-r3 resume end
 [ "$(jget "$(g5_dry g5-r3 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: end clears it even with a source" || bad "end kept the marker"
 rm -rf "$G5CACHE" "$G5BIN"
+
+# --- the real send: nothing private on a command line, and who gets the token -----
+# Both shims record their arguments; curl also records its URL, the header lines
+# it reads from `-H @file` and the body it reads from stdin. Synthetic token.
+SECD="$TMPROOT/sec"
+mkdir -p "$SECD/bin" "$SECD/config/kb"
+REAL_JQ="$(command -v jq)"
+cat >"$SECD/bin/jq" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >>"$SECD/jq.argv"
+exec "$REAL_JQ" "\$@"
+SHIM
+cat >"$SECD/bin/curl" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >>"$SECD/curl.argv"
+for a in "\$@"; do url="\$a"; done
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -H) case "\$2" in @*) cat "\${2#@}" ;; *) printf '%s\n' "\$2" ;; esac >>"$SECD/headers"; shift ;;
+    --data-binary) [ "\$2" != "@-" ] || cat >"$SECD/body"; shift ;;
+  esac
+  shift
+done
+printf '%s\n' "\$url" >"$SECD/url.tmp"
+mv "$SECD/url.tmp" "$SECD/url"
+exit 0
+SHIM
+chmod +x "$SECD/bin/jq" "$SECD/bin/curl"
+printf 'tok-synthetic-beat\n' >"$SECD/config/kb/token"
+sec_beat() { # <harness> <event> <payload> <env...>: one real send, waits for it
+  local h="$1" e="$2" p="$3" i
+  shift 3
+  rm -f "$SECD/jq.argv" "$SECD/curl.argv" "$SECD/headers" "$SECD/body" "$SECD/url"
+  printf '%s' "$p" | env -u KB_BEAT_DRYRUN PATH="$SECD/bin:$PATH" XDG_CONFIG_HOME="$SECD/config" \
+    KB_DAEMON_URL="http://127.0.0.1:9" "$@" "${SEC_BEAT:-$BEAT}" "$h" "$e" >/dev/null 2>"$SECD/stderr"
+  for i in $(seq 1 50); do
+    [ -f "$SECD/url" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+sec_auth() { grep -c '^Authorization: Bearer tok-synthetic-beat$' "$SECD/headers" 2>/dev/null; }
+
+SEC_ANSWER="$(printf 'ANSWER-MARKER "quoted"\n\tsecond line \\ end')"
+sec_beat claude turn_end "$("$REAL_JQ" -nc --arg m "$SEC_ANSWER" '{session_id:"sec-1",cwd:"/w",last_assistant_message:$m}')"
+if [ "$(sec_auth)" = 1 ] && [ "$(cat "$SECD/url")" = "http://127.0.0.1:9/api/sessions/beat" ]; then
+  ok "beat: a loopback daemon gets the token, once"
+else bad "beat token (headers: $(tr '\n' '|' <"$SECD/headers" 2>/dev/null) url: $(cat "$SECD/url" 2>/dev/null))"; fi
+if ! grep -q 'tok-synthetic-beat' "$SECD/curl.argv" "$SECD/jq.argv"; then ok "beat: the token is on no command line"; else bad "beat: token in argv"; fi
+if [ "$("$REAL_JQ" -r '.last_line' "$SECD/body")" = "$SEC_ANSWER" ] && ! grep -q 'ANSWER-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the answer arrives byte for byte and is on no command line"
+else bad "beat: answer (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+
+sec_beat claude prompt '{"session_id":"sec-2","cwd":"/w","prompt":"PROMPT-MARKER do it"}'
+if [ "$(jget "$(cat "$SECD/body")" '.first_prompt')" = "PROMPT-MARKER do it" ] && ! grep -q 'PROMPT-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the first prompt is sent and is on no command line"
+else bad "beat: first prompt (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+sec_beat claude blocked '{"session_id":"sec-3","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"Bash","message":"REASON-MARKER","kb_request":{"kind":"question","question":"QUESTION-MARKER?","options":["OPTION-MARKER"]}}'
+if [ "$(jget "$(cat "$SECD/body")" '.detail | [.reason, .request.question, .request.options[0]] | join(" ")')" = "REASON-MARKER QUESTION-MARKER? OPTION-MARKER" ] \
+   && ! grep -q 'REASON-MARKER\|QUESTION-MARKER\|OPTION-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: reason, question and options are sent and are on no command line"
+else bad "beat: request (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+sec_beat claude status '{"session_id":"sec-4","cwd":"/w","title":"TITLE-MARKER","status":{"model":"m1"}}'
+if [ "$(jget "$(cat "$SECD/body")" '[.title, .status.model] | join(" ")')" = "TITLE-MARKER m1" ] && ! grep -q 'TITLE-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the title is sent and is on no command line"
+else bad "beat: title (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+
+SEC_P='{"session_id":"sec-5","cwd":"/w"}'
+rm -f "$XDG_CACHE_HOME/kb/token-withheld.log"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example"
+if [ "$(cat "$SECD/url")" = "https://other.example/api/sessions/beat" ] && ! grep -q '^Authorization' "$SECD/headers"; then
+  ok "beat: a daemon that is neither loopback nor stored gets the beat without the token"
+else bad "beat untrusted (headers: $(tr '\n' '|' <"$SECD/headers" 2>/dev/null))"; fi
+if [ "$(wc -l <"$XDG_CACHE_HOME/kb/token-withheld.log" 2>/dev/null | tr -d ' ')" = 1 ] && [ ! -s "$SECD/stderr" ]; then
+  ok "beat: withholding the token logs one line to a file, none to stderr"
+else bad "beat: withheld log"; fi
+printf 'https://other.example\n' >"$SECD/config/kb/daemon-url"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example/"
+[ "$(sec_auth)" = 1 ] && ok "beat: the URL stored beside the token gets the token" || bad "beat stored URL"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example.evil.example"
+[ "$(sec_auth)" = 0 ] && ok "beat: a longer host than the stored one gets no token" || bad "beat stored prefix"
+rm -f "$SECD/config/kb/daemon-url"
+sec_beat claude tool "$SEC_P" KB_BEAT_PATH="@other.example/x"
+[ "$(cat "$SECD/url")" = "http://127.0.0.1:9/api/sessions/beat" ] && ok "beat: a KB_BEAT_PATH that could change the host is ignored" || bad "beat path (url: $(cat "$SECD/url"))"
+SEC_BEAT="$NOLIB/kb-beat.sh" sec_beat claude tool "$SEC_P"
+if [ -f "$SECD/url" ] && ! grep -q '^Authorization' "$SECD/headers"; then ok "beat: without kb-hook-lib.sh the beat goes out and the token stays"; else bad "beat without lib"; fi
+
+# --- when it happened, and on which host ----------------------------------------------
+o="$(beat_dryrun claude tool "$SEC_P" KB_BEAT_AT=2026-01-02T03:04:05Z)"
+[ "$(jget "$o" '.at')" = "2026-01-02T03:04:05Z" ] && ok "a tool beat carries the time of the call (KB_BEAT_AT)" || bad "KB_BEAT_AT (got: $o)"
+o="$(beat_dryrun claude prompt "$SEC_P" KB_BEAT_AT=2026-01-02T03:04:05Z)"
+[ "$(jget "$o" '.at')" != "2026-01-02T03:04:05Z" ] && ok "KB_BEAT_AT is ignored on any other event" || bad "KB_BEAT_AT on prompt (got: $o)"
+t_before="$(date +%s)"
+o="$(beat_dryrun claude tool "$SEC_P" KB_BEAT_AT=yesterday TZ=Asia/Tokyo)"
+t_after="$(date +%s)"
+t_at="$(jget "$o" '.at | fromdateiso8601')"
+if [ "${t_at:-0}" -ge "$t_before" ] && [ "${t_at:-0}" -le "$t_after" ]; then
+  ok "without a usable KB_BEAT_AT the time is now, in UTC whatever TZ says"
+else bad "at (got: $t_at, want $t_before..$t_after)"; fi
+if want_host="$(hostname -s 2>/dev/null)" && [ -n "$want_host" ]; then
+  [ "$(jget "$o" '.host')" = "$want_host" ] && ok "host is what hostname -s prints" || bad "host (got: $(jget "$o" '.host'), want $want_host)"
+fi
+
+# --- a socket as stdin ------------------------------------------------------------------
+# A Node harness gives its hooks a socket, and /dev/stdin cannot be opened on one.
+if command -v python3 >/dev/null 2>&1; then
+  on_socket() { # <payload> <command...>: run the command with the payload on a socket
+    KB_BEAT_DRYRUN=1 python3 -I -c '
+import socket, subprocess, sys
+ours, theirs = socket.socketpair()
+p = subprocess.Popen(sys.argv[2:], stdin=theirs, stdout=subprocess.PIPE)
+theirs.close()
+ours.sendall(sys.argv[1].encode())
+ours.close()
+sys.stdout.write(p.communicate()[0].decode())' "$@"
+  }
+  o="$(on_socket '{"session_id":"s-sock","cwd":"/w"}' "$BEAT" claude start 2>/dev/null)"
+  [ "$(jget "$o" '.session_id')" = "s-sock" ] && ok "kb-beat.sh reads its payload from a socket" || bad "kb-beat.sh on a socket (got: $o)"
+  o="$(on_socket "$(ptp s-sock Bash)" "$PRETOOL" claude 2>/dev/null)"
+  [ "$(jget "$o" '.detail.tool')" = "Bash" ] && ok "kb-beat-pretool.sh reads its payload from a socket" || bad "kb-beat-pretool.sh on a socket (got: $o)"
+  o="$(on_socket "$(ptp s-sock Bash)" "$BEAT_THROTTLE" claude 2>/dev/null)"
+  [ "$(jget "$o" '.event')" = "tool" ] && ok "kb-beat-throttle.sh reads its payload from a socket" || bad "kb-beat-throttle.sh on a socket (got: $o)"
+fi
+
+# --- what a tool call costs --------------------------------------------------------------
+# shellcheck source=lib-exec-count.sh
+. "$SCRIPT_DIR/lib-exec-count.sh"
+EXB="$TMPROOT/exec-bin"
+export EXEC_LOG="$TMPROOT/exec.log"
+exec_shims "$EXB"
+printf '#!%s\ncat >/dev/null\necho curl >>"$EXEC_LOG"\n' "$BASH" >"$EXB/curl" # the last step of a beat
+: >"$EXEC_LOG"
+ex_payload="$(jq -nc --arg big "$(head -c 100000 /dev/zero | tr '\0' 'x')" \
+  '{session_id:"s-exec",cwd:"/w",tool_name:"Read",tool_input:{file_path:"/w/a"},tool_response:{content:$big}}')"
+ex_call() { # one whole tool call: the PreToolUse gate, then the two PostToolUse ones
+  local h
+  for h in "kb-beat-pretool.sh claude" "kb-capture-throttle.sh" "kb-beat-throttle.sh claude"; do
+    # shellcheck disable=SC2086
+    printf '%s' "$ex_payload" | env -u KB_BEAT_DRYRUN -u KB_CAPTURE_LIVE KB_DAEMON_URL=http://127.0.0.1:9 \
+      PATH="$EXB" "$HOOKS_DIR/"$h
+  done
+}
+ex_call
+for _ in $(seq 1 100); do
+  [ "$(grep -c '^curl$' "$EXEC_LOG")" -ge 2 ] && break
+  sleep 0.1
+done
+[ "$(grep -c '^curl$' "$EXEC_LOG")" = 2 ] && ok "the first call of a tool sends a start beat and a heartbeat" || bad "first call beats ($(exec_names))"
+: >"$EXEC_LOG"
+ex_call
+[ "$(exec_names)" = "bash bash bash jq jq" ] && ok "a quiet tool call starts five programs over all its hooks" || bad "quiet tool call: $(exec_names)"
+
+# --- a beat never holds the tool call ------------------------------------------------------
+# The stand-in beat blocks until the test lets it go, so a hook that waited for it
+# would run into the timeout. An `unblocked` beat is the exception: it is done when
+# the hook returns.
+DET="$TMPROOT/detach"
+mkdir -p "$DET/hooks" "$DET/cache/kb"
+cp "$PRETOOL" "$BEAT_THROTTLE" "$HOOKS_DIR/kb-hook-lib.sh" "$DET/hooks/"
+export DET_GATE="$DET/gate" DET_LOG="$DET/log"
+cat >"$DET/hooks/kb-beat.sh" <<'STUB'
+#!/usr/bin/env bash
+body="$(cat)"
+[ "$2" = unblocked ] || read -r _ <"$DET_GATE"
+printf '%s %s at=%s sid=%s\n' "$2" "${3:-}" "${KB_BEAT_AT:-}" "$(printf '%s' "$body" | jq -r '.session_id')" >>"$DET_LOG"
+STUB
+chmod +x "$DET/hooks/kb-beat.sh"
+mkfifo "$DET_GATE"
+exec 7<>"$DET_GATE" # open for both ends: neither side can hang on the open
+: >"$DET_LOG"
+det() { # <script> <sid> <tool>
+  jq -nc --arg s "$2" --arg t "$3" '{session_id:$s,cwd:"/w",tool_name:$t,tool_input:{file_path:"/w/a"}}' \
+    | env -u KB_BEAT_DRYRUN XDG_CACHE_HOME="$DET/cache" timeout 20 "$DET/hooks/$1" claude 7>&-
+}
+det_wait() { # <lines>
+  local i
+  for i in $(seq 1 100); do [ "$(wc -l <"$DET_LOG" | tr -d ' ')" -ge "$1" ] && return 0; sleep 0.1; done
+  return 1
+}
+det kb-beat-pretool.sh s-det Bash; rc1=$?
+det kb-beat-throttle.sh s-det Edit; rc2=$?
+[ "$rc1$rc2" = 00 ] && [ ! -s "$DET_LOG" ] && ok "a tool-start beat and an edit beat do not hold the tool call" \
+  || bad "a hook waited for its beat (rc=$rc1/$rc2 log=$(cat "$DET_LOG"))"
+printf 'go\ngo\n' >&7
+det_wait 2
+at_re='at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z sid=s-det$'
+if grep -qE "^tool start $at_re" "$DET_LOG" && grep -qE "^tool  $at_re" "$DET_LOG"; then
+  ok "both arrive, each with the time of its call"
+else bad "detached beats (log=$(cat "$DET_LOG"))"; fi
+: >"$DET_LOG"
+: >"$DET/cache/kb/beat-blocked-s-det"
+det kb-beat-throttle.sh s-det Bash
+grep -q '^unblocked ' "$DET_LOG" && ok "an unblocked beat is sent before the hook returns" || bad "unblocked was detached (log=$(cat "$DET_LOG"))"
+exec 7>&-
 
 # --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
 NC="KB_BEAT_CONTENT=0"

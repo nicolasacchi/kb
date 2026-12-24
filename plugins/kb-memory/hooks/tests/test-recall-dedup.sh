@@ -37,7 +37,9 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); printf 'ok      - %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'not ok  - %s\n' "$1"; }
 
-unset KB_HARNESS CLAUDE_PLUGIN_ROOT KB_SESSION_ID KB_RECALL_DEDUP KB_RECALL_SKIP_TRIVIAL KB_RECALL_CONTEXT KB_TURN
+unset KB_HARNESS CLAUDE_PLUGIN_ROOT KB_SESSION_ID KB_RECALL_DEDUP KB_RECALL_SKIP_TRIVIAL KB_RECALL_CONTEXT KB_SLATE_SEED
+# The separate calls, except where a case asks for `kb turn`.
+export KB_TURN=0
 
 mkdir -p "$TMPROOT/bin"
 export LOG="$TMPROOT/calls.log"
@@ -229,7 +231,6 @@ $SENT" "$SENT: what does a <task-notification> block hold?"; do
   if recalled; then ok "recalls a real message: '$(printf '%s' "$p" | tail -n 1)'"; else bad "skipped a real message: $p"; fi
 done
 hook_ctx "$TN" "sid-t" KB_TURN=1
-# The prompt is multi-line, so the flags are not on the `turn` line of the log.
 lanes="$(grep -q '^turn ' "$LOG" && sed -n 's/.*--lanes \([^ ]*\).*/\1/p' "$LOG")"
 if [ "$lanes" = "slate" ]; then ok "KB_TURN=1 notification: lanes=$lanes"; else bad "KB_TURN=1 notification: $(cat "$LOG")"; fi
 

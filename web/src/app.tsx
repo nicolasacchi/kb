@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Navigate,
   Route,
@@ -24,8 +24,15 @@ import Cmdk from "./components/Cmdk";
 import CaptureSheet from "./components/CaptureSheet";
 import Toasts from "./components/Toasts";
 import NotifyHost from "./terminal/notify/NotifyHost";
+import { PulseHost } from "./terminal/pulse/PulseHost";
+import { PeekHost } from "./terminal/peek";
 import ConfirmProvider from "./components/ConfirmProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
+import HostBoundary from "./components/HostBoundary";
+import { DegradedHeader, DegradedSheet, DegradedTabBar } from "./components/degraded";
+import SafeModeStrip from "./components/SafeModeStrip";
+import { useDegradedHosts } from "./lib/degradedHosts";
+import { isSafeMode } from "./lib/safeMode";
 import { useIdentity } from "./hooks/useArtifactHost";
 import { useActiveKb, useExplicitKb } from "./hooks/useActiveKb";
 import { useKbs } from "./hooks/useKbs";
@@ -58,6 +65,8 @@ const SessionsRoute = lazy(() => import("./routes/sessions"));
 const SessionPageRoute = lazy(() => import("./routes/sessionPage"));
 // DISP14 — the Dispatch board (who told which session to do what).
 const DispatchBoardRoute = lazy(() => import("./routes/dispatchBoard"));
+// GSPA1 — the Guests board (keys, what they reached, what left, and pause).
+const GuestsRoute = lazy(() => import("./routes/guests"));
 // BSHELL — the terminal's own page; xterm stays behind TerminalPanel.lazy.
 const TermPageRoute = lazy(() => import("./routes/termPage"));
 // HUBDOOR — the Terminals hub list page and the legacy /term/:id redirect.
@@ -194,6 +203,13 @@ export default function App() {
   // runtime source of truth (see lib/artifactHost.ts).
   const identity = useIdentity();
   const [identityWarnings, setIdentityWarnings] = useState<string[]>([]);
+  // BPH-A1: a region that threw (HostBoundary) joins the same list, so the Header status
+  // popover, the phone tab bar's More mark and the NavSheet status row all say so. The phone
+  // has no floating pill; its NavSheet row + the one-shot toast are the visible places.
+  const degradedHosts = useDegradedHosts();
+  const warnings = useMemo(() => [...identityWarnings, ...degradedHosts], [identityWarnings, degradedHosts]);
+  // BPH-A1: safe mode skips the optional app-wide hosts (see lib/safeMode.ts).
+  const safe = isSafeMode();
   useEffect(() => {
     if (!identity) return;
     const w = verifyAgainstIdentity(identity);
@@ -257,14 +273,30 @@ export default function App() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <Header
-        onOpenCmdk={() => setCmdkOpen(true)}
-        onToggleDrawer={() => setDrawerOpen((o) => !o)}
-        menuOpen={drawerOpen && isMobile}
-        warnings={identityWarnings}
-      />
-      <DaemonDownBanner />
-      <NewBuildNotice />
+      {/* BPH-A1 (invariant #32): every app-wide region below sits in its own labeled
+          HostBoundary, so one region throwing degrades that region instead of unmounting
+          the root. app.boundaries.test.ts fails when a host is mounted outside one. */}
+      {safe && (
+        <HostBoundary label="safe-mode-strip">
+          <SafeModeStrip />
+        </HostBoundary>
+      )}
+      <HostBoundary label="header" fallback={<DegradedHeader />}>
+        <Header
+          onOpenCmdk={() => setCmdkOpen(true)}
+          onToggleDrawer={() => setDrawerOpen((o) => !o)}
+          menuOpen={drawerOpen && isMobile}
+          warnings={warnings}
+        />
+      </HostBoundary>
+      <HostBoundary label="daemon-banner">
+        <DaemonDownBanner />
+      </HostBoundary>
+      {!safe && (
+        <HostBoundary label="new-build-notice">
+          <NewBuildNotice />
+        </HostBoundary>
+      )}
       {/* One Suspense at the Routes boundary: React Router renders exactly one
           matched lazy element, so a single fallback covers every route's chunk
           fetch. The fallback reuses .body/.empty so layout doesn't jump. */}
@@ -360,6 +392,14 @@ export default function App() {
           element={
             <RailShell rail={false}>
               <DispatchBoardRoute />
+            </RailShell>
+          }
+        />
+        <Route
+          path="/guests"
+          element={
+            <RailShell rail={false}>
+              <GuestsRoute />
             </RailShell>
           }
         />
@@ -496,41 +536,75 @@ export default function App() {
           phone the NavSheet's status row opens the same DaemonDetail (no
           floating pill, PH2SHELLA). */}
       {isMobile && !isDetail && (
-        <BottomTabBar
-          onToggleDrawer={() => {
-            setNavPanel(null);
-            setDrawerOpen((o) => !o);
-          }}
-          moreOpen={drawerOpen}
-          warnings={identityWarnings}
-        />
+        <HostBoundary label="tab-bar" fallback={<DegradedTabBar />}>
+          <BottomTabBar
+            onToggleDrawer={() => {
+              setNavPanel(null);
+              setDrawerOpen((o) => !o);
+            }}
+            moreOpen={drawerOpen}
+            warnings={warnings}
+          />
+        </HostBoundary>
       )}
-      <HotkeyRoot />
-      {cmdkOpen && <Cmdk kb={activeKb} onClose={() => setCmdkOpen(false)} />}
-      {captureOpen && <CaptureSheet onClose={() => setCaptureOpen(false)} />}
-      <NavSheet open={drawerOpen && isMobile} onClose={() => setDrawerOpen(false)}>
-        <NavList
-          onNavigate={() => setDrawerOpen(false)}
-          onOpenPanel={(p) => {
-            setDrawerOpen(false);
-            setNavPanel(p);
-          }}
-          warnings={identityWarnings}
-        />
-        {!isDetail && (
-          <Disclosure title="Filters" defaultOpen={loc.pathname === "/"} className="kb-navsheet__filters">
-            <Sidebar />
-          </Disclosure>
-        )}
-      </NavSheet>
+      <HostBoundary label="hotkeys">
+        <HotkeyRoot />
+      </HostBoundary>
+      {cmdkOpen && (
+        <HostBoundary label="cmdk">
+          <Cmdk kb={activeKb} onClose={() => setCmdkOpen(false)} />
+        </HostBoundary>
+      )}
+      {captureOpen && (
+        <HostBoundary label="capture">
+          <CaptureSheet onClose={() => setCaptureOpen(false)} />
+        </HostBoundary>
+      )}
+      <HostBoundary label="nav-sheet" fallback={<DegradedSheet open={drawerOpen && isMobile} onClose={() => setDrawerOpen(false)} />}>
+        <NavSheet open={drawerOpen && isMobile} onClose={() => setDrawerOpen(false)}>
+          <NavList
+            onNavigate={() => setDrawerOpen(false)}
+            onOpenPanel={(p) => {
+              setDrawerOpen(false);
+              setNavPanel(p);
+            }}
+            warnings={warnings}
+          />
+          {!isDetail && (
+            <Disclosure title="Filters" defaultOpen={loc.pathname === "/"} className="kb-navsheet__filters">
+              <Sidebar />
+            </Disclosure>
+          )}
+        </NavSheet>
+      </HostBoundary>
       {isMobile && (
-        <NavPanelHost panel={navPanel} warnings={identityWarnings} onClose={() => setNavPanel(null)} />
+        <HostBoundary label="nav-panel">
+          <NavPanelHost panel={navPanel} warnings={warnings} onClose={() => setNavPanel(null)} />
+        </HostBoundary>
       )}
-      <Toasts />
-      {/* Outside the route boundary: a throw here must not unmount the app. */}
-      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="notify">
-        <NotifyHost />
-      </ErrorBoundary>
+      <HostBoundary label="toasts">
+        <Toasts />
+      </HostBoundary>
+      {/* An invisible host (renders null): the HostBoundary reports a throw on the
+          status pill instead of unmounting the app. Skipped in safe mode. */}
+      {!safe && (
+        <HostBoundary label="notify">
+          <NotifyHost />
+        </HostBoundary>
+      )}
+      {/* TERMUI: the in-memory live-status history behind the rail charts, and the one
+          hover-preview card. App-wide hosts with no view of their own: the same guard and the
+          same safe-mode skip as the notifier. */}
+      {!safe && (
+        <HostBoundary label="pulse">
+          <PulseHost />
+        </HostBoundary>
+      )}
+      {!safe && (
+        <HostBoundary label="peek">
+          <PeekHost />
+        </HostBoundary>
+      )}
     </div>
     </ConfirmProvider>
     </QueryStatsProvider>

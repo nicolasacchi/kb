@@ -5,7 +5,7 @@
 
 The complete route table, extracted from the router declaration. The narrative API guide (auth, shapes, examples) lives in [docs/http-api.md](http-api.md); generated request/response types live in [web/src/api/generated/](../web/src/api/generated/).
 
-Everything below is served from the `/api` tree (bearer-auth with loopback bypass). Three surfaces sit outside it: the top-level fallback (`<id>.artifacts.<suffix>` hosts dispatch to the sandboxed artifact server, anything else serves the SPA shell); an unauthenticated `GET /healthz` liveness probe (`{status, daemon, uptime_secs, kbs}`) mounted on the top-level router so it bypasses bearer-auth + rate-limiting; and `POST /capture` (U2, v0.25 quick capture) — the Web Share Target action, which the browser posts to bare `/capture` (no `/api` prefix). Despite living outside the nest, `/capture` carries the SAME bearer-auth + loopback bypass as the `/api` tree via an explicit `route_layer` in router.rs; see `routes::capture` for the shared handler core with `POST /api/kb/{kb}/capture` below.
+Everything below is served from the `/api` tree (bearer-auth with loopback bypass). Three surfaces sit outside it: the top-level fallback (`<id>.artifacts.<suffix>` hosts dispatch to the sandboxed artifact server, anything else serves the SPA shell); an unauthenticated `GET /healthz` liveness probe (`{status, daemon, uptime_secs, kbs}`) mounted on the top-level router so it bypasses bearer-auth + rate-limiting; and `POST /capture` (U2, v0.25 quick capture) — the Web Share Target action, which the browser posts to bare `/capture` (no `/api` prefix). Despite living outside the nest, `/capture` carries the SAME bearer-auth + loopback bypass as the `/api` tree via an explicit `route_layer` in router.rs; see `routes::capture` for the shared handler core with `POST /api/kb/{kb}/capture` below. Four more things are not rows of the table: `GET /metrics` (Prometheus text, its own router with the same auth as `GET /api/metrics`), the `/api/` trailing-slash router, and two Host-diverted surfaces that are not `.route(`s: the reader Host (`/r/<token>/...`, answered from the fallback) and the guest Host (`/g/v1`, the outermost `guest_boundary` layer).
 
 | Method | Path | Handler |
 |---|---|---|
@@ -47,6 +47,15 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
+| GET | `/api/guest` | `routes::guest_api::overview` |
+| GET | `/api/guest/drops` | `routes::guest_api::drops_list` |
+| GET | `/api/guest/drops/{id}` | `routes::guest_api::drop_get` |
+| POST | `/api/guest/drops/{id}/promote` | `routes::guest_api::promote` |
+| POST | `/api/guest/drops/{id}/reject` | `routes::guest_api::reject` |
+| POST | `/api/guest/drops/{id}/restore` | `routes::guest_api::restore` |
+| GET | `/api/guest/log` | `routes::guest_api::log` |
+| POST | `/api/guest/pause` | `routes::guest_api::pause` |
+| POST | `/api/guest/resume` | `routes::guest_api::resume` |
 | GET | `/api/identity` | `routes::identity::get` |
 | GET | `/api/inbox` | `routes::inbox::list` |
 | DELETE | `/api/kb/{kb}` | `routes::drop::delete` |
@@ -57,6 +66,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/kb/{kb}/artifacts/{id}` | `routes::artifacts::delete` |
 | PUT | `/api/kb/{kb}/artifacts/{id}/content` | `routes::artifacts::put_content` |
 | GET | `/api/kb/{kb}/artifacts/{id}/diff` | `routes::versions::diff` |
+| PUT | `/api/kb/{kb}/artifacts/{id}/mark` | `routes::history::put_mark` |
 | PATCH | `/api/kb/{kb}/artifacts/{id}/meta` | `routes::artifacts::patch_meta` |
 | GET | `/api/kb/{kb}/artifacts/{id}/prompt` | `routes::prompt::get` |
 | GET | `/api/kb/{kb}/artifacts/{id}/reading` | `routes::history::get_reading` |
@@ -274,6 +284,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/slates/{slug}/reopen` | `routes::slates::reopen` |
 | POST | `/api/slates/{slug}/rotate` | `routes::slates::rotate` |
 | GET | `/api/stats` | `routes::stats::cross` |
+| GET | `/api/term-launches` | `terminal::launches::list` |
+| POST | `/api/term-launches` | `terminal::launches::add` |
+| DELETE | `/api/term-launches/{id}` | `terminal::launches::delete` |
+| PATCH | `/api/term-launches/{id}` | `terminal::launches::patch` |
 | GET | `/api/term-prompts/{project}` | `terminal::prompts::list` |
 | POST | `/api/term-prompts/{project}` | `terminal::prompts::add` |
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
@@ -285,9 +299,12 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
+| POST | `/api/terms/search` | `terminal::search::search` |
+| PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |
+| POST | `/api/terms/{id}/exec` | `terminal::exec::exec` |
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
 | POST | `/api/terms/{id}/files` | `terminal::upload::terms_files` |
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
@@ -310,4 +327,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_300 routes._
+_317 routes._

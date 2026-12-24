@@ -1,11 +1,13 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";
+import { openReader, seedReaderMode } from "./fixtures/reader";
 
 // CVFIND - find in the Conversation view. The daemon's `/view` read is mocked with SYNTHETIC turns
 // (120 turns, a tail window of 40) and answers `conv_q` like the server's find: matches over prompt
 // text only. The xterm, the panel wiring, the list and the find slot are real. CHROMIUM desktop only.
+// The reader is opened by its icon and is full screen here (its default).
 
 interface Stats {
   inputs: string[];
@@ -105,35 +107,13 @@ async function mockView(page: Page): Promise<Mock> {
   return mock;
 }
 
-const screenRect = (page: Page) =>
-  page.evaluate(() => {
-    const b = document.querySelector(".xterm-screen")!.getBoundingClientRect();
-    return { x: b.x, y: b.y, w: b.width, h: b.height };
-  });
-
-async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void> {
-  const g = await screenRect(page);
-  await page.mouse.move(g.x + g.w / 2, g.y + 40);
-  for (let i = 0; i < rep; i += 1) {
-    await page.mouse.wheel(0, deltaY);
-    await page.waitForTimeout(40);
-  }
-}
-
-async function openByWheel(page: Page): Promise<void> {
-  await wheelOverTerm(page, -30);
-  await page.waitForTimeout(600);
-  await wheelOverTerm(page, -300, 4);
-  await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-}
-
 async function open(page: Page): Promise<{ stats: Stats; mock: Mock }> {
   const stats = (await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX })) as Stats;
   const mock = await mockView(page);
   await page.goto(`${BASE}/term/${TERM_ID}`);
   await expect(page.locator(HOST)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await awaitFitSettled(page);
-  await openByWheel(page);
+  await openReader(page);
   return { stats, mock };
 }
 
@@ -201,7 +181,7 @@ test.describe("CVFIND desktop 1280x720", () => {
     await expect(page.locator('[data-testid="convview-fold"]', { hasText: "second tool call" })).toBeVisible();
   });
 
-  test("Esc clears the find first and the keyboard goes back to the terminal", async ({ page }) => {
+  test("Esc clears the find first and the keyboard stays in the reader, on its list; a typed character still goes to the prompt", async ({ page }) => {
     const { stats } = await open(page);
     await typeQuery(page, PROMPT_NEEDLE);
     await expect(page.locator('[data-testid="convview-find-g1-hit"]')).toHaveCount(1, { timeout: 10_000 });
@@ -209,18 +189,33 @@ test.describe("CVFIND desktop 1280x720", () => {
     await expect(page.locator(INPUT)).toHaveValue("");
     await expect(page.locator(VIEW)).toBeVisible();
     await expect(page.locator('[data-testid="convview-find-panel"]')).toHaveCount(0);
-    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator(SCROLL)).toBeFocused();
     await page.keyboard.type("hello");
     await expect.poll(() => typed(stats)).toContain("hello");
   });
 
-  test("Esc on an empty find hands focus to the terminal, the next Esc closes the view", async ({ page }) => {
-    await open(page);
+  test("Esc on an empty find hands the keyboard to the reader's list; the next Esc closes the reader and the agent does not get it", async ({ page }) => {
+    const { stats } = await open(page);
     await page.locator(INPUT).click();
     await page.keyboard.press("Escape");
-    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect(page.locator(SCROLL)).toBeFocused();
     await expect(page.locator(VIEW)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.locator(VIEW)).toHaveCount(0);
+    expect(typed(stats), "both were the reader's keys").not.toContain("\u001b");
+    // Closed, the keyboard is the terminal's again.
+    await page.keyboard.type("z");
+    await expect.poll(() => typed(stats)).toContain("z");
+  });
+
+  // R9: while the reader is open the panel's Find is the READER's find; the terminal's own is for the closed state.
+  test("the panel's Find icon opens and focuses the reader's own find, not the terminal's", async ({ page }) => {
+    // In the pane, where the panel's title bar (and its Find icon) is there beside the open reader.
+    await seedReaderMode(page, "pane");
+    await open(page);
+    await page.locator('[data-testid="kb-term-find-toggle"]').click();
+    await expect(page.locator(INPUT)).toBeFocused();
+    await expect(page.locator('[data-testid="kb-term-find-input"]')).toHaveCount(0);
+    await expect(page.locator(VIEW)).toBeVisible();
   });
 });

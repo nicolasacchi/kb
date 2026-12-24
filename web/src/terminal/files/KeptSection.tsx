@@ -10,10 +10,12 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
+import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KeptFile } from "../../api/generated/KeptFile";
 import { artifactHref } from "../../lib/artifactHref";
 import { toast } from "../../lib/toast";
+import { useDraft } from "../drafts";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, uploadMessage } from "./filesApi";
@@ -55,12 +57,12 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
       const a = await sendKeptToTerminal(termId, f, { transport: currentUploadTransport(), signal: ac.signal });
       addRecent(termId, a);
       // The same up/ listing key the Files tab's own uploads refresh.
-      void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+      invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
       if (alive.current) setSent(a);
     } catch (e) {
       if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
         // A cancel is not a failure, but the upload may have landed first.
-        void qc.invalidateQueries({ queryKey: ["term", "files", termId, "up"] });
+        invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
         if (alive.current) setErr(SEND_CANCELLED);
       } else {
         const msg = uploadMessage(e);
@@ -120,7 +122,7 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
 }
 
 export function KeptSection({ termId }: { termId: string }): ReactElement {
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useDraft(termId, "kept-filter");
   const q = useInfiniteQuery({
     queryKey: KEPT_KEY,
     queryFn: ({ pageParam, signal }) => fetchKeptPage(pageParam, signal),

@@ -62,6 +62,31 @@ struct FakeRunner {
     socket: std::path::PathBuf,
 }
 
+/// The reply to a one-shot op: its script, or for an unscripted `exists`
+/// what the scripted `list` says about that id (a real runner answers both
+/// from the same holder sockets).
+fn scripted_reply(
+    replies: &std::collections::HashMap<String, String>,
+    req: &serde_json::Value,
+    unscripted: &str,
+) -> String {
+    let op = req["op"].as_str().unwrap_or_default();
+    if let Some(reply) = replies.get(op) {
+        return reply.clone();
+    }
+    if op == "exists" {
+        let list = replies
+            .get("list")
+            .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .unwrap_or_default();
+        let exists = list["data"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == req["id"]));
+        return format!("{{\"status\":\"ok\",\"data\":{{\"exists\":{exists}}}}}");
+    }
+    unscripted.to_string()
+}
+
 fn spawn_fake(
     dir: &std::path::Path,
     replies: std::collections::HashMap<String, String>,
@@ -89,16 +114,12 @@ fn spawn_fake(
                 }
                 let parsed: serde_json::Value =
                     serde_json::from_str(line.trim()).unwrap_or_default();
-                let op = parsed
-                    .get("op")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_default();
+                let reply = scripted_reply(
+                    &replies,
+                    &parsed,
+                    "{\"status\":\"err\",\"code\":\"not-found\",\"message\":\"no script\"}",
+                );
                 sink.lock().unwrap().push(parsed);
-                let reply = replies.get(&op).cloned().unwrap_or_else(|| {
-                    "{\"status\":\"err\",\"code\":\"not-found\",\"message\":\"no script\"}"
-                        .to_string()
-                });
                 let mut stream = reader.into_inner();
                 let _ = stream.write_all(reply.as_bytes()).await;
                 let _ = stream.write_all(b"\n").await;
@@ -227,7 +248,7 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
     let (_tmp, addr) = boot(TerminalSection::default(), &fake, false).await;
     let c = client();
     let origin = origin_header(addr);
-    // All fourteen routes with valid Origin+intent → 404 empty body, no
+    // Every route with valid Origin+intent → 404 empty body, no
     // content-type, fake runner saw 0 connections.
     let routes: Vec<(&str, &str, Option<&str>)> = vec![
         ("GET", "/api/terms", None),
@@ -260,10 +281,13 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
             Some("{\"cols\":80,\"rows\":24}"),
         ),
         ("POST", "/api/terms/abcd1234/viewer-close", Some("{}")),
+        ("PATCH", "/api/terms/abcd1234", Some("{\"pinned\":true}")),
+        ("POST", "/api/terms/search", Some("{\"text\":\"needle\"}")),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
             "GET" => c.get(format!("{}{}", base_url(addr), path)),
+            "PATCH" => c.patch(format!("{}{}", base_url(addr), path)),
             _ => c.post(format!("{}{}", base_url(addr), path)),
         }
         .header("Origin", origin.clone())
@@ -295,6 +319,278 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
         0,
         "a disabled daemon must never dial the runner"
     );
+}
+
+fn patch_meta(
+    c: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    id: &str,
+    body: &str,
+) -> reqwest::RequestBuilder {
+    c.patch(format!("{}/api/terms/{id}", base_url(addr)))
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+}
+
+/// PATCH as the web app sends it: the page's own Origin and the intent.
+async fn set_meta(addr: std::net::SocketAddr, id: &str, body: &str) -> reqwest::Response {
+    patch_meta(&client(), addr, id, body)
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The gate row of `PATCH /api/terms/{id}`: every refusal of the other
+/// terminal writes, before the runner is dialled.
+#[tokio::test]
+async fn meta_route_gate_refusals_never_dial_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let c = client();
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    // (Origin, intent, Authorization, the refusal)
+    let cases = [
+        (Some(own.as_str()), None, None, "terminal-intent-required"),
+        (
+            Some(own.as_str()),
+            Some("nope"),
+            None,
+            "terminal-intent-required",
+        ),
+        (None, Some("terminal"), None, "terminal-origin-refused"),
+        (
+            // A write from a foreign origin stops at the daemon's own guard, before the terminal gate.
+            Some("https://evil.example"),
+            Some("terminal"),
+            None,
+            "urn:kb:errors:origin-refused",
+        ),
+        (
+            Some("http://x.artifacts.localhost"),
+            Some("terminal"),
+            None,
+            "origin-refused",
+        ),
+        (
+            Some(own.as_str()),
+            Some("terminal"),
+            Some(token.as_str()),
+            "terminal-token-refused",
+        ),
+    ];
+    for (origin, intent, auth, refusal) in cases {
+        let mut req = patch_meta(&c, addr, TERM_ID, "{\"label\":\"x\"}");
+        for (name, value) in [
+            ("Origin", origin),
+            ("x-kb-intent", intent),
+            ("Authorization", auth),
+        ] {
+            if let Some(value) = value {
+                req = req.header(name, value);
+            }
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(
+            resp.status().as_u16(),
+            403,
+            "{origin:?} {intent:?} {refusal}"
+        );
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, refusal);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn meta_route_refuses_a_bad_request_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    for (id, body) in [
+        ("BAD_ID", "{\"pinned\":true}"),
+        (TERM_ID, ""),
+        (TERM_ID, "{}"),
+        (TERM_ID, "[]"),
+        (TERM_ID, "{\"pinned\":null}"),
+        (TERM_ID, "{\"pinned\":\"yes\"}"),
+        (TERM_ID, "{\"label\":7}"),
+        (TERM_ID, "{\"label\":\"x\",\"title\":\"y\"}"),
+    ] {
+        let resp = set_meta(addr, id, body).await;
+        assert_eq!(resp.status().as_u16(), 400, "{id} {body}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+/// What was sent reaches the runner as one op: an absent key stays absent,
+/// `null` is the empty label that clears it, and the text is not touched on
+/// the way. The answer is the runner's.
+#[tokio::test]
+async fn meta_route_relays_exactly_what_was_sent() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "set_meta".to_string(),
+        ok_reply("{\"label\":\"kept\",\"pinned\":true}"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let text = " #{pane_pid} #(id); \"q\"\t";
+    let cases = [
+        (
+            serde_json::json!({"label": text, "pinned": true}),
+            serde_json::json!({"op": "set_meta", "id": TERM_ID, "label": text, "pinned": true}),
+        ),
+        (
+            serde_json::json!({"label": null}),
+            serde_json::json!({"op": "set_meta", "id": TERM_ID, "label": ""}),
+        ),
+        (
+            serde_json::json!({"pinned": false}),
+            serde_json::json!({"op": "set_meta", "id": TERM_ID, "pinned": false}),
+        ),
+    ];
+    for (body, want) in cases {
+        let resp = set_meta(addr, TERM_ID, &body.to_string()).await;
+        assert_eq!(resp.status().as_u16(), 200, "{body}");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(
+            answer,
+            serde_json::json!({"label": "kept", "pinned": true}),
+            "{body}"
+        );
+        assert_eq!(fake.reqs.lock().unwrap().last(), Some(&want));
+    }
+    assert_eq!(
+        fake.conns.load(Ordering::SeqCst),
+        3,
+        "one runner call per write"
+    );
+}
+
+#[tokio::test]
+async fn meta_route_maps_an_unknown_terminal_and_an_older_runner() {
+    let too_old = "bad request: unknown variant `set_meta`, expected one of `list`, `launch`";
+    let other = "bad request: unknown variant `zzz`, expected one of `list`";
+    for (reply, status, urn) in [
+        (
+            err_reply("not-found", "no session abcd1234"),
+            404,
+            "urn:kb:errors:terminal-not-found",
+        ),
+        (
+            err_reply("bad-request", too_old),
+            409,
+            "urn:kb:errors:terminal-runner-too-old",
+        ),
+        (
+            err_reply("bad-request", other),
+            400,
+            "urn:kb:errors:bad-request",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = [("set_meta".to_string(), reply.clone())].into();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = set_meta(addr, TERM_ID, "{\"label\":\"x\"}").await;
+        assert_eq!(resp.status().as_u16(), status, "{reply}");
+        let problem: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(problem["type"], urn, "{reply}");
+    }
+}
+
+/// One accepted write is one `term.state` (the event every page reads the
+/// terminals list again on), and it carries no label; a refused one is none.
+#[tokio::test]
+async fn meta_route_emits_one_text_free_event_per_accepted_write() {
+    const LABEL: &str = "synthetic-label-sentinel";
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "set_meta".to_string(),
+        ok_reply(&format!("{{\"label\":\"{LABEL}\",\"pinned\":false}}")),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let mut stream = client()
+        .get(format!(
+            "{}/api/events?types=term.created,term.ended,term.state",
+            base_url(addr)
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+    let refused = set_meta(addr, TERM_ID, "{}").await;
+    assert_eq!(refused.status().as_u16(), 400);
+    for id in [TERM_ID, "efgh5678"] {
+        let body = format!("{{\"label\":\"{LABEL}\"}}");
+        assert_eq!(set_meta(addr, id, &body).await.status().as_u16(), 200);
+    }
+    // Read until the second write's event: whatever came before it is all
+    // that the refused and the first write emitted.
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(raw.contains("efgh5678") && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("the stream ended early ({other:?}): {raw}"),
+        }
+    }
+    assert!(!raw.contains(LABEL), "no label on an event: {raw}");
+    let payloads: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+        .map(|event| event["payload"].clone())
+        .filter(|payload| payload["state"].is_string())
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            serde_json::json!({"id": TERM_ID, "state": "live"}),
+            serde_json::json!({"id": "efgh5678", "state": "live"}),
+        ],
+        "{raw}"
+    );
+}
+
+/// The list relays the label, the pin and the title a runner reports, and
+/// adds none of the three to the row of a runner that does not.
+#[tokio::test]
+async fn the_list_relays_label_pin_and_title_and_never_invents_them() {
+    let mut known: serde_json::Value =
+        serde_json::from_str(&list_reply(&[TERM_ID, "efgh5678"])).unwrap();
+    known["data"][0]["label"] = "release".into();
+    known["data"][0]["pinned"] = false.into();
+    known["data"][0]["title"] = serde_json::Value::Null;
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list".to_string(), known.to_string());
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .get(format!("{}/api/terms", base_url(addr)))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    let row = v["terms"][0].as_object().unwrap();
+    assert_eq!(row["label"], "release");
+    assert_eq!(row["pinned"], false);
+    assert_eq!(row.get("title"), Some(&serde_json::Value::Null));
+    let older = v["terms"][1].as_object().unwrap();
+    for key in ["label", "pinned", "title"] {
+        assert!(older.get(key).is_none(), "{key} must stay absent");
+    }
 }
 
 /// A same-origin browser `fetch()` GET carries no `Origin`. With the
@@ -549,6 +845,7 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/abcd1234/release-size", "{}"),
         ("/abcd1234/resize", "{\"cols\":80,\"rows\":24}"),
         ("/abcd1234/viewer-close", "{}"),
+        ("/search", "{\"text\":\"needle\"}"),
     ];
     for (suffix, body) in &posts {
         for intent in [None, Some("nope")] {
@@ -1473,7 +1770,7 @@ async fn every_relay_carries_the_exact_runner_request() {
     );
     assert_eq!(
         drive(&fake, addr, "POST", &format!("/{id}/ticket"), "{}").await,
-        vec![serde_json::json!({"op": "list"})]
+        vec![serde_json::json!({"op": "exists", "id": id})]
     );
     assert_eq!(
         drive(
@@ -1704,6 +2001,102 @@ async fn kb_grammar_ids_the_runner_rejects_or_does_not_know_map_to_4xx_never_502
             );
         }
     }
+}
+
+/// BPH-A4: `POST …/kill?only=stale` is a reap-only request. The runner is
+/// sent `reap` (never `kill`, never a viewer close); success is a 200, a
+/// holder that answers is the typed 409 `terminal-not-stale`, and a runner
+/// that predates the op is the typed 409 `terminal-reap-unsupported` with NO
+/// fall back to a kill.
+#[tokio::test]
+async fn reap_only_kill_sends_reap_and_never_a_kill() {
+    async fn run(reply: Option<&str>) -> (u16, String, Vec<String>) {
+        let mut replies = std::collections::HashMap::new();
+        if let Some(r) = reply {
+            replies.insert("reap".to_string(), r.to_string());
+        }
+        // A kill must never be asked for; if it were, this would say ok.
+        replies.insert(
+            "kill".to_string(),
+            ok_reply("{\"exit_code\":null,\"forced\":false}"),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = client()
+            .post(format!(
+                "{}/api/terms/{TERM_ID}/kill?only=stale",
+                base_url(addr)
+            ))
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        let (status, text) = body_text(resp).await;
+        let ops = fake
+            .reqs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r["op"].as_str().unwrap().to_string())
+            .collect();
+        (status, text, ops)
+    }
+
+    let (status, _text, ops) = run(Some(&ok_reply("{\"stale_removed\":true}"))).await;
+    assert_eq!(status, 200);
+    assert_eq!(ops, vec!["reap".to_string()], "only the reap op, no kill");
+
+    let (status, text, ops) = run(Some(
+        "{\"status\":\"err\",\"code\":\"not-stale\",\"message\":\"the holder of abcd1234 answers; nothing was removed\"}",
+    ))
+    .await;
+    assert_eq!(status, 409);
+    assert_problem(&text, "urn:kb:errors:terminal-not-stale");
+    assert!(
+        text.contains("answers"),
+        "the runner's words reach the SPA: {text}"
+    );
+    assert_eq!(ops, vec!["reap".to_string()]);
+
+    // An old runner: the op is an unknown variant. Refused, never a kill.
+    let (status, text, ops) = run(Some(
+        "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"bad request: unknown variant `reap`, expected one of `list`, `launch`\"}",
+    ))
+    .await;
+    assert_eq!(status, 409);
+    assert_problem(&text, "urn:kb:errors:terminal-reap-unsupported");
+    assert_eq!(ops, vec!["reap".to_string()], "no fall back to kill");
+}
+
+/// BPH-A4: any `only` value but `stale` is a 400 that never reaches the
+/// runner, and a plain kill (no query) still sends `kill`.
+#[tokio::test]
+async fn kill_only_param_is_closed_and_the_plain_kill_is_unchanged() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "kill".to_string(),
+        ok_reply("{\"exit_code\":null,\"forced\":false}"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .post(format!(
+            "{}/api/terms/{TERM_ID}/kill?only=all",
+            base_url(addr)
+        ))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    let resp = post_json(addr, &format!("/{TERM_ID}/kill"), "{}").await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(fake.reqs.lock().unwrap()[0]["op"], "kill");
 }
 
 /// `tracing-subscriber` writer that retains every line the server logs.
@@ -2672,6 +3065,348 @@ async fn term_prompts_emit_exactly_one_text_free_event_per_durable_mutation() {
 }
 
 // ---------------------------------------------------------------------------
+// The saved launches — `/api/term-launches[/{id}]`, one daemon-owned list.
+// Same gate and same store rules as the prompt queue; storing one never dials
+// the runner.
+// ---------------------------------------------------------------------------
+
+const TL_SENTINEL: &str = "synthetic-launch-sentinel-88b2";
+const TL_ITEM: &str = "l_0123456789ab";
+const TL_BODY: &str = "{\"name\":\"demo\",\"harness\":\"claude\",\"cwd\":\"/srv/demo\"}";
+
+fn tl_url(addr: std::net::SocketAddr, suffix: &str) -> String {
+    format!("{}/api/term-launches{suffix}", base_url(addr))
+}
+
+/// A browser-shaped mutation: own Origin + intent + JSON.
+fn tl_req(
+    c: &reqwest::Client,
+    method: reqwest::Method,
+    addr: std::net::SocketAddr,
+    suffix: &str,
+) -> reqwest::RequestBuilder {
+    c.request(method, tl_url(addr, suffix))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+}
+
+/// The four routes as `(method, suffix, body)`, each otherwise acceptable.
+fn tl_routes() -> Vec<(reqwest::Method, String, Option<&'static str>)> {
+    vec![
+        (reqwest::Method::GET, String::new(), None),
+        (reqwest::Method::POST, String::new(), Some(TL_BODY)),
+        (
+            reqwest::Method::PATCH,
+            format!("/{TL_ITEM}"),
+            Some("{\"name\":\"other\"}"),
+        ),
+        (reqwest::Method::DELETE, format!("/{TL_ITEM}"), None),
+    ]
+}
+
+fn tl_file(tmp: &tempfile::TempDir) -> Option<std::path::PathBuf> {
+    find_file(tmp.path(), "term-launches.json")
+}
+
+#[tokio::test]
+async fn disabled_by_default_returns_bodiless_404_on_every_term_launches_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (tmp, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let c = client();
+    for (m, suffix, body) in tl_routes() {
+        let mut req = tl_req(&c, m.clone(), addr, &suffix).header("If-Match", "\"0\"");
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        let (status, text) = body_text(req.send().await.unwrap()).await;
+        assert_eq!(status, 404, "{m} {suffix}");
+        assert!(text.is_empty(), "{m} {suffix} must be bodiless, got {text}");
+    }
+    assert!(tl_file(&tmp).is_none(), "a disabled tier writes nothing");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn every_term_launches_route_enforces_intent_and_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let own = origin_header(addr);
+    for (m, suffix, body) in tl_routes() {
+        let send = |origin: Option<&str>, intent: Option<&str>| {
+            let mut req = c
+                .request(m.clone(), tl_url(addr, &suffix))
+                .header("Content-Type", "application/json")
+                .header("If-Match", "\"0\"");
+            if let Some(o) = origin {
+                req = req.header("Origin", o);
+            }
+            if let Some(i) = intent {
+                req = req.header("x-kb-intent", i);
+            }
+            if let Some(b) = body {
+                req = req.body(b);
+            }
+            req.send()
+        };
+        let refused = |resp: reqwest::Response, urn: &'static str| async move {
+            let (status, text) = body_text(resp).await;
+            assert_eq!(status, 403, "{urn}: {text}");
+            assert_problem(&text, urn);
+        };
+        for intent in [None, Some("nope")] {
+            let resp = send(Some(&own), intent).await.unwrap();
+            refused(resp, "terminal-intent-required").await;
+        }
+        let resp = send(Some("https://evil.example"), Some("terminal"))
+            .await
+            .unwrap();
+        refused(resp, "origin-refused").await;
+        // Without an Origin only the same-origin GET is admitted.
+        let resp = send(None, Some("terminal")).await.unwrap();
+        if m == reqwest::Method::GET {
+            assert_eq!(resp.status().as_u16(), 200);
+        } else {
+            refused(resp, "terminal-origin-refused").await;
+        }
+    }
+    assert!(tl_file(&tmp).is_none(), "a refused request writes nothing");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn term_launches_refuse_token_callers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let c = client();
+    for (m, suffix, body) in tl_routes() {
+        // The SPA-shaped request is otherwise perfect.
+        let mut req = tl_req(&c, m.clone(), addr, &suffix)
+            .header("If-Match", "\"0\"")
+            .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"));
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        let (status, text) = body_text(req.send().await.unwrap()).await;
+        assert_eq!(status, 403, "{m} {suffix} via bearer");
+        assert_problem(&text, "terminal-token-refused");
+    }
+    assert!(tl_file(&tmp).is_none());
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn term_launches_if_match_flow_and_bounds_over_http() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let etag = |r: &reqwest::Response| {
+        r.headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+
+    let resp = tl_req(&c, reqwest::Method::GET, addr, "")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(etag(&resp).as_deref(), Some("\"0\""));
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v, serde_json::json!({ "rev": 0, "items": [] }));
+    assert!(tl_file(&tmp).is_none(), "a GET creates no file");
+
+    let resp = tl_req(&c, reqwest::Method::POST, addr, "")
+        .body(
+            serde_json::json!({
+                "name": "demo", "harness": "claude", "cwd": "/srv/demo",
+                "renderer": "fullscreen", "prompt": TL_SENTINEL,
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 201);
+    assert_eq!(etag(&resp).as_deref(), Some("\"1\""));
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v["items"][0]["prompt"], TL_SENTINEL);
+    let path = format!("/{}", v["items"][0]["id"].as_str().unwrap());
+    let before = std::fs::read(tl_file(&tmp).expect("the file")).unwrap();
+
+    let patch = |if_match: Option<&'static str>, body: &'static str, path: &str| {
+        let mut req = tl_req(&c, reqwest::Method::PATCH, addr, path).body(body);
+        if let Some(v) = if_match {
+            req = req.header("If-Match", v);
+        }
+        req.send()
+    };
+    let resp = patch(None, "{\"name\":\"x\"}", &path).await.unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 428);
+    assert_problem(&text, "precondition-required");
+
+    let resp = patch(Some("\"0\""), "{\"name\":\"x\"}", &path)
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 412);
+    assert_eq!(etag(&resp).as_deref(), Some("\"1\""));
+    let (_s, text) = body_text(resp).await;
+    assert_problem(&text, "launches-stale");
+    assert!(!text.contains(TL_SENTINEL));
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["rev"], 1, "a typed numeric rev in the 412 body");
+
+    for (body, urn) in [
+        ("{}", "bad-request"),
+        ("{\"nope\":1}", "bad-request"),
+        ("{\"name\":\" \"}", "bad-launch"),
+        ("{\"cwd\":\"relative\"}", "bad-launch"),
+        ("{\"harness\":\"bash\"}", "bad-launch"),
+        ("{\"prompt\":\"a\\nb\"}", "bad-launch"),
+    ] {
+        let resp = patch(Some("\"1\""), body, &path).await.unwrap();
+        let (status, text) = body_text(resp).await;
+        assert_eq!(status, 400, "{body}");
+        assert_problem(&text, urn);
+    }
+    let resp = patch(Some("\"1\""), "{\"name\":\"x\"}", "/not-an-id")
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let resp = patch(Some("\"1\""), "{\"name\":\"x\"}", "/l_000000000000")
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 404);
+    assert_problem(&text, "launch-not-found");
+    assert_eq!(std::fs::read(tl_file(&tmp).unwrap()).unwrap(), before);
+
+    let resp = patch(Some("\"1\""), "{\"name\":\"x\"}", &path)
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(etag(&resp).as_deref(), Some("\"2\""));
+
+    // DELETE honours a stale If-Match, and works without one.
+    let resp = tl_req(&c, reqwest::Method::DELETE, addr, &path)
+        .header("If-Match", "\"1\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 412);
+    let resp = tl_req(&c, reqwest::Method::DELETE, addr, &path)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v, serde_json::json!({ "rev": 3, "items": [] }));
+
+    // Fifty fit; the next is refused.
+    for i in 0..51 {
+        let resp = tl_req(&c, reqwest::Method::POST, addr, "")
+            .body(TL_BODY)
+            .send()
+            .await
+            .unwrap();
+        let (status, text) = body_text(resp).await;
+        if i < 50 {
+            assert_eq!(status, 201, "{i}: {text}");
+        } else {
+            assert_eq!(status, 409);
+            assert_problem(&text, "launches-full");
+        }
+    }
+    assert_eq!(
+        fake.conns.load(Ordering::SeqCst),
+        0,
+        "saving a launch never dials the runner"
+    );
+}
+
+/// One SSE frame per durable mutation, `{rev}` only; a 412 and a no-op PATCH
+/// emit nothing.
+#[tokio::test]
+async fn term_launches_emit_exactly_one_text_free_event_per_durable_mutation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let mut stream = c
+        .get(format!("{}/api/events?types=term.launches", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+
+    let v: serde_json::Value = tl_req(&c, reqwest::Method::POST, addr, "")
+        .body(
+            serde_json::json!({
+                "name": TL_SENTINEL, "harness": "claude",
+                "cwd": format!("/srv/{TL_SENTINEL}"), "prompt": TL_SENTINEL,
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let path = format!("/{}", v["items"][0]["id"].as_str().unwrap());
+    let rename = "{\"name\":\"demo\"}";
+    for (if_match, want) in [("\"1\"", 200), ("\"1\"", 412), ("\"2\"", 200)] {
+        let resp = tl_req(&c, reqwest::Method::PATCH, addr, &path)
+            .header("If-Match", if_match)
+            .body(rename)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), want);
+    }
+    let resp = tl_req(&c, reqwest::Method::DELETE, addr, &path)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+
+    // Read until the last mutation's event: whatever came before it is all
+    // that the others emitted.
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(raw.contains("\"rev\":3") && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("the stream ended early ({other:?}): {raw}"),
+        }
+    }
+    let payloads: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+        .map(|event| event["payload"].clone())
+        .filter(|payload| payload["rev"].is_number())
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            serde_json::json!({"rev": 1}),
+            serde_json::json!({"rev": 2}),
+            serde_json::json!({"rev": 3}),
+        ],
+        "one event per durable mutation: {raw}"
+    );
+    assert!(!raw.contains(TL_SENTINEL), "text on an event: {raw}");
+}
+
+// ---------------------------------------------------------------------------
 // kbt2 CMDSTORE — `/api/terms/commands`, the daemon-owned command-catalogue
 // overlay. Same gate as every terminal route; the fake runner is only here so
 // `boot` has a socket, and no catalogue route may ever dial it.
@@ -3513,6 +4248,156 @@ async fn keep_route_gate_matrix_refuses_before_the_runner_is_dialled() {
 
 fn diff_url(addr: std::net::SocketAddr, query: &str) -> String {
     format!("{}/api/terms/{TERM_ID}/diff{query}", base_url(addr))
+}
+
+// SEARCH — `POST /api/terms/search`. The gate rows of the route are in the
+// tables above; these are its own rules.
+
+/// POST as the web app sends it: the page's own Origin and the intent.
+async fn post_search(addr: std::net::SocketAddr, body: String) -> reqwest::Response {
+    client()
+        .post(format!("{}/api/terms/search", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn search_body(text: &str) -> String {
+    serde_json::json!({ "text": text }).to_string()
+}
+
+const FOUND: &str = r#"{"terms":[{"id":"abcd1234","hits":[{"text":"a <b>needle</b>","from_end":3}],"more":true}],"searched":4,"skipped":1}"#;
+
+#[tokio::test]
+async fn search_route_refuses_token_callers_and_bad_texts_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let resp = client()
+        .post(format!("{}/api/terms/search", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+        .body(search_body("needle"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_problem(&body_text(resp).await.1, "terminal-token-refused");
+
+    const SENTINEL: &str = "synthetic-search-sentinel";
+    let long = format!("{SENTINEL}{}", "x".repeat(200));
+    for (body, status) in [
+        (String::new(), 400),
+        ("{}".to_string(), 400),
+        (format!("{{\"text\":\"{SENTINEL}\",\"regex\":true}}"), 400),
+        (search_body("a"), 400),
+        (search_body("  a  "), 400),
+        (search_body(&format!("{SENTINEL}\n")), 400),
+        (search_body(&long), 400),
+        (search_body(&SENTINEL.repeat(400)), 413),
+    ] {
+        let resp = post_search(addr, body).await;
+        assert_eq!(resp.status().as_u16(), status);
+        let (_s, text) = body_text(resp).await;
+        assert!(!text.contains(SENTINEL), "a refusal repeats the text");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn search_route_relays_the_text_and_the_runners_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("search".to_string(), ok_reply(FOUND))].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = post_search(addr, search_body(" Needle.* ")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    assert_eq!(resp.text().await.unwrap(), FOUND);
+    assert_eq!(
+        *fake.reqs.lock().unwrap(),
+        [serde_json::json!({"op": "search", "text": " Needle.* "})]
+    );
+}
+
+#[tokio::test]
+async fn search_route_names_an_older_runner_and_keeps_other_refusals() {
+    let too_old = "bad request: unknown variant `search`, expected one of `list`, `launch`";
+    let other = "bad request: unknown variant `zzz`, expected one of `list`, `search`";
+    for (reply, status, urn) in [
+        (
+            err_reply("bad-request", too_old),
+            409,
+            "urn:kb:errors:terminal-runner-too-old",
+        ),
+        (
+            err_reply("bad-request", other),
+            400,
+            "urn:kb:errors:bad-request",
+        ),
+        (
+            ok_reply("{\"terms\":7}"),
+            502,
+            "urn:kb:errors:terminal-bad-reply",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), [("search".to_string(), reply.clone())].into());
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = post_search(addr, search_body("needle")).await;
+        assert_eq!(resp.status().as_u16(), status, "{reply}");
+        let problem: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(problem["type"], urn, "{reply}");
+    }
+}
+
+/// While one search runs a second is refused at once, and never reaches the
+/// runner; when the first is done the next one runs.
+#[tokio::test]
+async fn search_route_runs_one_search_at_a_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("runner.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let conns = Arc::new(AtomicUsize::new(0));
+    // The runner answers each search when the test lets it.
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let (count, gate) = (conns.clone(), go.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut reader = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            gate.acquire().await.unwrap().forget();
+            let reply = format!("{}\n", ok_reply(FOUND));
+            let _ = reader.get_mut().write_all(reply.as_bytes()).await;
+        }
+    });
+    let fake = FakeRunner {
+        conns,
+        reqs: Arc::default(),
+        socket,
+    };
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let first = tokio::spawn(post_search(addr, search_body("needle")));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while fake.conns.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no first search");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let second = post_search(addr, search_body("other")).await;
+    assert_eq!(second.status().as_u16(), 409);
+    assert_problem(&body_text(second).await.1, "terminal-conflict");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 1);
+    go.add_permits(2);
+    assert_eq!(first.await.unwrap().status().as_u16(), 200);
+    let third = post_search(addr, search_body("other")).await;
+    assert_eq!(third.status().as_u16(), 200);
 }
 
 fn err_reply(code: &str, message: &str) -> String {

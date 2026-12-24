@@ -66,9 +66,10 @@
 #     any other shape -> {questions:[]}. arguments.i and other keys are never
 #     copied.
 #   message role=toolResult                 → user tool_result line
-#     (content texts joined, capped at 2000 chars like codex; isError →
-#     is_error). OK4: prefixed with a `[intent] <text>` line (cap 500 chars,
-#     applied AFTER the 2000-char result cap so the intent always survives)
+#     (content texts joined, then cut to the first 16384 characters, counted
+#     as code points, never bytes; isError → is_error). OK4: prefixed with a
+#     `[intent] <text>` line (cap 500 chars, applied AFTER the 16384-char
+#     result cap so the intent always survives)
 #     when a leaf-chain custom/tool_execution_start entry carries a matching
 #     data.toolCallId → data.intent.
 #     OMP-CAP-B: a bash result (toolName case-insensitive) whose details
@@ -393,7 +394,7 @@ TRANSLATE='
         message: $am}
        + luuid($utail)
      elif $m.role == "toolResult" then
-       (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:2000]) as $o |
+       (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:16384]) as $o |
        ($intents[$m.toolCallId // ""] // "") as $intent |
        (if $intent != "" then "[intent] " + ($intent[0:500]) + "\n" + $o else $o end) as $ofinal |
        # OMP-CAP-A - an answered, non-error ask also rides an event-level
@@ -949,9 +950,13 @@ cap_lineage() {
 # Stage ONE subagent sidecar: lenient pre-clean, then the SAME TRANSLATE
 # program, into <out>. A sidecar that cannot be translated is dropped (the main
 # transcript and the healthy sidecars still land); rc 1 only for a deadline
-# kill / TERM, which aborts the pass.
+# kill / TERM, which aborts the pass. CAP_STAGE_FINAL is set when the outcome
+# follows from the bytes of the file (translated, empty, or a jq data error =
+# exit 5), so it may be cached; a full disk or a missing tool leaves it empty.
+CAP_STAGE_FINAL=""
 cap_stage_sidecar() { # <src.jsonl> <out-file> <scratch clean file>
   local f="$1" out="$2" subtmp="$3" srcrc
+  CAP_STAGE_FINAL=""
   cap_bg capt jq -R -c 'fromjson? // empty' "$f" >"$subtmp" 2>/dev/null
   srcrc=$?
   if [ "$srcrc" -ne 0 ]; then
@@ -962,8 +967,10 @@ cap_stage_sidecar() { # <src.jsonl> <out-file> <scratch clean file>
   srcrc=$?
   if [ "$srcrc" -ne 0 ]; then
     cap_fatal_rc "$srcrc" && return 1
+    [ "$srcrc" -eq 5 ] && CAP_STAGE_FINAL=1
     rm -f "$subtmp" "$out"; return 0
   fi
+  CAP_STAGE_FINAL=1
   rm -f "$subtmp"
   [ -s "$out" ] || rm -f "$out"
   return 0
@@ -1190,6 +1197,7 @@ cap_seg_spool_room() { # <raw id> <part id>
 }
 
 # --- sidecar placement + the per-sidecar translation cache (v0.48 SEG-PERF) ---
+# (The unsegmented path uses the same translation cache: cap_sc_index.)
 # The first timestamp of every sidecar is read ONCE (per path/size/mtime/inode)
 # into <lock-base>.sc.tsv. A real omp sidecar starts with the fixed-width TITLE
 # SLOT ({"type":"title", ..., "updatedAt"} - no "timestamp"), then the session
@@ -1308,6 +1316,72 @@ cap_seg_assign_sidecars() { # <sdir> <lock-base> <n parts>
   return 0
 }
 
+# The translator half of a cache key: everything besides the file itself that
+# the translated bytes depend on (the program and the job id it stamps).
+cap_sc_tv() { printf '%s' "$CAP_VERSION$TRANSLATE${KB_JOB_ULID:-}" | cksum | cut -d' ' -f1; }
+
+# Open a translation cache dir for this pass; rc 1 = not usable. The touch marks
+# it as in use: cap_sc_expire goes by the age of the directory, and a pass that
+# finds everything cached writes nothing into it.
+cap_sc_open() { # <cache dir>
+  [ -d "$1" ] || { mkdir -p "$1" && chmod 700 "$1"; } 2>/dev/null || return 1
+  touch -- "$1" 2>/dev/null
+  [ -w "$1" ]
+}
+
+# The cache for the UNSEGMENTED path, which has no part assignment to fill it:
+# one find gives every sidecar its key. Fills the caller's SCK/SAFE and prunes
+# stale entries. rc 1 = no usable cache (the caller translates directly). A file
+# find does not list (a symlink, an odd name) gets no key and is not cached.
+cap_sc_index() { # <sdir> <cache dir>
+  local sdir="$1" dir="$2" lst="$CAP_RUN/sc.lst" k path b safe
+  [ -n "$CAP_RUN" ] || return 1
+  CAP_TV="$(cap_sc_tv)"
+  [ -n "$CAP_TV" ] || return 1
+  cap_bg capt find "$sdir" -maxdepth 1 -type f -name '*.jsonl' -printf '%i.%s.%T@\t%p\n' 2>/dev/null >"$lst"
+  cap_fatal_rc "$?" && return 1
+  [ -s "$lst" ] || return 1
+  while IFS=$'\t' read -r k path; do
+    [ -n "$path" ] || continue
+    b="${path##*/}"; b="${b%.jsonl}"
+    if [[ "$b" =~ ^[A-Za-z0-9-]{1,80}$ ]]; then safe="$b"; else safe="$(hook_agent_safe_name "$b" "$sdir")" || continue; fi
+    SCK[$path]="$k.$CAP_TV"
+    SAFE[$path]="$safe"
+  done <"$lst"
+  rm -f "$lst"
+  [ "${#SAFE[@]}" -gt 0 ] || return 1
+  cap_sc_open "$dir" || return 1
+  cap_sc_prune "$dir"
+}
+
+# Remove the translation caches no capture has used for 14 days (a session that
+# comes back translates its sidecars again). Only directories named like a cache
+# directly inside the lock dir, never <own>, and never one whose session is
+# being captured now: the cache is renamed away under that session's lock (held
+# for the rename only) and deleted afterwards. A `.gone.` directory is what a
+# killed earlier run left behind.
+CAP_SC_MAX_AGE_MIN=20160
+cap_sc_expire() { # <lock dir> <own cache dir name>
+  local ldir="$1" own="$2" name p gone
+  while IFS= read -r name; do
+    [[ "$name" =~ ^[0-9a-f]{24}\.sc(\.gone\.[0-9]+)?$ ]] || continue
+    [ "$name" != "$own" ] || continue
+    p="${ldir:?}/$name"
+    if [ "${name##*.}" = sc ]; then
+      gone="$p.gone.$$"
+      (
+        flock -n 8 || exit 1
+        # Aged when listed, but a capture may have used it since.
+        [ -n "$(find "$p" -maxdepth 0 -type d -mmin +"$CAP_SC_MAX_AGE_MIN" 2>/dev/null)" ] || exit 1
+        mv -T -- "$p" "$gone"
+      ) 2>/dev/null 8>"${p%.sc}.lock" || continue
+      p="$gone"
+    fi
+    rm -rf -- "$p" 2>/dev/null
+  done < <(find "${ldir:?}/" -mindepth 1 -maxdepth 1 -type d -name '*.sc*' -mmin +"$CAP_SC_MAX_AGE_MIN" -printf '%f\n' 2>/dev/null)
+  return 0
+}
+
 # Drop cache entries whose sidecar is gone or changed (keeps only the current key
 # of each safe name). Caller's SAFE/SCK; $1 = cache dir.
 cap_sc_prune() {
@@ -1322,19 +1396,23 @@ cap_sc_prune() {
   return 0
 }
 
-# Stage ONE sidecar of a part into <dest>: from the translation cache when its
+# Cached file -> <dest>. A copy that fails half way must not be captured.
+cap_sc_put() { # <cached file> <dest>
+  ln -f "$1" "$2" 2>/dev/null || cp -f "$1" "$2" 2>/dev/null || rm -f -- "$2"
+  return 0
+}
+
+# Stage ONE sidecar into <dest>: from the translation cache when its
 # (inode, size, mtime) entry exists - an unchanged sidecar is never translated
 # twice, whatever else about its part changed - else translate it now and keep
 # the result. rc 0 ok (or dropped as untranslatable: remembered by a `.none`
 # marker), 1 deadline kill / TERM, 6 out of time (progress is cached; the first
 # sidecar of a part always translates, so a squeezed deadline still advances).
+# rc 0 with neither <dest> nor a `.none` marker = the cache could not serve it.
 cap_sc_stage() { # <src> <safe> <dest>
   local f="$1" safe="$2" dest="$3" c rc
   c="${scdir:?}/$safe.${SCK[$f]}"
-  if [ -s "$c.jsonl" ]; then
-    ln -f "$c.jsonl" "$dest" 2>/dev/null || cp -f "$c.jsonl" "$dest" 2>/dev/null || true
-    return 0
-  fi
+  if [ -s "$c.jsonl" ]; then cap_sc_put "$c.jsonl" "$dest"; return 0; fi
   [ -e "$c.none" ] && return 0
   if [ "$SECONDS" -ge "$CAP_STAGE_LIMIT" ] && [ "$CAP_PART_NEW" -gt 0 ]; then return 6; fi
   rm -f -- "$scdir/$safe".*.jsonl "$scdir/$safe".*.none 2>/dev/null
@@ -1342,13 +1420,17 @@ cap_sc_stage() { # <src> <safe> <dest>
   rc=0
   cap_stage_sidecar "$f" "$c.tmp.$$" "$CAP_RUN/sub.clean.jsonl" || rc=$?
   if [ "$rc" -ne 0 ]; then rm -f -- "$c.tmp.$$"; return 1; fi
-  CAP_SC_NEW=$((CAP_SC_NEW + 1)); CAP_PART_NEW=$((CAP_PART_NEW + 1))
   if [ -s "$c.tmp.$$" ]; then
-    mv -f "$c.tmp.$$" "$c.jsonl" 2>/dev/null || return 0
-    ln -f "$c.jsonl" "$dest" 2>/dev/null || cp -f "$c.jsonl" "$dest" 2>/dev/null || true
+    mv -f "$c.tmp.$$" "$c.jsonl" 2>/dev/null || { rm -f -- "$c.tmp.$$"; return 0; }
+    cap_sc_put "$c.jsonl" "$dest"
   else
-    rm -f -- "$c.tmp.$$"; : >"$c.none"
+    rm -f -- "$c.tmp.$$"
+    # A failure that may pass (a full disk) is not remembered as untranslatable.
+    [ -n "$CAP_STAGE_FINAL" ] || return 0
+    : >"$c.none"
   fi
+  # Counted only when remembered: the count is what allows another pass.
+  CAP_SC_NEW=$((CAP_SC_NEW + 1)); CAP_PART_NEW=$((CAP_PART_NEW + 1))
   return 0
 }
 
@@ -1415,6 +1497,12 @@ cap_seg_convert() {
       [ -n "$safe" ] || continue
       cap_sc_stage "$f" "$safe" "$so/agent-$safe.jsonl"
       scrc=$?
+      if [ "$scrc" -eq 0 ] && [ ! -e "$so/agent-$safe.jsonl" ] && [ ! -e "$scdir/$safe.${SCK[$f]}.none" ]; then
+        # The cache could not be written or read: translate it directly. A part
+        # lands once, so what is missing from it now stays missing.
+        cap_stage_sidecar "$f" "$so/agent-$safe.jsonl" "$CAP_RUN/sub.clean.jsonl"
+        scrc=$?
+      fi
       if [ "$scrc" -ne 0 ]; then rm -rf -- "${d:?}"; return "$scrc"; fi
     done <<<"${SCF[$k]}"
   fi
@@ -1654,7 +1742,7 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
   local sdir="${tpath%.jsonl}" j scdir="$base.sc"
   local -a EP=() SCL=()
   local -A SCK=() SAFE=()
-  CAP_TV="$(printf '%s' "$CAP_VERSION$TRANSLATE" | cksum | cut -d' ' -f1)"
+  CAP_TV="$(cap_sc_tv)"
   CAP_SC_NEW=0
   if [ -d "$sdir" ] && compgen -G "$sdir/*.jsonl" >/dev/null 2>&1; then
     for ((j = 2; j <= n; j++)); do
@@ -1662,7 +1750,7 @@ cap_seg_pass() { # <tpath> <sid> <cwd> <base> <cts> <fp>
       EP[$j]="$(cap_epoch_of "$CAP_ISO")"
     done
     cap_seg_assign_sidecars "$sdir" "$base" "$n" || return 1
-    mkdir -p "$scdir" 2>/dev/null && chmod 700 "$scdir" 2>/dev/null
+    cap_sc_open "$scdir"
     cap_sc_prune "$scdir"
   fi
 
@@ -1844,9 +1932,26 @@ capture_pass() {
     if [ -n "$rsid" ]; then
       local subdir_out="$scratch/$rsid/subagents"
       mkdir -p "$subdir_out" 2>/dev/null
-      local f b safe subtmp
+      local f b safe subtmp scdir=""
+      local -A SCK=() SAFE=()
+      # Under the per-session lock a finished subagent is translated once and
+      # then taken from the translation cache (cap_sc_stage). Without a lock
+      # there is no safe place to keep it: every sidecar is translated.
+      if [ -n "$base" ] && cap_sc_index "$sdir" "$base.sc"; then
+        scdir="$base.sc"
+        # No landing shares this budget: only the hard deadline stops staging.
+        CAP_STAGE_LIMIT=2147483647
+        CAP_PART_NEW=0
+      fi
       for f in "$sdir"/*.jsonl; do
         [ -f "$f" ] || continue
+        if [ -n "$scdir" ] && [ -n "${SCK[$f]:-}" ]; then
+          safe="${SAFE[$f]}"
+          cap_sc_stage "$f" "$safe" "$subdir_out/agent-$safe.jsonl" \
+            || { cap_untrack "$scratch"; return 1; }
+          if [ -e "$subdir_out/agent-$safe.jsonl" ] || [ -e "$scdir/$safe.${SCK[$f]}.none" ]; then continue; fi
+          # The cache could not be written or read: translate it directly.
+        fi
         b="$(basename "$f" .jsonl)"
         safe="$(hook_agent_safe_name "$b" "$sdir")" || continue
         subtmp="$scratch/sub.clean.jsonl"
@@ -1950,7 +2055,11 @@ capture_one() {
       g="$(cap_req_read "$base")"
       SECONDS=0
       CAP_MORE=""
+      CAP_SC_NEW=0
       capture_pass "$tpath" "$sid" "$cwd" "$force" "$base" || true
+      # The caches only grow when a sidecar was translated: look for unused ones
+      # then, so an ordinary pass pays nothing for it.
+      [ "$CAP_SC_NEW" -gt 0 ] && cap_bg cap_sc_expire "$ldir" "$key.sc"
       # A segmented catch-up that has more parts to land runs another pass
       # (progress is on disk, so a TERM/deadline kill resumes, never restarts).
       [ -n "$CAP_MORE" ] && continue

@@ -29,8 +29,12 @@
 //!    (`run_git_bounded` or `StoreGit`), with one documented local-path
 //!    exception in `checkout.rs`. Same scan-not-proof caveat: a verb in a
 //!    variable or a `const` slips through, and that is stated, not fixed.
+//! 5. Production code builds a `git` command in exactly two files:
+//!    `git/spawn.rs` (`user_git`, which turns off every program a
+//!    repository's configuration can name) and `review_store/git.rs`
+//!    (`StoreGit`, which does the same and clears the environment).
 //!
-//! Failure of any of the four is a real signal; passing all four is not
+//! Failure of any of the five is a real signal; passing all five is not
 //! a proof. That asymmetry is the honest description of what a source-scan
 //! lint buys, and it is written here rather than in a commit message so
 //! the next person to extend it knows what they are extending.
@@ -78,8 +82,10 @@ fn rel(p: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Every file allowed to spawn `git`. Growing this list is the reviewed
-/// decision this test exists to force — see the module doc.
+/// Every file allowed to spawn `git`, through the shared `user_git` or (in
+/// `git/spawn.rs`, `review_store/git.rs` and test fixtures) directly.
+/// Growing this list is the reviewed decision this test exists to force —
+/// see the module doc.
 const GIT_SPAWNING_FILES: &[&str] = &[
     "blame/incremental.rs",
     "blame/mod.rs",
@@ -97,6 +103,8 @@ const GIT_SPAWNING_FILES: &[&str] = &[
     // env on callers' own commands); the `Command::new("git")` is the
     // `#[cfg(test)]` fixture builder (a work tree + an empty bare store).
     "git/roots.rs",
+    // SEC-K2 — `user_git`, the shared spawner itself.
+    "git/spawn.rs",
     "git/tests.rs",
     // V70-A3X's working-tree status/tree reader. Audited when the lint first
     // caught it: it spawns `git` twice and takes NO caller-supplied REF, so
@@ -147,6 +155,9 @@ const GIT_SPAWNING_FILES: &[&str] = &[
     // only other interpolated argv entries are shas the daemon read out of
     // its OWN `git log` output and re-validated as 40 hex characters.
     "lanes/git_behavior.rs",
+    // `#[cfg(test)]` fixture helper only (fixed arguments, a temporary repo);
+    // the watcher's own listing is in `mirror/reconcile.rs`.
+    "mirror/mod.rs",
     "mirror/reconcile.rs",
     "provenance/report.rs",
     "recipes.rs",
@@ -224,7 +235,10 @@ fn the_set_of_git_spawning_files_is_pinned() {
         .iter()
         .filter(|p| {
             std::fs::read_to_string(p)
-                .map(|s| contains_outside_comments(&s, "Command::new(\"git\")"))
+                .map(|s| {
+                    contains_outside_comments(&s, "Command::new(\"git\")")
+                        || contains_outside_comments(&s, "user_git(")
+                })
                 .unwrap_or(false)
         })
         .map(|p| rel(p))
@@ -245,6 +259,22 @@ fn the_set_of_git_spawning_files_is_pinned() {
         removed.is_empty(),
         "SEC-17: these files no longer spawn `git` — drop them from \
          GIT_SPAWNING_FILES so the list keeps meaning something: {removed:?}"
+    );
+}
+
+#[test]
+fn production_git_calls_go_through_a_spawner_that_disables_repository_programs() {
+    let direct: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, src)| contains_outside_comments(src, "Command::new(\"git\")"))
+        .map(|(r, _)| r)
+        .collect();
+    assert_eq!(
+        direct,
+        ["git/spawn.rs", "review_store/git.rs"],
+        "SEC-K2: build the command with `crate::git::user_git(root, args)`. A bare \
+         `Command::new(\"git\")` lets the repository's own configuration choose hooks, \
+         a filesystem monitor and diff programs to run."
     );
 }
 
@@ -624,7 +654,8 @@ const NETWORK_GIT_FILES: &[&str] = &[
     // ref-less fetch from the review store's own git dir (a filesystem path,
     // never a URL); local git, so no deadline
     "checkout.rs",
-    // run_git_bounded itself + fetch_pr_ref_with
+    // run_git_bounded itself + fetch_origin_ref, the one fetch into a member's
+    // own clone (its destination namespaces are checked there)
     "github.rs",
     // StoreGit: ls-remote of the base remote (LS_REMOTE_TIMEOUT) + a local member-clone fetch (WORK_FETCH_TIMEOUT)
     "review_base/capture.rs",
@@ -634,8 +665,6 @@ const NETWORK_GIT_FILES: &[&str] = &[
     "review_store/maint.rs",
     // StoreGit seed fetches (fetch_stdin, fetch_by_sha), explicit timeouts
     "review_store/seed.rs",
-    // fetch_remote_base_with, via run_git_bounded ONLY
-    "reviews.rs",
 ];
 
 /// A NON-comment line with 1-based index in `[n - back, n]` (clamped to
@@ -680,15 +709,15 @@ fn network_verbs_in_pinned_files_sit_at_a_bounded_door() {
     };
     let hint = "the v0.44 A6.f3/M3 bare fetch with no deadline held repo_guard for hours; route it through crate::github::run_git_bounded or StoreGit";
 
-    for f in ["github.rs", "reviews.rs"] {
-        let src = read(f);
-        let lines: Vec<&str> = src.lines().collect();
-        for (n, v) in network_verb_lines(&src) {
-            assert!(
-                has_within_previous(&lines, n, 3, "run_git_bounded("),
-                "{f}:{n}: `{v}` is not at a run_git_bounded( door; {hint}"
-            );
-        }
+    // Four lines back: the exploded call puts the root, the alternates and
+    // the slice opener between the door and the verb.
+    let src = read("github.rs");
+    let lines: Vec<&str> = src.lines().collect();
+    for (n, v) in network_verb_lines(&src) {
+        assert!(
+            has_within_previous(&lines, n, 4, "run_git_bounded("),
+            "github.rs:{n}: `{v}` is not at a run_git_bounded( door; {hint}"
+        );
     }
 
     // review_store/git.rs is the StoreGit runner itself and is not

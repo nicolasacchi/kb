@@ -17,6 +17,7 @@
 #
 # Usage: kb-beat-permission.sh   (stdin = the PermissionRequest payload)
 set -u
+export KB_BEAT_PID="$PPID" # the harness, not this script (see kb-beat.sh)
 exec 2>/dev/null
 
 case "${KB_BEAT:-}" in

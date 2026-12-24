@@ -3,11 +3,14 @@
 // Conversation projection. Pure: no fetching, no DOM. Every string here is
 // already scrubbed by the two reads it comes from; it is rendered as text.
 
+import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { LiveStatusRow } from "../../api/sessions";
 import type { ConversationResult } from "../../api/sessions";
+import { rowRequest } from "../../lib/liveRowWire";
 
 export type NeedsKind = "question" | "plan" | "permission" | "attention";
-export type NeedsSource = "capture" | "beat" | "none";
+/** `capture`: the captured question. `request`: the live row's pending request. `beat`: its bare reason. */
+export type NeedsSource = "capture" | "request" | "beat" | "none";
 
 export interface NeedsYou {
   kind: NeedsKind;
@@ -20,6 +23,27 @@ export interface NeedsYou {
 }
 
 export const GENERIC_NEEDS_TEXT = "Waiting for you";
+
+/** What kind of answer is wanted, in words. */
+export const NEEDS_KIND_LABEL: Readonly<Record<NeedsKind, string>> = {
+  question: "Question",
+  plan: "Plan approval",
+  permission: "Permission",
+  attention: "Needs you",
+};
+
+/** The verb after a count of terminals: "1 needs you", "2 need you". */
+export function needWord(n: number): "needs you" | "need you" {
+  return n === 1 ? "needs you" : "need you";
+}
+
+// eslint-disable-next-line no-control-regex
+const BREAKS_RE = /[\s\u0000-\u001f\u007f-\u009f]+/g;
+
+/** The pending request in one trimmed line, worded as the terminal's list row words it; undefined when it has no text. */
+export function requestLine(r: BlockedRequest | undefined): string | undefined {
+  return nonEmpty(r?.summary?.replace(BREAKS_RE, " ")) ?? nonEmpty(r?.question?.replace(BREAKS_RE, " "));
+}
 
 /** The capture's mtime from `capture_gen` (`{mtime_unix}-{turns_total}`); null when unparsable. */
 export function captureMtime(gen: string): number | null {
@@ -39,7 +63,8 @@ export function deriveNeeds(
   conv: ConversationResult | undefined,
 ): NeedsYou | null {
   if (!row || row.blocked !== true) return null;
-  const tool = nonEmpty(row.blocked_tool);
+  const request = rowRequest(row);
+  const tool = nonEmpty(row.blocked_tool) ?? request?.tool;
   const reason = nonEmpty(row.detail_reason);
   const lastLine = nonEmpty(row.last_line);
   const since = row.blocked_since_unix;
@@ -68,7 +93,19 @@ export function deriveNeeds(
     }
   }
 
-  const kind: NeedsKind = tool || reason ? "permission" : "attention";
+  const kind: NeedsKind = request?.kind ?? (tool || reason ? "permission" : "attention");
+  // (b) the request the block itself carried: known at once, until a capture brings the full question.
+  const asked = requestLine(request);
+  if (asked) {
+    return {
+      kind,
+      text: asked,
+      options: request?.options ?? [],
+      source: "request",
+      ...base,
+      ...(lastLine ? { lastLine } : {}),
+    };
+  }
   if (reason) {
     return { kind, text: reason, options: [], source: "beat", ...base, ...(lastLine ? { lastLine } : {}) };
   }

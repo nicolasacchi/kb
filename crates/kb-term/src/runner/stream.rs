@@ -19,6 +19,10 @@
 //! full join. Tap envelopes are forwarded verbatim to the client
 //! (including any control envelopes the tap replies with).
 //!
+//! A client may ask for a short `history`. A running terminal keeps the tap
+//! it was launched with, and one from before that field closes the
+//! connection on it: [`answered_tap`] then joins once more without it.
+//!
 //! The client-to-tap half is NOT blind (FXINPUT): the tap is a
 //! read-only viewer and has no input path, so a client `input` frame
 //! (`{"t":"input","data":...}`, wrapped in the stream's own viewer-id
@@ -39,6 +43,7 @@
 //! `too-many-viewers` instead of being admitted and then ended at its
 //! first keystroke.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use std::future::Future;
@@ -63,12 +68,14 @@ pub fn tap_socket_path<S: crate::runner::supervisor::Supervisor>(
 /// the tap may accept or downgrade to a full join. `epoch` is the tap
 /// stream epoch the client echoes (absent = the empty epoch, which the
 /// tap never matches) and `mseq` the newest marker sequence it applied
-/// (absent = 0). Both are ignored without `from`.
+/// (absent = 0). Both are ignored without `from`. `history` is the most
+/// history lines a full join sends (absent = all).
 pub fn join_envelope(
     viewer: &str,
     from: Option<u64>,
     epoch: Option<&str>,
     mseq: Option<u64>,
+    history: Option<u32>,
 ) -> Result<Vec<u8>, wire::WireError> {
     let resume = from.map(|offset| ResumeInfo {
         offset,
@@ -79,6 +86,7 @@ pub fn join_envelope(
         viewer: viewer.to_string(),
         profile: Profile::Desktop,
         resume,
+        history,
     };
     let body = serde_json::to_vec(&msg).map_err(|_| wire::WireError::MalformedJson)?;
     wire::encode_envelope(wire::ENV_CONTROL, &body)
@@ -97,6 +105,7 @@ pub async fn connect_tap<S: crate::runner::supervisor::Supervisor>(
     from: Option<u64>,
     epoch: Option<&str>,
     mseq: Option<u64>,
+    history: Option<u32>,
 ) -> Result<(tokio::net::UnixStream, String, crate::runner::StreamSlot), RunnerError> {
     if let Some(e) = epoch {
         if !wire::is_valid_epoch(e) {
@@ -123,12 +132,85 @@ pub async fn connect_tap<S: crate::runner::supervisor::Supervisor>(
     let mut tap = tokio::net::UnixStream::connect(&path)
         .await
         .map_err(|e| RunnerError::TapTimeout(format!("tap unavailable for {id}: {e}")))?;
-    let join = join_envelope(&viewer, from, epoch, mseq)
+    let join = join_envelope(&viewer, from, epoch, mseq, history)
         .map_err(|e| RunnerError::Internal(format!("encode join envelope: {e}")))?;
     tap.write_all(&join)
         .await
         .map_err(|e| RunnerError::Internal(format!("write tap join: {e}")))?;
     Ok((tap, viewer, slot))
+}
+
+/// Which tap a terminal has: its socket's inode and birth. A tap that starts
+/// again binds a new socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapStamp {
+    ino: u64,
+    mtime: (i64, i64),
+}
+
+fn tap_stamp(path: &std::path::Path) -> Option<TapStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(TapStamp {
+        ino: m.ino(),
+        mtime: (m.mtime(), m.mtime_nsec()),
+    })
+}
+
+/// How long a tap may take to answer a join before the stream goes on without
+/// its first bytes. Longer than a tap's own join wait (3 s, then it answers
+/// busy); a tap that does not know a field closes at once.
+const TAP_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The connection of a join that asked for a short `history`, once the tap has
+/// answered it, with the first bytes of the answer. A tap from before that
+/// field closes without a byte: `plain`, the same join without it, is then
+/// sent on a new connection, and the terminal is remembered, so its next join
+/// takes the short way.
+///
+/// Until the answer nothing is read from the client. It has nothing to say
+/// before the tap's `hello`, and what it sends waits in the socket in order.
+pub async fn answered_tap<S: crate::runner::supervisor::Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+    mut tap: tokio::net::UnixStream,
+    plain: &[u8],
+) -> std::io::Result<(tokio::net::UnixStream, Vec<u8>)> {
+    let path = tap_socket_path(runner, id);
+    // Taken now: a tap that restarts while it is asked is not the one marked.
+    let stamp = tap_stamp(&path);
+    let mut first = vec![0u8; 16 * 1024];
+    match tokio::time::timeout(TAP_ANSWER_WAIT, tap.read(&mut first)).await {
+        // Slow is not old.
+        Err(_) => return Ok((tap, Vec::new())),
+        Ok(Ok(n)) if n > 0 => {
+            first.truncate(n);
+            return Ok((tap, first));
+        }
+        // Closed, or reset with something unread.
+        Ok(_) => {}
+    }
+    let mut tap = tokio::net::UnixStream::connect(&path).await?;
+    tap.write_all(plain).await?;
+    if let Some(stamp) = stamp {
+        runner.note_old_tap(id, stamp);
+    }
+    Ok((tap, Vec::new()))
+}
+
+impl<S: crate::runner::supervisor::Supervisor> Runner<S> {
+    /// This terminal's tap refused a join that named a `history`.
+    pub fn tap_wants_no_history_field(&self, id: &str) -> bool {
+        let old = self.old_taps.lock().unwrap_or_else(|p| p.into_inner());
+        old.get(id)
+            .is_some_and(|stamp| tap_stamp(&tap_socket_path(self, id)).as_ref() == Some(stamp))
+    }
+
+    fn note_old_tap(&self, id: &str, stamp: TapStamp) {
+        let mut old = self.old_taps.lock().unwrap_or_else(|p| p.into_inner());
+        // Terminals that are gone leave with the next one that is marked.
+        old.retain(|id, _| self.sessions_dir().join(id).exists());
+        old.insert(id.to_string(), stamp);
+    }
 }
 
 /// Where a client `input` frame's bytes go (the stream's hidden tmux
@@ -168,14 +250,9 @@ impl<'a, S: crate::runner::supervisor::Supervisor> HiddenInput<'a, S> {
 impl<S: crate::runner::supervisor::Supervisor> InputSink for HiddenInput<'_, S> {
     async fn deliver(&mut self, bytes: Vec<u8>) -> Result<(), RunnerError> {
         if !self.runner.has_viewer(self.id, self.viewer).await {
-            if !self.runner.session_live(self.id).await {
+            let Some((cols, rows)) = self.runner.current_grid(self.id).await else {
                 return Err(RunnerError::NoSession(format!("no session {}", self.id)));
-            }
-            let (cols, rows) = self
-                .runner
-                .current_grid(self.id)
-                .await
-                .unwrap_or((self.runner.cfg.default_cols, self.runner.cfg.default_rows));
+            };
             self.runner
                 .stream_viewer_open(self.id, self.viewer, cols, rows)
                 .await?;
@@ -387,7 +464,7 @@ mod tests {
 
     #[test]
     fn join_envelope_full_join_carries_no_resume() {
-        let bytes = join_envelope("abcd1234", None, None, None).expect("encode");
+        let bytes = join_envelope("abcd1234", None, None, None, None).expect("encode");
         let (viewer, profile) = viewer_open(&bytes);
         assert_eq!(viewer, "abcd1234");
         assert_eq!(profile, Profile::Desktop);
@@ -411,7 +488,7 @@ mod tests {
     #[test]
     fn join_envelope_with_from_carries_the_clients_epoch_and_mseq() {
         let bytes =
-            join_envelope("abcd1234", Some(1234), Some("0123abcd"), Some(7)).expect("encode");
+            join_envelope("abcd1234", Some(1234), Some("0123abcd"), Some(7), None).expect("encode");
         let (viewer, profile) = viewer_open(&bytes);
         assert_eq!(viewer, "abcd1234");
         assert_eq!(profile, Profile::Desktop);
@@ -426,7 +503,8 @@ mod tests {
 
     #[test]
     fn join_envelope_without_an_epoch_keeps_the_empty_epoch_full_join_fallback() {
-        let r = resume_of(&join_envelope("abcd1234", Some(1234), None, None).expect("encode"));
+        let bytes = join_envelope("abcd1234", Some(1234), None, None, None).expect("encode");
+        let r = resume_of(&bytes);
         assert_eq!(r.offset, 1234);
         assert_eq!(r.mseq, 0);
         assert!(
@@ -437,9 +515,32 @@ mod tests {
 
     #[test]
     fn join_envelope_ignores_epoch_and_mseq_without_from() {
-        let bytes = join_envelope("abcd1234", None, Some("0123abcd"), Some(7)).expect("encode");
+        let bytes =
+            join_envelope("abcd1234", None, Some("0123abcd"), Some(7), None).expect("encode");
         let text = String::from_utf8(bytes[5..].to_vec()).unwrap();
         assert!(text.contains("\"resume\":null"), "full join body: {text}");
+    }
+
+    fn history_of(bytes: &[u8]) -> Option<u32> {
+        let mut dec = EnvelopeDecoder::new();
+        let envs = dec.push(bytes).expect("decode");
+        match serde_json::from_slice::<ControlMessage>(&envs[0].body).unwrap() {
+            ControlMessage::ViewerOpen { history, .. } => history,
+            other => panic!("expected viewer-open, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn join_envelope_names_a_history_only_when_one_was_asked_for() {
+        for from in [None, Some(5)] {
+            let short =
+                join_envelope("abcd1234", from, Some("e"), Some(1), Some(2000)).expect("encode");
+            assert_eq!(history_of(&short), Some(2000), "from {from:?}");
+            // An older tap must be able to read a join that asks for nothing.
+            let plain = join_envelope("abcd1234", from, Some("e"), Some(1), None).expect("encode");
+            let text = String::from_utf8(plain[5..].to_vec()).unwrap();
+            assert!(!text.contains("history"), "{text}");
+        }
     }
 
     #[tokio::test]
@@ -451,7 +552,7 @@ mod tests {
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
         for bad in ["", "a b", "x\n", &"a".repeat(65)] {
-            let err = connect_tap(&runner, "abcd1234", Some(5), Some(bad), None)
+            let err = connect_tap(&runner, "abcd1234", Some(5), Some(bad), None, None)
                 .await
                 .unwrap_err();
             assert_eq!(err.code(), "bad-request", "epoch {bad:?}");
@@ -497,7 +598,7 @@ mod tests {
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
         let (tap, minted, _slot) =
-            tokio::time::timeout(DEADLINE, connect_tap(&runner, id, None, None, None))
+            tokio::time::timeout(DEADLINE, connect_tap(&runner, id, None, None, None, None))
                 .await
                 .expect("connect deadline")
                 .expect("connect to fake tap");
@@ -570,10 +671,10 @@ mod tests {
         let cfg =
             RunnerConfig::test_config(run_dir, "/bin/true".to_string(), tmp.path().join("conf"));
         let runner = Runner::direct(cfg);
-        let (_t1, v1, _s1) = connect_tap(&runner, id, None, None, None)
+        let (_t1, v1, _s1) = connect_tap(&runner, id, None, None, None, None)
             .await
             .expect("first");
-        let (_t2, v2, _s2) = connect_tap(&runner, id, None, None, None)
+        let (_t2, v2, _s2) = connect_tap(&runner, id, None, None, None, None)
             .await
             .expect("second");
         assert_ne!(v1, v2, "each stream open mints its own viewer id");
@@ -665,7 +766,7 @@ mod tests {
         let runner = Runner::direct(cfg);
         // No session directory at all: "no such session" (code
         // `not-found`, a 404 at kb-server).
-        let err = connect_tap(&runner, "abcd1234", None, None, None)
+        let err = connect_tap(&runner, "abcd1234", None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, RunnerError::NotFound(_)), "got {err:?}");
@@ -673,7 +774,7 @@ mod tests {
         // tap.sock: an upstream failure (`tap-timeout`, a 502), never
         // the same 404.
         std::fs::create_dir_all(run_dir.join("s").join("abcd1234")).unwrap();
-        let err = connect_tap(&runner, "abcd1234", None, None, None)
+        let err = connect_tap(&runner, "abcd1234", None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, RunnerError::TapTimeout(_)), "got {err:?}");
@@ -921,7 +1022,7 @@ mod tests {
         let setlog = dir.path().join("set.log");
         let script = dir.path().join("fake_tmux.sh");
         let tail = attach_tail.replace("{out}", &out.display().to_string());
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             format!(
                 "#!/bin/sh\n\
@@ -1101,7 +1202,7 @@ mod tests {
                 slow.display()
             ),
         );
-        std::fs::write(&script, body).unwrap();
+        crate::write_script::write_script(&script, body).unwrap();
         let mut sink = HiddenInput::new(&runner, id, viewer);
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(400),
@@ -1262,6 +1363,36 @@ mod tests {
         sink.close().await;
     }
 
+    /// The first keystroke of a stream starts three processes (describe its
+    /// own terminal, attach the hidden client, record the viewer set) however
+    /// many terminals the host has; a later one starts none, and a terminal
+    /// that does not answer is still `no-session`.
+    #[tokio::test]
+    async fn a_first_stream_keystroke_asks_only_its_own_terminal() {
+        use crate::runner::discovery::fake_host::{FakeHost, IDS};
+        let host = FakeHost::new(&[]);
+        let viewer = "ws-aaaa1111bb";
+        let mut sink = HiddenInput::new(&host.runner, IDS[1], viewer);
+        sink.deliver(b"a".to_vec()).await.unwrap();
+        host.client_attached().await;
+        let first = host.calls();
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert!(
+            first
+                .iter()
+                .all(|c| c.contains(&format!("{}.sock", IDS[1]))),
+            "{first:?}"
+        );
+        sink.deliver(b"b".to_vec()).await.unwrap();
+        assert_eq!(host.calls(), first, "a later keystroke starts nothing");
+
+        host.stop_answering();
+        let mut dead = HiddenInput::new(&host.runner, IDS[2], viewer);
+        let err = dead.deliver(b"a".to_vec()).await.unwrap_err();
+        assert_eq!(err.code(), "no-session", "{err}");
+        sink.close().await;
+    }
+
     /// A running runner.sock server over `runner`.
     fn serve_runner(
         runner: Runner<crate::runner::supervisor::DirectSupervisor>,
@@ -1294,9 +1425,19 @@ mod tests {
         serde_json::Value,
         tokio::io::BufReader<tokio::net::UnixStream>,
     ) {
+        open_stream_with(sock, serde_json::json!({"v": 1, "op": "stream", "id": id})).await
+    }
+
+    async fn open_stream_with(
+        sock: &std::path::Path,
+        request: serde_json::Value,
+    ) -> (
+        serde_json::Value,
+        tokio::io::BufReader<tokio::net::UnixStream>,
+    ) {
         use tokio::io::AsyncBufReadExt;
         let mut conn = tokio::net::UnixStream::connect(sock).await.unwrap();
-        conn.write_all(format!("{{\"v\":1,\"op\":\"stream\",\"id\":\"{id}\"}}\n").as_bytes())
+        conn.write_all(format!("{request}\n").as_bytes())
             .await
             .unwrap();
         let mut reader = tokio::io::BufReader::new(conn);
@@ -1306,6 +1447,92 @@ mod tests {
             .expect("reply deadline")
             .expect("reply");
         (serde_json::from_str(&line).expect("reply json"), reader)
+    }
+
+    /// The next `want.len()` bytes a stream's client gets are `want`.
+    async fn expect_bytes(reader: &mut tokio::io::BufReader<tokio::net::UnixStream>, want: &[u8]) {
+        let mut got = vec![0u8; want.len()];
+        tokio::time::timeout(DEADLINE, reader.read_exact(&mut got))
+            .await
+            .expect("stream deadline")
+            .expect("stream bytes");
+        assert_eq!(got, want);
+    }
+
+    /// A tap from before `history` closes on it: the runner joins once more
+    /// without it, under the same viewer, and does not ask that tap again. A
+    /// tap that takes its place is asked, and its answer arrives whole.
+    #[tokio::test]
+    async fn an_old_tap_is_joined_again_without_the_history_and_is_remembered() {
+        let (runner, _out, _ready, _dir) = fake_tmux_runner();
+        let id = "abcd1234";
+        let tap_dir = runner.sessions_dir().join(id);
+        std::fs::create_dir_all(&tap_dir).unwrap();
+        let path = tap_dir.join("tap.sock");
+        let hello = wire::encode_envelope(wire::ENV_TEXT, b"hello").unwrap();
+        let more = wire::encode_envelope(wire::ENV_TEXT, b"more").unwrap();
+
+        let old = tokio::net::UnixListener::bind(&path).unwrap();
+        let answer = hello.clone();
+        let old_tap = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            let mut held = Vec::new();
+            while held.len() < 2 {
+                let (mut conn, _) = old.accept().await.unwrap();
+                let join = read_chunk(&mut conn).await;
+                let history = history_of(&join);
+                asked.push((viewer_open(&join).0, history));
+                if history.is_some() {
+                    continue; // closed without a byte
+                }
+                conn.write_all(&answer).await.unwrap();
+                held.push(conn);
+            }
+            asked
+        });
+        let (_runner, sock, tx, server) = serve_runner(runner);
+        let request =
+            serde_json::json!({"v": 1, "op": "stream", "id": id, "from": null, "history": 2000});
+        let mut viewers = Vec::new();
+        for _ in 0..2 {
+            let (reply, mut reader) = open_stream_with(&sock, request.clone()).await;
+            assert_eq!(reply["status"], "ok", "{reply}");
+            viewers.push(reply["data"]["viewer"].as_str().unwrap().to_string());
+            expect_bytes(&mut reader, &hello).await;
+        }
+        let asked = tokio::time::timeout(DEADLINE, old_tap)
+            .await
+            .expect("old tap deadline")
+            .unwrap();
+        assert_eq!(
+            asked,
+            vec![
+                (viewers[0].clone(), Some(2000)),
+                (viewers[0].clone(), None),
+                (viewers[1].clone(), None),
+            ]
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        let new = tokio::net::UnixListener::bind(&path).unwrap();
+        let (first, second) = (hello.clone(), more.clone());
+        let new_tap = tokio::spawn(async move {
+            let (mut conn, _) = new.accept().await.unwrap();
+            let history = history_of(&read_chunk(&mut conn).await);
+            conn.write_all(&first).await.unwrap();
+            conn.write_all(&second).await.unwrap();
+            (history, conn)
+        });
+        let (reply, mut reader) = open_stream_with(&sock, request).await;
+        assert_eq!(reply["status"], "ok", "{reply}");
+        expect_bytes(&mut reader, &[hello, more].concat()).await;
+        let (history, _conn) = tokio::time::timeout(DEADLINE, new_tap)
+            .await
+            .expect("new tap deadline")
+            .unwrap();
+        assert_eq!(history, Some(2000));
+        let _ = tx.send(());
+        let _ = tokio::time::timeout(DEADLINE, server).await;
     }
 
     /// When a stream's splice ends, the connection handler closes the
@@ -1438,7 +1665,7 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
         runner.viewer_open(id, "cli-a", 80, 24).await.unwrap();
         runner.viewer_open(id, "cli-b", 80, 24).await.unwrap();
-        let err = connect_tap(&runner, id, None, None, None)
+        let err = connect_tap(&runner, id, None, None, None, None)
             .await
             .unwrap_err();
         assert_eq!(err.code(), "too-many-viewers", "{err}");
@@ -1450,7 +1677,7 @@ mod tests {
         );
         // One slot frees up: the same stream now opens.
         runner.viewer_close(id, "cli-b").await.unwrap();
-        connect_tap(&runner, id, None, None, None)
+        connect_tap(&runner, id, None, None, None, None)
             .await
             .expect("under the cap the stream opens");
     }
@@ -1540,8 +1767,8 @@ mod tests {
         let _listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
         runner.viewer_open(id, "cli-a", 80, 24).await.unwrap();
         let (a, b) = tokio::join!(
-            connect_tap(&runner, id, None, None, None),
-            connect_tap(&runner, id, None, None, None)
+            connect_tap(&runner, id, None, None, None, None),
+            connect_tap(&runner, id, None, None, None, None)
         );
         let (admitted, refused) = match (a, b) {
             (Ok(ok), Err(e)) | (Err(e), Ok(ok)) => (ok, e),
@@ -1569,7 +1796,9 @@ mod tests {
         let tap_dir = runner.sessions_dir().join(id);
         std::fs::create_dir_all(&tap_dir).unwrap();
         let _listener = tokio::net::UnixListener::bind(tap_dir.join("tap.sock")).unwrap();
-        let (tap, _viewer, slot) = connect_tap(&runner, id, None, None, None).await.unwrap();
+        let (tap, _viewer, slot) = connect_tap(&runner, id, None, None, None, None)
+            .await
+            .unwrap();
         let err = runner.viewer_open(id, "cli-a", 80, 24).await.unwrap_err();
         assert_eq!(err.code(), "too-many-viewers", "{err}");
         drop(tap);
@@ -1587,7 +1816,7 @@ mod tests {
         runner.cfg.max_viewers_per_session = 1;
         let id = "abcd1234";
         std::fs::create_dir_all(runner.sessions_dir().join(id)).unwrap();
-        let err = connect_tap(&runner, id, None, None, None)
+        let err = connect_tap(&runner, id, None, None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, RunnerError::TapTimeout(_)), "{err:?}");

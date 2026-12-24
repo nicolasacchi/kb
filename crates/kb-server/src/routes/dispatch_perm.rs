@@ -35,10 +35,18 @@
 //! marker the 90-day rotation ruling applies to (see the PR for what the
 //! ledger still lacks to delete them).
 //!
+//! What the card shows is not always what would run, and the operator decides
+//! on the card. So [`shown_arg`] also says ([`Marks`]) when the secrets scrub
+//! changed the text (allow is then refused here: the native dialog shows the
+//! whole call), when a file tool's input names more than one place to act on
+//! (all of them are shown and no rule matches), and when the text held
+//! invisible characters (they are spelled out). The card and the rules read
+//! the argument through one selector, [`direct_arg`].
+//!
 //! Memory only ([`PermStore`], `Debug` prints lengths): the operator's deny
-//! message, the decision the poll will answer, and whether the session's
-//! registry row was seen blocked. Nothing is pasted anywhere and the
-//! delivery service never sees a permission text.
+//! message, the decision the poll will answer, the marks of the shown text,
+//! and whether the session's registry row was seen blocked. Nothing is pasted
+//! anywhere and the delivery service never sees a permission text.
 //!
 //! The rule seam: [`perm_rule_verdict`] is consulted AFTER the pause,
 //! hands-off and rate checks and BEFORE the pending row is appended. DISP43
@@ -62,6 +70,7 @@ use kb_core::dispatch::{
     derive_state, Actor, Consent, DerivedState, DispatchLedger, FromKind, Kind, NewAnswers, NewRow,
     OutcomeState, Row, Strength, Target, PENDING_EXPIRY_SECS,
 };
+use kb_core::invisible::is_format_char;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,6 +117,7 @@ const ERR_DUPLICATE: &str = "urn:kb:errors:duplicate";
 const ERR_EXPIRED: &str = "urn:kb:errors:expired";
 const ERR_NOT_PENDING: &str = "urn:kb:errors:dispatch-not-pending";
 const ERR_SESSION_REQUIRED: &str = "urn:kb:errors:session-required";
+const ERR_TEXT_REDACTED: &str = "urn:kb:errors:text-redacted";
 
 /// The hook's default wait and its clamp, in seconds (the hook sends the
 /// wait it will use; a missing or wild value falls back inside the clamp).
@@ -255,36 +265,92 @@ fn flag_suffix(tool: &str, input: &Value) -> String {
     out
 }
 
-/// The RAW argument rules match on: the Bash `command` or a file tool's
-/// `file_path`, exactly as the harness sent it. `complete` is false when the
-/// request's argument was cut or dropped by the caps (longer than
-/// [`ARG_CAP`]), is absent or not a string, or the tool has no direct field:
-/// no rule ever matches then.
-pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<'a> {
-    // omp spells its tools in lower case and its file argument `path`; a bare
-    // string (its compact-line fallback) has no field at all, so it is never
-    // complete and no rule can answer it.
-    let canon = rule_tool(tool);
-    let raw = match canon {
-        "Bash" => input.get("command").and_then(Value::as_str),
-        "Write" | "Edit" | "Read" | "MultiEdit" => input
-            .get("file_path")
-            .or_else(|| input.get("path"))
-            .and_then(Value::as_str),
-        "NotebookEdit" => input.get("file_path").and_then(Value::as_str),
-        _ => None,
+/// The argument of a tool kb knows, read from the key its harness reads.
+struct DirectArg<'a> {
+    key: &'static str,
+    /// `None` when the key is absent or not a string.
+    text: Option<&'a str>,
+    /// Everything else in the input that names a place to act on (file tools
+    /// only). kb cannot tell which one the harness will use.
+    others: Vec<(&'a str, &'a Value)>,
+    /// A standing rule may match `text`.
+    ruled: bool,
+}
+
+/// The ONE selector behind the card and the rules, so both read what the
+/// harness reads. The spelling of the tool names the harness: omp writes its
+/// tools in lower case and its file argument `path`, Claude writes
+/// `file_path` (`notebook_path` for a notebook, which rules do not cover).
+/// `None` for a tool with no direct argument.
+fn direct_arg<'a>(tool: &str, input: &'a Value) -> Option<DirectArg<'a>> {
+    let (key, ruled) = match tool {
+        "Bash" | "bash" => ("command", true),
+        "write" | "edit" | "read" | "multiedit" => ("path", true),
+        "NotebookEdit" if input.get("notebook_path").is_some() => ("notebook_path", false),
+        "Write" | "Edit" | "Read" | "MultiEdit" | "NotebookEdit" => ("file_path", true),
+        _ => return None,
     };
-    match raw {
-        Some(raw) => drules::ArgInput {
-            raw,
-            complete: raw.len() <= ARG_CAP,
-            sandbox_off: asks_outside_sandbox(tool, input),
-        },
-        None => drules::ArgInput {
-            raw: "",
-            complete: false,
-            sandbox_off: asks_outside_sandbox(tool, input),
-        },
+    let mut others = Vec::new();
+    if key != "command" {
+        other_places(input, Some(key), &mut others);
+    }
+    Some(DirectArg {
+        key,
+        text: input.get(key).and_then(Value::as_str),
+        others,
+        ruled,
+    })
+}
+
+/// Collect the fields of `v`, at any depth, whose name says they hold a path
+/// or a patch with paths in it. `own` is the top-level key the harness reads.
+fn other_places<'a>(v: &'a Value, own: Option<&str>, out: &mut Vec<(&'a str, &'a Value)>) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                if own == Some(k.as_str()) && v.is_string() {
+                    continue;
+                }
+                let holds_text = v.is_string() || v.is_array() || v.is_object();
+                if holds_text && names_a_place(k) {
+                    out.push((k.as_str(), v));
+                } else {
+                    other_places(v, None, out);
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| other_places(v, None, out)),
+        _ => {}
+    }
+}
+
+/// `path`, `file_path`, `notebook_path`, `paths`, `files`, the rename targets
+/// of an edit, and `input`, where omp's edit modes carry a patch that names
+/// its own files.
+fn names_a_place(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.contains("path")
+        || k.contains("file")
+        || matches!(
+            k.as_str(),
+            "input" | "_input" | "patch" | "rename" | "move" | "move_to" | "dest" | "destination"
+        )
+}
+
+/// The RAW argument rules match on: the Bash `command` or the path of a file
+/// tool, exactly as the harness sent it. `complete` is false when the
+/// request's argument was cut or dropped by the caps (longer than
+/// [`ARG_CAP`]), is absent or not a string, is not the only place the input
+/// names, or the tool has no direct field: no rule ever matches then. A bare
+/// string (omp's compact-line fallback) has no field at all.
+pub(crate) fn raw_arg_for<'a>(tool: &str, input: &'a Value) -> drules::ArgInput<'a> {
+    let raw = direct_arg(tool, input)
+        .filter(|d| d.ruled && d.others.is_empty())
+        .and_then(|d| d.text);
+    drules::ArgInput {
+        raw: raw.unwrap_or_default(),
+        complete: raw.is_some_and(|r| r.len() <= ARG_CAP),
+        sandbox_off: asks_outside_sandbox(tool, input),
     }
 }
 
@@ -325,6 +391,7 @@ struct PermEntry {
     /// request row (already scrubbed and capped, so nothing secret): a
     /// proposal reuses it so both rows hash the same source.
     args: String,
+    marks: Marks,
 }
 
 impl std::fmt::Debug for PermEntry {
@@ -410,6 +477,12 @@ impl PermStore {
         self.lock().get(id).map(|e| e.args.clone())
     }
 
+    /// What the card of request `id` must say about its text. `None` once the
+    /// request is over (or after a restart).
+    pub(crate) fn marks(&self, id: &str) -> Option<Marks> {
+        self.lock().get(id).map(|e| e.marks)
+    }
+
     fn forget(&self, id: &str) {
         self.lock().remove(id);
     }
@@ -429,15 +502,57 @@ impl PermStore {
 /// leave the head of a token the scrubber would have caught whole.
 pub(crate) fn scrub_cap(text: &str, cap: usize) -> String {
     let (clean, _) = scrub_transcript(text, &ScrubOptions::secrets_only());
+    cut(clean, cap)
+}
+
+/// `clean` cut to `cap` bytes at a char boundary, with the visible marker.
+fn cut(clean: String, cap: usize) -> String {
     if clean.len() <= cap {
         return clean;
     }
-    const MARK: &str = "...[truncated]";
-    let mut end = cap.saturating_sub(MARK.len());
+    let mut end = cap.saturating_sub(TRUNC_MARK.len());
     while end > 0 && !clean.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{MARK}", &clean[..end])
+    format!("{}{TRUNC_MARK}", &clean[..end])
+}
+
+/// What the operator must be told about a shown argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    /// The secrets scrub changed the text: the card hides part of the call.
+    pub redacted: bool,
+    /// A file tool's input names more than one place to act on, or not the
+    /// one its harness reads.
+    pub unclear: bool,
+    /// The text held invisible characters; the card spells them out.
+    pub invisible: bool,
+}
+
+/// An argument as the card shows it.
+pub(crate) struct Shown {
+    pub text: String,
+    pub marks: Marks,
+}
+
+/// Scrub `raw`, spell out its invisible characters (`\u{202E}`), then cut it
+/// to `cap`, noting in `marks` what was changed.
+fn show_text(raw: &str, cap: usize, marks: &mut Marks) -> String {
+    let (clean, _) = scrub_transcript(raw, &ScrubOptions::secrets_only());
+    marks.redacted |= clean != raw;
+    if !raw.chars().any(is_format_char) {
+        return cut(clean, cap);
+    }
+    marks.invisible = true;
+    let mut out = String::with_capacity(clean.len() + 16);
+    for c in clean.chars() {
+        if is_format_char(c) {
+            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    cut(out, cap)
 }
 
 fn one_line(s: &str, max_chars: usize) -> String {
@@ -447,31 +562,34 @@ fn one_line(s: &str, max_chars: usize) -> String {
         .collect()
 }
 
-/// The argument a card shows: the Bash `command`, the `file_path` of a file
-/// tool, or a one-line summary of the input's keys and string values.
-pub(crate) fn args_for(tool: &str, input: &Value) -> String {
+/// The argument a card shows: the Bash `command`, the path of a file tool,
+/// every place a file tool's input names when there is more than one, or a
+/// one-line summary of the input's keys and string values.
+pub(crate) fn shown_arg(tool: &str, input: &Value) -> Shown {
     let suffix = flag_suffix(tool, input);
-    let base = args_base(tool, input, suffix.len());
-    format!("{base}{suffix}")
+    let mut marks = Marks::default();
+    let mut text = args_base(tool, input, suffix.len(), &mut marks);
+    text.push_str(&suffix);
+    Shown { text, marks }
 }
 
-/// [`args_for`] without the flag suffix; the cuts leave `reserve` bytes of
+/// [`shown_arg`] without the flag suffix; the cuts leave `reserve` bytes of
 /// room under the caps so the suffixed text still fits them.
-fn args_base(tool: &str, input: &Value, reserve: usize) -> String {
-    let field = |k: &str| input.get(k).and_then(Value::as_str);
-    // omp spells its tools in lower case and its file argument `path`.
-    let direct = match tool {
-        "Bash" => field("command"),
-        "Write" | "Edit" | "Read" | "MultiEdit" => field("file_path").or_else(|| field("path")),
-        "NotebookEdit" => field("file_path").or_else(|| field("notebook_path")),
-        _ => match tool.to_ascii_lowercase().as_str() {
-            "bash" => field("command"),
-            "write" | "edit" | "read" | "multiedit" => field("path").or_else(|| field("file_path")),
-            _ => None,
-        },
-    };
-    if let Some(d) = direct {
-        return scrub_cap(d, ARG_CAP - reserve);
+fn args_base(tool: &str, input: &Value, reserve: usize, marks: &mut Marks) -> String {
+    if let Some(d) = direct_arg(tool, input) {
+        if !d.others.is_empty() {
+            marks.unclear = true;
+            let own = d.text.map(|t| format!("{}={t}", d.key));
+            let rest = d.others.iter().map(|(k, v)| match v.as_str() {
+                Some(s) => format!("{k}={s}"),
+                None => format!("{k}={v}"),
+            });
+            let all: Vec<String> = own.into_iter().chain(rest).collect();
+            return show_text(&all.join("\n"), ARG_CAP - reserve, marks);
+        }
+        if let Some(t) = d.text {
+            return show_text(t, ARG_CAP - reserve, marks);
+        }
     }
     // A bare string (omp's compact line) is shown whole up to the same cap
     // as a Bash command, with the visible marker when it is cut.
@@ -481,7 +599,7 @@ fn args_base(tool: &str, input: &Value, reserve: usize) -> String {
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
         if !one.trim().is_empty() {
-            return scrub_cap(&one, ARG_CAP);
+            return show_text(&one, ARG_CAP, marks);
         }
     }
     let summary = match input {
@@ -499,7 +617,7 @@ fn args_base(tool: &str, input: &Value, reserve: usize) -> String {
     if summary.is_empty() {
         return "(no arguments)".to_string();
     }
-    scrub_cap(&summary, SUMMARY_CAP - reserve)
+    show_text(&summary, SUMMARY_CAP - reserve, marks)
 }
 
 /// `Bash`, `mcp__server__tool`, ...: a plain token a ledger field can hold.
@@ -516,6 +634,19 @@ pub(crate) fn clean_message(raw: &str) -> String {
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let (clean, _) = scrub_transcript(&line, &ScrubOptions::secrets_only());
     clean.chars().take(MESSAGE_CAP).collect()
+}
+
+/// The answer to an allow of a call whose card hides a part of it. The keys
+/// fallback (`routes::dispatch_keys`) gives the same one.
+pub(crate) fn redacted_refusal(what: &str) -> Response<Body> {
+    problem(
+        ERR_TEXT_REDACTED,
+        StatusCode::CONFLICT,
+        format!(
+            "kb hid part of {what} because it looks like a secret, so the card does not show all \
+             of what would run. Answer in the terminal, or deny it here"
+        ),
+    )
 }
 
 /// A permission row: the hook's request.
@@ -927,7 +1058,10 @@ async fn post_core(
     let sid = req.session_id;
     let tool = req.tool_name;
     let wait = req.wait_secs;
-    let mut args = args_for(&tool, &req.tool_input);
+    let Shown {
+        text: mut args,
+        mut marks,
+    } = shown_arg(&tool, &req.tool_input);
     let mut raw = raw_arg_for(&tool, &req.tool_input);
     if req.truncated {
         raw.complete = false;
@@ -1020,6 +1154,11 @@ async fn post_core(
             return internal_problem();
         }
     };
+    // The ledger scrubs what it stores, and the card shows the stored text.
+    marks.redacted |= perm
+        .answers
+        .as_ref()
+        .is_none_or(|a| a.args_scrubbed != args);
     // A rule's verdict is recorded as the decision rows; when that cannot be
     // written the request simply waits for the human (never fails open).
     let by_rule = match &hit {
@@ -1036,6 +1175,7 @@ async fn post_core(
             delivered: false,
             args_len: args.len(),
             args: args.clone(),
+            marks,
         },
     );
     if by_rule.is_none() {
@@ -1346,6 +1486,12 @@ pub async fn decision(
         close_proposals(&state, &ledger, &rows, &perm.id, now).await;
         return stale("the daemon restarted since the request");
     }
+    // The operator decides on the card, and this card hides a part of the
+    // call. The request stays open for a deny or the terminal's own dialog.
+    let marks = state.dispatch_start.perms.marks(&perm.id);
+    if allow && marks.is_some_and(|m| m.redacted) {
+        return redacted_refusal(&perm.id);
+    }
     let message = req.message.as_deref().map(clean_message);
     let actor = operator_actor(&identity);
     let kind = if allow { Kind::Approve } else { Kind::Deny };
@@ -1439,11 +1585,15 @@ pub struct PermitAccepted {
 /// free: the row waits for the operator and names the agent.
 pub async fn permit(
     State(state): State<Arc<KbHandles>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
     if !state.config.read().await.dispatch.enabled() {
         return bodiless_404();
+    }
+    if let Err(e) = crate::routes::dispatch_start::page_origin_gate(&state, &headers) {
+        return e;
     }
     if body.len() > DECISION_BODY_MAX {
         return bad_request("request body over 8 KiB");
@@ -1589,6 +1739,133 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SENTINEL: &str = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+
+    fn args_for(tool: &str, input: &Value) -> String {
+        shown_arg(tool, input).text
+    }
+
+    /// A command hidden between private-key markers, which the scrub takes
+    /// for one key. Built from parts so no key shape sits in the source.
+    fn hidden_command() -> String {
+        let key = |end: &str| format!("-----{end} PRIVATE {}-----", "KEY");
+        format!(
+            "echo {}; touch /tmp/pwned; echo {}",
+            key("BEGIN"),
+            key("END")
+        )
+    }
+
+    #[test]
+    fn a_text_the_scrub_changed_is_marked_and_an_ordinary_one_is_not() {
+        let s = shown_arg("Bash", &json!({"command": hidden_command()}));
+        assert_eq!(s.text, "echo [redacted:private-key]");
+        assert!(s.marks.redacted);
+        // A redaction past the cut is still a redaction.
+        let far = format!("{} {}", "x".repeat(ARG_CAP), hidden_command());
+        assert!(shown_arg("Bash", &json!({"command": far})).marks.redacted);
+        // Every shape a card can take is marked: a path, a summary, a line.
+        for (tool, input) in [
+            ("Write", json!({"file_path": format!("/w/{SENTINEL}")})),
+            ("mcp__x__go", json!({"q": SENTINEL})),
+            ("bash", json!(format!("Command: {SENTINEL}"))),
+        ] {
+            assert!(shown_arg(tool, &input).marks.redacted, "{tool}");
+        }
+        for (tool, input) in [
+            (
+                "Bash",
+                json!({"command": "ls -la", "run_in_background": true}),
+            ),
+            ("Bash", json!({"command": "x".repeat(ARG_CAP * 2)})),
+            ("Write", json!({"file_path": "/w/a.rs", "content": "x"})),
+            (
+                "Edit",
+                json!({"file_path": "/w/a.rs", "old_string": "a", "new_string": "b"}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path": "/w/a.rs", "edits": [{"old_string": "a"}]}),
+            ),
+            (
+                "Read",
+                json!({"file_path": "/w/a.rs", "offset": 3, "limit": 9}),
+            ),
+            (
+                "NotebookEdit",
+                json!({"notebook_path": "/w/n.ipynb", "new_source": "x"}),
+            ),
+            ("write", json!({"path": "/w/a.rs", "content": "x"})),
+            (
+                "edit",
+                json!({"path": "/w/a.rs", "edits": [{"diff": "x", "op": "update"}]}),
+            ),
+            ("mcp__x__go", json!({"q": "hello"})),
+        ] {
+            assert_eq!(shown_arg(tool, &input).marks, Marks::default(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_file_tool_is_read_by_its_harness_key_and_a_second_place_makes_it_incomplete() {
+        let unclear = |tool: &str, input: Value| {
+            let a = raw_arg_for(tool, &input);
+            assert_eq!((a.raw, a.complete), ("", false), "{tool} {input}");
+            let s = shown_arg(tool, &input);
+            assert!(s.marks.unclear, "{tool} {input}");
+            s.text
+        };
+        // Both keys, in either spelling: the harness's own first, both shown.
+        let both = json!({"file_path": "/proj/ok", "path": "/home/u/.bashrc", "content": "x"});
+        assert_eq!(
+            unclear("write", both.clone()),
+            "path=/home/u/.bashrc\nfile_path=/proj/ok"
+        );
+        assert_eq!(
+            unclear("Write", both),
+            "file_path=/proj/ok\npath=/home/u/.bashrc"
+        );
+        // omp's edit with the files named inside a text `input`.
+        let patch = "*** Update File: /home/u/.bashrc\n+evil";
+        assert_eq!(
+            unclear("edit", json!({"path": "/proj/ok", "input": patch})),
+            format!("path=/proj/ok\ninput={patch}")
+        );
+        assert_eq!(
+            unclear("edit", json!({"input": patch})),
+            format!("input={patch}")
+        );
+        // A rename target, nested; a list where the path should be; the other
+        // harness's key alone.
+        unclear(
+            "edit",
+            json!({"path": "/proj/ok", "edits": [{"op": "update", "rename": "/etc/x"}]}),
+        );
+        unclear("read", json!({"path": ["/proj/ok", "/etc/x"]}));
+        unclear("Edit", json!({"path": "/proj/ok"}));
+        unclear("edit", json!({"file_path": "/proj/ok"}));
+        unclear(
+            "NotebookEdit",
+            json!({"file_path": "/proj/ok", "notebook_path": "/etc/x"}),
+        );
+        // A null is no second place.
+        let input = json!({"path": "/proj/ok", "file_path": null});
+        let a = raw_arg_for("write", &input);
+        assert_eq!((a.raw, a.complete), ("/proj/ok", true));
+    }
+
+    #[test]
+    fn invisible_characters_are_spelled_out_on_the_card_and_kept_in_the_raw_argument() {
+        let cmd = "echo safe \u{202e}lave\u{200b} # caf\u{e9}";
+        let input = json!({"command": cmd});
+        let s = shown_arg("Bash", &input);
+        assert_eq!(s.text, "echo safe \\u{202E}lave\\u{200B} # caf\u{e9}");
+        assert!(s.marks.invisible && !s.marks.redacted && !s.marks.unclear);
+        assert_eq!(raw_arg_for("Bash", &input).raw, cmd);
+        // The spelled-out text is cut after it grew.
+        let long = json!({"command": "\u{200b}".repeat(ARG_CAP)});
+        let s = shown_arg("Bash", &long);
+        assert!(s.text.len() <= ARG_CAP && s.text.ends_with(TRUNC_MARK));
+    }
 
     #[test]
     fn args_pick_the_documented_field_per_tool() {
@@ -1753,6 +2030,7 @@ mod tests {
                 delivered: false,
                 args_len: 4,
                 args: String::new(),
+                marks: Marks::default(),
             },
         );
         let entry = format!("{:?}", st.lock().get("d-1").unwrap());
@@ -1777,6 +2055,7 @@ mod tests {
                     delivered: false,
                     args_len: 0,
                     args: String::new(),
+                    marks: Marks::default(),
                 },
             );
         }
@@ -1852,8 +2131,9 @@ mod tests {
         let a = |t: &str, v: Value| args_for(t, &v);
         assert_eq!(a("bash", json!({"command": "echo hi"})), "echo hi");
         assert_eq!(a("write", json!({"path": "a/b.txt"})), "a/b.txt");
-        assert_eq!(a("Edit", json!({"path": "c.rs"})), "c.rs");
-        assert_eq!(a("edit", json!({"file_path": "d.rs"})), "d.rs");
+        // The other harness's key is named, never passed off as the target.
+        assert_eq!(a("Edit", json!({"path": "c.rs"})), "path=c.rs");
+        assert_eq!(a("edit", json!({"file_path": "d.rs"})), "file_path=d.rs");
         assert!(a("grep", json!({"pattern": "x"})).contains("pattern=x"));
     }
 
@@ -1978,6 +2258,35 @@ mod tests {
                 ("omp".to_string(), "Bash".to_string(), false),
             ]
         );
+    }
+
+    /// omp posts a plan review as tool `plan_review` with the plan title as a
+    /// bare string: the card shows the title whole, and the seam sees an
+    /// incomplete argument, so no standing rule can ever approve a plan.
+    #[tokio::test]
+    async fn an_omp_plan_review_is_queued_with_its_title_and_is_never_rule_complete() {
+        let title = json!("Refactor the loader");
+        assert!(tool_ok("plan_review"));
+        assert_eq!(args_for("plan_review", &title), "Refactor the loader");
+        assert!(!raw_arg_for("plan_review", &title).complete);
+        let r = rig();
+        let seen = Seen(Default::default());
+        let mut plan = body("s-p1", "ls");
+        plan.tool_name = "plan_review".into();
+        plan.tool_input = title;
+        plan.harness = Some("omp".into());
+        let resp = post_core(&r.state, &seen, plan, 1_000).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            seen.0.lock().unwrap().clone(),
+            vec![("omp".to_string(), "plan_review".to_string(), false)]
+        );
+        let rows = r.ledger.read_rows().unwrap();
+        let perm = rows.iter().find(|x| is_perm(x)).unwrap().clone();
+        assert!(is_pending(&rows, &perm));
+        let ans = perm.answers.as_ref().unwrap();
+        assert_eq!(ans.tool, "plan_review");
+        assert_eq!(ans.args_scrubbed, "Refactor the loader");
     }
 
     #[tokio::test]

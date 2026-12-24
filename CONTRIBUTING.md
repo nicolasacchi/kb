@@ -27,7 +27,7 @@ git commit -s -m "fix(kb-core): handle empty corpus on first index"
 ```
 
 The full text you certify is in [CLA.md](CLA.md). A CI check
-(`.github/workflows/dco.yml`) verifies every commit in a PR is signed off —
+(`.github/workflows/repo-hygiene.yml`) verifies every commit in a PR is signed off —
 **this is enforced**, not a formality; a PR with an unsigned commit is red.
 
 ## Building + testing
@@ -35,9 +35,10 @@ The full text you certify is in [CLA.md](CLA.md). A CI check
 `justfile` is the canonical command list. Essentials:
 
 ```bash
-just ci          # workspace fmt + clippy + tests
+just ci          # workspace + embedder fmt/clippy/tests, generated-file drift, doc gates
 just ci-spa      # web/ npm ci + npm run build → web/dist/
 just ci-code     # the kb-code sibling daemon's own fmt + clippy + tests
+just ci-all      # mirrors nearly every ci.yml lane
 ```
 
 For the inner loop, `cargo build --profile fast -p kb-cli` (no LTO,
@@ -63,19 +64,81 @@ matching entry before changing a load-bearing subsystem.
 
 ## CI
 
-`.github/workflows/ci.yml` runs 12 jobs in parallel on every push/PR to
-`main`, all on GitHub-hosted runners: `workspace-lint` (fmt + clippy) and
-`workspace-test` (nextest + doctests + the API route table), `drift` (TS wire
-bindings), `e2e` (Playwright iframe/SPA smoke), `embedder-lint` +
-`embedder-test` (the ORT-linking surface), `code-lint` + `code-test` +
-`code-spa` + `code-e2e` (the kb-code sibling daemon, its CLI, kb-lip and the
-web-code SPA), `web-unit` (SPA typecheck + vitest), and `supply-chain`
-(`cargo-deny`). Lint and test lanes are split so the heavy test lane owns each
-rust-cache family. A separate workflow (`dco.yml`) gates the DCO sign-off
-described above. `installer.yml` self-tests `scripts/install.sh` and the
-first-run smoke script (`scripts/ci/first-run-selftest.sh`); after a release,
+`.github/workflows/ci.yml` runs on every push/PR to `main`, all on
+GitHub-hosted runners: `workspace-lint` (fmt + clippy) and `workspace-test`
+(nextest + doctests + the API route table + the generated TS wire types),
+`e2e-shard` (Playwright iframe/SPA smoke), `embedder-lint` + `embedder-test`
+(the ORT-linking surface), `code-lint` + `code-test` + `code-spa` + `code-e2e`
+(the kb-code sibling daemon, its CLI and generated TS wire types, kb-lip and
+the web-code SPA), `web-unit` (SPA
+typecheck + vitest), the kb-term lanes (`term-tap`, `term-int`, `term-e2e`),
+`hook-omp` and `supply-chain` (`cargo-deny` and the compile-free gates). The
+slow lanes are split across runners: `workspace-test` runs as two legs, `lib`
+and `cli`, and `code-test` as one (`ci/nextest-legs.toml`; a new test file
+lands in the catch-all leg; a leg compiles the `tests/` files of kb-server
+and kb-code-server that can be modules as one generated binary, so CI
+reports `kb-server::ci_bundle dispatch_rebind::NAME` for the test a local
+run calls `kb-server::dispatch_rebind NAME`);
+`build-fast` compiles the fast-profile binaries once for `e2e-shard` (six
+Playwright shards, two side by side on each of three runners), `term-e2e` and
+`code-e2e` (two shards on one runner), or takes them from an earlier run on
+`main` or on the same branch when nothing the build reads has changed
+(`scripts/ci/fast-bins-key.py`; `main` always builds). The shards are
+cut to equal measured time from `ci/e2e-durations.json` (`scripts/ci/e2e-shards.py`; a
+new spec needs no entry). The legs and the shards are
+summed against the floors in `ci/test-floors.toml` by `ci-gate`, which holds
+the verdict of each split lane. What a pull request does not touch is skipped
+step by step, so the job still reports, except in the three lanes that wait for
+`build-fast` (`e2e-shard`, `term-e2e`, `code-e2e`): those are skipped as whole
+jobs, which `ci-gate` accepts only on `build-fast`'s verdict. A docs-only change
+skips the compile and test steps of every lane that does not read the document
+(`scripts/ci/docs-only.sh`), a change confined to the SPAs and their e2e
+suites skips the Rust lanes (`scripts/ci/no-rust.sh`, which lists the few
+files under `web/` and `web-code/` that Rust reads), and the kb-code lanes run
+only when their inputs change (`scripts/ci/code-changed.sh`). Lanes are also
+module-scoped: a pull request confined to modules a lane neither links,
+bundles nor reads skips that lane (`ci/impact.toml` lists, per lane, the
+modules it is unaffected by). Documentation edited
+next to such a change (`docs/*.md`, `CLAUDE.md`, the plugin READMEs: `[prose]`
+in `ci/impact.toml`) does not bring a skipped lane back unless the lane reads
+that file. A new test or script that reads a document fails `just ci-selfcheck`
+until the document is listed for its lane (`reads` in `ci/impact.toml`,
+`RUST_READ_PROSE` in `scripts/ci/no-rust.sh`). Pushes to `main`
+run everything. `ci-gate` needs every job. A separate workflow
+(`repo-hygiene.yml`, one job) gates the DCO sign-off described above and runs a
+leak gate over the whole tree on every PR. `installer.yml` self-tests
+`scripts/install.sh`, the kb-term installer and the first-run smoke script
+(`scripts/ci/first-run-selftest.sh`); `canaries` and
+`bench-nightly` run nightly and are not required; `perf-compare` measures two refs
+side by side (`bench/perf-compare/`) and `perf-fts` the upkeep of the full-text
+indexes, both only when started by hand; `mutants` runs when a PR
+carries its label. After a release,
 `first-run.yml` installs the published tarballs and image on clean distros (see
 [docs/packaging.md](docs/packaging.md)). All of it must be green before merge.
+
+## Working without a local toolchain
+
+You can develop with only git and `gh`.
+
+- **Test:** open a draft PR, or run `gh workflow run ci.yml --ref <branch>` in
+  a repository you can write to (your fork works). A change limited to
+  `docs/research`, `docs/bench`, `docs/guide`, the release notes,
+  `SECURITY.md`, `CLA.md` or `CONTRIBUTING.md` skips the compile steps on a PR.
+- **Screenshots:** `gh workflow run ci.yml --ref <branch> -f update_snapshots=true`,
+  then `gh run download <run-id> -n e2e-snapshots` (kb) or
+  `-n code-e2e-snapshots` (kb-code), and commit the files.
+- **Lockfiles and the licence notice:** edit the manifest, then add the
+  `regen-lockfiles` label (same-repository PRs only) or run
+  `gh workflow run lockfile-regen.yml --ref <branch>`. The bot's commit does
+  not start CI: push another commit afterwards.
+- **kb-code binaries:** `gh workflow run gates-binary.yml --ref <branch>`, then
+  download the `kb-code-gates-<sha>` artifact.
+- **Not available from CI:** a `kb` binary or image for a branch (images exist
+  only for `main` commits and `v*` tags), and regenerated
+  `web/src/api/generated`, `web-code/src/api/generated` or
+  `docs/api-routes.md`. The drift checks only name the stale files. Produce
+  those with `just types`, `just gen-ts-code` and `just api-docs` on a machine
+  with Rust.
 
 ## Commit + PR conventions
 

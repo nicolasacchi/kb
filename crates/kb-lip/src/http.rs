@@ -27,16 +27,26 @@
 //! `unsupported` | `indexing` — the last checked right after acquiring a
 //! live client, before `ensure_doc_open`, see
 //! [`crate::lsp::LspClient::is_indexing`]).
+//!
+//! The one exception is [`local_callers_only`], a plain `403` before any
+//! route: there is no credential on this surface, so the address it listens on
+//! (loopback, unless `--listen` says otherwise) is the whole admission rule,
+//! and a web page whose host name was re-pointed at 127.0.0.1 is a loopback
+//! peer too. Its requests still say which name they were made to.
 
 use crate::blob;
 use crate::lsp;
 use crate::position;
 use crate::supervisor::Supervisor;
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::{header, uri::Authority, HeaderMap, StatusCode};
+use axum::middleware::{from_fn, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,7 +71,8 @@ const LIP_CAPABILITIES: [&str; 6] = [
     "code-actions",
 ];
 
-pub fn router(supervisor: Arc<Supervisor>) -> Router {
+/// The lip/1 router for a listener on `bind_ip`.
+pub fn router(supervisor: Arc<Supervisor>, bind_ip: IpAddr) -> Router {
     Router::new()
         .route("/lip/identity", get(identity))
         .route("/lip/hover", post(hover))
@@ -71,6 +82,39 @@ pub fn router(supervisor: Arc<Supervisor>) -> Router {
         .route("/lip/diagnostics", post(diagnostics))
         .route("/lip/code-actions", post(code_actions))
         .with_state(supervisor)
+        .layer(from_fn(move |req: Request, next: Next| {
+            local_callers_only(bind_ip, req, next)
+        }))
+}
+
+/// Refuse a request made through a browser page or to a foreign host name.
+async fn local_callers_only(bind_ip: IpAddr, req: Request, next: Next) -> Response {
+    match foreign_caller(req.headers(), bind_ip) {
+        None => next.run(req).await,
+        Some(reason) => (StatusCode::FORBIDDEN, reason).into_response(),
+    }
+}
+
+/// Why this request is refused, `None` to serve it. kb-lip serves no pages,
+/// so any `Origin` is another site's. The `Host` must name this machine or
+/// the address the listener is bound to.
+fn foreign_caller(headers: &HeaderMap, bind_ip: IpAddr) -> Option<&'static str> {
+    if headers.contains_key(header::ORIGIN) {
+        return Some("lip/1 does not answer web pages");
+    }
+    let named = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<Authority>().ok());
+    let local = named.is_some_and(|authority| {
+        let host = authority.host();
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        bare.eq_ignore_ascii_case("localhost")
+            || bare
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip == bind_ip)
+    });
+    (!local).then_some("lip/1 only answers requests addressed to this machine")
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,7 +289,10 @@ impl Refusal {
     fn into_json(self) -> Value {
         match self {
             Refusal::BlobMismatch { have, want } => {
-                json!({"refused": "blob_mismatch", "have": have, "want": want})
+                // Only logged: the current hash is what the guard asks for,
+                // so answering with it would let anyone pass on a second try.
+                tracing::debug!(%have, %want, "lip/1 blob mismatch");
+                json!({"refused": "blob_mismatch", "want": want})
             }
             Refusal::ServerDown => json!({"refused": "server_down"}),
             Refusal::Unsupported => json!({"refused": "unsupported"}),
@@ -272,8 +319,7 @@ async fn guarded_request(
     lsp_method: &str,
     include_position: bool,
 ) -> Result<Guarded, Refusal> {
-    let abs_path =
-        resolve_workspace_path(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
+    let abs_path = workspace_file(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
     let pre = blob::read_and_hash(&abs_path).map_err(|_| Refusal::Unsupported)?;
     if pre.sha != req.blob_sha {
         return Err(Refusal::BlobMismatch {
@@ -370,8 +416,7 @@ async fn guarded_diagnostics(
     sup: &Supervisor,
     req: &DiagnosticsRequest,
 ) -> Result<Guarded, Refusal> {
-    let abs_path =
-        resolve_workspace_path(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
+    let abs_path = workspace_file(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
     let pre = blob::read_and_hash(&abs_path).map_err(|_| Refusal::Unsupported)?;
     if pre.sha != req.blob_sha {
         return Err(Refusal::BlobMismatch {
@@ -471,8 +516,7 @@ async fn guarded_code_actions(
     sup: &Supervisor,
     req: &CodeActionsRequest,
 ) -> Result<CodeActionsGuarded, Refusal> {
-    let abs_path =
-        resolve_workspace_path(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
+    let abs_path = workspace_file(sup.workspace_root(), &req.path).ok_or(Refusal::Unsupported)?;
     let pre = blob::read_and_hash(&abs_path).map_err(|_| Refusal::Unsupported)?;
     if pre.sha != req.blob_sha {
         return Err(Refusal::BlobMismatch {
@@ -817,6 +861,16 @@ fn translate_text_edits(text_edits: &[Value], bytes: &[u8]) -> Vec<Value> {
         .collect()
 }
 
+/// The existing file `rel` names inside `root`, symbolic links followed.
+/// Returned in its written form, so the `file://` URI keeps the spelling of
+/// the workspace root the language server was started with.
+fn workspace_file(root: &Path, rel: &str) -> Option<PathBuf> {
+    let named = resolve_workspace_path(root, rel)?;
+    let real = named.canonicalize().ok()?;
+    let real_root = root.canonicalize().ok()?;
+    real.starts_with(&real_root).then_some(named)
+}
+
 /// Resolve a caller-supplied workspace-relative `rel` path against
 /// `root`, rejecting anything absolute or that escapes the root via `..`
 /// or a root component — never trust a client-controlled path straight
@@ -1076,6 +1130,60 @@ mod tests {
         let root = Path::new("/repo");
         assert_eq!(resolve_workspace_path(root, "../secret"), None);
         assert_eq!(resolve_workspace_path(root, "lib/../../secret"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_file_refuses_a_link_out_of_the_workspace() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"x").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.rb"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("out")).unwrap();
+        std::os::unix::fs::symlink("a.rb", root.path().join("b.rb")).unwrap();
+        assert_eq!(
+            workspace_file(root.path(), "a.rb"),
+            Some(root.path().join("a.rb"))
+        );
+        assert_eq!(
+            workspace_file(root.path(), "b.rb"),
+            Some(root.path().join("b.rb"))
+        );
+        assert_eq!(workspace_file(root.path(), "out/secret"), None);
+        assert_eq!(workspace_file(root.path(), "missing.rb"), None);
+    }
+
+    #[test]
+    fn only_a_request_addressed_to_this_machine_is_local() {
+        let lan: IpAddr = "192.0.2.7".parse().unwrap();
+        let with = |name: header::HeaderName, value: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, "127.0.0.1:4841".parse().unwrap());
+            h.insert(name, value.parse().unwrap());
+            foreign_caller(&h, lan)
+        };
+        for host in [
+            "127.0.0.1:4841",
+            "localhost:4841",
+            "LOCALHOST",
+            "[::1]:4841",
+            "192.0.2.7:4841",
+        ] {
+            assert_eq!(with(header::HOST, host), None, "{host}");
+        }
+        for host in [
+            "evil.example.com:4841",
+            "127.0.0.1.example.com",
+            "localhost.example.com",
+            "192.0.2.8:4841",
+            "",
+        ] {
+            assert!(with(header::HOST, host).is_some(), "{host}");
+        }
+        for origin in ["http://evil.example.com", "http://127.0.0.1:4841", "null"] {
+            assert!(with(header::ORIGIN, origin).is_some(), "{origin}");
+        }
+        assert!(foreign_caller(&HeaderMap::new(), lan).is_some());
     }
 
     #[test]

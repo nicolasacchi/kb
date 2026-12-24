@@ -82,7 +82,7 @@
 use crate::config::RepoEntry;
 use crate::entities::RouteContract;
 use crate::git::roots::{GitCtx, GitRoot, StoreRoot, WorkTreeRoot};
-use crate::git::{GitRepo, Revspec};
+use crate::git::{user_git, GitRepo, Revspec};
 use crate::history::{self, HistoryError};
 use crate::review_base::capture::{
     pr_of_head, read_mapped_remotes, CaptureOpts, CaptureOutcome, Member, NewReview, Recapture,
@@ -94,7 +94,8 @@ use crate::review_base::{
 use crate::routes::{find_repo, safe_rel_path, ApiError};
 use crate::state::SharedState;
 use crate::store::{
-    ReviewPatchsetRow, ReviewPrBinding, ReviewReport, ReviewRow, Store, StoreBlocking,
+    ReviewPatchsetRow, ReviewPrBinding, ReviewReport, ReviewRow, ReviewViewedRow, Store,
+    StoreBlocking,
 };
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -104,9 +105,8 @@ use kb_core::events::EventBus;
 use serde::Deserialize;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::process::Command;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA: &str = "reviews/1";
@@ -434,11 +434,8 @@ pub fn dry_run_default_on(v: &Option<String>) -> bool {
 /// RS-U4 — takes a classified [`GitRoot`], never a bare `&Path` (see
 /// `crate::git::roots`).
 fn run_git(repo_root: &dyn GitRoot, args: &[&str]) -> Result<Vec<u8>, ReviewGitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(args)
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -566,11 +563,8 @@ pub fn is_ancestor(repo_root: &dyn GitRoot, a: &str, b: &str) -> Result<bool, Re
     if !is_full_sha(b) {
         return Err(ReviewGitError::BadSha(b.to_string()));
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), ["merge-base", "--is-ancestor", a, b])
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(["merge-base", "--is-ancestor", a, b])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     match output.status.code() {
@@ -733,10 +727,7 @@ pub fn delete_patchset_ref(
     }
     let refname = patchset_ref(review_id, ps_number);
     // -d is a fixed flag we control; refname is digits-only.
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", &refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", &refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     // Missing ref is fine (already GC'd / never written) — treat non-zero
@@ -764,10 +755,7 @@ pub fn delete_pr_ref(repo_root: &dyn GitRoot, pr_number: u32) -> Result<(), Revi
         return Err(ReviewGitError::BadRef(format!("pr_number={pr_number}")));
     }
     let refname = pr_ref(pr_number);
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", &refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", &refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -792,10 +780,7 @@ pub fn delete_pr_ref(repo_root: &dyn GitRoot, pr_number: u32) -> Result<(), Revi
 /// shape it came from, so [`delete_kbc_ref`]'s three newer variants share
 /// this rather than growing three more near-duplicate `delete_*_ref` fns.
 fn delete_ref_by_name(repo_root: &dyn GitRoot, refname: &str) -> Result<(), ReviewGitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -883,11 +868,8 @@ pub fn create_only_refs(repo_root: &dyn GitRoot, candidates: &[(String, String)]
         if !is_full_sha(sha) {
             continue;
         }
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo_root.git_path())
+        let output = user_git(repo_root.git_path(), ["update-ref", name, sha, ""])
             .envs(crate::git::roots::alternates_env(repo_root))
-            .args(["update-ref", name, sha, ""])
             .output();
         if matches!(output, Ok(o) if o.status.success()) {
             created.push(name.clone());
@@ -905,11 +887,8 @@ fn run_git_stdin(
 ) -> Result<Vec<u8>, ReviewGitError> {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let mut child = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1052,6 +1031,115 @@ pub fn files_changed(
         .map_err(Into::into)
 }
 
+/// `(git root, base sha, tip sha)`. The two shas are immutable; the root is in
+/// the key because the answer also depends on it: a repository's own config
+/// (`diff.renameLimit`, `diff.relative`) shapes the diff, and a configured
+/// entry may be a subdirectory of its repository.
+type PathsKey = (PathBuf, String, String);
+
+/// Past this many estimated bytes the memo is cleared (a memo, not a store).
+/// There is deliberately no small cap on the NUMBER of entries: a list with
+/// more reviews than the cap would clear the memo on every request and always
+/// run cold.
+const PATHS_MEMO_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// A path list above this is answered but not remembered.
+const PATHS_MEMO_ENTRY_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct PathsMemo {
+    map: HashMap<PathsKey, Arc<Vec<String>>>,
+    bytes: usize,
+}
+
+impl PathsMemo {
+    /// Estimated bytes of one entry, a little generous. Never zero, so the
+    /// byte bound limits the entry count too.
+    fn weigh(key: &PathsKey, paths: &[String]) -> usize {
+        256 + key.0.as_os_str().len() + paths.iter().map(|p| p.len() + 48).sum::<usize>()
+    }
+
+    fn put(&mut self, key: PathsKey, paths: Arc<Vec<String>>) {
+        let w = Self::weigh(&key, &paths);
+        if w > PATHS_MEMO_ENTRY_MAX_BYTES || self.map.contains_key(&key) {
+            return;
+        }
+        if self.bytes + w > PATHS_MEMO_MAX_BYTES {
+            self.map.clear();
+            self.bytes = 0;
+        }
+        self.bytes += w;
+        self.map.insert(key, paths);
+    }
+}
+
+static PATHS_MEMO: LazyLock<Mutex<PathsMemo>> = LazyLock::new(Default::default);
+
+/// The post-change path of every file [`files_changed`] would list, in the
+/// same order, without the line counts: one git process instead of two, and
+/// none when this diff was already read from the same root.
+///
+/// Only a successful read is remembered, under the root that answered it
+/// ([`PathsKey`]), so an error is always retried and a store that becomes
+/// ready is asked itself. What a restart is needed for: a change of the git
+/// configuration (rename detection) or of `refs/replace`. No lock is held
+/// across the git call.
+fn changed_paths(
+    ctx: &GitCtx,
+    base_sha: &str,
+    tip_sha: &str,
+) -> Result<Arc<Vec<String>>, ReviewGitError> {
+    if !is_full_sha(base_sha) || !is_full_sha(tip_sha) {
+        return Err(ReviewGitError::BadSha(format!("{base_sha}..{tip_sha}")));
+    }
+    ctx.read_with_fallback(|root| {
+        let key = (
+            root.git_path().to_path_buf(),
+            base_sha.to_string(),
+            tip_sha.to_string(),
+        );
+        if let Some(hit) = PATHS_MEMO
+            .lock()
+            .ok()
+            .and_then(|m| m.map.get(&key).cloned())
+        {
+            return Ok(hit);
+        }
+        let range = format!("{base_sha}..{tip_sha}");
+        let out = run_git(root, &["diff", "--name-status", "-z", "-M", &range])?;
+        let mut paths: Vec<String> = crate::numstat::parse_name_status_z(&out)
+            .into_iter()
+            .map(|(_, _, path)| path)
+            .collect();
+        // `collect` can reuse the parser's larger allocation, which the
+        // memo's weight would not see.
+        paths.shrink_to_fit();
+        let paths = Arc::new(paths);
+        if let Ok(mut m) = PATHS_MEMO.lock() {
+            m.put(key, paths.clone());
+        }
+        Ok(paths)
+    })
+}
+
+/// How many of one review's viewed marks still hold: the path is in THIS
+/// review's own diff and the marked blob is still the tip's. `read_blob` is
+/// one git process per call, so it is asked only for a marked path of the
+/// diff, never for the rest of it.
+fn count_viewed(
+    paths: &[String],
+    viewed: &[ReviewViewedRow],
+    mut read_blob: impl FnMut(&str) -> String,
+) -> usize {
+    if viewed.is_empty() {
+        return 0;
+    }
+    let in_diff: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    viewed
+        .iter()
+        .filter(|v| in_diff.contains(v.path.as_str()) && read_blob(&v.path) == v.blob_sha)
+        .count()
+}
+
 /// V80-M0 — the set of paths a diff touches, BOTH endpoints of a rename
 /// (`FileChange::path` is the post-change name; `old_path` is `Some` only
 /// on a rename/copy) — the `review_comments::review_comments` `in_diff`
@@ -1166,19 +1254,18 @@ pub(crate) fn fetch_remote_base_with(
     branch: &Revspec,
     timeout: std::time::Duration,
 ) -> Result<(), ReviewGitError> {
-    use crate::github::{run_git_bounded, BoundedGitError};
+    use crate::github::{fetch_origin_ref, BoundedGitError};
     let b = branch.as_str();
     if b.contains(':') {
         return Err(ReviewGitError::BadRef(b.to_string()));
     }
-    let refspec = format!("+refs/heads/{b}:refs/remotes/origin/{b}");
-    run_git_bounded(
+    fetch_origin_ref(
         repo_root.git_path(),
         crate::git::roots::alternates_env(repo_root),
-        &["fetch", "origin", &refspec],
+        &format!("refs/heads/{b}"),
+        &format!("refs/remotes/origin/{b}"),
         timeout,
     )
-    .map(|_| ())
     .map_err(|e| match e {
         BoundedGitError::Spawn(io) => ReviewGitError::Spawn(io),
         BoundedGitError::Failed { status, stderr } => ReviewGitError::GitFailed { status, stderr },
@@ -2051,6 +2138,12 @@ pub(crate) enum ForgeAccess {
         client: crate::github::GithubClient,
     },
     Unavailable(String),
+}
+
+/// Is `url` a page of the configured forge? A question about the address
+/// alone: no forge call, no credential, so no [`ForgeKey`].
+pub(crate) fn is_forge_web_url(state: &SharedState, url: &str) -> bool {
+    state.github.is_web_url(url)
 }
 
 /// [`forge_ctx`] for the read-only PR lanes. A repo that is not a GitHub
@@ -3761,16 +3854,16 @@ pub async fn gc_reviews(
 /// round trip PER ROW. Every review id in `rows` is now batched through
 /// ONE `IN (…)` query each (`store::latest_patchsets` /
 /// `get_review_pr_bindings` / `get_review_reports` / `list_viewed_batch`).
-/// The per-review git diff (`files_changed`) stays inherently per-review
-/// (distinct `(base_sha, tip_sha)` pairs), but runs synchronously in THIS
-/// one call rather than a separate `spawn_blocking` per row. `blob_sha_at`
-/// is memoized by `(path, tip_sha)` in `blob_sha_cache`, shared across
-/// every review in `rows` (a real hit whenever two reviews share a tip) —
-/// but the VIEWED-credit GATE stays scoped to each review's OWN diff paths
-/// (a fresh per-review `blob_map`, built from the shared cache's values),
-/// so a path present in one review's diff can never leak "viewed" credit
-/// into a different review that doesn't have that path in its own diff,
-/// even if the two reviews happen to share a `tip_sha`.
+/// The git work stays per review (distinct `(base_sha, tip_sha)` pairs) and
+/// runs synchronously in THIS one call. The changed paths come from
+/// [`changed_paths`]: one git process for a diff this daemon has not read
+/// yet, none afterwards. A blob is read only for a path that carries a viewed
+/// mark ([`count_viewed`]), and memoized by `(path, tip_sha)` in
+/// `blob_sha_cache` for this request alone: unlike a diff, `ls-tree` resolves
+/// the path against the directory it runs in, so the answer must not outlive
+/// the root it came from. The VIEWED-credit GATE is each review's OWN diff
+/// paths, so a mark can never leak credit into a review that doesn't have
+/// that path in its own diff, even if two reviews share a `tip_sha`.
 /// `repo_id` is a single value for the whole call (`list_reviews` scopes
 /// to one repo), so `open_annotations` is computed as ONE `open_annotation_
 /// counts_by_path` call over the UNION of every review's changed paths,
@@ -3794,44 +3887,34 @@ pub fn compose_review_list_rows(
     let report_map = store.get_review_reports(&review_ids)?;
     let viewed_map = store.list_viewed_batch(&review_ids)?;
 
-    // Per-review git diff + per-review viewed-credit gate (see the doc
-    // above for why `blob_map` must stay scoped to each review's own
-    // paths even though the underlying `blob_sha_at` value is memoized
-    // globally).
     let mut blob_sha_cache: HashMap<(String, String), String> = HashMap::new();
     #[derive(Default)]
     struct DiffInfo {
-        files_len: usize,
-        paths: Vec<String>,
-        blob_map: HashMap<String, String>,
+        paths: Arc<Vec<String>>,
+        viewed_count: usize,
     }
     let mut diffs: HashMap<i64, DiffInfo> = HashMap::with_capacity(rows.len());
     for review in &rows {
         let Some(ps) = latest_map.get(&review.id) else {
-            diffs.insert(review.id, DiffInfo::default());
             continue;
         };
-        let files = files_changed(repo_root, &ps.base_sha, &ps.tip_sha).unwrap_or_default();
-        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-        let mut blob_map: HashMap<String, String> = HashMap::with_capacity(paths.len());
-        for p in &paths {
-            let key = (p.clone(), ps.tip_sha.clone());
-            let sha = blob_sha_cache
-                .entry(key)
+        let paths = changed_paths(repo_root, &ps.base_sha, &ps.tip_sha).unwrap_or_default();
+        let viewed = viewed_map.get(&review.id).map_or(&[][..], Vec::as_slice);
+        let viewed_count = count_viewed(&paths, viewed, |p| {
+            blob_sha_cache
+                .entry((p.to_string(), ps.tip_sha.clone()))
                 .or_insert_with(|| {
                     repo_root
                         .read_with_fallback(|r| blob_sha_at(r, &ps.tip_sha, p))
                         .unwrap_or_default()
                 })
-                .clone();
-            blob_map.insert(p.clone(), sha);
-        }
+                .clone()
+        });
         diffs.insert(
             review.id,
             DiffInfo {
-                files_len: files.len(),
                 paths,
-                blob_map,
+                viewed_count,
             },
         );
     }
@@ -3851,21 +3934,12 @@ pub fn compose_review_list_rows(
     for review in rows {
         let latest = latest_map.get(&review.id).cloned();
         let diff = diffs.remove(&review.id).unwrap_or_default();
-        let viewed_count = if latest.is_some() {
-            let viewed_rows = viewed_map.get(&review.id).cloned().unwrap_or_default();
-            viewed_rows
-                .iter()
-                .filter(|v| diff.blob_map.get(&v.path).is_some_and(|b| b == &v.blob_sha))
-                .count()
-        } else {
-            0
-        };
-        let mut unique_paths = diff.paths.clone();
+        let mut unique_paths: Vec<&String> = diff.paths.iter().collect();
         unique_paths.sort_unstable();
         unique_paths.dedup();
         let open_ann: i64 = unique_paths
             .iter()
-            .map(|p| ann_counts.get(p).copied().unwrap_or(0))
+            .map(|p| ann_counts.get(*p).copied().unwrap_or(0))
             .sum();
 
         let (verdict, verdict_stale) = verdict_block(&review, latest.as_ref().map(|p| p.ps_number));
@@ -3886,8 +3960,8 @@ pub fn compose_review_list_rows(
             "created_at": review.created_at,
             "updated_at": review.updated_at,
             "latest_ps": latest.as_ref().map(|p| p.ps_number),
-            "files_count": diff.files_len,
-            "viewed_count": viewed_count,
+            "files_count": diff.paths.len(),
+            "viewed_count": diff.viewed_count,
             "open_annotations": open_ann,
             "verdict": verdict,
             "verdict_stale": verdict_stale,
@@ -4291,10 +4365,7 @@ pub async fn review_annotations(
         } else {
             // V70-A2 (SEC-13) — same containment as `routes`' annotation
             // re-anchor read: a stored path is a once-user-supplied path.
-            let c = crate::security::paths::contained_abs_path(&repo.path, &row.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let c = crate::routes::anchor_text(&repo.path, &row.path);
             content_cache.insert(row.path.clone(), c.clone());
             c
         };
@@ -6453,6 +6524,7 @@ pub async fn gc_review_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// A6.f3 / M3, the `start-pr` fallback's base fetch: a stalled remote
     /// is a `Timeout` within the deadline, not a hang.
@@ -7900,5 +7972,225 @@ mod tests {
         );
         assert_eq!(m.code, "credential-account-mismatch");
         assert!(m.message.contains("mallory"), "{}", m.message);
+    }
+
+    // --- the review list's git reads ----------------------------------------
+
+    /// A repo whose `feature` branch adds, changes, deletes and renames files
+    /// and puts a directory where a file was; the store holds one review of
+    /// it. The tempdir is dropped with the fixture.
+    struct ListFixture {
+        tmp: tempfile::TempDir,
+        store: Store,
+        repo_id: i64,
+        review_id: i64,
+        base: String,
+        tip: String,
+    }
+
+    impl ListFixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("repo");
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            lgit(&dir, &["init", "-q", "-b", "main"]);
+            lgit(&dir, &["config", "user.email", "t@e.com"]);
+            lgit(&dir, &["config", "user.name", "T"]);
+            for f in ["changed.txt", "deleted.txt", "becomes_dir", "sub/in.txt"] {
+                std::fs::write(dir.join(f), format!("{f}\n")).unwrap();
+            }
+            std::fs::write(dir.join("old_name.txt"), "a line to match\n".repeat(20)).unwrap();
+            lgit(&dir, &["add", "-A"]);
+            lgit(&dir, &["commit", "-q", "-m", "base"]);
+            let base = lgit_out(&dir, &["rev-parse", "HEAD"]);
+            std::fs::write(dir.join("changed.txt"), "two\n").unwrap();
+            std::fs::write(dir.join("sub/in.txt"), "two\n").unwrap();
+            std::fs::write(dir.join("added.txt"), "new\n").unwrap();
+            std::fs::remove_file(dir.join("deleted.txt")).unwrap();
+            std::fs::remove_file(dir.join("becomes_dir")).unwrap();
+            std::fs::create_dir(dir.join("becomes_dir")).unwrap();
+            std::fs::write(dir.join("becomes_dir/x.txt"), "x\n").unwrap();
+            std::fs::rename(dir.join("old_name.txt"), dir.join("new_name.txt")).unwrap();
+            lgit(&dir, &["add", "-A"]);
+            lgit(&dir, &["commit", "-q", "-m", "tip"]);
+            let tip = lgit_out(&dir, &["rev-parse", "HEAD"]);
+
+            let store = Store::open(&tmp.path().join("i.db")).unwrap();
+            let repo_id = store.upsert_repo("r", dir.to_str().unwrap()).unwrap();
+            let review_id = store
+                .create_review("r", Some("t"), "main", "feature", None, 1)
+                .unwrap();
+            store.insert_patchset(review_id, 1, &tip, &base, 1).unwrap();
+            Self {
+                tmp,
+                store,
+                repo_id,
+                review_id,
+                base,
+                tip,
+            }
+        }
+
+        fn repo(&self) -> PathBuf {
+            self.tmp.path().join("repo")
+        }
+
+        fn ctx(&self) -> GitCtx {
+            GitCtx::work_tree_only(WorkTreeRoot::user_clone(self.repo()))
+        }
+
+        fn row_in(&self, ctx: &GitCtx) -> serde_json::Value {
+            let rows = self.store.list_reviews("r", None).unwrap();
+            compose_review_list_rows(&self.store, ctx, self.repo_id, rows)
+                .unwrap()
+                .remove(0)
+        }
+
+        fn row(&self) -> serde_json::Value {
+            self.row_in(&self.ctx())
+        }
+
+        fn hide_repo(&self) {
+            std::fs::rename(self.repo(), self.tmp.path().join("away")).unwrap();
+        }
+
+        fn restore_repo(&self) {
+            std::fs::rename(self.tmp.path().join("away"), self.repo()).unwrap();
+        }
+    }
+
+    /// The list reads a diff once per daemon, not once per request: with the
+    /// repository gone, the second answer is still the first one.
+    #[test]
+    fn a_listed_diff_is_not_read_from_git_again() {
+        let fx = ListFixture::new();
+        let first = fx.row();
+        assert_eq!(first["files_count"], 7, "{first}");
+        fx.hide_repo();
+        assert_eq!(fx.row(), first);
+    }
+
+    /// A failed read answers an empty diff for that one request; the next
+    /// request asks git again.
+    #[test]
+    fn a_failed_diff_is_not_remembered() {
+        let fx = ListFixture::new();
+        fx.hide_repo();
+        assert_eq!(fx.row()["files_count"], 0);
+        fx.restore_repo();
+        assert_eq!(fx.row()["files_count"], 7);
+    }
+
+    #[test]
+    fn a_new_patchset_changes_the_listed_row_at_once() {
+        let fx = ListFixture::new();
+        assert_eq!(fx.row()["files_count"], 7);
+        let dir = fx.repo();
+        std::fs::write(dir.join("later.txt"), "later\n").unwrap();
+        lgit(&dir, &["add", "-A"]);
+        lgit(&dir, &["commit", "-q", "-m", "ps2"]);
+        let tip = lgit_out(&dir, &["rev-parse", "HEAD"]);
+        fx.store
+            .insert_patchset(fx.review_id, 2, &tip, &fx.base, 2)
+            .unwrap();
+        let row = fx.row();
+        assert_eq!(
+            (&row["latest_ps"], &row["files_count"]),
+            (&2.into(), &8.into())
+        );
+    }
+
+    #[test]
+    fn changed_paths_are_the_paths_of_files_changed() {
+        let fx = ListFixture::new();
+        let full: Vec<String> = files_changed(&fx.ctx(), &fx.base, &fx.tip)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert!(full.contains(&"new_name.txt".to_string()), "{full:?}");
+        assert!(!full.contains(&"old_name.txt".to_string()), "{full:?}");
+        assert_eq!(*changed_paths(&fx.ctx(), &fx.base, &fx.tip).unwrap(), full);
+        assert!(changed_paths(&fx.ctx(), "main", &fx.tip).is_err());
+    }
+
+    /// A configured entry may be a subdirectory of its repository, and git can
+    /// answer it differently (here `diff.relative`). Neither entry may be
+    /// served the other's answer, whichever was read first.
+    #[test]
+    fn a_subdirectory_entry_and_its_root_do_not_share_an_answer() {
+        for sub_first in [false, true] {
+            let fx = ListFixture::new();
+            lgit(&fx.repo(), &["config", "diff.relative", "true"]);
+            let sub = GitCtx::work_tree_only(WorkTreeRoot::user_clone(fx.repo().join("sub")));
+            if sub_first {
+                fx.row_in(&sub);
+            }
+            for _ in 0..2 {
+                assert_eq!(fx.row()["files_count"], 7, "sub_first={sub_first}");
+                assert_eq!(fx.row_in(&sub)["files_count"], 1, "sub_first={sub_first}");
+            }
+        }
+    }
+
+    /// The marks that count: the tip's blob, and the empty sha of a deleted
+    /// file. The ones that don't: an old blob, a path outside the diff.
+    #[test]
+    fn listed_viewed_count_follows_the_tip_blob() {
+        let fx = ListFixture::new();
+        let blob = lgit_out(&fx.repo(), &["rev-parse", "HEAD:changed.txt"]);
+        for (path, sha) in [
+            ("changed.txt", blob.as_str()),
+            ("deleted.txt", ""),
+            ("added.txt", blob.as_str()),
+            ("not_in_the_diff.txt", ""),
+        ] {
+            fx.store.upsert_viewed(fx.review_id, path, sha, 1).unwrap();
+        }
+        assert_eq!(fx.row()["viewed_count"], 2);
+        assert_eq!(fx.row()["viewed_count"], 2);
+    }
+
+    #[test]
+    fn a_blob_is_read_only_for_a_marked_path_of_the_diff() {
+        let paths: Vec<String> = (0..500).map(|i| format!("f{i}")).collect();
+        let mark = |path: &str| ReviewViewedRow {
+            review_id: 1,
+            path: path.to_string(),
+            blob_sha: "b".into(),
+            viewed_at: 1,
+        };
+        let mut asked = Vec::new();
+        let n = count_viewed(&paths, &[mark("f7"), mark("elsewhere")], |p| {
+            asked.push(p.to_string());
+            "b".into()
+        });
+        assert_eq!((n, asked), (1, vec!["f7".to_string()]));
+    }
+
+    #[test]
+    fn the_paths_memo_is_bounded_in_bytes_and_holds_a_long_list() {
+        let key = |i: usize| (PathBuf::from("/r"), format!("{i:040x}"), "t".repeat(40));
+        let mut memo = PathsMemo::default();
+        // A list far longer than a small entry cap would hold stays whole.
+        for i in 0..2_000 {
+            memo.put(key(i), Arc::new(vec![format!("dir/file{i}.txt"); 12]));
+        }
+        assert_eq!(memo.map.len(), 2_000);
+        // The same key again neither replaces nor counts twice.
+        let bytes = memo.bytes;
+        memo.put(key(0), Arc::new(vec!["other".into()]));
+        assert_eq!((memo.map.len(), memo.bytes), (2_000, bytes));
+        // One giant diff is not remembered and evicts nothing.
+        let long = "p".repeat(1024);
+        memo.put(key(9_000), Arc::new(vec![long.clone(); 3 * 1024]));
+        assert_eq!(memo.map.len(), 2_000);
+        // Past the total the memo starts over, never above its bound.
+        for i in 10_000..10_040 {
+            memo.put(key(i), Arc::new(vec![long.clone(); 1024]));
+            assert!(memo.bytes <= PATHS_MEMO_MAX_BYTES);
+        }
+        assert!(memo.map.len() < 2_000);
+        assert!(memo.map.contains_key(&key(10_039)));
     }
 }

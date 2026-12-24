@@ -13,11 +13,11 @@
 //! no offline path — so recording needs no `--record` opt-in
 //! counterpart; the write is best-effort and never fails the read.
 
+use super::write_stdout;
 use anyhow::{anyhow, Context, Result};
 use kb_core::guest::text::{to_text, TextCtx};
 use kb_core::reader_html::{render_body, RenderCtx, DEFAULT_MAX_DATA_IMAGE_BYTES};
 use std::collections::HashMap;
-use std::io::Write;
 
 const FORMATS: [&str; 4] = ["json", "md", "html", "text"];
 
@@ -46,9 +46,9 @@ pub async fn run(
         "md" => fetch_metadata_md(base, kb, id, bearer).await?,
         "text" => {
             let text = artifact_text(&fetch_html(base, kb, id, bearer).await?)?;
-            write_body(&format!("{text}\n"))?;
+            write_stdout(format!("{text}\n").as_bytes())?;
         }
-        _ => write_body(&fetch_html(base, kb, id, bearer).await?)?,
+        _ => write_stdout(fetch_html(base, kb, id, bearer).await?.as_bytes())?,
     }
 
     if !no_record {
@@ -59,15 +59,6 @@ pub async fn run(
         }
     }
     Ok(())
-}
-
-/// Body to stdout. A reader that stops early (`… | head`) is not an error.
-fn write_body(body: &str) -> Result<()> {
-    let mut out = std::io::stdout();
-    match out.write_all(body.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        r => r.context("write to stdout"),
-    }
 }
 
 fn client(bearer: Option<&str>) -> Result<reqwest::Client> {
@@ -96,8 +87,7 @@ async fn fetch_metadata_json(base: &str, kb: &str, id: &str, bearer: Option<&str
         .error_for_status()
         .with_context(|| format!("GET {url}"))?;
     let body: serde_json::Value = resp.json().await?;
-    println!("{}", serde_json::to_string_pretty(&body)?);
-    Ok(())
+    write_stdout(format!("{}\n", serde_json::to_string_pretty(&body)?).as_bytes())
 }
 
 async fn fetch_metadata_md(base: &str, kb: &str, id: &str, bearer: Option<&str>) -> Result<()> {
@@ -118,8 +108,12 @@ async fn fetch_metadata_md(base: &str, kb: &str, id: &str, bearer: Option<&str>)
     let title = body["title"].as_str().unwrap_or("(untitled)");
     let path = body["path"].as_str().unwrap_or("?");
     let category = body["kb_category"].as_str().unwrap_or("-");
-    println!("# {title}\n\n- id: `{id}`\n- kb: `{kb}`\n- path: `{path}`\n- category: {category}\n");
-    Ok(())
+    write_stdout(
+        format!(
+            "# {title}\n\n- id: `{id}`\n- kb: `{kb}`\n- path: `{path}`\n- category: {category}\n\n"
+        )
+        .as_bytes(),
+    )
 }
 
 /// An artifact's HTML as plain text: headings, lists, table cells and link
@@ -180,6 +174,7 @@ mod tests {
 <h1>Main &amp; more</h1><p>See <a href="other.html">the other page</a> and
 <a href="https://example.com/x">the site</a>.</p>
 <ul><li>first item</li><li>second item</li></ul>
+<p><img src="pic.png" alt="a photo"></p><svg><text>axis label</text></svg>
 <h2 id="t">Numbers</h2>
 <table><thead><tr><th>Name</th><th>Count</th></tr></thead>
 <tbody><tr><td>alpha</td><td>42</td></tr></tbody></table></body></html>"##;
@@ -192,7 +187,10 @@ mod tests {
         assert!(text.contains("the site (https://example.com/x)"), "{text}");
         let row = lines.iter().find(|l| l.contains("alpha")).expect("row");
         assert!(row.contains("42"), "{text}");
-        for gone in ["hidden", "color:red", "<p>", "other.html"] {
+        for marker in ["[image omitted]", "[figure omitted]"] {
+            assert!(text.contains(marker), "{marker} missing: {text}");
+        }
+        for gone in ["axis label", "hidden", "color:red", "<p>", "other.html"] {
             assert!(!text.contains(gone), "{gone} leaked: {text}");
         }
     }

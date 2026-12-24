@@ -4,7 +4,8 @@
 // poll; nothing is read from terminal bytes. Text is rendered as text nodes.
 // The banner is state, not an event: it unmounts the moment the session is no
 // longer blocked. On a phone (PHONEMIN) it starts as ONE compact line and may be
-// dismissed for that one ask (browser memory only). DK-TERM-B: the desktop banner is
+// dismissed for that one ask (browser memory only); it is out of sight while the
+// conversation view or the More sheet is open (needsYou.css). DK-TERM-B: the desktop banner is
 // the same ONE line, drawn by the shared `Notice` ("Question - first line", Show,
 // Show in Conversation); Show opens the full card in flow below it. Desktop cannot
 // be dismissed. No xterm import.
@@ -17,18 +18,19 @@ import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useTermRail } from "../rail/context";
-import { deriveNeeds, firstLine, needsKey, type NeedsKind, type NeedsYou } from "./needsYou";
+import { NEEDS_KIND_LABEL, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
 
-const KIND_LABEL: Record<NeedsKind, string> = {
-  question: "Question",
-  plan: "Plan approval",
-  permission: "Permission",
-  attention: "Needs you",
-};
-
 export const FRESH_CAPTURE = "From the last capture";
+export const FRESH_REQUEST = "Reported live by the session";
 export const FRESH_PENDING = "Question text appears after the next capture";
+
+const FRESH: Record<NeedsSource, string> = {
+  capture: FRESH_CAPTURE,
+  request: FRESH_REQUEST,
+  beat: FRESH_PENDING,
+  none: FRESH_PENDING,
+};
 
 /** Asks the operator dismissed on a phone, by `needsKey`. Module memory: gone on reload, never stored. */
 const dismissed = new Set<string>();
@@ -42,7 +44,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
   return (
     <div className="kb-needs__main">
       <p className="kb-needs__label">
-        <span>{KIND_LABEL[needs.kind]}</span>
+        <span>{NEEDS_KIND_LABEL[needs.kind]}</span>
         {needs.tool ? (
           <span className="kb-needs__tool" data-testid="needs-you-tool">
             {needs.tool}
@@ -63,7 +65,7 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
         </p>
       ) : null}
       <p className="kb-needs__fresh" data-testid="needs-you-fresh">
-        {needs.source === "capture" ? FRESH_CAPTURE : FRESH_PENDING}
+        {FRESH[needs.source]}
       </p>
     </div>
   );
@@ -123,7 +125,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
           }
         >
           <span data-testid="needs-you-line">
-            <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+            <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
             {deskLine ? <span className="kb-needs__line-text"> · {deskLine}</span> : null}
           </span>
         </Notice>
@@ -143,7 +145,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
     <section className="kb-needs kb-needs--phone" data-expanded={expanded ? "1" : "0"} {...common}>
       <div className="kb-needs__bar">
         <p className="kb-needs__line" data-testid="needs-you-line">
-          <span className="kb-needs__line-kind">{KIND_LABEL[needs.kind]}</span>
+          <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
           {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
         </p>
         <button

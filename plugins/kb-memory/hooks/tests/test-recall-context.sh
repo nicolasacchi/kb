@@ -4,7 +4,7 @@
 #   1. Flag off: no --transcript anywhere (calls byte-identical to before).
 #   2. Flag on + readable .transcript_path: `kb recall` gets --transcript <path>.
 #   3. Flag on + missing file (or no path): no --transcript.
-#   4. Flag on + KB_TURN=1: `kb turn` gets --transcript <path>.
+#   4. Flag on + `kb turn` (the default): it gets --transcript <path>.
 #   The prompt argument always stays .prompt.
 #
 # Fake `kb` on PATH logs its argv; `jq` is real.
@@ -40,7 +40,9 @@ chmod +x "$TMPROOT/bin/kb"
 export PATH="$TMPROOT/bin:$PATH"
 export XDG_CACHE_HOME="$TMPROOT/cache"
 # An operator who has opted in exports these; each case sets its own.
-unset KB_RECALL_CONTEXT KB_TURN
+unset KB_RECALL_CONTEXT
+# The separate calls, except where a case asks for `kb turn`.
+export KB_TURN=0
 
 TR="$TMPROOT/transcript.jsonl"
 echo '{}' >"$TR"
@@ -62,7 +64,7 @@ hook "$TR"
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag off: no --transcript"; else bad "flag off leaked: $(cat "$LOG")"; fi
 
 hook "$TR" KB_RECALL_CONTEXT=1
-if grep -E '^recall the prompt ' "$LOG" | grep -q -- "--transcript $TR"; then ok "flag on + readable path: kb recall gets --transcript"; else bad "no --transcript on recall: $(cat "$LOG")"; fi
+if grep -E '^recall .* -- the prompt$' "$LOG" | grep -q -- "--transcript $TR"; then ok "flag on + readable path: kb recall gets --transcript"; else bad "no --transcript on recall: $(cat "$LOG")"; fi
 
 hook "$TMPROOT/missing.jsonl" KB_RECALL_CONTEXT=1
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag on + missing file: no --transcript"; else bad "missing file not skipped: $(cat "$LOG")"; fi
@@ -71,7 +73,7 @@ hook "" KB_RECALL_CONTEXT=1
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag on + no transcript_path: no --transcript"; else bad "absent path not skipped: $(cat "$LOG")"; fi
 
 hook "$TR" KB_RECALL_CONTEXT=1 KB_TURN=1
-if grep -E '^turn the prompt ' "$LOG" | grep -q -- "--transcript $TR"; then ok "KB_TURN=1: kb turn gets --transcript"; else bad "no --transcript on turn: $(cat "$LOG")"; fi
+if grep -E '^turn .* -- the prompt$' "$LOG" | grep -q -- "--transcript $TR"; then ok "KB_TURN=1: kb turn gets --transcript"; else bad "no --transcript on turn: $(cat "$LOG")"; fi
 
 hook "$TR" KB_TURN=1
 if grep -q '^turn ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "KB_TURN=1 without the flag: no --transcript"; else bad "turn leaked: $(cat "$LOG")"; fi

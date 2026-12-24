@@ -33,10 +33,12 @@ import LiftedFromPanel from "./LiftedFromPanel";
 import TagPill from "./TagPill";
 import Passport from "./inspector/Passport";
 import ReadingLine from "./inspector/ReadingLine";
+import type { ReadMarkControl } from "../hooks/useReadMark";
 import TopicsSection from "./inspector/TopicsSection";
 import MoveArtifactModal from "./MoveArtifactModal";
 import { artifactHref } from "../lib/artifactHref";
 import { folderIndexNote } from "../lib/folderIndexNote";
+import { isTocHeadings, type TocHeading } from "../lib/frameMessages";
 import { galleryUrl } from "../lib/galleryUrl";
 import { slugifyTag, tagColor, tagsFor } from "../lib/derive";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -129,11 +131,6 @@ const DESK_TAB_ICON: Partial<Record<InspectorTab, ReactNode>> = {
   folder: <Icon.Folder />,
 };
 
-// SH.B3 — the shape of a `kb:toc` heading entry (mirrors TocSpy's own
-// local `TocItem`, minus the `top` field TocSpy uses for scroll-spy math
-// that this section has no use for).
-type TocHeading = { id: string; text: string; level: number };
-
 function readSiblingsPrefs(): SiblingsPrefs {
   if (typeof localStorage === "undefined") return DEFAULT_PREFS;
   try {
@@ -176,6 +173,7 @@ export default function PreviewInspector({
   doc,
   progress,
   summary,
+  readMark,
   descendants,
   folderCwd,
   onFolderCwd,
@@ -197,6 +195,8 @@ export default function PreviewInspector({
   // RP-track — the cross-visit reading summary (completion, read %, active
   // time, stop-point). Drives the "Read by you" block; hidden when absent.
   summary?: ReadingSummary | null;
+  /// The read state and its toggle (route-owned; also on `x`).
+  readMark?: ReadMarkControl | null;
   descendants?: FolderEntry[];
   // F2 — panel-local browse location + drill-down (owned by detail.tsx).
   // Defaults to the open doc's folder when omitted (back-compat).
@@ -566,11 +566,11 @@ export default function PreviewInspector({
     function onMessage(e: MessageEvent) {
       if (!isOriginOfArtifact(e.origin, doc.id, kb, hostSuffix)) return;
       const data = e.data as
-        | { kind?: string; toc?: TocHeading[]; id?: string }
+        | { kind?: string; toc?: unknown; id?: unknown }
         | null;
       if (!data || typeof data !== "object" || !data.kind) return;
-      if (data.kind === "kb:toc" && Array.isArray(data.toc)) {
-        setToc(data.toc as TocHeading[]);
+      if (data.kind === "kb:toc" && isTocHeadings(data.toc)) {
+        setToc(data.toc);
       } else if (data.kind === "kb:section" && typeof data.id === "string") {
         setActiveSection(data.id);
       }
@@ -997,7 +997,12 @@ export default function PreviewInspector({
             (TocSpy's floating rail is hidden at <=860px, SH.B2). */}
         <h4>Passport</h4>
         <Passport kb={kb} doc={doc} />
-        <ReadingLine readMin={readMin} progress={progress} summary={summary} />
+        <ReadingLine
+          readMin={readMin}
+          progress={progress}
+          summary={summary}
+          readMark={readMark}
+        />
         {!phoneSheet && (
           <TopicsSection
             items={tocItems}

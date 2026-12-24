@@ -42,6 +42,7 @@ pin what you changed.
 | [`configuration.md`](configuration.md) | The complete `kb.toml` reference — `[daemon]`, `[server]` (incl. rate limits), `[indexer]`, `[ui]`, `[webhooks]`, and per-kb `[kb.<name>]` (path, embedding model, atlas, outbound scrub, templates). |
 | [`self-host.md`](self-host.md) | Deployment: TLS and reverse proxies, bearer-token auth, the threat model, rate limiting, team identities, comment isolation, backup/restore, mDNS, and a hardening checklist. |
 | [`public-mirror.md`](public-mirror.md) | Recipe for a read-only public mirror: a dedicated daemon behind an allowlisting edge, the GET-only route allowlist, reference Traefik and Caddy rules, threat table and a verification checklist. |
+| [`guest-agents.md`](guest-agents.md) | Letting an outside agent in: what a guest key can and cannot do, the `[guest]` config, publishing the Host, issuing and checking a key, watching, pausing and revoking, and deciding on drops. |
 | [`packaging.md`](packaging.md) | How kb becomes shippable artifacts — the two-binary rule, the Docker build, the release workflow, and building from source. |
 | [`multi-machine.md`](multi-machine.md) | ADR (accepted 2026-07-10): the supported topology for reaching one corpus, index and memory from several machines, and which alternatives are explicitly rejected. |
 | [`deploy-sessions.md`](deploy-sessions.md) | Operator runbook for turning on the `/api/sessions/*` surface and its SPA route on an existing reverse-proxied deployment. |
@@ -58,6 +59,7 @@ pin what you changed.
 | [`slate.md`](slate.md) | The per-project blackboard — the twelve post kinds, advisory takes, the digest, exit codes, and how a session reads it at start and after a compaction. |
 | [`live-sessions.md`](live-sessions.md) | The live-sessions cockpit — the working/waiting/finished model, `kb sessions status`, wiring the beat hooks for each harness, and the notification recipes. |
 | [`kb-term.md`](kb-term.md) | Live terminal tier: architecture, security model, install ([`kb-term-install.md`](kb-term-install.md)), phone, host-local `kb-term` tool. |
+| [`terminal-pause.md`](terminal-pause.md) | Pause to free memory: idle terminals are paused before the host's killer picks a victim; vocabulary, eligibility, resume and pin, tuning, the host drill, rollout and rollback. |
 | [`extending.md`](extending.md) | Why kb has no generic plugin SDK, the three extension mechanisms it does have, and the sibling-daemon contract. |
 
 ## Reference

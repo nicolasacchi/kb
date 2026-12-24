@@ -124,6 +124,527 @@ head sha in the note/memory body. There is no auto-push and no new
 daemon-to-daemon write path — the doc↔code bridge's ONE call direction
 (kb-code→kb) stays exactly as narrow as before.
 
+## Verb index
+
+Every verb and subcommand of the `kb-code` binary, grouped by task. The
+index is checked against the clap tree in `crates/kb-code-cli/src/`: a verb
+missing here, or listed here and absent there, is a defect. `kb-code tools`
+prints the same tree from the binary itself. A row with no route is
+offline or local to the host.
+
+The route column names the daemon route the verb calls. A route marked
+"loopback" answers a loopback caller only; a verb that calls one from
+another host exits 4 (`needs-daemon-host`). A route marked "review gate"
+admits loopback, or a bearer caller when `[review] remote_mutations = true`.
+The gates are described under **Review and working-tree mutation gates**.
+Every verb shares one exit-code mapping (see **Exit codes**): 0 ok, 1
+generic, 2 usage or a 400, 3 conflict, 4 refused, 5 unreachable, 6
+upstream, 7 partial, 8 not found. The last column lists a code only where
+a verb gives it a meaning of its own.
+
+### Read code
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code identity` | Print a daemon's name, version, start time and repos, and whether it admits review mutations from this caller. | `GET /api/identity` |  |
+| `kb-code repos` | List the repos the daemon browses, with counts, HEAD and watcher state. | `GET /api/repos` |  |
+| `kb-code refs` | List branches and tags offline from `--repo PATH`, or run `refs typeahead`. |  |  |
+| `kb-code refs typeahead` | Rank refs for a typed prefix, the way the SPA ref picker does. | `GET /api/refs/typeahead` |  |
+| `kb-code tree` | List a directory at a ref, offline or through a daemon; the projection flags (`--view`, `--scope`, `--filter`, `--decorate` and the rest) need `--daemon`. | `GET /api/tree`<br>`GET /api/tree/2` |  |
+| `kb-code cat` | Print a file's bytes at a ref, offline or through a daemon. | `GET /api/file` |  |
+| `kb-code compare-file` | Print two blobs and their hunk list for one path between two refs. | `GET /api/compare/file` |  |
+| `kb-code diff` | Print one file's diff between two refs. | `GET /api/diff` |  |
+| `kb-code commit` | Print one commit's metadata, changed files and the session that produced it. | `GET /api/commit` |  |
+| `kb-code file-history` | List the commits that touched a file, newest first, paged by `--before`. | `GET /api/file-history` |  |
+| `kb-code stops` | List the commits that changed a file, as the scrubber's stop list (`scrub/1`). | `GET /api/file/stops` |  |
+| `kb-code range-diff` | Compare two commit ranges, patch by patch. | `GET /api/range-diff` |  |
+| `kb-code syntax` | Print the file-type registry (`syntax/1`): grammar, extraction tier and the extensions each type owns. | `GET /api/syntax` |  |
+| `kb-code parity` | Print the Parity Grid: every language against every capability, derived from what the daemon can do. | `GET /api/parity` |  |
+| `kb-code highlight` | Paint a snippet with the daemon's tree-sitter spans (`highlight/1`). | `POST /api/highlight` |  |
+| `kb-code outline` | Print a file's outline (`outline/1`). | `GET /api/outline` |  |
+| `kb-code symbols` | List a file's symbols, or search the repo's symbols with `--query`. | `GET /api/symbols` |  |
+| `kb-code resolve` | Resolve the symbol at `PATH:LINE:COL` to its definition. | `GET /api/resolve` |  |
+| `kb-code usages` | List the usages of the symbol at `PATH:LINE:COL`, each with its trust class. | `GET /api/usages` |  |
+| `kb-code hover` | Print the hover card for `PATH:LINE:COL`. | `GET /api/hover` |  |
+| `kb-code diagnostics` | Print the language-server diagnostics for a file (needs a lip provider). | `GET /api/diagnostics` |  |
+| `kb-code code-actions` | List the language server's quick fixes at a location; `--suggest N` stores one as a suggestion. | `POST /api/code-actions` |  |
+| `kb-code framework` | List the framework convention edges of a file (Rails lens). | `GET /api/framework/edges` |  |
+| `kb-code resolve-symbol` | Resolve a `sym=` address to its definition. | `GET /api/resolve-symbol` |  |
+| `kb-code defs` | Find where a symbol is defined. | `GET /api/defs` |  |
+| `kb-code xrefs` | Find where a symbol is referenced. | `GET /api/xrefs` |  |
+| `kb-code callees` | List what the function at `PATH:LINE:COL` calls. | `GET /api/hierarchy/callees` |  |
+| `kb-code callers` | List what calls the function at `PATH:LINE:COL`. | `GET /api/hierarchy/callers` |  |
+| `kb-code implementors` | List the types that implement a trait or interface. | `GET /api/hierarchy/types` |  |
+| `kb-code similar` | Find code similar to a line range of a file. | `GET /api/similar` |  |
+| `kb-code impact` | List the files that change together with a file (co-change neighbourhood). | `GET /api/impact` |  |
+| `kb-code map` | Print a token-budgeted map of a directory for an agent. | `GET /api/map` |  |
+| `kb-code pack` | Print the named paths as one token-budgeted bundle for an agent. | `GET /api/pack` |  |
+| `kb-code lenses` | Print the Code Vision lens counts for a file. | `GET /api/lenses` |  |
+| `kb-code entity` | Print the dossier for one named entity: definition, usages, inheritance. | `GET /api/entity/dossier` |  |
+| `kb-code doc-refs` | List the documents in kb that cite a file. | `GET /api/doc-refs` |  |
+| `kb-code todos` | List the TODO-style markers in a repo. | `GET /api/todos` |  |
+| `kb-code scopes` | List the configured scopes. | `GET /api/scopes` |  |
+| `kb-code scope` | Work with `kbc-scope/1` scope expressions. |  |  |
+| `kb-code scope list` | List every configured scope with the number of files it resolves to today. | `GET /api/scopes` |  |
+| `kb-code scope show` | Resolve one scope name or expression and print its file count, optionally every path. | `GET /api/tree/2` |  |
+| `kb-code scope from-paths` | Propose the smallest scope expressions that cover a set of paths, with the extra files each would pull in; nothing is saved. | `GET /api/tree/2` |  |
+| `kb-code scope import` | Derive scopes from what the repo already declares and print them as a `[scopes]` block. | `GET /api/file` |  |
+| `kb-code comments` | Query the code-comment index. |  |  |
+| `kb-code comments list` | Page through the indexed comment blocks. | `GET /api/comments` |  |
+| `kb-code comments show` | Print the one comment block that covers a line, with its state. | `GET /api/comments/file` |  |
+| `kb-code comments file` | Print every comment block in one file, in line order. | `GET /api/comments/file` |  |
+| `kb-code comments summary` | Print counts per kind and per keyword. | `GET /api/comments/summary` |  |
+| `kb-code comments audit` | Print the actionable slice of the index as one compact list. | `GET /api/comments` |  |
+| `kb-code comments keywords` | Print the keyword vocabulary in force. | `GET /api/comments/keywords` |  |
+| `kb-code rails` | Query the Rails entity index (`rails/1`). |  |  |
+| `kb-code rails home` | Print the Rails passport for a repo. | `GET /api/rails/home` |  |
+| `kb-code rails models` | List models. | `GET /api/rails/models` |  |
+| `kb-code rails controllers` | List controllers. | `GET /api/rails/controllers` |  |
+| `kb-code rails actions` | List public controller actions. | `GET /api/rails/actions` |  |
+| `kb-code rails routes` | List routes with their controller action. | `GET /api/rails/routes` |  |
+| `kb-code rails jobs` | List jobs. | `GET /api/rails/jobs` |  |
+| `kb-code rails mailers` | List mailers. | `GET /api/rails/mailers` |  |
+| `kb-code rails views` | List views. | `GET /api/rails/views` |  |
+| `kb-code rails concerns` | List concerns. | `GET /api/rails/concerns` |  |
+| `kb-code rails orphans` | Print the six triage lanes of entities nothing points at. | `GET /api/rails/orphans` |  |
+
+### Search
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code search` | Run Search Everywhere: files, symbols, text and, on loopback, transcripts. | `GET /api/search` |  |
+| `kb-code search files` | Fuzzy-match file paths, blended with open history. | `GET /api/search/files` |  |
+| `kb-code search symbols` | Fuzzy-match symbol names. | `GET /api/search/symbols` |  |
+| `kb-code search text` | Search the working tree for a literal or, with `--regex`, a pattern. | `GET /api/search/text` |  |
+| `kb-code search semantic` | Search by embedding; needs `[semantic]` enabled for the repo. | `GET /api/search/semantic` |  |
+| `kb-code search transcripts` | Full-text search over local transcript files. | `GET /api/search/transcripts` (loopback) |  |
+| `kb-code transcripts` | Work with the raw-transcripts lane. |  |  |
+| `kb-code transcripts status` | Print files tracked, turns indexed and bytes indexed. | `GET /api/transcripts/status` (loopback) |  |
+| `kb-code bench-search` | Score Search Everywhere against a `.jsonl` file of expected paths: recall at 1 and 5, p50 and p95 latency. | `GET /api/search` |  |
+
+### Provenance
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code blame` | Print per-region blame for a file. | `GET /api/blame` |  |
+| `kb-code timeline` | List the commits that ever touched `PATH:LINE`. | `GET /api/blame/timeline` |  |
+| `kb-code join` | Resolve which session produced a commit. | `GET /api/join/commit` |  |
+| `kb-code session-card` | Print what one session did on the code side. | `GET /api/session-card` |  |
+| `kb-code why` | Say which session produced a line, or which sessions dominate a file, with the confidence of the join. | `GET /api/why` |  |
+| `kb-code story` | Print a file's or one symbol's session timeline, oldest first. | `GET /api/story` |  |
+| `kb-code provenance-report` | Measure the commit-to-session join over recent commits: counts by confidence and path, and trailer coverage by week. | `GET /api/provenance-report` |  |
+| `kb-code session-diff` | Print what one session changed, from its transcript. | `GET /api/session-diff` (loopback) |  |
+| `kb-code backfill` | Precompute the commit-to-session join for a repo. | `POST /api/backfill` |  |
+| `kb-code checkout` | Switch the working tree to a ref; a dirty tree is refused and its dirty paths are printed. | `POST /api/checkout` (loopback) |  |
+| `kb-code events` | Tail the daemon's event stream. | `GET /api/events` |  |
+| `kb-code hotspots` | Rank files by change activity (`--weight pain` adds session failure evidence). | `GET /api/behavioral/hotspots` |  |
+| `kb-code coupling` | List the files that change together with a file. | `GET /api/behavioral/coupling` |  |
+| `kb-code owners` | Print ownership shares for a file, human authors and agents apart. | `GET /api/behavioral/ownership` |  |
+| `kb-code age` | Print line age for a file, from blame. | `GET /api/behavioral/age` |  |
+| `kb-code behavioral` | Work with the behavioral counters. |  |  |
+| `kb-code behavioral backfill` | Rebuild the path, author and co-change counters over the full window. | `POST /api/behavioral/backfill` (loopback) |  |
+| `kb-code behavioral timeseries` | Print per-week activity buckets for a repo or a path. | `GET /api/behavioral/timeseries` |  |
+
+### Review
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code review` | Work with local review sessions. |  |  |
+| `kb-code review start` | Start a review on a head ref; creates patchset 1. | `POST /api/reviews` (loopback) |  |
+| `kb-code review list` | List a repo's reviews. | `GET /api/reviews` |  |
+| `kb-code review show` | Print one review and its patchsets. | `GET /api/reviews/{id}` |  |
+| `kb-code review snapshot` | Capture a new patchset. | `POST /api/reviews/{id}/snapshot` (loopback) |  |
+| `kb-code review retrack` | Re-capture a review, or with `--all` every review, against a freshly resolved base. | `POST /api/reviews/{id}/retrack` (loopback)<br>`POST /api/reviews/retrack-bulk` (loopback) | 7 on `--all` when some fail |
+| `kb-code review files` | List the files a patchset changed. | `GET /api/reviews/{id}/files` |  |
+| `kb-code review interdiff` | Diff two patchsets of one review. | `GET /api/reviews/{id}/interdiff` |  |
+| `kb-code review viewed` | Mark a path viewed, or clear it with `--unset`. | `PUT /api/reviews/{id}/viewed` (loopback)<br>`DELETE /api/reviews/{id}/viewed/{*path}` (loopback) |  |
+| `kb-code review close` | Close a review; history stays. | `PATCH /api/reviews/{id}` (loopback) |  |
+| `kb-code review reopen` | Reopen a closed review. | `PATCH /api/reviews/{id}` (loopback) |  |
+| `kb-code review delete` | Delete a review; refuses without `--yes`. | `DELETE /api/reviews/{id}` (loopback) | 2 without `--yes`, 3 on a conflict |
+| `kb-code review refs` | List or collect review refs in a repo's mirror. |  |  |
+| `kb-code review refs list` | List `refs/kbc/pr/*` and `refs/kbc/review/*`. | `GET /api/reviews/refs` |  |
+| `kb-code review refs gc` | Delete stale review refs; a dry run unless `--apply`. | `POST /api/reviews/refs/gc` (loopback) | 3 when refused |
+| `kb-code review gc` | Drop the oldest patchsets down to `[review] max_patchsets`. | `POST /api/reviews/gc` (loopback) |  |
+| `kb-code review risk` | Print per-file attention terms for the latest patchset. | `GET /api/reviews/{id}/risk` |  |
+| `kb-code review impact` | Print blast-radius chips for a changed file (`--path` is required). | `GET /api/reviews/{id}/impact` |  |
+| `kb-code review map` | Print the change set's dependency skeleton. | `GET /api/reviews/{id}/map` |  |
+| `kb-code review order` | Print the reading order for the change set. | `GET /api/reviews/{id}/reading-order` |  |
+| `kb-code review comments` | List a review's comment threads. | `GET /api/reviews/{id}/comments` |  |
+| `kb-code review verdict` | Set the verdict (approve, request-changes, comment) or clear it with `--clear`. | `PUT /api/reviews/{id}/verdict` (review gate)<br>`DELETE /api/reviews/{id}/verdict` (review gate) |  |
+| `kb-code review distill` | Print one review's whole local record as one deterministic document. | `GET /api/reviews/{id}/distill` |  |
+| `kb-code review find` | Find the reviews bound to a PR number. | `GET /api/reviews/find` |  |
+| `kb-code review diff` | Print the patchset's change set: stat, name-only or patch. | `GET /api/reviews/{id}/diff` |  |
+| `kb-code review log` | Print the patchset's commits. | `GET /api/reviews/{id}/log` |  |
+| `kb-code review cat` | Print one file at the patchset's base or tip. | `GET /api/reviews/{id}/cat` |  |
+| `kb-code review since` | Print what the author changed between two patchsets. | `GET /api/reviews/{id}/since` |  |
+| `kb-code review queue` | List what is waiting for the agent: questions, disputes, follow-ups, PR drift, flags. | `GET /api/reviews/agent-queue` |  |
+| `kb-code review context` | Print the bundle an agent needs to review one patchset, under a token budget. | `GET /api/reviews/{id}/context` |  |
+| `kb-code review explain-base` | Print how the review's base was chosen. | `GET /api/reviews/{id}/explain-base` |  |
+| `kb-code review compose` | Write the review document and findings in one transaction. | `POST /api/reviews/{id}/compose` (loopback) | 3 on a lint error |
+| `kb-code review doc` | Print the stored review document. | `GET /api/reviews/{id}/doc` |  |
+| `kb-code review lint` | Lint the stored or a candidate document. | `GET /api/reviews/{id}/doc/lint`<br>`POST /api/reviews/{id}/compose` (loopback) | 3 on a lint error |
+| `kb-code review render` | Render the review document to HTML, optionally with a template. | `GET /api/reviews/{id}/doc/render`<br>`POST /api/reviews/{id}/doc/render` (loopback) |  |
+| `kb-code review verify` | Check the document, finding anchors and verdict after compose. | `GET /api/reviews/{id}`<br>`GET /api/reviews/{id}/doc`<br>`GET /api/reviews/{id}/doc/lint`<br>`GET /api/reviews/{id}/findings` | 3 when any check fails |
+| `kb-code review import-legacy` | Turn a legacy review HTML artifact into a document and findings files; no daemon call. |  | 3 when the artifact has no machine block |
+| `kb-code review pseudo` | Print a pseudo-file of the review (`kbc-pseudo/1`). | `GET /api/reviews/{id}/pseudo`<br>`GET /api/reviews/{id}/pseudo/{name}` |  |
+| `kb-code review turns` | Print the transcript turns behind one hunk. | `GET /api/reviews/{id}/hunks/{hunk}/turns` (loopback) |  |
+| `kb-code review timeline` | Print the review's event stream. | `GET /api/reviews/{id}/timeline` |  |
+
+### PR room
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code pr` | Work with pull requests. |  |  |
+| `kb-code pr list` | List a repo's pull requests. | `GET /api/prs` |  |
+| `kb-code pr show` | Print one pull request. | `GET /api/prs/{number}` |  |
+| `kb-code pr checks` | Print a pull request's CI checks. | `GET /api/prs/{number}/checks` |  |
+| `kb-code pr comments` | Print a pull request's GitHub comments. | `GET /api/prs/{number}/comments` |  |
+| `kb-code pr fetch` | Fetch a pull request's head into the clone. | `POST /api/prs/fetch` (loopback) |  |
+| `kb-code pr reviews` | Print reviewer decisions and the review-decision summary. | `GET /api/prs/{number}/reviews` |  |
+| `kb-code review start-pr` | Create or reuse the review bound to a PR. | `POST /api/reviews/pr` (loopback) | 3 when the PR is already bound |
+| `kb-code review sync` | Create or refresh the review for one PR, or every open PR with `--open`. | `POST /api/reviews/sync` (loopback) | 7 when some PRs fail |
+| `kb-code review status` | Report whether the PR head moved past the latest patchset. | `GET /api/reviews/{id}/status` |  |
+| `kb-code review report` | Print the agent report for a review. | `GET /api/reviews/{id}/report` |  |
+| `kb-code review artifact` | Print the kb artifact linked to a review. | `GET /api/reviews/{id}/artifact` |  |
+| `kb-code review set-artifact` | Link a kb artifact to a review. | `PATCH /api/reviews/{id}` (loopback) |  |
+| `kb-code review findings` | Work with a review's findings. |  |  |
+| `kb-code review findings import` | Import findings from a file or stdin. | `POST /api/reviews/{id}/findings/import` (loopback) |  |
+| `kb-code review findings list` | List findings. | `GET /api/reviews/{id}/findings` |  |
+| `kb-code review findings add` | Add a finding by hand. | `POST /api/reviews/{id}/findings` (review gate) |  |
+| `kb-code review findings reanchor` | Move a finding to new lines. | `POST /api/reviews/{id}/findings/{slug}/reanchor` (review gate) |  |
+| `kb-code review findings recurrence` | List which findings recur in other reviews. | `GET /api/reviews/{id}/findings/recurrence` |  |
+| `kb-code review disposition` | Record agree, dispute, waive or fix-later on a finding, or clear it. | `PUT /api/reviews/{id}/findings/{slug}/disposition` (review gate)<br>`DELETE /api/reviews/{id}/findings/{slug}/disposition` (review gate) |  |
+| `kb-code review pr-status` | Print the PR drift probe. | `GET /api/reviews/{id}/pr-status` |  |
+| `kb-code review inbox` | List reviews that await you. | `GET /api/reviews/inbox` |  |
+| `kb-code review export-github` | Print the payload for publishing findings to GitHub. | `GET /api/reviews/{id}/export/github` |  |
+| `kb-code review publish` | Record that a finding or verdict was published to GitHub. | `POST /api/reviews/{id}/findings/{slug}/published` (review gate)<br>`POST /api/reviews/{id}/verdict/published` (review gate) |  |
+| `kb-code review github-threads` | Print the PR's GitHub threads placed on the diff. | `GET /api/reviews/{id}/github-threads` |  |
+| `kb-code review sweep` | Reconcile every PR-bound review with the forge; `--close` needs `--yes`. | `POST /api/reviews/sweep` (loopback) |  |
+| `kb-code review analytics` | Print review analytics for a repo. | `GET /api/reviews/analytics` |  |
+| `kb-code claim` | Work with agent claims (`kbc-claim/1`). |  |  |
+| `kb-code claim add` | Record a claim about a code subject. | `POST /api/claims` (loopback) |  |
+| `kb-code claim list` | List claims. | `GET /api/claims` |  |
+| `kb-code claim show` | Print one claim. | `GET /api/claims/{id}` |  |
+| `kb-code prose` | Work with prose refs. |  |  |
+| `kb-code prose resolve` | Resolve the code refs in a prose string. | `POST /api/prose/resolve` |  |
+
+### Branches, stacks and the review store
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code branches` | List local and remote branches with ahead and behind counts against the default branch; `--sort suggested` ranks them. | `GET /api/branches` |  |
+| `kb-code branch` | Work with branch facts. |  |  |
+| `kb-code branch facts` | Print branch facts: base, ahead and behind, stale and merged state. | `GET /api/branches/facts` |  |
+| `kb-code branch conflicts` | Print the conflict radar against another branch. | `GET /api/branches/conflicts` |  |
+| `kb-code branch fav` | List, star or unstar favourite branches. | `GET /api/branches/favourites`<br>`POST /api/branches/favourites` |  |
+| `kb-code branch review` | Start a review against the branch's classed base. | `POST /api/branches/review` (loopback) |  |
+| `kb-code compare` | Compare two refs: commits and files. | `GET /api/compare` |  |
+| `kb-code merge-check` | Dry-run a merge and report conflicts. | `GET /api/merge-check` |  |
+| `kb-code repo-state` | Print the repo's current git operation (merge, rebase, and so on). | `GET /api/repo-state` |  |
+| `kb-code stacks` | List dependent-branch stacks. | `GET /api/stacks` |  |
+| `kb-code stacks diff` | Print the incremental diff of one stack layer. | `GET /api/stacks/layer-diff` |  |
+| `kb-code store` | Work with the internal review store. |  |  |
+| `kb-code store show` | Show a repo's review store: key, state, base URL, members, disk. | `GET /api/repos/{name}/store` (loopback) |  |
+| `kb-code store members` | List the clones that share the store. | `GET /api/repos/{name}/store` (loopback) |  |
+| `kb-code store doctor` | Check the store and its fetch credential. | `GET /api/repos/{name}/store` (loopback)<br>`GET /api/repos/{name}/credentials` | 1 when a finding is an error |
+| `kb-code store sync` | Seed the store, or sync it when ready. | `POST /api/repos/{name}/store/sync` (loopback) | 6 upstream failure, 7 partial |
+| `kb-code store set-base-url` | Register an explicit forge URL for a repo. | `POST /api/repos/{name}/store/base-url` (loopback) |  |
+| `kb-code store credentials` | Show the fetch credential (never the secret); `--test` resolves it. | `GET /api/repos/{name}/credentials`<br>`POST /api/repos/{name}/credentials/test` (loopback) |  |
+| `kb-code store legacy-refs` | Delete a clone's review refs that the store holds identically. | `POST /api/repos/{name}/store/legacy-refs` (loopback) |  |
+| `kb-code store export-legacy` | Write the store's review refs back into the clone, create-only. | `POST /api/repos/{name}/store/export-legacy` (loopback) |  |
+| `kb-code store gc` | Collect store refs; a dry run unless `--yes`. | `POST /api/repos/{name}/store/gc` (loopback) | 2 for `--yes` with `--dry-run`, 3 refused, 7 partial |
+| `kb-code store restore` | Restore refs from a store bundle, create or fast-forward only. | `POST /api/repos/{name}/store/restore` (loopback) | 7 when a ref is rejected |
+| `kb-code store maintain` | Run the git housekeeping cadences now. | `POST /api/repos/{name}/store/maintain` (loopback) | 7 when a task fails |
+| `kb-code worktree` | Work with daemon-managed worktrees. |  |  |
+| `kb-code worktree list` | List worktrees. | `GET /api/worktrees` |  |
+| `kb-code worktree create` | Create a worktree under a configured root. | `POST /api/worktrees` (loopback) |  |
+| `kb-code worktree lock` | Lock a worktree. | `POST /api/worktrees/{id}/lock` (loopback) |  |
+| `kb-code worktree unlock` | Unlock a worktree. | `POST /api/worktrees/{id}/unlock` (loopback) |  |
+| `kb-code worktree repair` | Repair a worktree's git links. | `POST /api/worktrees/{id}/repair` (loopback) |  |
+| `kb-code worktree prune` | Prune stale worktree records. | `POST /api/worktrees/prune` (loopback) |  |
+| `kb-code worktree rm` | Remove a daemon-created worktree; needs `--confirm` and `--preview-seen`. | `DELETE /api/worktrees/{id}` (loopback) |  |
+| `kb-code worktree loss-preview` | Preview what removing a worktree would lose. | `GET /api/worktrees/{id}/loss-preview` |  |
+| `kb-code worktree readiness` | Report what a worktree needs before use; it names the fix and does not run it. | `GET /api/worktrees/{id}/readiness` |  |
+| `kb-code workspaces` | List the workspaces (worktree groups) the daemon knows. | `GET /api/workspaces` |  |
+| `kb-code frames` | Print the `@ref` frame table. | `GET /api/frames` |  |
+
+### Annotations and suggestions
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code annotations` | List a file's annotations; `--all` includes resolved. | `GET /api/annotations` |  |
+| `kb-code annotations open` | List open annotations across a repo. | `GET /api/annotations/open` |  |
+| `kb-code annotate` | Create an annotation at `PATH:LINE`, or run a subcommand below. | `POST /api/annotations` |  |
+| `kb-code annotate reply` | Reply to an annotation. | `POST /api/annotations` |  |
+| `kb-code annotate resolve` | Resolve an annotation. | `PATCH /api/annotations/{id}` |  |
+| `kb-code annotate reopen` | Reopen an annotation. | `PATCH /api/annotations/{id}` |  |
+| `kb-code annotate edit` | Edit an annotation's body. | `PATCH /api/annotations/{id}` |  |
+| `kb-code annotate set-intent` | Change an annotation's intent. | `PATCH /api/annotations/{id}` |  |
+| `kb-code annotate delete` | Delete an annotation. | `DELETE /api/annotations/{id}` |  |
+| `kb-code annotate bind` | Bind an annotation to a review. | `PUT /api/annotations/{id}/review` |  |
+| `kb-code annotate unbind` | Unbind an annotation from its review. | `DELETE /api/annotations/{id}/review` |  |
+| `kb-code annotate batch` | Apply a file of annotation operations in one transaction. | `POST /api/annotations/batch` |  |
+| `kb-code annotate watch` | Watch for new and changed annotations and print each; for an agent loop. | `GET /api/events`<br>`GET /api/annotations/open` |  |
+| `kb-code suggest` | Store a replacement suggestion on an annotation, or run a subcommand below. | `PUT /api/annotations/{id}/suggestion` |  |
+| `kb-code suggest list` | List the comments that carry a suggestion. | `GET /api/reviews/{id}/comments` |  |
+| `kb-code suggest apply` | Apply one suggestion to the working tree. | `POST /api/annotations/{id}/apply` (loopback) | 3 when the file has drifted |
+| `kb-code suggest drop` | Drop a stored suggestion without touching the tree. | `DELETE /api/annotations/{id}/suggestion` |  |
+| `kb-code suggest apply-batch` | Apply several suggestions together, all or none. | `POST /api/annotations/apply-batch` (loopback) | 3 when any has drifted |
+| `kb-code bookmarks` | List bookmarks. | `GET /api/bookmarks` |  |
+| `kb-code bookmark` | Create a bookmark at `PATH:LINE`, or run `rm`. | `POST /api/bookmarks` |  |
+| `kb-code bookmark rm` | Delete a bookmark by id or mnemonic. | `DELETE /api/bookmarks/{id}` |  |
+| `kb-code inbox` | Print the unified inbox; `--watch` polls and prints new rows. | `GET /api/inbox` |  |
+| `kb-code brief` | Print the session-start summary for the repo you are in. | `GET /api/inbox` |  |
+| `kb-code watch` | Stream the annotate and inbox lanes as one NDJSON feed. | `GET /api/events`<br>`GET /api/inbox` |  |
+| `kb-code act` | List the actions available at a location, the same list the SPA menu shows. | `GET /api/actions` |  |
+
+### Sets, workspaces, boards, tours, trails and recipes
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code set` | Work with reading sets. |  |  |
+| `kb-code set list` | List a repo's sets. | `GET /api/sets` |  |
+| `kb-code set show` | Print one set. | `GET /api/sets/{id}` |  |
+| `kb-code set create` | Create a set, optionally with spans. | `POST /api/sets` |  |
+| `kb-code set add` | Append a span to a set. | `POST /api/sets/{id}/spans` |  |
+| `kb-code set rm` | Remove one span by ordinal. | `PATCH /api/sets/{id}` |  |
+| `kb-code set delete` | Delete a set. | `DELETE /api/sets/{id}` |  |
+| `kb-code set from-session` | Make a set from the files a session touched. | `POST /api/sets/from-session` (loopback) |  |
+| `kb-code set from-doc` | Make a set from the code a kb document cites. | `POST /api/sets/from-doc` (loopback) |  |
+| `kb-code workspace` | Work with saved workspaces. |  |  |
+| `kb-code workspace list` | List workspaces. | `GET /api/sets` |  |
+| `kb-code workspace show` | Print one workspace. | `GET /api/sets/{id}` |  |
+| `kb-code workspace save` | Save a workspace. | `POST /api/sets` |  |
+| `kb-code workspace open` | Print the SPA URL that restores a workspace; it opens no browser. | `GET /api/sets/{id}` |  |
+| `kb-code workspace note` | Work with workspace notes. |  |  |
+| `kb-code workspace note add` | Add a note to a workspace entry. | `POST /api/annotations` |  |
+| `kb-code workspace export` | Print a workspace as Markdown. | `GET /api/sets/{id}`<br>`GET /api/annotations` |  |
+| `kb-code seq` | Work with sequence projections. |  |  |
+| `kb-code seq list` | List the sets, workspaces, tours, trails and boards of a repo as sequences. | `GET /api/seq` |  |
+| `kb-code canvas` | Work with canvas sets and boards. |  |  |
+| `kb-code canvas list` | List canvas sets. | `GET /api/canvas` |  |
+| `kb-code canvas boards` | List boards. | `GET /api/boards` |  |
+| `kb-code canvas show` | Print one board with every node re-resolved. | `GET /api/boards/{slug}` |  |
+| `kb-code canvas apply` | Upsert a board from a document, by slug. | `POST /api/boards/apply` (loopback) |  |
+| `kb-code canvas accept` | Accept a board. | `POST /api/boards/{slug}/accept` (review gate) |  |
+| `kb-code canvas archive` | Archive a board. | `POST /api/boards/{slug}/archive` (review gate) |  |
+| `kb-code canvas rm` | Delete a board. | `DELETE /api/boards/{slug}` (review gate) |  |
+| `kb-code canvas export` | Export a board. | `GET /api/boards/{slug}/export` |  |
+| `kb-code canvas sweep` | Re-resolve every node and report drift; `--check` fails on drift. | `GET /api/boards/sweep` | 3 with `--check` when a node drifted |
+| `kb-code tour` | Work with tours (`kbc-tour/1`). |  |  |
+| `kb-code tour list` | List tours. | `GET /api/tours` |  |
+| `kb-code tour show` | Print one tour with every step re-resolved. | `GET /api/tours/{slug}` |  |
+| `kb-code tour apply` | Upsert a tour from a document, by slug. | `POST /api/tours/apply` (loopback) |  |
+| `kb-code tour pack` | Pack a tour's steps under a byte budget. | `GET /api/tours/{slug}/pack` |  |
+| `kb-code tour export` | Export a tour. | `GET /api/tours/{slug}/export` |  |
+| `kb-code tour rm` | Delete a tour. | `DELETE /api/tours/{slug}` (loopback) |  |
+| `kb-code trail` | Work with trails (`kbc-trail/1`). |  |  |
+| `kb-code trail state` | Show or change whether trails are recorded. | `GET /api/trails/state`<br>`POST /api/trails/state` (loopback) |  |
+| `kb-code trail list` | List trails. | `GET /api/trails` (loopback) |  |
+| `kb-code trail show` | Print one trail's steps. | `GET /api/trails/{id}` (loopback) |  |
+| `kb-code trail aggregate` | Print the agent-facing aggregate over trails. | `GET /api/trails/aggregate` |  |
+| `kb-code trail purge` | Delete trail data wholesale; audited. | `POST /api/trails/purge` (loopback) |  |
+| `kb-code trail notes` | Print the dissent notes left on a trail. | `GET /api/trails/{id}` (loopback) |  |
+| `kb-code trail fork` | Fork a trail at a step. | `POST /api/trails/{id}/fork` (loopback) |  |
+| `kb-code trail author` | Lay down an authored trail from a document. | `POST /api/trails` (loopback) |  |
+| `kb-code recipes` | List the named recipes the daemon ships. | `GET /api/recipes` |  |
+| `kb-code recipe` | Work with recipes (`kbc-recipe/1`). |  |  |
+| `kb-code recipe list` | List a repo's recipes. | `GET /api/recipe` |  |
+| `kb-code recipe show` | Print one recipe. | `GET /api/recipe/{slug}` |  |
+| `kb-code recipe lint` | Check that a recipe would load and run. | `GET /api/recipe/{slug}/lint` | 3 when it would refuse |
+| `kb-code recipe run` | Run a recipe. | `GET /api/recipe/{slug}/run` |  |
+| `kb-code recipe new` | Store an agent-authored recipe on the daemon. | `POST /api/recipe/new` (loopback) |  |
+| `kb-code recipe trust` | Trust the bytes a repo-versioned recipe carries now. | `POST /api/recipe/{slug}/trust` (loopback) |  |
+| `kb-code recipe runs` | Replay a materialised run. | `GET /api/recipe/runs/{id}` |  |
+| `kb-code recipe delete` | Delete a daemon-stored recipe. | `DELETE /api/recipe/{slug}` (loopback) |  |
+
+### Indexing, lanes and the doc bridge
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code lanes` | Work with the fact lanes. |  |  |
+| `kb-code lanes list` | List the lanes with enablement, counts and last ingest. | `GET /api/lanes` |  |
+| `kb-code lanes facts` | Print a path's facts, each with the trust class computed now. | `GET /api/lanes/facts` |  |
+| `kb-code lanes summary` | Print counts per lane, kind and severity. | `GET /api/lanes/summary` |  |
+| `kb-code lanes ingest` | Parse a tool's output locally and post it to a lane. | `POST /api/lanes/{lane}/ingest` (loopback) |  |
+| `kb-code scip` | Work with SCIP indexes. |  |  |
+| `kb-code scip ingest` | Parse a `.scip` file and post its occurrences. | `POST /api/scip/ingest` (loopback) |  |
+| `kb-code scip run` | Run the `[[scip.repos]]` indexer of one repo, or `--all`, then ingest its output. | `GET /api/repos`<br>`POST /api/scip/ingest` (loopback) |  |
+| `kb-code reextract` | Print what a grammar or query salt bump would cost on this daemon's mirror. | `GET /api/reextract/bill` |  |
+| `kb-code doclens` | Work with the doc-to-code bridge. |  |  |
+| `kb-code doclens show` | Print the resolved code refs of one kb document. | `GET /api/doc-lens` |  |
+| `kb-code doclens sync` | Run one doc-refs reverse-index pass now. | `POST /api/doc-lens/sync` (loopback) |  |
+| `kb-code doclens repos` | Score each configured repo as the checkout for a document. | `GET /api/doc-lens/repos` |  |
+| `kb-code doclens pin` | Remember which checkout a document reads against. | `PUT /api/doc-lens/pin` |  |
+| `kb-code doclens pins` | List the remembered checkouts. | `GET /api/doc-lens/pins` |  |
+| `kb-code doclens unpin` | Forget a remembered checkout. | `DELETE /api/doc-lens/pin` |  |
+
+### Agents, daemon and local tools
+
+| verb | what it does | route | exit codes beyond 0 and 1 |
+|---|---|---|---|
+| `kb-code tools` | Print every verb this binary has as a manifest; `--json` adds a mutation hint. |  |  |
+| `kb-code token` | Work with the bearer token file. |  |  |
+| `kb-code token path` | Print the token file's path, never the token. |  |  |
+| `kb-code schema` | Print the wire schemas the daemon publishes. |  |  |
+| `kb-code schema list` | List schema names. | `GET /api/schemas` |  |
+| `kb-code schema show` | Print one schema, its JSON Schema or an example. | `GET /api/schemas/{name}` |  |
+| `kb-code commands` | Query the command and key registry (`kbc-cmd/1`). |  |  |
+| `kb-code commands manifest` | List every registered command by scope. | `GET /api/commands` |  |
+| `kb-code commands cheatsheet` | Print one scope's keys. |  |  |
+| `kb-code commands conflicts` | Print keys bound to two commands in coactive scopes. |  |  |
+| `kb-code commands explain` | Resolve a key the way the SPA does. |  |  |
+| `kb-code commands doctor` | Check the registry; the CI gate. |  |  |
+| `kb-code hook` | Wire up the why-hook. |  |  |
+| `kb-code hook install` | Print the `settings.json` snippet for the why-hook; it writes nothing. |  |  |
+| `kb-code hook uninstall` | Print the snippet that removes it. |  |  |
+| `kb-code hook status` | Check that the hook script exists and a daemon answers. |  |  |
+| `kb-code audit` | Print the daemon's mutation ledger, newest first. | `GET /api/audit` |  |
+| `kb-code doctor` | Report daemon reachability and protocol and schema skew; `--verify-fingerprints N` samples stored fingerprints. | `GET /api/identity`<br>`GET /api/fingerprints/verify` |  |
+| `kb-code backup` | Snapshot the kb-code volume with `VACUUM INTO`; a local file operation. |  |  |
+| `kb-code rehearse-migration` | Run this binary's migrations on a copy of a volume and report. |  |  |
+
+## Route reference
+
+Routes that the family sections do not spell out, in one place: method,
+path, parameters, what the route answers and its gate. Paths are under
+`/api`. "bearer" is the ordinary `auth_bearer` gate (loopback needs no
+token). "loopback" answers a loopback caller only. "review gate" admits
+loopback, or a bearer caller when `[review] remote_mutations = true`. The
+list is checked against `crates/kb-code-server/src/router.rs`.
+#### Search
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/search/files` | `q`, `repo`, `limit` | Fuzzy file-path matches blended with open history. An empty `q` is not an error: it returns the `limit` most recently opened files. | bearer |
+| `GET /api/search/symbols` | `q`, `repo`, `limit` | Fuzzy symbol-name matches. An empty `q` is a 400. | bearer |
+| `GET /api/search/text` | `repo`, `q`, `regex`, `case` | Streaming search over the repo's working tree. `regex=true` switches from a literal to a pattern; `case=true` makes the match case-sensitive (the default is case-insensitive). | bearer |
+| `GET /api/search/semantic` | `q`, `repo`, `limit` | Embedding search, max-pooled per file. A 400 when `[semantic]` is off or the repo is not enabled for it, never an empty answer. | bearer |
+
+#### Provenance
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/blame` | `repo`, `path`, `ref`, `start`, `end` | Per-region blame. Without `ref` it blames the current state, including an uncommitted edit (`dirty` says which); with `ref` the answer is cacheable. `start` and `end` go together and narrow the regions to a 1-based line range. | bearer |
+| `GET /api/blame/timeline` | `repo`, `path`, `line`, `max` | The commits that ever touched one line, newest first. `max` defaults to 20 and is clamped to 1 to 200. | bearer |
+| `GET /api/join/commit` | `repo`, `sha` | Which session, if any, produced a commit, by the join ladder. `sha` may be a prefix of at least 4 hex characters; a malformed `sha` or unknown repo is a 400. An unreachable kb gives `confidence: "none"`, not an error. | bearer |
+| `GET /api/provenance-report` | `repo`, `max_count` | The join ladder measured over the repo's recent commits: counts by confidence and `via`, trailer coverage by week. | bearer |
+| `GET /api/story` | `repo`, `path`, `symbol` | The sessions and commits that marked a file, or one symbol of it, oldest first. | bearer |
+
+#### Agent views
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/map` | `repo`, `path`, `budget` | A token-budgeted map of a directory. | bearer |
+| `GET /api/defs` | `symbol`, `repo`, `limit` | Where a symbol is defined. | bearer |
+| `GET /api/similar` | `repo`, `path`, `start`, `end`, `limit` | Code similar to a line range of a file. | bearer |
+| `GET /api/lenses` | `repo`, `path`, `ref` | Code Vision counts for a file, including the usage counts per trust class. | bearer |
+
+#### Behavioral signals
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/behavioral/hotspots` | `repo`, `limit`, `scope`, `weight` | Files ranked by change activity. `weight=pain` adds session failure evidence and is a 400 when the repo has none. | bearer |
+| `GET /api/behavioral/coupling` | `repo`, `path`, `limit` | The files that change together with `path`. | bearer |
+| `GET /api/behavioral/ownership` | `repo`, `path` | Ownership shares and entropy. Human authors and session agents are separate lists; `agent_share` is `null` when no session data exists for the path. | bearer |
+| `GET /api/behavioral/age` | `repo`, `path` | Line age from blame timestamps. | bearer |
+| `GET /api/behavioral/tainted` | `repo`, `path` | Living lines whose introducing commit's session carries failure evidence. A 400 when the repo has no session signals. | bearer |
+| `GET /api/behavioral/session-coupling` | `repo`, `session` | The paths touched together inside one session. | bearer |
+| `GET /api/behavioral/timeseries` | `repo`, `path`, `weeks` | Per-week activity buckets, derived per request and stored nowhere. An empty window gives `buckets: []` and a note. | bearer |
+
+#### Call and type hierarchy
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/hierarchy/callees` | `repo`, `path`, `line`, `col`, `ref` | What the function at a position calls, each edge with the trust class of its name resolution. Rust, TypeScript, TSX and Python only. | bearer |
+| `GET /api/hierarchy/callers` | `repo`, `path`, `line`, `col`, `ref` | What calls the function at a position, same trust classes and languages. | bearer |
+| `GET /api/hierarchy/types` | `repo`, `name`, `path` | The `supertypes` and `subtypes` of a named type. | bearer |
+
+#### Branches, stacks and merges
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/compare` | `repo`, `from`, `to`, `three_dot`, `attribution` | Commits and files between two refs. A dash-prefixed or unresolvable ref is a 400; identical refs give empty lists. `attribution=true` resolves each commit through the join ladder. | bearer |
+| `GET /api/stacks` | `repo`, `all` | Dependent-branch stacks over local refs. `all=1` includes single-layer stacks. | bearer |
+| `GET /api/stacks/layer-diff` | `repo`, `branch` | The incremental diff of one stack layer, `base_tip..branch_tip`. A stale layer still diffs against its recorded base and answers `stale: true`. | bearer |
+| `GET /api/merge-check` | `repo`, `from`, `to` | A dry-run merge (`git merge-tree`): whether it would conflict and where. | bearer |
+| `GET /api/repo-state` | `repo` | The repo's current git operation: merge, rebase, cherry-pick and so on. | bearer |
+
+#### Reading sets and bookmarks
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `POST /api/sets/{id}/spans` | body `path`, `line_start`, `line_end`, `ref`, `note` | Append one span after the set's last ordinal. Answers 201 with the whole updated set; 404 for an unknown id, 400 for an invalid span. | bearer |
+| `GET /api/bookmarks` | `repo` | Every bookmark of a repo, mnemonic-first, then by creation time. | bearer |
+| `POST /api/bookmarks` | body `repo`, `path`, `line`, `mnemonic`, `note` | Create a bookmark. A mnemonic already taken in the repo moves to the new bookmark. 404 for an unknown repo, 422 for an invalid mnemonic, 400 for a bad path or line. | bearer |
+| `PATCH /api/bookmarks/{id}` | body `line`, `note`, `mnemonic` | Update a bookmark. An explicit `null` mnemonic clears it; a new mnemonic moves. 404 for an unknown id, 422 for an invalid mnemonic. | bearer |
+| `DELETE /api/bookmarks/{id}` | none | Delete a bookmark. 404 for an unknown id. | bearer |
+
+#### Annotation suggestions
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `PUT /api/annotations/{id}/suggestion` | body `replacement` | Store a replacement on an annotation. It captures the original text from the pinned patchset tip (review-bound) or the working tree; a second PUT replaces the row and resets `applied`. | bearer |
+| `DELETE /api/annotations/{id}/suggestion` | none | Drop the stored suggestion without touching the tree. 404 when there is none. | bearer |
+
+#### Review reads and writes
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/reviews/{id}/status` | `fetch` | Whether the PR head moved past the latest patchset (`kbc-review-status/1`). `fetch=1` fetches first and is refused (403) for a non-loopback caller. | bearer |
+| `GET /api/reviews/{id}/diff` | `ps`, `mode`, `path`, `budget` | The patchset's change set against its own base. `mode` is `stat` (default), `name-only` or `patch`; `path` filters to a file or directory prefix; `budget` is in tokens and cuts the patch with a marker. | bearer |
+| `GET /api/reviews/{id}/log` | `ps` | The patchset's commits, newest first, capped. | bearer |
+| `GET /api/reviews/{id}/cat` | `path`, `ps`, `side` | One file at the patchset's base (`old`) or tip (`new`), with the same path and secret-denylist checks as `GET /api/file`. | bearer |
+| `GET /api/reviews/{id}/annotations` | none | The open annotations on the latest patchset's change set; an annotation that no longer anchors is reported as `orphaned`. | bearer |
+| `GET /api/reviews/{id}/risk` | none | Per-file attention terms over the latest patchset. Counters only; never a quality verdict. | bearer |
+| `GET /api/reviews/{id}/map` | none | The change set's dependency skeleton over the latest patchset. | bearer |
+| `GET /api/reviews/{id}/pseudo/{name}` | `ps` | One pseudo-file with its bytes. An unknown name is a 404 that names the closed set. | bearer |
+| `DELETE /api/reviews/{id}/viewed/{*path}` | none | Clear a path's viewed mark. The path is one URL-encoded segment. | loopback |
+| `PUT /api/reviews/{id}/verdict` | body `state`, `note` | Set the verdict. Allowed on a closed review; a review with no patchset is a 400; an identical verdict answers `{changed:false}` and emits nothing. | review gate |
+| `DELETE /api/reviews/{id}/verdict` | none | Clear the four verdict columns; `{changed:false}` when already unset. | review gate |
+| `POST /api/reviews/{id}/verdict/published` | body `github_review_id`, `github_review_url`, `published_at` | Record that the verdict was published to GitHub. Advisory and idempotent by overwrite; 404 for an unknown review. | review gate |
+
+#### Tours, boards and trails
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/tours/{slug}/export` | `repo`, `format`, `base` | Export a tour. `format` is `md` or `codetour`; any other value is a 400. | bearer |
+| `POST /api/trails/steps` | body `repo`, `session_hint`, `steps` | Append a batch of reading steps to the current trail for the day and `session_hint`. Over the byte cap the batch is refused, never truncated; dwell is floored to the step granularity, which the answer echoes. | loopback |
+
+#### Doc bridge
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/doc-lens/resolve-path` | `kb`, `path` | Resolve a source-relative path to kb's artifact id through kb's by-path lookup, so the SPA never calls kb cross-origin. Same-origin only. | bearer |
+| `GET /api/doc-lens/repos` | `kb`, `doc` | The checkout scorecard: every configured repo scored against one document. | bearer, cross-origin read |
+| `GET /api/doc-lens/pins` | `kb` | The remembered checkouts. `kb` is optional; rows of a kb no longer in `[doclens] kbs` are filtered out. | bearer, cross-origin read |
+
+#### Rails
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `GET /api/rails/models` | `repo`, `q`, `limit`, `offset` | Models. | bearer |
+| `GET /api/rails/controllers` | `repo`, `q`, `limit`, `offset` | Controllers. | bearer |
+| `GET /api/rails/actions` | `repo`, `q`, `limit`, `offset` | Public controller actions. | bearer |
+| `GET /api/rails/jobs` | `repo`, `q`, `limit`, `offset` | Jobs. | bearer |
+| `GET /api/rails/mailers` | `repo`, `q`, `limit`, `offset` | Mailers. | bearer |
+| `GET /api/rails/views` | `repo`, `q`, `limit`, `offset` | Views. | bearer |
+| `GET /api/rails/concerns` | `repo`, `q`, `limit`, `offset` | Concerns. | bearer |
+
+#### Worktrees and the review store
+
+| route | parameters | answers | gate |
+|---|---|---|---|
+| `POST /api/worktrees/{id}/unlock` | body `workspace_id` | Unlock a worktree. | loopback |
+| `POST /api/repos/{name}/store/sync` | `offline` | Seed the store, or sync it when ready; `offline=1` skips the base-branch fetch. | loopback |
+| `POST /api/repos/{name}/store/base-url` | body `base_url` | Register an explicit forge URL for the repo. | loopback |
+| `POST /api/repos/{name}/credentials/test` | none | Resolve the fetch credential now and check that the helper answers. | loopback |
+| `POST /api/repos/{name}/store/legacy-refs` | body `dry_run` (default true) | Delete a member clone's `refs/kbc/{pr,review}/*` where the store holds the same ref at the same commit. | loopback |
+| `POST /api/repos/{name}/store/export-legacy` | none | Write the store's review refs back into the clone, create-only. | loopback |
+| `POST /api/repos/{name}/store/gc` | body `yes` | Store-wide ref collection. Without `yes` it is a dry run. `yes: true` acknowledges the restore guard, takes a bundle backup, then applies, unless the restore-suspected check refuses. | loopback |
+| `POST /api/repos/{name}/store/maintain` | body `task` | Run the git housekeeping cadences now; `task` is `daily`, `weekly` or `monthly` and forces that one. | loopback |
+| `POST /api/repos/{name}/store/restore` | body `bundle` | Restore refs from a store bundle. Audited. | loopback |
+
 ## The PR Room
 
 PRR ("The PR Room," kb v0.39 track T2) binds kb-code's local review sessions
@@ -259,7 +780,7 @@ position resolved via the SAME `resolve_for_ps_with_content` ladder
 human sees in the browser. `kb-code review findings add ID --severity S
 --category C --path P {--line N|--lines A-B|--whole-file} -m TITLE
 --rationale R [--act A] [--blocking]` (`POST /api/reviews/{id}/findings`,
-LOOPBACK-ONLY, addendum §E) lets a human author one finding directly.
+loopback, or a bearer caller when `[review] remote_mutations = true`, addendum §E) lets a human author one finding directly.
 **Finding anchors (v0.47 FA).** A finding has two positions: the saved
 claim (`location`) and the anchor of its linked annotation. A re-import or
 compose of an agent (`import`-origin) finding whose location changed now
@@ -318,7 +839,7 @@ human thread in the Room (`ReviewThreadsCard`) and the reader's Review rail
 a finding card (`origin: "manual"`, a `you` chip) in place, and the Report
 tab's derived totals gain an "authored by you: N" line. `kb-code review disposition ID
 SLUG {agree|dispute|waive|fix-later|clear} [-m NOTE]` (`PUT`/`DELETE
-/api/reviews/{id}/findings/{slug}/disposition`, LOOPBACK-ONLY) records the
+/api/reviews/{id}/findings/{slug}/disposition`, loopback, or a bearer caller when `[review] remote_mutations = true`) records the
 human's verdict on each finding. Every finding also carries `own_ps` (the
 patchset it was raised against, from its linked annotation's `ps_number`)
 and `touched_in` — V80-F3's `[{ps, hunks, overlap: "exact"|"adjacent"}]`,
@@ -400,9 +921,10 @@ when `stale_export` is true, recommending a fresh `pr-status` + `snapshot`
 before publishing. `kb-code review publish ID SLUG --url URL [--comment-id
 ID]` / `kb-code review publish ID --verdict --url URL [--review-id ID]`
 (`POST /api/reviews/{id}/findings/{slug}/published` / `.../verdict/
-published`, LOOPBACK-ONLY) is advisory-only recording, called AFTER the
+published`, loopback, or a bearer caller when `[review] remote_mutations = true`) is advisory-only recording, called AFTER the
 agent's own `gh` call succeeds — kb-code never touches GitHub's write API
-itself. `kb-code review github-threads ID` (`GET
+itself. The URL must be an `https` link on github.com, or on the host of
+`[github] api_base`; anything else is a 400. `kb-code review github-threads ID` (`GET
 /api/reviews/{id}/github-threads`, bearer) reads the PR's own GitHub review
 conversation back, position-mapped onto the review's latest patchset via
 the same carry-forward ladder — GitHub stays the source of truth, nothing
@@ -412,10 +934,23 @@ persisted. These join the pre-existing read-only GitHub overlay (`GET
 — every live GitHub read degrades to `unavailable_reason` rather than
 erroring.
 
-**Batch apply.** `kb-code suggest apply-batch ID... [--resolve]` (`POST
+**Applying a suggestion.** Anyone with the token can store a suggestion; only
+the operator's machine can apply one. So a client sends back what it was
+shown. `GET /api/annotations/{id}/suggestion` returns `{replacement, original,
+applied, digest, …}`. `POST /api/annotations/{id}/apply` needs that `digest`:
+`{digest, resolve?}`. The batch route takes `{annotation_ids, digests: {id:
+digest}, resolve_threads?}`. A missing digest is a 400. If the suggestion was
+rewritten in between, the answer is a 409 with type
+`urn:kb:errors:suggestion-changed` and no file is written. On the CLI, `kb-code
+suggest list` prints `ID@DIGEST` for each suggestion, and `suggest apply` takes
+that form. With a bare `ID` it prints the change it read and applies that one.
+A suggestion can only be stored for, and applied to, a file `GET /api/file` may
+read: never `.git`, a secret-denylisted path or a path outside the repo (403).
+
+**Batch apply.** `kb-code suggest apply-batch ID[@DIGEST]... [--resolve]` (`POST
 /api/annotations/apply-batch`, LOOPBACK-ONLY, PRR-R10) applies many stored
 suggestions in one atomic, multi-file batch — two-phase (every id verified
-first: existence, not-applied, anchor re-resolve, byte-exact original,
+first: existence, not-applied, digest, anchor re-resolve, byte-exact original,
 same-file overlap) so any single failure 409s the whole batch with nothing
 written, mirroring the single `suggest apply --resolve` contract.
 
@@ -434,12 +969,17 @@ NAME` (`GET /api/diagnostics`) reads live diagnostics from a configured
 lip/1 provider — see the lip lane below.
 
 **SCIP: `kb-code scip run` + staleness.** `kb-code scip run {--repo NAME |
---all} [--dry-run] [--timeout-secs N]` reads each target repo's `[[scip.
+--all} [--dry-run] [--yes] [--timeout-secs N]` reads each target repo's `[[scip.
 repos]]` argv off `GET /api/repos`, spawns it (argv array, never a shell
 string, `current_dir` = the repo's working tree), and on a zero exit chains
 straight into `kb-code scip ingest` against `<repo_path>/<output>` — one
 command replaces "remember the indexer invocation, then remember to run
-ingest afterward." `POST /api/scip/ingest` (LOOPBACK-ONLY) compares each
+ingest afterward." The command comes from the daemon, so the CLI is careful
+about it: it refuses a daemon that is not on this machine (`--dry-run` still
+works), prints the exact command and directory, and asks before it runs it.
+`--yes` answers the question; without a terminal and without `--yes` nothing
+runs. An indexer runs the repository's own build steps, so only index a
+repository you would build yourself. `POST /api/scip/ingest` (LOOPBACK-ONLY) compares each
 document's CLI-computed `blob_hash` against what the daemon currently has
 indexed for that path and SKIPS (never mis-ingests against drifted content)
 a doc that's stale, untracked, or in an unrecognised language; a successful
@@ -451,13 +991,16 @@ fresh against its current HEAD."
 `kb-lip` is a NEW crate/binary: a generic LSP→HTTP adapter that spawns one
 language server as a stdio child process and speaks a small closed HTTP
 surface in front of it (`/lip/identity`, `/lip/definition`, `/lip/hover`,
-`/lip/references`, `/lip/diagnostics`, `/lip/code-actions`). kb-code-server
+`/lip/references`, `/lip/symbols`, `/lip/diagnostics`, `/lip/code-actions`). kb-code-server
 is the CLIENT (`crate::lip`, configured via `[[intel.providers]]` — an
 ALLOWLIST of `(repo, lang)` pairs; an empty `repos` opts in zero repos,
 never "every repo," mirroring `[semantic]`'s own polarity); the handshake
 (`GET {url}/lip/identity`) is lazy on first use and cached for the
 process's lifetime, so a provider that's down at boot never delays or
-fails kb-code's own start. Every `POST /lip/*` call carries a `blob_sha`
+fails kb-code's own start. A language server runs code from the repository it
+opens (build scripts, proc macros, the `Gemfile`, a project-local TypeScript),
+as the user that started `kb-lip`, so only configure one for a repository you
+trust: see [`providers/README.md`](../providers/README.md). Every `POST /lip/*` call carries a `blob_sha`
 the adapter hashes the file against BEFORE AND AFTER talking to the LSP —
 a mismatch answers `{"refused": "blob_mismatch"}` (HTTP 200, never a
 best-effort answer against possibly-stale bytes) instead of risking a
@@ -784,7 +1327,7 @@ hint (`retarget`, `base-corrected`) or `force` is set.
 | `review snapshot` | yes | `--no-fetch` turns it off (see below) |
 | `review retrack` (both forms) | yes | the `--dry-run` form fetches and classifies but never captures |
 | `review sync` (RS-U10b) | yes | the same create-or-reuse path `start-pr` runs, with the API's `base.ref` already in hand so it is never asked twice |
-| `review status --fetch` | yes | `?fetch=1` fetches base + PR head INTO THE STORE ONLY and writes no row; the user clone is never written |
+| `review status --fetch` | yes | `POST /api/reviews/{id}/status/fetch` (loopback-only) fetches base + PR head INTO THE STORE ONLY and writes no row; the user clone is never written |
 | auto-capture (`head_moved` event) | **NO** | `Recapture { network: false }`: the member's `work-<id>` heads are imported locally and the base comes from what the store already holds. A `head_moved` NEVER touches the base's freshness |
 | `store sync` | yes | `seed::fetch_base_branches` re-fetches each requested branch from `base`; a branch the forge no longer has is reported in `vanished` and the rest are still fetched |
 | boot seeding | **NO** | local-only: no credential, no network. Base branches arrive with the first explicit `store sync` or capture |
@@ -1313,7 +1856,7 @@ Every store git/credential failure is classified from git's `LC_ALL=C`
 stderr (`review_store/classify.rs`) into one stable slug. The slug is the
 `urn:kb:errors:<slug>` problem type, the persisted `state_code`, and the
 code a `store sync` base-fetch skip carries; renaming one is a wire break.
-The Home store card renders the hint column (`lib/reviewStore.ts`'s
+The Settings store card renders the hint column (`lib/reviewStore.ts`'s
 `FAILURE_CLASS_HINTS` — keep the two in step; a unit test pins that every
 slug has a hint).
 
@@ -1342,7 +1885,7 @@ slug has a hint).
 | `failed` | anything else | |
 
 Config warnings and "store disabled" are daemon-scoped: every repo's card
-carries them, tagged `scope: "daemon"` on the wire, and the Home dashboard
+carries them, tagged `scope: "daemon"` on the wire, and the Settings page
 shows them once (on the first repo's card).
 
 ### The store CLI
@@ -1374,8 +1917,9 @@ verb's gate there, not off this list.
 codes: `store-disabled`, `config`, `store-not-registered`, `store-broken`,
 `store-absent`, `store-locked`, `base-url-key-mismatch`,
 `base-url-invalid`, `forge-unverified`, `credential-inherit`,
-`credential-broader-than-needed`, `objects-missing`, plus a refused
-registration's own code.
+`credential-broader-than-needed`, `objects-missing`,
+`store-credential-refused`, `credential-settings-conflict`,
+`remote-url-refused`, plus a refused registration's own code.
 
 ### The route gates
 
@@ -1409,7 +1953,21 @@ bearer caller when `[review] remote_mutations = true`, else a bodiless
 | `POST /reviews/{id}/findings`, `PUT`/`DELETE …/findings/{slug}/disposition`, `POST …/findings/{slug}/published`, `POST …/findings/{slug}/reanchor` (v0.47), `POST …/verdict/published`, `PUT`/`DELETE …/verdict` | review_remote | the graduated families |
 | `POST /boards/{slug}/accept`, `POST /boards/{slug}/archive`, `DELETE /boards/{slug}` | review_remote | `POST /boards/apply` and `/tours/apply` stay loopback |
 | `POST /annotations/{id}/apply`, `/annotations/apply-batch` (suggestion apply), `POST /checkout`, `/worktrees…`, `/prs/fetch`, `/scip/ingest`, `/doc-lens/sync` | loopback | the sanctioned working-tree and ref mutations |
-| `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect |
+| `GET /search/transcripts`, `/transcripts/status`, `/session-diff`, `GET /reviews/{id}/hunks/{hunk}/turns`, `POST /claims`, `/sets/from-doc`, `/sets/from-session`, `/lanes/{lane}/ingest`, `/behavioral/backfill`, `/canvas` writes, `/recipe/new`, `/recipe/{slug}/materialise`, `/recipe/{slug}/trust`, `DELETE /recipe/{slug}`, `DELETE /tours/{slug}`, `GET`/`POST /trails`, `GET /trails/{id}`, `POST /trails/{steps,purge,state}`, `/trails/{id}/fork` | loopback | raw transcript content, the operator's movement record, or authored state |
+| `POST /reviews/{id}/status/fetch` | loopback | runs a `git fetch` into the review store, then answers like `GET /reviews/{id}/status`, which only reads (`?fetch=` there is a 400) |
+| `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect. `PATCH` and the batch `edit_body`/`set_intent` ops take `author`, the editor: an agent that rewrites a person's comment becomes its author |
+
+Sizes are limited where text enters. A comment, a reply, or a finding's title,
+rationale or recommendation over 64 KiB is a 413. So is a suggestion over
+256 KiB, and a finding's evidence, which is quoted code, over 1 MiB. A
+repository holds at most 50,000 annotation rows (409). A working-tree file over
+10 MiB is a 413. At most 64 `GET /api/events` streams are open at once (503).
+
+git runs without the repository's own programs: no hooks, no `core.fsmonitor`
+program, no external diff or textconv, no signature program. So
+`POST /api/checkout` does not run a `post-checkout` hook. Merge drivers and
+clean/smudge filters from your git configuration still run on a checkout. A
+fetch into your clone writes only the one ref it was asked for, and no tags.
 
 No bearer route in this crate hands out a kb-internal path. Everything
 secret-adjacent — `cred_reason`, `cred_account`, `key_fingerprint`,
@@ -1417,14 +1975,11 @@ secret-adjacent — `cred_reason`, `cred_account`, `key_fingerprint`,
 
 ### The SPA half (RS-U11)
 
-The design's "Settings gets a Review store and a Fetch credential card"
-is a per-repo **dashboard** card, not a new Settings page — `web-code` has
-no dedicated Settings surface, and inventing a route would add a
-landmark and a keyboard scope for a chips-and-cards unit. The two
-sections ride the existing Home `RepoCard`
-(`components/home/ReviewStoreSection.tsx`, mounted from `RepoCard.tsx`),
-each an independent React Query consumer that renders a quiet inline note
-when its fetch fails rather than breaking the whole card.
+The two sections sit on `/~settings` under **Review store**, one block per
+repo (`components/home/ReviewStoreSection.tsx`, mounted from
+`web-code/src/routes/Settings.tsx`), each an independent React Query consumer
+that renders a quiet inline note when its fetch fails rather than breaking the
+whole block.
 
 The two cards do not share a gate, and the gap is visible from here: the
 store card is the loopback-only row of the table above, so a remote session's
@@ -1734,6 +2289,14 @@ found`. The code says so itself — `review_agent.rs`'s test
 `exit_codes_are_the_shipped_numbers` carries the comment "README §13's
 table was NOT adopted; these are envelope.rs's".
 
+A `review list` that times out on a large repository is usually a first read: the
+daemon runs one git process per review whose diff it has not read since it
+started, and keeps the result in memory. Repeat the command.
+
+A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
+these: the rest of the output is dropped and the verb keeps its own code. A
+verb that follows a stream (`events`, `watch`, `--watch`) stops with 0.
+
 | code | meaning | when |
 |---|---|---|
 | 0 | ok | |
@@ -1741,7 +2304,7 @@ table was NOT adopted; these are envelope.rs's".
 | 2 | usage | a clap parse error, a malformed `<id>`/`pr:<N>`/`<id>/ps<n>` address, an ambiguous `pr:<N>`, or a daemon 400 (any verb) |
 | 3 | conflict | HTTP 409, HTTP 503 (including a store still seeding), a `verify` that FAILS, and a `lint` ERROR — the request was fine, the state refuses it |
 | 4 | refused | an UNAMBIGUOUS 401/403 bearer-auth failure, including the secret denylist; or `needs-daemon-host` — a loopback-only route's bodiless 404 when `/api/identity` says the caller is not loopback |
-| 5 | unreachable | the daemon could not be reached at all — connection refused, DNS failure, timeout; never got as far as an HTTP status. A timeout on a MUTATING verb is the exception to "never got as far": the daemon may already have accepted the work, so read its state first (`kb-code review status` for a review verb) before re-running. Only `review retrack` gives a timeout its own envelope code (`timeout`); on every other verb exit 5 alone cannot tell a timeout from a refused connection. |
+| 5 | unreachable | the daemon could not be reached at all — connection refused, DNS failure, timeout; never got as far as an HTTP status. A timeout on a MUTATING verb is the exception to "never got as far": the daemon may already have accepted the work, so read its state first (`kb-code review status` for a review verb) before re-running. Only `review retrack` gives a timeout its own envelope code (`timeout`); on every other verb exit 5 alone cannot tell a timeout from a refused connection; the message of most verbs does (`no answer within the client's time limit` against `is kb-code-server running`). |
 | 6 | upstream | an upstream the daemon depends on failed: a forge fetch/API call that is offline, unauthenticated or vanished (`store sync`, a `sync` job whose forge leg failed) |
 | 7 | partial | the verb partly succeeded — `sync --open` synced some PRs and failed others, `store sync` fetched some members and not all. The envelope carries `degraded: true` |
 | 8 | not found | EVERY HTTP 404 — the status alone decides it, never the body (any verb) |
@@ -1945,7 +2508,7 @@ loopback-only HARD regardless of the flag — pinned by a one-test-per-route
 "never moves" suite. `GET /api/identity` gains additive `remote_mutations:
 bool` for capability discovery (never required reading — every route
 enforces the gate itself); the SPA renders a small "Remote review
-mutations: on/off" chip on Home when present.
+mutations: on/off" line on `/~settings` when present.
 
 **The loopback pre-probe (V80-F2, `review_mutations_admitted`).** A
 standing v0.37 deferral: `remote_mutations` above answers "is the flag
@@ -1975,9 +2538,9 @@ omit the field).
 **Wire types (V76-R4a).** kb-code-server exports a curated set of HTTP
 wire structs through ts-rs (the same generator kb-server uses, not
 schemars) behind the `ts-export` cargo feature. `just gen-ts-code` writes
-committed files to `web-code/src/api/generated/`; the `code-drift` CI job
-regenerates and `git diff --exit-code`s that directory (its own job —
-never a step on the kb SPA `drift` job). A `#[serde(skip_serializing_if)]`
+committed files to `web-code/src/api/generated/`; the last step of the
+`code-test` CI job (`just gen-ts-code-check`) regenerates that directory and
+fails when it differs. A `#[serde(skip_serializing_if)]`
 field is `field?: T` on the TS side (`#[ts(optional)]`); readers that
 still see a `Vec` must guard with `?? []`. Never hand-write a type the
 generator already emits.
@@ -2098,7 +2661,7 @@ page shows it verbatim as `kb-code 0.0.0-dev`.
 
 kb and kb-code are one fleet, so each app can show the other's side. The only
 live call direction is still kb-code -> kb (kb-sibling/1; architecture
-invariant #2), so there are three read-only relays on kb-code and one inert
+invariant #2), so there are four read-only relays on kb-code (`/api/kb/search`, `/presence`, `/ui`, `/blocked`) and one inert
 link on kb's side.
 
 **Documents in kb-code's omnibox.** `GET /api/kb/search?q=&limit=` asks kb's
@@ -2435,22 +2998,16 @@ sibling manifest surface: a clap-tree walk, `--json` adding a
 
 **Nine verb-less routes get CLI verbs** (recon `cli-agent-surface.md` open
 question 7 — every route below pre-existed; only the CLI twin is new):
-`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`),
+`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`;
+`P` is one file, never a directory, and each `REF` names a commit),
 `kb-code commit SHA --repo R` (`GET /api/commit`), `kb-code file-history
 PATH --repo R [--limit N] [--before UNIX]` (`GET /api/file-history`),
 `kb-code range-diff --repo R --old RANGE --new RANGE` (`GET
 /api/range-diff`), `kb-code scopes` (`GET /api/scopes`), `kb-code doc-refs
---repo R --path P` (`GET /api/doc-refs`), `kb-code review impact ID` (`GET
+--repo R --path P` (`GET /api/doc-refs`), `kb-code review impact ID --path P` (`GET
 /api/reviews/{id}/impact`), `kb-code review findings recurrence ID` (`GET
 /api/reviews/{id}/findings/recurrence`), and `kb-code pr reviews N --repo
-R` (`GET /api/prs/{n}/reviews`). **Known gap, found while documenting this
-unit:** the shipped `review impact` verb never forwards the route's
-REQUIRED `path` query param (`ReviewImpactParams.path` is a bare `String`,
-not `Option<String>`) — `kb-code review impact ID` sends no query string at
-all, so the route 400s on every invocation; there is no test exercising
-this verb in either the A8 or the H1 gate. Use `GET
-/api/reviews/{id}/impact?path=<file>` directly (or the SPA's Reviewer
-X-ray chips, described above) until a `--path` flag is added.
+R` (`GET /api/prs/{n}/reviews`).
 
 **CLI hygiene (D20), the rest.** `kb-code doctor [--agent] [--json]`
 reports daemon reachability, sibling-protocol/schema-epoch skew against
@@ -2465,7 +3022,10 @@ heuristic (see "Warm boot (V77-P1)" above). `kb-code token
 path` prints the token FILE path only; this CLI's own bearer resolves from
 `KB_CODE_TOKEN` or `token_file` (default `<config>/kb-code-token`,
 override `KB_CODE_TOKEN_FILE`) — there is no `--token` flag (argv leaks to
-`ps`/history/transcripts). `GET /api/repos` gains `writable`/`is_worktree`
+`ps`/history/transcripts). The token goes only to a daemon on this machine or
+to the one `KB_CODE_DAEMON_URL` names. For any other `--daemon` the CLI says so
+once on stderr and sends no token. `--gh-token-from-cli` works only with a
+daemon on this machine. `GET /api/repos` gains `writable`/`is_worktree`
 per entry and a top-level `loopback` bool. Every NEW `--json` verb this
 unit adds uses one envelope shape (`{schema, ok, data, warnings, degraded,
 empty_reason}` / `{ok:false, error:{code, message, hint}}`) and one
@@ -2675,7 +3235,8 @@ is the whole posture in one line.
 **Status.** `pending` → `accepted` is a human's move (D21). `apply` may only
 ever write `pending` (the default) or `draft`; `accepted` and `archived` are
 reachable ONLY through `POST /api/boards/{slug}/accept` / `archive`, both
-loopback-only. A document naming `accepted` is refused by the lint, so the
+behind the `[review] remote_mutations` gate (loopback, or a bearer caller when
+it is on). A document naming `accepted` is refused by the lint, so the
 rule holds for a loopback caller too rather than resting on the gate. A
 CHANGED apply against an accepted board resets it to the status the document
 asked for and says `status_reset: true` — a human accepted a specific board,
@@ -2768,7 +3329,7 @@ existing `dismiss.mode` rung — no new Escape row.
 
 Add-to-board is an actions/1 row, `collect.board`, on all five target kinds.
 It is a `mut_spec`, so a caller the server has not cleared for mutations never
-sees it (rule 2: ABSENT, not disabled) — board mutations are loopback-only.
+sees it (rule 2: ABSENT, not disabled) — the `POST /api/boards/apply` it uses is loopback-only.
 The SPA composes the WHOLE next document from the board already on the wire
 plus one node (`web-code/src/lib/boardDoc.ts`; there is no partial-patch
 route), checks itself against the lint's own `coordinates` rule before
@@ -2842,8 +3403,8 @@ a count rather than approximated.
 Reads (`/api/tours`, `/api/tours/{slug}`, `…/pack`, `…/export`) are ordinary
 `auth_bearer` and are declared as `RouteContract`s in
 `kb_code_server::tours::V74_L3B_TOUR_ROUTES`. `POST /api/tours/apply` and
-`DELETE /api/tours/{slug}` ride the same loopback-only sub-router the board
-mutations do; `accepted`/`archived` stay reachable only through the BOARD
+`DELETE /api/tours/{slug}` ride the same loopback-only sub-router as
+`POST /api/boards/apply`; `accepted`/`archived` stay reachable only through the BOARD
 transition routes, so D21's pending-until-a-human-accepts rule holds
 unchanged. CLI: `kb-code tour {list,show,apply,pack,export,rm}`.
 
@@ -3056,15 +3617,6 @@ string, no migration), joined back to its source comment by live line
 surface-by-surface rationale (gutter-slot decision, mode semantics, the
 bridge's no-tracker-semantics rule, registry rows).
 
-**Track R — review unblock (D22 local-canonical): IN FLIGHT, not yet
-landed as of this writing (V70-A9D).** This section is a placeholder,
-deliberately left unfilled rather than guessed: Track R registers a real
-Rails repo on the loopback daemon with a writable checkout, repoints that
-repo's own PR-review command at it, and imports one of its open PRs end to
-end as the first real exercise of the LLM-authored review path. Update this paragraph (route/CLI surface, any
-new `review compose` verb, the artifact-linking convention) once R lands
-and its commit is on `main`.
-
 ## Understanding — kbcq/1, one matcher
 
 kb-code v7.1 grows the Search-Everywhere box's grammar and gives every
@@ -3245,10 +3797,10 @@ read-only surface paints these spans.
 paints BOTH sides whenever the daemon can supply the bytes for them. A diff
 rendered WITHOUT a `to` is not a diff with no new side: `GET /api/diff`'s
 own contract says an omitted `to` means "diff `from` against the CURRENT
-WORKING TREE" (`crates/kb-code-server/src/routes.rs:2087-2090`), mirroring
+WORKING TREE" (`crates/kb-code-server/src/routes.rs:2266-2268`), mirroring
 `GET /api/file`'s "no `ref` = working tree" default, and the reader's
-compare strip (`web-code/src/routes/Reader.tsx:4528`) and its `~diff` route's
-optional `?to=` (`web-code/src/routes/Reader.tsx:501`) mostly pass no `to` at
+compare strip (`web-code/src/routes/Reader.tsx:4534`) and its `~diff` route's
+optional `?to=` (`web-code/src/routes/Reader.tsx`) mostly pass no `to` at
 all. So the new side is read at the working tree and every ADDED line
 paints like any other. The one case with nothing to read is a DELETED file,
 which has no working-tree blob: it issues no request and paints nothing.
@@ -3283,9 +3835,9 @@ plain text.
 **Both `POST /api/highlight` handlers parse off the async worker (V80-H1).**
 `highlight_snippet` builds a fresh `tree_sitter::Parser` and runs a full
 parse per item — up to 64 per batch. Both handlers now run that inside
-`tokio::task::spawn_blocking` (`highlight.rs:798-835`), the same discipline
+`tokio::task::spawn_blocking` (`highlight.rs:753-790`), the same discipline
 `routes::diff_route` uses for its `git diff` subprocess
-(`crates/kb-code-server/src/routes.rs:2246-2248`).
+(`crates/kb-code-server/src/routes.rs:2282-2298`).
 This is invisible in the contract: response bodies, status codes, the
 `no-store` header and every cap refusal are unchanged, because the caps are
 checked inside the hop rather than in front of it. The one new outcome is a
@@ -3504,9 +4056,7 @@ edge-parity pair.
 
 Parity Grid cells for `haml`: `highlight` yes; `symbols` **partial**
 (template outline rows — the embedded Ruby fragments get no symbols of
-their own); `outline` **partial** (rendered from the symbols table; the
-universal `outline/1` contract is not built yet — the same reason every
-other row carries); `usages` **partial** (convention edges only,
+their own); `outline` **yes**; `usages` **partial** (convention edges only,
 `likely|candidate`, no occurrences index so the ladder has no exact tier);
 `hover` **partial** (word-scan resolve over template outline rows); `lens`
 **no** (the CODE lens is callable/type declarations with occurrence-backed
@@ -3941,8 +4491,9 @@ refused **by name**:
 | `blocks` | named sections: `context`, `approach`, `alternatives_considered`, `tests`, `rollout`, `open_questions` |
 | `findings` | the v2 finding list (or supply it as a sidecar) |
 | `flows` | `[{name, steps: [<ref>]}]` — named paths through the diff |
-| `questions` | `[{to: to_author\|to_reviewer\|to_agent, ask, ref?}]` |
+| `questions` | `[{to: to_author\|to_reviewer\|to_agent, ask, ref?, answers?}]` |
 | `author` | `{kind: agent\|human, model?, session_id?, considered: [...], not_considered: [...]}` |
+| `ci` | `[{name, status: success\|failure\|pending\|skipped, url?, observed_at?}]` |
 
 The front-matter parser is a **closed YAML subset** written for this purpose
 (`review_doc::frontmatter`): block mappings and sequences, plain/quoted
@@ -4332,7 +4883,7 @@ It paints the markdown-lite tree, then overlays the wire's `refs` as links:
 | `orphan` | **never a link** — dotted underline + caption | the daemon's caption | |
 
 A ref inside a Markdown `[text](dest)` is not wrapped in a second `<a>`.
-Fences stay a plain `<pre>` until V76-C1's highlight hook lands (`.kbc-hl-*`,
+Fences are painted by the shared `highlight/1` painter (`.kbc-hl-*`,
 never a second `.tok-*` highlighter).
 
 ## The stream — timeline v2, pseudo-files, claims, hunk↔turn (v7.3, Track K)
@@ -4591,7 +5142,7 @@ operator's box and the mapping is pure; uploading it to have it transformed
 and handed back would add a mutation-shaped route that mutates nothing.
 
 Accepted block ids, in probe order: `kb-review-data`, `review-data`,
-`pr-review-data`, `kbc-review`, `review-json`. Any other id is ignored, so
+`pr-review-data`, `kbc-review`, `review-json`, `kbc-findings`. Any other id is ignored, so
 an analytics blob on the same page can never be mistaken for the record. An
 artifact with no block **exits 3** naming the ids it looked for.
 
@@ -4989,9 +5540,9 @@ rekey.sql` adds the columns):
 
 | class | column | tables |
 | --- | --- | --- |
-| `object` — a function of the OBJECT STORE (a blob, a commit, git history); two checkouts would derive the identical row | `workspace_id` | `author_stats` · `behavioral_meta` · `claims` · `cochange_pairs` · `comments` · `commit_sessions` · `doc_refs` · `entity_defs` · `lane_facts` · `lane_runs` · `path_stats` · `rails_edges` · `recipe_trust` · `scip_runs` · `session_signals` |
+| `object` — a function of the OBJECT STORE (a blob, a commit, git history); two checkouts would derive the identical row | `workspace_id` | `author_stats` · `behavioral_meta` · `branch_favourites` · `claims` · `cochange_pairs` · `comments` · `commit_sessions` · `doc_refs` · `entity_defs` · `lane_facts` · `lane_runs` · `path_stats` · `rails_edges` · `recipe_trust` · `scip_runs` · `session_signals` |
 | `worktree` — a property of a PATH ON DISK in one checkout; sharing it would be a wrong answer, not a saving | `worktree_id` | `annotations` · `bookmarks` · `canvas_boards` · `canvas_sets` · `file_opens` · `files` · `reading_sets` · `recipe_runs` · `reviews` · `trails` |
-| `meta` — about the daemon rather than about code | none | `repos` (the canonical HOLDER of both) · `worktrees` (the identity registry itself) · `mutations` (the audit ledger: re-keying it would rewrite history) · `doc_lens_pins` (a cross-daemon pin whose `repo` is a hint re-resolved per read) · `recipes_server` (its `repo` is an optional SCOPE — NULL means every repo — and a row that may belong to no repo cannot be owned by a workspace) |
+| `meta` — about the daemon rather than about code | none | `repos` (the canonical HOLDER of both) · `worktrees` (the identity registry itself) · `repo_stores` · `mutations` (the audit ledger: re-keying it would rewrite history) · `doc_lens_pins` (a cross-daemon pin whose `repo` is a hint re-resolved per read) · `recipes_server` (its `repo` is an optional SCOPE — NULL means every repo — and a row that may belong to no repo cannot be owned by a workspace) |
 
 The blob-keyed derived tables (`symbols`, `highlights`, `occurrences`,
 `import_specs`, `call_sites`, `type_relations`, `chunk_status`,
@@ -5177,7 +5728,7 @@ ordered deliberately: AFTER `refuse_if_volume_ahead` (a volume this binary
 must refuse is never snapshotted) and BEFORE the V72-B1 checksum repair,
 which is itself a write — a snapshot taken after it would not be the
 pre-migration state an operator would roll back to. The first boot that
-would carry a volume across V0040 takes a
+would carry a volume across a gated epoch (V0040 or V0045) takes a
 `VACUUM INTO` snapshot beside the database, named for the epoch it restores
 to (e.g. `index.db.pre-V0038.bak` for a volume that had reached
 V0038), and writes a `kbc-backup/1` receipt
@@ -5273,7 +5824,7 @@ git.
 
 | verb | HTTP | git |
 | --- | --- | --- |
-| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
+| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must be absolute, contain no `..`, and sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
 | lock / unlock | `POST /api/worktrees/{id}/lock` `{reason}` / `…/unlock` | `git worktree lock --reason=… -- <path>` / `unlock` |
 | repair | `POST /api/worktrees/{id}/repair` optional `{path}` | `git worktree repair -- <path>` |
 | prune | `POST /api/worktrees/prune?dry_run=1` (default dry-run) | `git worktree prune [--dry-run]` — lists prunable with git's reason |

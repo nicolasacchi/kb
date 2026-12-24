@@ -19,7 +19,10 @@
 //! `invalid-id`/`invalid-harness`/
 //! `bad-request`/`bad-viewer`/`bad-input`/`bad-key`/`bad-text`/
 //! `bad-size` → 400, `too-large` → 413, `bad-image` → 415, `tap-timeout`/`tmux-version`
-//! → 503, `tmux-failed`/`internal`/anything else → 502.
+//! → 503, `tmux-failed`/`internal`/anything else → 502. A host-side failure
+//! (`io`, `tap-timeout`, `tmux-*`, `internal`, an unknown code) and any
+//! message that names an absolute path reach the browser as fixed words; the
+//! runner's own text goes to the log ([`public_detail`]).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,6 +35,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
 use crate::state::KbHandles;
+use crate::terminal::ask;
+use crate::terminal::files_read::ERR_TERMINAL_RUNNER_TOO_OLD;
 use crate::terminal::gate::{
     gate, gate_read, Problem, ERR_TERMINAL_BAD_REPLY, ERR_TERMINAL_BAD_REQUEST,
     ERR_TERMINAL_CONFLICT, ERR_TERMINAL_NOT_FOUND, ERR_TERMINAL_PAYLOAD_TOO_LARGE,
@@ -46,7 +51,7 @@ use crate::terminal::launch_guard::{
     Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
-use crate::terminal::wire::{Harness, Renderer, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
@@ -245,6 +250,8 @@ fn runner_err_parts(code: &str, message: &str) -> (StatusCode, &'static str, Str
         "blocked" | "grid-owned" | "paste-only" | "busy" | "busy-pty" | "too-many-viewers" => {
             (StatusCode::CONFLICT, ERR_TERMINAL_CONFLICT)
         }
+        // BPH-A4: a reap-only request found a holder that answers.
+        "not-stale" => (StatusCode::CONFLICT, ERR_TERMINAL_NOT_STALE),
         "multi-line-refused" => (StatusCode::UNPROCESSABLE_ENTITY, ERR_TERMINAL_REFUSED),
         // FXLS: a file read or listing that names something that is not a
         // regular file / directory, or a place outside the working area.
@@ -275,9 +282,76 @@ fn runner_err_parts(code: &str, message: &str) -> (StatusCode, &'static str, Str
     let detail = if message.trim().is_empty() {
         format!("terminal runner reports `{code}`")
     } else {
-        message.to_string()
+        public_detail(code, message)
     };
     (status, urn, detail)
+}
+
+/// The words a browser sees for a runner `message`. A refusal of what the
+/// caller sent keeps the runner's own text (it says what to change), and so
+/// does `bad-reply`, which this relay composes itself. A failure on the
+/// host's side carries raw tmux, system and path text, so it becomes one
+/// fixed sentence; so does any message that names an absolute path, whatever
+/// its code. The original goes to the server log.
+pub(crate) fn public_detail(code: &str, message: &str) -> String {
+    let fixed = match code {
+        "tap-timeout" => "the terminal did not get ready in time; the server log has the reason",
+        "tmux-version" => "the terminal runner has the wrong tmux version; see the server log",
+        "io" => "the terminal runner could not read or write that; the server log has the reason",
+        "invalid-id" | "invalid-harness" | "bad-request" | "bad-viewer" | "bad-input"
+        | "bad-key" | "bad-text" | "bad-size" | "not-found" | "no-session" | "no-viewer"
+        | "too-large" | "bad-image" | "blocked" | "grid-owned" | "paste-only" | "busy"
+        | "busy-pty" | "too-many-viewers" | "multi-line-refused" | "not-a-file" | "not-stale"
+        | "outside-root" | "unknown-root" | "denied" | "bad-reply" => {
+            if !names_a_path(message) {
+                return message.to_string();
+            }
+            match code {
+                "not-found" | "no-session" => "the terminal runner no longer has that terminal",
+                _ => "the terminal runner refused the request; the server log has the reason",
+            }
+        }
+        _ => "the terminal runner could not do that; the server log has the reason",
+    };
+    let logged: String = message.chars().take(RUNNER_LOG_CHARS).collect();
+    tracing::warn!(code = %code, message = ?logged, "terminal runner error");
+    fixed.to_string()
+}
+
+/// BPH-A4: problem type of a reap-only removal (`POST …/kill?only=stale`)
+/// whose holder answered: the terminal is alive and nothing was removed
+/// (HTTP 409). The SPA keys on this type, never the status or the text.
+pub(crate) const ERR_TERMINAL_NOT_STALE: &str = "urn:kb:errors:terminal-not-stale";
+
+/// BPH-A4: problem type of a reap-only removal against a runner that
+/// predates the `reap` op (HTTP 409). The route never falls back to a full
+/// kill: that is the very action a reap-only request exists to avoid.
+pub(crate) const ERR_TERMINAL_REAP_UNSUPPORTED: &str = "urn:kb:errors:terminal-reap-unsupported";
+
+/// The runner's wording for an op it does not know (kb-term pins it).
+const REAP_UNKNOWN_OP: &str = "unknown variant `reap`";
+
+/// How much of a runner message one log line carries.
+const RUNNER_LOG_CHARS: usize = 512;
+
+/// True when `message` names an absolute path: a `/` that starts a word (the
+/// `/` in `PNG/JPEG` and the quoted lone `` `/` `` do not) and has a name
+/// after it.
+fn names_a_path(message: &str) -> bool {
+    let mut before = ' ';
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/'
+            && !before.is_alphanumeric()
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_alphanumeric() || matches!(n, '.' | '_' | '~'))
+        {
+            return true;
+        }
+        before = c;
+    }
+    false
 }
 
 pub(crate) fn runner_err(code: &str, message: &str) -> Response<Body> {
@@ -336,12 +410,15 @@ async fn call(state: &Arc<KbHandles>, req: &RunnerRequest) -> Result<RunnerReply
 /// requires a registered viewer for paste/enter/keys, and nothing else
 /// opens one over HTTP, so every input handler opens `spa` first.
 /// The runner's `viewer_open` is idempotent, so re-opening on every
-/// call is safe; the `viewer-close` route closes it explicitly and a
+/// call is safe, and one that is already open costs the runner no tmux
+/// process; the `viewer-close` route closes it explicitly and a
 /// successful `kill` closes it best-effort (the kill path closes
 /// viewers server-side anyway).
 const SPA_VIEWER: &str = "spa";
 
-/// Open (idempotently) the relay's hidden client for `id`. Best-effort
+/// Open (idempotently) the relay's hidden client for `id`. The daemon
+/// keeps no record of it being open: only the runner knows whether its
+/// client is still attached. Best-effort
 /// by design: it must never fail an input call with a viewer-open
 /// error of its own — if the open fails (e.g. no session), the input
 /// call's own error is the honest one to surface.
@@ -406,7 +483,8 @@ fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
 }
 
 /// DRAFTQ: the ONE call for the composer's paste, Enter and keys: the
-/// runner call, then the operator-input stamp on success. The three
+/// runner call, then the operator-input stamp on success (a call the runner
+/// refused wrote nothing). The three
 /// handlers share it so none can drop the stamp on its own.
 async fn call_operator_input(
     state: &Arc<KbHandles>,
@@ -414,7 +492,9 @@ async fn call_operator_input(
     req: &RunnerRequest,
 ) -> Result<RunnerReply, Response<Body>> {
     let reply = call(state, req).await?;
-    stamp_operator_input(state, id);
+    if matches!(reply, RunnerReply::Ok { .. }) {
+        stamp_operator_input(state, id);
+    }
     Ok(reply)
 }
 
@@ -461,6 +541,7 @@ fn items_of(data: &serde_json::Value) -> Option<Vec<(String, i64)>> {
 fn refresh_directory(state: &KbHandles, data: &serde_json::Value, now_unix: i64) {
     if let Some(items) = items_of(data) {
         state.terminals.term_dir.replace(items, now_unix);
+        crate::terminal::events::end_sessions_from_list(state, data, now_unix);
     }
 }
 
@@ -680,7 +761,7 @@ struct LaunchBody {
     renderer: Option<String>,
 }
 
-fn parse_harness(name: &str) -> Option<Harness> {
+pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
     Harness::ALL.iter().copied().find(|h| h.as_str() == name)
 }
 
@@ -895,6 +976,37 @@ struct TicketResponse {
     term: String,
 }
 
+/// What an older runner's `bad-request` message contains when it does not
+/// know the `exists` op (serde's unknown-variant wording, pinned in kb-term
+/// by `an_unknown_op_answers_bad_request_naming_the_variant`).
+const EXISTS_UNKNOWN_OP: &str = "unknown variant `exists`";
+
+/// Whether the runner has a terminal `id`. Every connect and reconnect of
+/// every tab asks, so it is the one-id `exists` op (a look at one socket)
+/// and not the listing, which starts a tmux process per terminal. The
+/// answer is the listing's own: a terminal that ended is refused at the
+/// mint, which is where the web client tells "ended" from "reconnect". A
+/// runner that predates the op is asked for its list.
+async fn terminal_exists(state: &Arc<KbHandles>, id: &str) -> Result<bool, Response<Body>> {
+    match call(state, &RunnerRequest::Exists { id: id.to_string() }).await? {
+        RunnerReply::Ok { data } => serde_json::from_value::<ExistsData>(data)
+            .map(|answer| answer.exists)
+            .map_err(|_| runner_bad_reply()),
+        // The runner's id grammar is narrower than the relay's: an id it
+        // could never have minted is an unknown terminal, not a bad request.
+        RunnerReply::Err { code, .. } if code == "invalid-id" => Ok(false),
+        RunnerReply::Err { code, message }
+            if code == "bad-request" && message.contains(EXISTS_UNKNOWN_OP) =>
+        {
+            match call(state, &RunnerRequest::List {}).await? {
+                RunnerReply::Ok { data } => Ok(list_contains(&data, id)),
+                RunnerReply::Err { code, message } => Err(runner_err(&code, &message)),
+            }
+        }
+        RunnerReply::Err { code, message } => Err(runner_err(&code, &message)),
+    }
+}
+
 pub async fn ticket(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -921,15 +1033,12 @@ pub async fn ticket(
     {
         return bad_request("ticket route accepts an empty object body");
     }
-    // Presence is proven relay-first: the runner's `list` is the
-    // authority on whether `id` exists.
-    match call(&state, &RunnerRequest::List {}).await {
+    // Presence is proven relay-first: the runner is the authority on
+    // whether `id` exists.
+    match terminal_exists(&state, &id).await {
         Err(e) => e,
-        Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
-        Ok(RunnerReply::Ok { data }) => {
-            if !list_contains(&data, &id) {
-                return not_found("no such terminal");
-            }
+        Ok(false) => not_found("no such terminal"),
+        Ok(true) => {
             let ttl_secs = state.config.read().await.terminal.ticket_ttl_secs();
             match state.terminals.tickets.mint(
                 &id,
@@ -1032,13 +1141,18 @@ pub async fn paste(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     ensure_spa_viewer(&state, &id).await;
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
         text: parsed.text,
     };
-    match call_operator_input(&state, &id, &req).await {
+    let sent = call_operator_input(&state, &id, &req).await;
+    drop(turn);
+    match sent {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1139,6 +1253,11 @@ pub async fn enter(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    // Before the blocked check, so that it still sees the state after the
+    // keys ahead of this Enter.
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     // T13 — a bound-but-blocked terminal refuses with 409 BEFORE the
     // runner relay; an unbound terminal is NOT blocked (state unknown)
     // and gets an `x-kb-term-state: unbound` header on the relayed reply.
@@ -1155,6 +1274,9 @@ pub async fn enter(
     }
     let unbound = term_gate.bound.is_none();
     ensure_spa_viewer(&state, &id).await;
+    // The runner holds an Enter until the screen is quiet: a Ctrl-C must get
+    // past it.
+    drop(turn);
     // The SPA's Enter is always the composer Enter: after a
     // paste-only paste (`/` or `@`) the runner refuses with
     // `paste-only` (409) and nothing is written.
@@ -1189,6 +1311,49 @@ struct KeysBody {
     /// T18: the panel's viewer id (the OSC 52 typing clock).
     #[serde(default)]
     viewer: Option<String>,
+    /// The token of the prompt these keys answer, from the read that showed
+    /// it: they go only while that prompt is on the screen. Absent = the keys
+    /// are for whatever is there.
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+/// A refusal of an answer: nothing was sent.
+fn not_sent(urn: &'static str, detail: &str) -> Response<Body> {
+    no_store(Problem::response(
+        urn,
+        StatusCode::CONFLICT,
+        "Conflict",
+        detail.to_string(),
+    ))
+}
+
+/// A writer that holds the terminal waits this long for its screen.
+const SCREEN_READ: Duration = Duration::from_secs(5);
+
+/// The screen of terminal `id` as text, for a writer that has to see it and
+/// lets nobody else answer meanwhile. `None` when it cannot be read.
+pub(crate) async fn screen_text(state: &Arc<KbHandles>, id: &str) -> Option<String> {
+    let read = RunnerRequest::Read { id: id.to_string() };
+    match tokio::time::timeout(SCREEN_READ, call(state, &read)).await {
+        Ok(Ok(RunnerReply::Ok { data })) => data.get("text")?.as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The prompt on `screen` while the session in terminal `id` reports that it
+/// asks: what else looks like one on a screen is not offered for an answer.
+fn asked_on(state: &KbHandles, id: &str, screen: &str) -> Result<ask::Prompt, ask::Unseen> {
+    let now = chrono::Utc::now().timestamp();
+    match state.live_registry.session_for_term(id, now) {
+        Some((row, _, _)) if row.blocked => ask::find(
+            &row.harness,
+            row.request.as_ref(),
+            row.blocked_since_unix,
+            screen,
+        ),
+        _ => Err(ask::Unseen::Nothing),
+    }
 }
 
 pub async fn keys(
@@ -1231,13 +1396,69 @@ pub async fn keys(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
+    let Some(turn) = state.terminals.input_turns.wait(&id).await else {
+        return runner_down();
+    };
     ensure_spa_viewer(&state, &id).await;
+    // The lock is held from the read of the screen until the keys are written.
+    let mut answering = match parsed.prompt {
+        None => None,
+        Some(shown) => {
+            let mut last = state.terminals.answers.hold(&id).await;
+            let began = Instant::now();
+            let Some(screen) = screen_text(&state, &id).await else {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_SCREEN_UNREAD,
+                    "the screen could not be read: nothing was sent",
+                );
+            };
+            let found = asked_on(&state, &id, &screen);
+            last.saw(&found, began);
+            let Some(prompt) = found.ok().filter(|now| now.token == shown) else {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
+                    "the question changed since it was shown: nothing was sent",
+                );
+            };
+            if !prompt.takes(&parsed.keys) {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_ABRIDGED,
+                    "the terminal shows only a part of the command: nothing was sent",
+                );
+            }
+            if last.was_for(&shown) {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_ANSWERED,
+                    "this question was answered already: nothing was sent",
+                );
+            }
+            if state
+                .terminals
+                .operator_input
+                .typed_within(&id, ask::JUST_TYPED)
+            {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_JUST_TYPED,
+                    "somebody just typed in the terminal: nothing was sent",
+                );
+            }
+            last.note(shown);
+            Some(last)
+        }
+    };
     let req = RunnerRequest::Keys {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
         input: crate::terminal::wire::KeyInput::Named { named: parsed.keys },
     };
-    match call_operator_input(&state, &id, &req).await {
+    let sent = call_operator_input(&state, &id, &req).await;
+    // Without any reply the runner may have written them before it went away.
+    if let (Some(last), Ok(RunnerReply::Err { .. })) = (answering.as_mut(), &sent) {
+        last.forget();
+    }
+    drop(answering);
+    drop(turn);
+    match sent {
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
@@ -1248,11 +1469,21 @@ pub async fn keys(
 
 // -------------------------------------------------------------- kill
 
+/// BPH-A4: the kill route's one query parameter. `only=stale` asks for a
+/// reap-only removal; any other value is a 400, and no parameter is the
+/// plain kill, byte-identical to before.
+#[derive(Debug, Default, Deserialize)]
+pub struct KillParams {
+    #[serde(default)]
+    only: Option<String>,
+}
+
 pub async fn kill(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
     headers: axum::http::HeaderMap,
     Path(id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<KillParams>,
     body: axum::body::Bytes,
 ) -> Response<Body> {
     if let Err(e) = gate(&state, &headers, &identity).await {
@@ -1261,20 +1492,50 @@ pub async fn kill(
     if !check_id(&id) {
         return bad_request("invalid terminal id");
     }
+    let reap_only = match params.only.as_deref() {
+        None => false,
+        Some("stale") => true,
+        Some(_) => return bad_request("`only` must be `stale`"),
+    };
     // Kill takes no client body: anything sent is ignored, but the
     // 256 KiB ceiling still applies so the shape stays uniform with
     // the other POSTs (spec §5 common rules).
     if body.len() > MAX_BODY_BYTES {
         return payload_too_large("request body over 256 KiB");
     }
-    let req = RunnerRequest::Kill {
-        id: id.clone(),
-        grace_secs: None,
+    let req = if reap_only {
+        RunnerRequest::Reap { id: id.clone() }
+    } else {
+        RunnerRequest::Kill {
+            id: id.clone(),
+            grace_secs: None,
+        }
     };
     let reply = match call(&state, &req).await {
         Err(e) => return e,
         Ok(reply) => reply,
     };
+    if reap_only {
+        // An old runner knows no `reap` op. Refuse: a fall back to `kill`
+        // would end a terminal that may be alive.
+        if let RunnerReply::Err { code, message } = &reply {
+            if code == "bad-request" && message.contains(REAP_UNKNOWN_OP) {
+                return no_store(Problem::response(
+                    ERR_TERMINAL_REAP_UNSUPPORTED,
+                    StatusCode::CONFLICT,
+                    "Conflict",
+                    "the terminal runner is older than this server and cannot remove a stale entry safely; update the runner"
+                        .to_string(),
+                ));
+            }
+        }
+        if matches!(reply, RunnerReply::Ok { .. }) {
+            // The leftovers are gone: the same `term.ended` a stale kill
+            // emits. No viewer exists for a holder that did not answer.
+            crate::terminal::events::emit_ended(&state, &id, None);
+        }
+        return relay(reply);
+    }
     if let RunnerReply::Ok { ref data } = reply {
         // T12: the runner confirmed the kill: `term.ended` (once per
         // id; the relay's `exit`-frame path claims the same slot and
@@ -1299,6 +1560,76 @@ pub async fn kill(
         .await;
     }
     relay(reply)
+}
+
+// ------------------------------------------------------------ label and pin
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetaBody {
+    /// Absent leaves the label as it is; `null` or an empty one clears it.
+    #[serde(default, deserialize_with = "super::lists::double_option")]
+    label: Option<Option<String>>,
+    /// Absent leaves the pin as it is.
+    #[serde(default)]
+    pinned: Option<bool>,
+}
+
+/// What an older runner's `bad-request` says to the `set_meta` op (serde's
+/// unknown-variant wording, pinned in kb-term like [`EXISTS_UNKNOWN_OP`]).
+const SET_META_UNKNOWN_OP: &str = "unknown variant `set_meta`";
+
+/// `PATCH /api/terms/{id}`: write the label and the pin. The runner keeps
+/// them with the terminal and cleans the label, so the answer is what it
+/// kept; the daemon stores nothing and only tells the open pages to read
+/// the list again. The label is the operator's text and is never logged.
+pub async fn set_meta(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    if !check_id(&id) {
+        return bad_request("invalid terminal id");
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return payload_too_large("request body over 256 KiB");
+    }
+    let parsed: MetaBody = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return bad_request("malformed label and pin body"),
+    };
+    if parsed.label.is_none() && parsed.pinned.is_none() {
+        return bad_request("nothing to change: send `label` or `pinned`");
+    }
+    let req = RunnerRequest::SetMeta {
+        id: id.clone(),
+        label: parsed.label.map(Option::unwrap_or_default),
+        pinned: parsed.pinned,
+    };
+    match call(&state, &req).await {
+        Err(e) => e,
+        Ok(RunnerReply::Err { code, message })
+            if code == "bad-request" && message.contains(SET_META_UNKNOWN_OP) =>
+        {
+            no_store(Problem::response(
+                ERR_TERMINAL_RUNNER_TOO_OLD,
+                StatusCode::CONFLICT,
+                "Conflict",
+                "update kb-termd".to_string(),
+            ))
+        }
+        Ok(reply) => {
+            if matches!(reply, RunnerReply::Ok { .. }) {
+                crate::terminal::events::emit_row_changed(&state, &id);
+            }
+            relay(reply)
+        }
+    }
 }
 
 // ---------------------------------------------------------------- take-size
@@ -1370,8 +1701,21 @@ pub async fn read(
     if !check_id(&id) {
         return bad_request("invalid terminal id");
     }
+    let began = Instant::now();
     match call(&state, &RunnerRequest::Read { id: id.clone() }).await {
         Err(e) => e,
+        Ok(RunnerReply::Ok { mut data }) => {
+            // What a key that answers has to name (`KeysBody::prompt`).
+            let text = data.get("text").and_then(|t| t.as_str());
+            let found = asked_on(&state, &id, text.unwrap_or_default());
+            state.terminals.answers.saw(&id, &found, began);
+            if let Some(reply) = data.as_object_mut() {
+                let cut = matches!(found, Err(ask::Unseen::Cut));
+                reply.insert("prompt_cut".to_string(), serde_json::json!(cut));
+                reply.insert("prompt".to_string(), serde_json::json!(found.ok()));
+            }
+            relay(RunnerReply::Ok { data })
+        }
         Ok(reply) => relay(reply),
     }
 }
@@ -1616,6 +1960,433 @@ mod tests {
         }
     }
 
+    /// A daemon with a runner whose terminal shows `screen` (`None`: it cannot
+    /// be read) and answers every other call with ok, and what it was asked.
+    struct Rig {
+        /// Set: the runner refuses every key.
+        refusing: Arc<std::sync::atomic::AtomicBool>,
+        _tmp: tempfile::TempDir,
+        state: Arc<KbHandles>,
+        screen: Arc<std::sync::Mutex<Option<String>>>,
+        seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    impl Rig {
+        fn shows(&self, screen: &str) {
+            *self.screen.lock().unwrap() = Some(screen.to_string());
+        }
+
+        /// The key names the runner was asked to write, one entry per call.
+        fn written(&self) -> Vec<serde_json::Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|v| v["op"] == "keys")
+                .map(|v| v["input"]["named"].clone())
+                .collect()
+        }
+
+        /// Nobody typed there for a while.
+        fn is_quiet(&self) {
+            self.state.terminals.operator_input.forget("abcd1234");
+        }
+
+        /// The prompt the read route hands out.
+        async fn prompt(&self) -> serde_json::Value {
+            self.shown().await["prompt"].clone()
+        }
+
+        /// What the read route answers.
+        async fn shown(&self) -> serde_json::Value {
+            let (identity, headers) = operator(&self.state);
+            let resp = read(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_str(&text_of(resp).await).unwrap();
+            assert!(body["text"].is_string(), "{body}");
+            body
+        }
+
+        async fn token(&self) -> String {
+            let prompt = self.prompt().await;
+            prompt["token"].as_str().expect("a prompt").to_string()
+        }
+
+        async fn press(&self, key: &str, token: Option<&str>) -> (StatusCode, String) {
+            let mut body = serde_json::json!({"keys": [key]});
+            if let Some(token) = token {
+                body["prompt"] = serde_json::json!(token);
+            }
+            let (identity, headers) = operator(&self.state);
+            let resp = keys(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+                axum::body::Bytes::from(body.to_string()),
+            )
+            .await;
+            (resp.status(), text_of(resp).await)
+        }
+
+        /// Nothing goes for `token`, for the reason `urn`, which does not
+        /// repeat the screen.
+        async fn refuses(&self, key: &str, token: &str, urn: &str) {
+            let before = self.written().len();
+            let (status, body) = self.press(key, Some(token)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(body.contains(urn), "{body}");
+            assert!(
+                !body.contains("cargo") && !body.contains("rm -rf"),
+                "{body}"
+            );
+            assert_eq!(self.written().len(), before);
+        }
+    }
+
+    fn operator(state: &KbHandles) -> (Extension<Identity>, axum::http::HeaderMap) {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::ORIGIN, state.origin.parent_origin.parse().unwrap());
+        headers.insert("x-kb-intent", "terminal".parse().unwrap());
+        let identity = Identity {
+            user: "u".to_string(),
+            source: crate::middleware::IdentitySource::Loopback,
+        };
+        (Extension(identity), headers)
+    }
+
+    async fn text_of(resp: Response<Body>) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    async fn rig() -> Rig {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "tans"));
+        let state = Arc::new(KbHandles::new("tans".into(), paths, chrono::Utc::now()));
+        let sock = tmp.path().join("r.sock");
+        {
+            let mut cfg = state.config.write().await;
+            cfg.terminal.enabled = Some(true);
+            cfg.terminal.runner_socket = Some(sock.clone());
+        }
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let screen = Arc::new(std::sync::Mutex::new(None::<String>));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, log, busy) = (screen.clone(), seen.clone(), refusing.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (shown, log, busy) = (shown.clone(), log.clone(), busy.clone());
+                tokio::spawn(async move {
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                    let is_read = req["op"] == "read";
+                    let refused =
+                        req["op"] == "keys" && busy.load(std::sync::atomic::Ordering::SeqCst);
+                    log.lock().unwrap().push(req);
+                    let text = shown.lock().unwrap().clone();
+                    let reply = match (is_read, text) {
+                        (true, Some(text)) => {
+                            serde_json::json!({"status": "ok", "data": {"text": text, "truncated": false}})
+                        }
+                        (true, None) => {
+                            serde_json::json!({"status": "err", "code": "tmux-failed", "message": "no pane"})
+                        }
+                        (false, _) if refused => {
+                            serde_json::json!({"status": "err", "code": "busy", "message": "the pane is busy"})
+                        }
+                        (false, _) => serde_json::json!({"status": "ok", "data": {}}),
+                    };
+                    let mut stream = reader.into_inner();
+                    let _ = stream.write_all(format!("{reply}\n").as_bytes()).await;
+                });
+            }
+        });
+        Rig {
+            refusing,
+            _tmp: tmp,
+            state,
+            screen,
+            seen,
+        }
+    }
+
+    /// The session in `abcd1234` reports at `at` that it asks for a permission.
+    fn reports(state: &KbHandles, harness: &str, at: i64) {
+        use crate::live_registry::{BlockEffect, LiveRow, ToolUpdate};
+        let row = LiveRow {
+            session_id: "s1".to_string(),
+            harness: harness.to_string(),
+            holder: kb_core::sessions::live::Holder::Agent,
+            last_activity_unix: at,
+            lease_secs: 900,
+            host: None,
+            pid: None,
+            cwd: None,
+            model: None,
+            title: None,
+            last_line: None,
+            blocked: true,
+            detail_reason: None,
+            blocked_tool: Some("Bash".to_string()),
+            blocked_since_unix: None,
+            touched_unix: at,
+            touches: std::collections::VecDeque::new(),
+            tool_update: ToolUpdate::Keep,
+            last_tool: None,
+            background: None,
+            term: Some("abcd1234".to_string()),
+            term_bound_unix: None,
+            status: None,
+            request: kb_core::sessions::live::BlockedRequest::from_wire(&serde_json::json!({
+                "kind": "permission", "tool": "Bash", "summary": "cargo test",
+            })),
+            first_prompt: None,
+        };
+        state
+            .live_registry
+            .record_beat_term(row, at, BlockEffect::Set, true);
+    }
+
+    /// Claude asks about `command`.
+    fn asks(command: &str) -> String {
+        format!(
+            "done\n{}\n Bash command\n   {command}\n Do you want to proceed?\n \u{276f} 1. Yes\n   2. No\n\n Esc to cancel\n",
+            "\u{2500}".repeat(40)
+        )
+    }
+
+    /// Claude runs what was approved: the box one types in is back.
+    fn runs(command: &str) -> String {
+        let rule = "\u{2500}".repeat(40);
+        format!("Bash({command})\n  Running\n{rule}\n\u{276f} \n{rule}\n  esc to interrupt\n")
+    }
+
+    #[tokio::test]
+    async fn a_key_answers_the_prompt_it_was_read_from() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let prompt = rig.prompt().await;
+        assert_eq!(prompt["lines"][1], "   cargo test");
+        assert_eq!(prompt["lines"][4], "   2. No");
+        let (status, body) = rig.press("1", prompt["token"].as_str()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(rig.written(), vec![serde_json::json!(["1"])]);
+    }
+
+    /// Claude reports nothing when a question is answered: until the approved
+    /// tool has ended the session still says that it asks.
+    #[tokio::test]
+    async fn an_answered_question_whose_block_has_not_cleared_takes_no_key() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        // Answered at the keyboard: Esc would interrupt the turn now.
+        rig.shows(&runs("cargo test"));
+        for key in ["Esc", "1"] {
+            rig.refuses(key, &token, "term-prompt-changed").await;
+        }
+        assert!(rig.prompt().await.is_null());
+        // The next question gets its own token.
+        rig.shows(&asks("rm -rf build"));
+        rig.refuses("1", &token, "term-prompt-changed").await;
+        assert_ne!(rig.token().await, token);
+    }
+
+    /// omp asks to approve `what`, with `on` marked.
+    fn approval(what: &str, on: &str) -> String {
+        let bar = "\u{2500}".repeat(20);
+        let row = |o: &str| {
+            let mark = if o == on { '\u{276f}' } else { ' ' };
+            format!("\u{2502} {mark} {o} \u{2502}\n")
+        };
+        format!(
+            "\u{256d}{bar}\u{256e}\n\u{2502} Bash: {what} \u{2502}\n{}{}\u{2570}{bar}\u{256f}\n",
+            row("Approve"),
+            row("Deny")
+        )
+    }
+
+    #[tokio::test]
+    async fn enter_goes_to_no_other_prompt_that_marks_the_same_word() {
+        let rig = rig().await;
+        reports(&rig.state, "omp", chrono::Utc::now().timestamp());
+        rig.shows(&approval("cargo test", "Approve"));
+        let token = rig.token().await;
+        for now in [
+            approval("rm -rf build", "Approve"),
+            approval("cargo test", "Deny"),
+        ] {
+            rig.shows(&now);
+            rig.refuses("Enter", &token, "term-prompt-changed").await;
+        }
+        rig.shows(&approval("cargo test", "Approve"));
+        let (status, body) = rig.press("Enter", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The screen a key was typed on is not the one the program goes on with:
+    /// the prompt it answered is still drawn, or its mark has moved.
+    #[tokio::test]
+    async fn no_answer_goes_right_after_somebody_typed() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        // The key bar; a browser's keyboard stamps the same book.
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.refuses("1", &token, "term-just-typed").await;
+        rig.is_quiet();
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_does_not_fit_on_the_screen_is_named_and_gets_no_token() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        let whole = asks("cargo test");
+        rig.shows(&whole);
+        assert_eq!(rig.shown().await["prompt_cut"], false);
+        let token = rig.token().await;
+        let (_, topless) = whole.split_once("Bash command\n").unwrap();
+        rig.shows(topless);
+        let shown = rig.shown().await;
+        assert_eq!(shown["prompt_cut"], true);
+        assert!(shown["prompt"].is_null(), "{shown}");
+        rig.refuses("1", &token, "term-prompt-changed").await;
+    }
+
+    #[tokio::test]
+    async fn a_command_the_program_abridged_can_only_be_refused() {
+        let rig = rig().await;
+        reports(&rig.state, "omp", chrono::Utc::now().timestamp());
+        rig.shows(&approval("python3 - <<'PY' \u{2026}", "Approve"));
+        let prompt = rig.prompt().await;
+        assert_eq!(prompt["abridged"], true);
+        let token = prompt["token"].as_str().unwrap();
+        rig.refuses("Enter", token, "term-prompt-abridged").await;
+        let (status, body) = rig.press("Esc", Some(token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The agent asks the very same thing twice in a row.
+    #[tokio::test]
+    async fn once_a_read_saw_the_answered_prompt_gone_the_same_words_can_be_answered() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        assert_eq!(rig.press("1", Some(&token)).await.0, StatusCode::OK);
+        rig.is_quiet();
+        assert_eq!(rig.token().await, token);
+        rig.refuses("1", &token, "term-prompt-answered").await;
+        rig.shows(&runs("cargo test"));
+        assert!(rig.prompt().await.is_null());
+        rig.shows(&asks("cargo test"));
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Claude reports one prompt twice, seconds apart.
+    #[tokio::test]
+    async fn the_second_report_of_a_prompt_neither_changes_nor_reopens_it() {
+        let rig = rig().await;
+        let at = chrono::Utc::now().timestamp();
+        reports(&rig.state, "claude", at - 1);
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        reports(&rig.state, "claude", at);
+        assert_eq!(rig.token().await, token);
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The report that comes after the answer, before the program drew it...
+        reports(&rig.state, "claude", at);
+        rig.refuses("1", &token, "term-prompt-answered").await;
+        // ... and after.
+        rig.shows(&runs("cargo test"));
+        rig.refuses("1", &token, "term-prompt-changed").await;
+    }
+
+    #[tokio::test]
+    async fn of_two_answers_at_once_one_is_written() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        let (a, b) = tokio::join!(rig.press("1", Some(&token)), rig.press("Esc", Some(&token)));
+        let (sent, refused) = if a.0 == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.contains("term-prompt-answered"), "{}", refused.1);
+        assert_eq!(rig.written().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_runner_refused_can_be_given_again() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        rig.refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("terminal-conflict"), "{body}");
+        rig.refusing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_when_the_screen_cannot_be_read_or_nobody_asks() {
+        let rig = rig().await;
+        rig.shows(&asks("cargo test"));
+        // The screen looks like a prompt, and no session says that it asks.
+        assert!(rig.prompt().await.is_null());
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        let token = rig.token().await;
+        *rig.screen.lock().unwrap() = None;
+        rig.refuses("1", &token, "term-screen-unread").await;
+        assert!(rig.written().is_empty());
+    }
+
+    /// The key bar, and a page from before the token.
+    #[tokio::test]
+    async fn keys_that_name_no_prompt_go_as_before_and_read_nothing() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&runs("cargo test"));
+        for _ in 0..2 {
+            let (status, body) = rig.press("Enter", None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        assert_eq!(rig.written().len(), 2);
+        assert!(rig.seen.lock().unwrap().iter().all(|v| v["op"] != "read"));
+    }
+
     /// DRAFTQ: the paste, enter and keys handlers reach the runner only
     /// through `call_operator_input` (deleting the stamp wrapper from a
     /// handler fails here).
@@ -1783,6 +2554,7 @@ mod tests {
             "busy",
             "busy-pty",
             "too-many-viewers",
+            "not-stale",
         ] {
             assert_eq!(status(code), 409, "{code}");
         }
@@ -1804,6 +2576,56 @@ mod tests {
         assert_eq!(status("multi_line_refused"), 502);
         assert_eq!(status("bad_request"), 502);
         assert_eq!(status("weird_code"), 502);
+    }
+
+    async fn detail(code: &str, message: &str) -> String {
+        let resp = runner_err(code, message);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v["detail"].as_str().unwrap().to_string()
+    }
+
+    /// The runner's own words for a pane that is gone, a failed tmux call and
+    /// a failed file operation all carry host text. None of it may reach the
+    /// browser, whatever code it travels under.
+    #[tokio::test]
+    async fn a_runner_error_never_shows_a_host_path_or_raw_tmux_text() {
+        let run = "/run/kb-term/s/abc123/holder.sock";
+        for (code, message) in [
+            ("not-found", format!("no pane in {run}")),
+            ("not-found", format!("no holder at {run}")),
+            (
+                "tmux-failed",
+                format!("error connecting to {run} (No such file)"),
+            ),
+            ("tmux-failed", "paste-buffer failed: no buffer".to_string()),
+            ("internal", format!("create {run}: Permission denied")),
+            ("io", "cannot remove the stale socket: denied".to_string()),
+            (
+                "tap-timeout",
+                "tap did not attach (pane_pid 42)".to_string(),
+            ),
+            ("bad-request", format!("launch profile: `{run}` is missing")),
+            ("some-new-code", "anything at all".to_string()),
+        ] {
+            let d = detail(code, &message).await;
+            assert!(!d.contains("/run"), "{code}: {d}");
+            assert!(!d.contains(&message), "{code}: {d}");
+            assert!(!d.is_empty(), "{code}");
+        }
+        // A refusal of the request itself still says what to change.
+        for (code, message) in [
+            ("bad-request", "cols must be 20..=500"),
+            ("bad-image", "not a PNG, JPEG, GIF or WebP picture"),
+            ("paste-only", "the last paste began with `/` or `@`"),
+            ("grid-owned", "grid is owned by desk-1"),
+            ("bad-request", "root must be `cwd`, `up` or `browse:<n>`"),
+            ("too-large", "PNG/JPEG over 8 MiB"),
+        ] {
+            assert_eq!(detail(code, message).await, message, "{code}");
+        }
     }
 
     /// R6: the relay shares the single kb-side validator, so an id inside

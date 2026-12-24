@@ -28,6 +28,9 @@ pub mod find;
 pub mod fleet;
 pub mod get;
 pub mod graph;
+pub mod guest;
+pub mod guest_drops;
+pub mod guest_live;
 pub mod history;
 pub mod import;
 pub mod import_memory;
@@ -91,6 +94,12 @@ use anyhow::{Context, Result};
 use kb_core::config::KbConfig;
 use kb_core::paths::KbPaths;
 use std::path::{Path, PathBuf};
+
+/// Write a whole body to stdout. A reader that stops early (`… | head`) closes
+/// the pipe; that is a normal end, not an error.
+pub(crate) fn write_stdout(body: &[u8]) -> Result<()> {
+    kb_core::stdio::write_stdout(body).context("write to stdout")
+}
 
 /// Resolve the kb.toml path: explicit `--config` wins; otherwise the daemon's
 /// XDG config path. Falls back to `kb.toml` in the cwd if neither resolves.

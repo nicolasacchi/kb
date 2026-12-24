@@ -10,6 +10,11 @@ Verbs that talk to a daemon take `--daemon URL` and read the bearer token
 from `~/.config/kb/token`; see [self-host.md](self-host.md) for the token
 and [configuration.md](configuration.md) for `kb.toml`.
 
+A reader that closes the pipe early (`kb search x | head -1`) is a normal end
+for every verb: the rest of the output is dropped, the verb still finishes its
+work and keeps its own exit code. A verb that follows a stream (`kb events
+--follow`, `--watch`) stops with exit 0.
+
 Related: [HTTP API](http-api.md) · [kb-code](kb-code.md) ·
 [kb-term (host-local terminal tool, not a kb verb)](kb-term.md) ·
 [project overview](../README.md).
@@ -23,7 +28,10 @@ kb daemon doctor [--endpoint URL]   green/yellow/red health report
                                     embedder/semantic probe, bus, and
                                     share-token: a yellow warning when `[share]`
                                     is configured but the daemon has no API
-                                    token in its environment)
+                                    token in its environment; and
+                                    decode-skips, a yellow warning for rows
+                                    the storage layer dropped from results:
+                                    try `kb reindex`)
 kb daemon log-level [FILTER]        read (no arg) or set the daemon's FILE
    [--endpoint URL] [--json]        log filter (the ndjson layer) live —
                                     no restart, stderr/RUST_LOG untouched.
@@ -204,9 +212,21 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
-                                    THOSE ONLY — every other check here
-                                    stays read-only.
+                                    `status-*`, `distill-nudged-*`,
+                                    `distill-scan-*`, `waked-*`), and
+                                    `--fix` removes them.
+                                    `capture-spool-tmp`: temporary raw
+                                    transcripts a killed capture left in the
+                                    private spool more than one hour ago;
+                                    `--fix` removes those too. Every other
+                                    check here stays read-only.
+                                    `capture-intent`: turn ends waiting for
+                                    their detached capture, left untouched
+                                    for more than 15 minutes. The hooks retry
+                                    each up to three times; one given up while
+                                    its transcript exists becomes a failed
+                                    capture (`capture-failed-*`, shown while
+                                    the transcript is less than a day old).
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
@@ -226,7 +246,11 @@ kb slo snapshot [--kb NAME]         append one reading to the per-kb
                                     snapshots on its own.
 kb slo log [--kb NAME] [--limit N]  read that log back, newest first
    [--json] [--daemon URL]          (server clamps N to 1..=1000)
-kb add <path>                       add a source folder to the active kb
+kb add <dir> [--kb NAME] [--embedding-model NAME]
+                                    write `[kb.NAME]` (default `default`) into
+                                    kb.toml; an existing kb only gets its path
+                                    (and model, if given) updated. Restart the
+                                    daemon to serve it
 kb capture [FILE...|-] [--kb NAME] [--title T] [--tags a,b]
    [--url URL] [--text TXT] [--name STEM] [--sanitize]
    [--output json] [--daemon URL]
@@ -237,9 +261,15 @@ kb capture [FILE...|-] [--kb NAME] [--title T] [--tags a,b]
                                     With no FILE, --url/--text write a
                                     url-stub .md; the daemon never
                                     fetches the URL
-kb status [--json]                  show daemon health + kb summaries
+kb status [--json | --watch SECS] [--daemon URL]
+                                    daemon `/api/stats` when reachable, else
+                                    each kb's local index.db. `KB_DAEMON_URL`
+                                    is the fallback for `--daemon`. --watch
+                                    loops with ANSI clear (mutually exclusive
+                                    with --json)
 kb metrics [--daemon URL] [--json]  print the daemon's request + pipeline
-                                    timing tables (GET /api/metrics). Detailed
+                                    timing tables, with the routes that took
+                                    the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a
@@ -274,7 +304,7 @@ kb queries rm <name> [--daemon URL] [--json]
                                     isn't there.
 kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
    [--scope one|all] [--limit N] [--category C] [--offline] [--daemon URL]
-   [--json]
+   [--read-from D] [--read-to D] [--json]
                                     With neither --kb nor --scope, a daemon
                                     serving more than one kb is searched
                                     across all of them (one-line stderr
@@ -291,7 +321,9 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     400 for an ambiguous bare search must
                                     now pass --scope one explicitly.
                                     --scope all needs the daemon (not
-                                    --offline).
+                                    --offline). --read-from/--read-to keep
+                                    hits you opened in that window (YYYY-MM-DD
+                                    or unix seconds; needs the daemon).
                                     hybrid (default) = BM25 + vector (RRF
                                     k=60); --offline reads lance directly
                                     (keyword-only); --json for parseable
@@ -302,7 +334,7 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     from search by default; --offline
                                     applies it client-side (over-fetches,
                                     since lance carries no R0 filter)
-kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--no-record] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
                                     --format html via the new
                                     /api/kb/{kb}/artifact/{id} route;
@@ -311,14 +343,15 @@ kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemo
                                     download an artifact's raw source, or a
                                     folder / whole kb as a .zip. Streams to
                                     stdout (pipe-friendly:
-                                    `kb download --folder x | tar`,
+                                    `kb download --folder x | bsdtar -xf -`,
                                     `… > out.zip`) unless -o FILE; refuses to
                                     write a .zip to a terminal. Single via
                                     /artifact/{id}; folder via
                                     /api/kb/{kb}/download?folder=DIR
 kb share [<target>] [--host cloudflare-pages|github-pages] [--gate RULE]...
          [--public] [--links warn|absolute] [--update] [--no-scrub] [--open]
-         [--local PATH] [--list ID_OR_TITLE] [--kb NAME] [--json] [--daemon URL]
+         [--local PATH | --page PATH] [--list ID_OR_TITLE] [--with-comments]
+         [--kb NAME] [--json] [--daemon URL]
 kb share list [--kb NAME] [--json] [--daemon URL]
 kb share revoke <name> [--kb NAME] [--json] [--daemon URL]
                                     publish a source-relative file/folder to a
@@ -328,7 +361,10 @@ kb share revoke <name> [--kb NAME] [--json] [--daemon URL]
                                     (email:DOMAIN | email:a@x,b@y | google |
                                     github). The engine runs daemon-side; the
                                     host API tokens come from the daemon's env
-                                    (not the CLI). In-share cross-artifact links
+                                    (not the CLI). --with-comments also
+                                    publishes each artifact's comment threads
+                                    and attachments: otherwise-private review
+                                    state. In-share cross-artifact links
                                     are rewritten to relative paths so the export
                                     is self-contained; --links governs only
                                     out-of-share danglers. --local PATH writes an
@@ -336,9 +372,14 @@ kb share revoke <name> [--kb NAME] [--json] [--daemon URL]
                                     → a zip; any other PATH → a directory it
                                     extracts into). --page PATH writes a single
                                     UNCOMPRESSED artifact in its native format
-                                    (scrubbed standalone .html, or raw .md source)
+                                    (scrubbed standalone .html, or .md source
+                                    without its kb-prompt)
                                     to PATH — one file, no asset closure/zip
-                                    (mutually exclusive with --local). --list
+                                    (mutually exclusive with --local). Sharing one
+                                    file adds only the page assets it loads, never
+                                    another document or a hidden file; a folder
+                                    leaves out hidden files and .kbblob originals.
+                                    --list
                                     ID_OR_TITLE exports a whole READING LIST as
                                     the offline bundle (requires --local;
                                     mutually exclusive with a path target;
@@ -358,7 +399,12 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     301 via the moves log). Target resolves like
                                     kb find (id, source-rel path, unique
                                     filename). POST .../docs/{id}/move,
-                                    .../folders/rename.
+                                    .../folders/rename. A plain mv or git mv
+                                    keeps everything too: the daemon follows it
+                                    when it sees the rename or finds the same
+                                    content under one new path. kb mv does not
+                                    depend on that, and it refuses a target that
+                                    exists or has comments
 kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
@@ -519,6 +565,10 @@ kb memory expand <id> [--kb NAME] [--daemon URL] [--json]
                                     passage) plus the origin's title on a
                                     miss; "no origin recorded" for an
                                     ordinary (non-highlight-born) memory.
+kb memory recalled-by <id> [--kb K] [--daemon URL] [--json]
+                                    every session that recalled this memory
+                                    (the reverse of the recall ledger, fanned
+                                    out across the daemon; read-only)
 kb memory flag <id> --reason TEXT [--kb NAME] [--daemon URL] [--json]
                                     CT-C1: the missing in-session correction
                                     verb — an agent that discovers a
@@ -538,22 +588,40 @@ kb memory flag <id> --reason TEXT [--kb NAME] [--daemon URL] [--json]
                                     docs/comment-workflow.md. POST
                                     .../review/{id}/comments.
 kb model {list,download,set,rm}     manage embedding models
+                                    `download <name> [--from TARBALL]`;
+                                    `rm <name> [--force]`
 kb model set <name> --kb NAME [--in-place]
                                     v0.3: --in-place clears the embedding
                                     column for same-dim swaps
-kb comments {list,inbox,show,export,resolve,unresolve,add,reply,edit,reanchor,delete,watch,apply,import}
-                                    every verb takes <kb> <id> positionally
-                                    OR --path <file> (resolved via /lookup);
-                                    all talk to the daemon over HTTP (R6: no
-                                    .review/ disk reads). see docs/comment-workflow.md.
-                                    list [--all] [--json] [--author] [--stale]
-                                    [--folder]: rows via GET /reviews
+kb comments {list,inbox,notes,tags,show,export,resolve,unresolve,add,reply,edit,reanchor,delete,watch,apply,import,verdict,tag,untag,keep,upload,attach}
+                                    show, export, apply, import, resolve,
+                                    unresolve and add take <kb> <id>
+                                    positionally OR --path <file> (resolved
+                                    via /lookup). reply, edit, delete,
+                                    reanchor, tag, untag, keep and attach take
+                                    the comment id first and name the artifact
+                                    with --path, or --artifact-id plus --kb;
+                                    verdict and upload use the same flags.
+                                    list and watch take --path; inbox, notes
+                                    and tags are fleet-wide. All talk to the
+                                    daemon over HTTP (R6: no .review/ disk
+                                    reads). see docs/comment-workflow.md.
+                                    list [--all] [--json] [--author] [--user NAME]
+                                    [--stale] [--folder]: rows via GET /reviews
                                     inbox [--kb NAME] [--limit N] [--json]:
                                     fleet-wide OPEN comments across every kb,
                                     newest activity first, via GET /api/inbox (Z4)
+                                    notes [--kb K] [--tag T]... [--q S]
+                                    [--status open|resolved|all] [--json]: your
+                                    PRIVATE notes, fleet-wide (GET
+                                    /api/review-notes); with `tags`, the only
+                                    CLI reads that show a note. Default
+                                    --status is all
+                                    tags [--json]: the comment-tag index, heaviest
+                                    first
                                     show <kb> <id>: full thread (replies+choices)
                                     export <kb> <id> [--format claude|json|md]
-                                    [--embed -o FILE]: v0.19 --embed bakes the
+                                    [--out-dir DIR] [--embed -o FILE]: v0.19 --embed bakes the
                                     review state into a standalone HTML copy
                                     import <file.html> [--path|--artifact-id]
                                     [--force]: v0.19 read an embedded copy back
@@ -562,14 +630,28 @@ kb comments {list,inbox,show,export,resolve,unresolve,add,reply,edit,reanchor,de
                                     v0.19 atomic batch of comment ops in one call
                                     resolve|unresolve <kb> <id> <comment> | --all
                                     add <kb> <id> --body --anchor [--author]
-                                    [--page] [--choice-json]: Claude-Code write path
+                                    [--page] [--choice-json] [--attach FILE]
+                                    [--tag T] [--note]: Claude-Code write path;
+                                    --note makes it a private note
                                     reply <comment> --path F --body
-                                    [--choice-json]: append a Claude reply
-                                    (renders live in the SPA)
+                                    [--choice-json] [--attach FILE]: append a
+                                    Claude reply (renders live in the SPA)
                                     edit <comment> [--reply R] --body: amend body
                                     reanchor <comment> --anchor SPEC: re-point a
                                     comment's anchor after its target moved (R9)
                                     delete <comment> [--reply R] --yes: remove
+                                    verdict <comment|approve|request-changes>
+                                    [--note T] | --clear (--path, or
+                                    --artifact-id + --kb): the artifact-level
+                                    review verdict
+                                    tag|untag <comment> --tag T...: add or drop
+                                    labels
+                                    keep <comment>: queue a memory proposal from
+                                    a comment (409 on a private note)
+                                    upload <file>... [--json]: stage files and
+                                    print their attachment tokens
+                                    attach <comment> <file>... [--reply R]
+                                    [--json]: attach files to a comment or reply
                                     watch --path <artifact|folder> [--json]
                                     [--once] [--timeout S] [--backlog]:
                                     SSE monitor for new `you` comments,
@@ -579,8 +661,16 @@ kb comments {list,inbox,show,export,resolve,unresolve,add,reply,edit,reanchor,de
                                     landed: check with `show <kb> <id>`
                                     before sending it again (a connect
                                     failure says nothing was sent).
-kb atlas recompute --kb NAME        v0.3: PCA + k-means atlas; tails SSE
+kb atlas recompute --kb NAME        v0.3: UMAP (PCA fallback) + k-means atlas; tails SSE
                                     for atlas.recompute.complete
+kb atlas labels|points --kb K [--json]
+                                    cluster terms; the full point set
+kb atlas field [--kb K] [--json] | field set --file <path|->
+   | field diff [--limit 20] [--json]
+                                    the operator's hand-placed layout (a JSON
+                                    Canvas overlay), replace it from a file or
+                                    stdin, and the artifacts where it disagrees
+                                    most with the machine layout
 kb atlas recluster --kb NAME [--k N] Q5: fast path that re-runs only
                                     k-means on existing coords (no UMAP).
                                     Use to retune cluster count without
@@ -588,8 +678,9 @@ kb atlas recluster --kb NAME [--k N] Q5: fast path that re-runs only
 kb atlas history|show|prune|backfill W3: the corpus time-lapse. history
    --kb NAME [--frames N]           lists frames (newest first, each
                                     labelled recorded|reconstructed); show
-                                    <id> prints one frame Procrustes-aligned
-                                    against another; prune --keep N tightens
+                                    <id> [--align-to ID] prints one frame
+                                    Procrustes-aligned against another
+                                    (default: the newest); prune --keep N tightens
                                     retention; backfill reconstructs up to
                                     N (<=12) back-dated frames from TODAY's
                                     embeddings over each mtime cut point's
@@ -599,7 +690,9 @@ kb atlas history|show|prune|backfill W3: the corpus time-lapse. history
 kb token {generate,rotate,show,path}
                                     v0.4 A3: bearer-token lifecycle for
                                     self-host. Writes ~/.config/kb/token
-                                    mode 0600.
+                                    mode 0600. `show` prints to stderr;
+                                    `show --print` echoes to stdout for shell
+                                    capture.
 kb token issue <user> [--force] / kb token revoke <user>
                                     v0.34: per-user API tokens. `issue`
                                     appends <user>:sha256:<hex> to
@@ -610,9 +703,10 @@ kb token issue <user> [--force] / kb token revoke <user>
                                     carries the same full authority.
 kb whoami [--output json]           v0.34: the caller's resolved identity
                                     + how it resolved (header|token|
-                                    legacy|loopback).
+                                    legacy|loopback|unauthenticated).
 kb users [--output json]            v0.34: configured ∪ observed roster.
-kb history [--user NAME] [--kb KB]  v0.34: recent activity, optionally
+kb history [--user NAME] [--kb KB] [--kind open|search|comment|all]
+   [--limit N] [--json]             v0.34: recent activity, optionally
                                     filtered to one user's rows.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
@@ -626,7 +720,10 @@ kb pull --from URL --kb NAME --into DIR
                                     as <id>.html for the local watcher.
                                     Behind an OIDC gate: the two --oidc-*
                                     flags + KB_OIDC_CLIENT_SECRET in the
-                                    env; otherwise the local kb token
+                                    env; otherwise the local kb token.
+                                    A remote list with an id that is not 12
+                                    lowercase hex digits refuses the whole
+                                    pull; nothing is written
 kb events --follow [--types GLOB]…  v0.24 T1: operator tail of /api/events,
    [--kb NAME] [--artifact ID]      one line per event (NDJSON with --json).
    [--json] [--daemon URL]          Same reconnect loop as kb push; --types/
@@ -647,20 +744,160 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
-kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments] [--tokens-dir DIR] [--json]
+kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments]
+   [--reads-as USER] [--tokens-dir DIR] [--json]
                                     mint a reader link (offline, edits the token
                                     directory); prints https://<host>/r/<token>/
                                     ONCE - only its SHA-256 is stored. --comments
-                                    also lets the holder read and add comments in
+                                    also lets the holder read and add comments
+                                    and replies in
                                     the corpora `[reader] comment_corpora` allows
-                                    (refused, exit 2, when none of the token's do)
-kb reader set ID --comments on|off  switch the comments grant of an issued token
+                                    (refused, exit 2, when none of the token's do).
+                                    --reads-as lets the holder see and change what
+                                    USER has read (refused, exit 2, when USER is
+                                    not in `[reader] reading_users`, or none of
+                                    the token's corpora has `reading_progress` on)
+kb reader set ID [--comments on|off] [--reads-as USER|off] [--tokens-dir DIR]
+                                    change the grants of an issued token
                                     without re-issuing (id or unique prefix; the
-                                    daemon applies it within ~5 seconds)
-kb reader list [--json]             id, label, state, expiry, COMMENTS (write|-),
+                                    daemon applies it within ~5 seconds). Give at
+                                    least one; the other stays as it is. Refused
+                                    like issue when a grant would have no effect,
+                                    and for a revoked or expired token
+kb reader list [--json] [--tokens-dir DIR]
+                                    id, label, state, expiry, last used, COMMENTS
+                                    (write|-), READS AS (user|-),
                                     corpora; never a secret
-kb reader revoke ID                 revoke by id or unique prefix (idempotent);
+kb reader revoke ID [--tokens-dir DIR]
+                                    revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
+kb guest issue --label L --kb a,b [--drop] [--sessions] [--expires 30d|4w] [--tokens-dir DIR] [--json]
+                                    mint a guest key (offline, edits the guest
+                                    token directory). The key is printed ONCE, on
+                                    a line of its own after a setup block that
+                                    holds no secret; only its SHA-256 is stored.
+                                    Refused (exit 2): a corpus not in
+                                    `[guest] corpora`; a memory-scope, session
+                                    or terminal-files corpus (no config waives
+                                    that); the `/capture` destination unless
+                                    `[guest] acknowledge_capture_corpora` lists
+                                    it; --drop with `[guest] drops = false`;
+                                    --sessions (the key may read the conversation
+                                    of the sessions in progress in the projects
+                                    of `[guest] session_roots`) with that list
+                                    empty;
+                                    --expires above `[guest] max_expiry_days`
+                                    (hard limit 90); a token directory that is
+                                    the reader's, or that holds a record the
+                                    daemon would refuse. Notes on stderr: each
+                                    hard `[guest]` problem that keeps the
+                                    surface from starting, a relative token
+                                    directory. `kb reader issue` likewise
+                                    refuses the guest's directory.
+kb guest list [--json]              id, label, state (live|expired|revoked|
+                                    not-yet-valid: a `created` in the future,
+                                    which the daemon refuses), expiry, last
+                                    used, DROP and SESSIONS (yes|-), corpora;
+                                    never a secret. A directory that cannot be read is
+                                    an error, a missing one an empty list
+kb guest revoke ID                  revoke by id or unique prefix (idempotent);
+                                    the daemon notices within ~5 seconds and
+                                    stops calls already waiting
+kb guest connector [--url U]        print the provider documentation for an
+                                    agent platform (base URL: --url, else
+                                    `https://<[guest] hostname>`); never a key
+kb guest status [--json] [--daemon URL]
+                                    what the guest surface is doing, from the
+                                    running daemon (`GET /api/guest`): the Host,
+                                    the ceiling, each corpus no key can reach
+                                    and why, drops on or off, then a warning
+                                    only when it is true (an operator
+                                    credential reached the guest Host, the key
+                                    store is unreadable, the daily allowances
+                                    are not built, everything is paused, refused
+                                    traffic since the daemon started), then one
+                                    block per key, live first: state, expiry,
+                                    what it can and cannot reach, last call
+                                    ("3m ago", or "no calls since <date>"; never
+                                    "online"), the last 24 hours, allowances as
+                                    used / cap, networks, pending drops. Exit 0
+                                    serving, or off (the daemon answers a
+                                    bodiless 404); 1 configured but not serving
+                                    (the problems are listed) or the daemon is
+                                    unreachable
+kb guest log [--acts] [--grant ID] [--verb V] [--status N] [--limit N]
+             [--before SEQ] [--json] [--daemon URL]
+                                    what guests did, newest first, from
+                                    `GET /api/guest/log`: one line per call
+                                    (time, key, verb, `kb/doc`, status and code,
+                                    size), or with `--acts` per decision (pause,
+                                    drop, key change). `--status` is a class
+                                    digit 2-5 (calls only); with `--acts`,
+                                    `--verb` is the kind of decision. A page
+                                    that is not the last ends with the exact
+                                    command for the next one (`--before SEQ`);
+                                    the log's floor is stated once. A bad
+                                    filter is the daemon's 400: its detail,
+                                    exit 2. THIS VERB NEVER PRINTS A GUEST'S
+                                    QUERY and never sends the `X-Kb-Intent`
+                                    header that would make the daemon return it
+                                    (a search row says "query: N characters");
+                                    there is no flag for it, and `--json` prints
+                                    the daemon's answer with every `q` field
+                                    removed. The text a guest typed is written
+                                    by an outside agent and this command's
+                                    output is read by your own agents: read it
+                                    on the Guests page
+kb guest pause [ID | --all] [--reason TEXT] [--json] [--daemon URL]
+                                    stop new calls from one key (the 8-character
+                                    id `kb guest list` shows) or every key
+                                    (`POST /api/guest/pause`); nothing already
+                                    read is recalled. One of ID or `--all` is
+                                    required. Prints one line (paused, or
+                                    "Already paused.") and the way back:
+                                    resuming is on the Guests page. Exit 0
+                                    paused or already paused; 1 the daemon
+                                    refused it (surface off or not serving,
+                                    ledger unreadable) or is unreachable; 2
+                                    usage or an unknown key. There is NO
+                                    `resume`, `promote` or `restore` verb and no
+                                    way to print a drop's text here: widening
+                                    access, and reading what a guest wrote,
+                                    need the browser session (a recorded parity
+                                    exemption)
+kb guest drops [--state pending|promoted|rejected|withdrawn] [--grant ID]
+               [--limit N] [--before CURSOR] [--json] [--daemon URL]
+                                    what guests filed, from
+                                    `GET /api/guest/drops`: one line per drop
+                                    (id, key name and id, time, size, state;
+                                    a promoted one names its corpus and path; a
+                                    rejected one shows the operator's reason
+                                    and "through the API" when so; a pending
+                                    drop of a revoked, expired or not yet
+                                    valid key says it). Default `pending`.
+                                    When there is more, the exact command for
+                                    the next page. It ends with the one way to
+                                    act: read and promote on the Guests page.
+                                    NEVER sends `X-Kb-Intent` and NEVER prints
+                                    a drop's title, note, tags or text: that
+                                    is written by an outside agent and this
+                                    output is read by your own agents; there
+                                    is no flag for it. `--json` is the
+                                    daemon's answer with those four keys
+                                    removed. Exit 0; 1 the daemon refused it
+                                    or is unreachable; 2 a bad filter
+kb guest reject ID [--reason TEXT] [--json] [--daemon URL]
+                                    reject a pending drop
+                                    (`POST /api/guest/drops/{id}/reject`); the
+                                    agent can read the reason. Restoring it is
+                                    on the Guests page, until its text is
+                                    deleted (30 days). Exit 0 rejected; 1 the
+                                    drop is not pending, an unfinished promote
+                                    left its text in a corpus (the daemon's
+                                    message names the file), or the daemon
+                                    refused it or is unreachable; 2 usage or
+                                    an unknown drop. There is no `promote`,
+                                    `restore`, `show` or `body` verb
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's
@@ -696,51 +933,64 @@ kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
                                     2 usage or run error (unknown kb/class,
                                     bad --path, unreadable config, missing
                                     source folder).
-kb status [--json] [--watch SECS]   sqlite-backed observability snapshot
-                                    Q7: --watch loops with ANSI clear
-                                    (mutually exclusive with --json).
 kb fleet status [--json]            v0.24 T1: health sweep across every
                                     daemons.toml entry — identity (version/
                                     build/uptime) + per-kb docs and open
                                     errors. Unreachable daemons are report
                                     rows, not failures.
+kb fleet init --daemon NAME=URL... [--force]
+                                    write the address book
+                                    `~/.config/kb/daemons.toml` (or
+                                    `$KB_DAEMONS_FILE`); refuses to overwrite
+                                    unless --force
+kb fleet doctor                     probe each daemon's `/healthz`; prints `ok`
+                                    or `fail` per name
 kb fleet replicate --kb NAME        Q4: cross-daemon coverage report.
    [--src NAME] [--copy-to DIR]     Reads daemons.toml, diffs each
                                     daemon's artifact ids. --copy-to
                                     downloads missing-anywhere artifacts
                                     into a local dir (rsync-friendly).
+                                    A daemon that lists an id that is not
+                                    12 lowercase hex digits stops the run
 
 — Artifact access & authoring —
 kb find <input> [--kb NAME] [--json] resolve a 12-hex id, source-relative
                                     path, or unique filename to an id via
                                     /lookup. Exit 1 (ambiguous) / 2 (none).
                                     Composes: `kb find atlas.html | xargs kb cat`
-kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--no-record] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
                                     --format html via /api/kb/{kb}/artifact/{id};
                                     --format text = the body as readable plain
                                     text, HTML and Markdown sources alike
                                     (headings, lists, table cells, link labels
                                     kept; script, style and the kb-prompt
-                                    template dropped; --format md is metadata
+                                    template dropped; images and inline SVG
+                                    become a marker: [image omitted], [figure
+                                    omitted]; --format md is metadata
                                     only). Takes an id, a source-relative path
                                     or a unique filename, like kb download
-                                    (a filename alone can miss in a large kb:
-                                    /lookup searches a capped number of docs)
-kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
+kb cat <id-or-path> [--kb NAME] [--offline] [--no-record | --record]
+                                    dump artifact HTML to stdout; same targets
                                     as kb get (--offline: id or full
-                                    source-relative path)
+                                    source-relative path). A daemon-served
+                                    read adds a `history` row; --no-record
+                                    skips it, --record also records an
+                                    offline read (errors when no daemon is
+                                    reachable)
 kb prompt <id> [--kb NAME] [--raw | --json] [--daemon URL]
                                     an artifact's stored generation prompt
                                     (its kb-prompt template bundle,
                                     8 KiB-capped at index time). --raw
                                     prints only the text; a remote daemon
                                     whose kb strips it says `stripped`
-kb read <id> [--kb NAME]            open the artifact in $BROWSER
+kb read <id> [--kb NAME] [--offline] [--no-record | --record]
+                                    open the artifact in $BROWSER; the
+                                    history flags are `kb cat`'s
 kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
-kb similar <id> [--kb NAME] [--limit N] [--json] [--daemon URL]
+kb similar <id> --kb NAME [--limit N] [--json] [--daemon URL]
                                     embedding-space nearest neighbours
                                     (default 8, max 24), unlike kb
                                     related's link graph
@@ -756,22 +1006,40 @@ kb index-page --kb NAME [--filter k=v] [--group-by FIELD] [--out PATH]
                                     group by kb-status|kb-category|kb-severity
 
 — Index maintenance & ops —
-kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
+kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash and the embedder model/dim
-                                    match: the reuse key is the file hash,
-                                    NOT the embed-input text, so after a
+                                    bytes hash (or, for a changed file, the
+                                    part of its parsed body the model reads,
+                                    and each unchanged passage) and the embedder
+                                    model/dim match: unchanged bytes keep
+                                    their vectors even if the embed-input
+                                    text would now differ, so after a
                                     parser / digest / embed-recipe change a
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
                                     change run with --re-embed (sends
-                                    re_embed=true; costs one embed per doc)
+                                    re_embed=true; costs one embed per doc).
+                                    Also removes the documents of deleted
+                                    files. When the source folder is empty, or
+                                    more files are missing at once than are
+                                    left (more than 10, or at least 3 if no
+                                    indexed document has its file left), they
+                                    are kept until the files are back or you
+                                    confirm with --accept-deletes (sends
+                                    accept_deletes=true): one run that deletes
+                                    them with their comments, attachments and
+                                    reading history. A missing folder is an
+                                    error
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old
-                                    manifest versions. Synchronous
+                                    manifest versions. Synchronous. The
+                                    daemon also runs it by itself on a
+                                    fragmented kb; after a pass that merged
+                                    nothing it waits an hour, or until the
+                                    fragment count has moved by 32
 kb exclude <target> [--kb NAME] [--rm] [--list] [--note TEXT] [--json]
                                     v0.24 X3: per-file index exclusion.
                                     Excluded = dropped from the index but
@@ -786,13 +1054,28 @@ kb resume [--kb NAME] [--json]      (v0.24 D6: paused is now enforced at
 kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (sqlite via VACUUM INTO + validated lance +
                                     .review + .attachments + .proposals);
-                                    → <state>/exports/<kb>-<ts>.tar.gz
+                                    → <state>/exports/<kb>-<ts>.tar.gz,
+                                    readable by its owner only (0600). The
+                                    tarball also carries the daemon-wide state
+                                    (`slates/`, `term-prompts/`,
+                                    `term-commands.json`,
+                                    `term-launches.json`, `dispatch/`,
+                                    `saved-queries.json`, `memory-policy.json`,
+                                    `tombstone-era.json`); `--all` packs it
+                                    once, in one kb's tarball. Reader links are
+                                    not in a backup
 kb backup --all                     one tarball per kb (loopback daemon only);
                                     {dest} becomes remote_dest/<tarball name>
 kb restore <tarball> --kb NAME [--force]
-                                    extract a backup into the kb's state dir;
+                                    unpack a backup into the kb's state dir;
                                     stop the daemon first; --force replaces a
-                                    non-empty state (wipes it first)
+                                    non-empty state, only after the whole
+                                    tarball was checked and unpacked. A tarball
+                                    with a link, a path outside the kb or a
+                                    wrong checksum is refused and changes nothing.
+                                    A daemon-wide member is put back only when
+                                    the destination lacks it; --force never
+                                    replaces one
 kb reset --kb NAME [--yes] [--all] [--force]
                                     wipe a kb's index state (Lance + SQLite);
                                     keeps .review/ unless --all; refuses while
@@ -805,6 +1088,13 @@ kb synth --out DIR [--docs N] [--seed S]
 kb bench {init,discover,run}        retrieval-quality bake-off: scaffold a
                                     queries.jsonl, discover relevant ids, then
                                     compute Recall@k / MRR / nDCG per (kb × mode)
+                                    init --corpus DIR --output F [--n 40] [--seed S]
+                                    (refuses an existing F); discover --kb K
+                                    -q Q [--limit 20] [--mode hybrid]
+                                    [--daemon URL]; run --queries F --kbs a,b
+                                    [--modes hybrid,semantic] [--k 1 --k 5
+                                    --k 10] [--output F] [--json F]
+                                    [--baseline F]
 kb bench recall --fixture F --daemon URL --clock T [--project SLUG]
                                     memory-recall POLICY bench (internal policy
                                     validation, not a leaderboard). For each
@@ -882,28 +1172,34 @@ kb bench run --federated            also score a federated cell per mode (report
                                     binary with `--federated --baseline base.json`; the
                                     `*` rows carry the signed Δ. Rule: ship if the
                                     federated MRR Δ is >= 0 on a multi-corpus set
-kb sessions capture                    Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. Filesystem-only: never talks to the daemon
+kb sessions capture --transcript FILE [--session-id ID] [--cwd DIR] [--out DIR] [--json] [--allow-oversized]
+                                       Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. Each lands in the corpus its failed capture was for; `--out` is only for items that record none. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. `--transcript` is required unless `--replay-spool`; `--cwd` defaults to the transcript's own modal cwd; a transcript over 48 MiB is refused unless `--allow-oversized`. Filesystem-only: never talks to the daemon. A new capture is readable by its owner only (0600); set `KB_CAPTURE_MODE` (octal, such as `0640`) when the daemon runs as another user. A background-task output named in the transcript is included only when the file belongs to that session
 kb sessions scrub                      v0.44 F7b — secrets-only scrub filter, JSONL stdin → stdout (the floor `capture` and `import claude-history` apply). (Until v0.45 the codex/opencode adapters piped their translated transcript through it; they now hand it to `kb sessions capture`, which applies the same floor.)
 kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] [--adapter-ver S] [--emit K] [--print-chain] [--no-write] [--harness omp|claude]
                                     v0.46 SEG-B — the planner for segmented capture of a long omp session (the omp capture adapter's segmented mode reads it: `plugins/kb-memory/hooks/README.md`, off by default behind `KB_CAPTURE_SEGMENTS=1` or the `kb/capture-segments` flag file). Streams the source once (one line at a time, no slurp), resolves the leaf chain with the omp adapter's own TRANSLATE rules (non-title entries; first backward match wins; a null cursor stops the walk; the last `reset_boundary` cuts everything at or before it) and cuts it into ordered parts of `--target-bytes` raw bytes (default 16 MiB, or `$KB_CAPTURE_SEGMENT_BYTES`). A cut is legal only before a user message TRANSLATE would emit (the exact jq predicate: the text parts joined with `\n` are non-empty, so two empty text parts count and one does not); a tool call never straddles a cut because omp records no user message between a call and its result, and a call still unanswered at a user message (interrupt/abort) was abandoned and blocks nothing; inside the `[target/2, target]` window a cut that follows a compaction is preferred, else the last legal one; else the first legal cut within `2*target`; past `2*target` a hard cut at any entry boundary. A cut is only DECIDED once the lines it needs have been seen, so a frozen part never changes while the leaf only grows; the open remainder is the live tail. `--state` is a derived checkpoint (the compact per-line index plus the frozen parts), validated on every run (file size, index checksum, sha of the 4 KiB window before `indexed_bytes`, first-line hash, `--adapter-ver`) and rebuilt by re-streaming the source when any check fails; deleting it costs only a rebuild. Prints one `segment-plan/1` JSON document: `session_id`, `cwd`, `title` (the freshest title slot), `dmodel` (the last live `model_change`, else `"omp"`), `target_bytes`, `source{size,indexed_bytes,lines_indexed}`, `checkpoint{status: absent|valid|rebuilt, reason, scanned_bytes}`, `chain{entries,bytes}`, `parts[{idx (1-based), state: frozen|live, reused, first_id, last_id, n_entries, start_offset, end_offset, bytes, cut: compaction|user|user-late|hard|tail, dmodel (the last `model_change` at or before the part's first entry, else `"omp"`: the value to translate THAT part with, stable under appends)}]`, `divergence` (null, or `{first_mismatch_part, reason, stored_last_id}` when a stored frozen part no longer matches the chain: a rewind behind a frozen boundary, `/clear`, or a changed target; `reused` is false from the first mismatch on), `orphans` (part indexes the previous plan had beyond the new count, for the adapter to delete through kb's own delete path) and, with `--print-chain`, `chain_ids`. `--emit K` prints instead the raw source lines of part K: the session header and title slot first, then the part's chain lines in file order, ready to pipe into TRANSLATE. A final line with no newline that still parses is planned over but never persisted. Filesystem-only; never talks to the daemon `--harness claude` (CAPSEG, default `omp`) plans a Claude Code transcript instead: BYTE-CONTIGUOUS slices of the file (they concatenate back to it exactly), cut only before a human prompt on the live `parentUuid` chain, never between a tool call and its result and never by a hard cut; the same `segment-plan/1` envelope plus `"harness":"claude"`, `--emit K` prints slice K verbatim (no header), and each part carries `first_ts` so the adapter can place subagent sidecars. The Claude adapter is `kb-capture.sh` (`KB_CAPTURE_CLAUDE_SEGMENTS`).
 kb sessions drop-part --session-id <raw>-p<NN> --segment-of <raw> [--out DIR] [--json]
                                     v0.46 SEG-PR2 — remove ONE continuation part (NN >= 2) of a segmented omp session from the sessions corpus, so the daemon's own delete cascade (the watcher sees the file leave) clears its index rows, sidecars and comments. Finds the capture the way the writer does and removes it only when it is VERIFIED to be that part (its embedded `sessionId` is `--session-id` and its `segmentOf` is `--segment-of`); part 1, a plain session or any unverified file is refused (non-zero exit, file kept). Idempotent: nothing found is success. The omp adapter calls it when a rewind/fork or `/clear` behind a frozen boundary orphans parts; the adapter itself never removes corpus files. `--json` prints `{session_id, dropped, refused}`. Filesystem-only
-kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
+kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys, or the later one that added cloud secret keys (`aws_secret_access_key = …`, `"SecretAccessKey"`, `AccountKey=`), `ASIA…` key ids, URL passwords (`scheme://user:password@host`), `Basic` and `Cookie` headers, `.netrc` logins, quoted passwords with punctuation, and the prefixed tokens of GitLab, npm, Hugging Face, Stripe, SendGrid, DigitalOcean, Slack apps and webhooks, and Google OAuth. A kb daemon token on its own is 64 hex characters, which nothing tells apart from a SHA-256, so it is only redacted behind a label, a `Bearer` or an env name. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line skips the whole-fleet notes read (no weekly-note chore there). It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
+kb sessions backfill-project-key [--apply] [--daemon URL]
+                                    fill NULL `project_key` from the row's
+                                    repo_root or cwd; a dry run unless --apply
 kb sessions backfill-tree [--apply] [--sessions-dir DIR] [--batch N]
                                     V0047 — walk the host omp sessions tree (`~/.omp/agent/sessions`) and fill NULL lineage columns (`parent_session_id`, `root_session_id`, `project_slug`) on omp rows through the daemon (`POST /api/sessions/backfill-tree`). Dry-run by default (prints `would_change=<n> changed=<n> unmatched=<n>` — rows; rows; items); `--apply` writes. Never overwrites a non-NULL value. Requires a running daemon (no offline path)
-kb sessions rollup                     R9 — top research queries per project folder (or overall)
-kb sessions funnel                     R9 — the activity funnel: searched → opened → edited → committed → commented
+kb sessions rollup [--folder] [--project] [--substance] [--limit N]
+                                       R9 — top research queries per project folder (or overall)
+kb sessions funnel [--folder] [--project] [--substance]
+                                       R9 — the activity funnel: searched → opened → edited → committed → commented
 kb sessions ledger [--project] [--days]
                                     W6 — one project's sessions/commits/decisions/research grouped by UTC day (default 7, max 31)
-kb sessions search <q> [--limit N] [--json]
+kb sessions search <q> [--limit N] [--folder] [--project] [--substance] [--harness] [--json]
                                     Search sessions by keyword (title / first prompt / folder)
 kb sessions of <id|path> [--kb NAME]   Which session(s) touched this artifact, and how
-kb sessions commit-map [--offset] [--limit]
+kb sessions commit-map [--since UNIX] [--offset] [--limit]
                                     Flat bulk commit↔session feed, offset-paginated
 kb sessions by-job <ulid>              W4/R8 — the grokclaude job join: every Claude Code session whose transcript invoked this job. Scopes: driver (invoked) or child (job's own capture)
 kb sessions by-commit <sha> [--json]   W0.6 — the sha→session reverse lookup (>= 7 hex chars)
@@ -911,7 +1207,7 @@ kb sessions recover <id> [--chain] [--out FILE]
                                     v0.46 — the decoded transcript JSONL (`GET /{id}/raw`); `--chain` concatenates every part of a segmented session in order (continuation parts drop only their own adapter-meta header line)
 kb sessions read <id> [--json] [--live] [--follow]
                                     [--full|--tail N] [--turn A..B] [--grep PAT]
-                                    Interpreted terminal transcript reader (header + turns + footer). --live/--follow poll the daemon (W7)
+                                    Interpreted terminal transcript reader (header + turns + footer). Also [--context N] [--raw] [--width N] [--no-color]. `--live`/`--follow` read the harness's transcript file directly (`[sessions] live_transcripts_dir`), no daemon needed; `--follow` polls it every 750 ms and implies `--live`; exit 2 when the session is not live
 kb sessions card <id> [--json] [--daemon URL]
                                     A3 — the daemon-rendered session card (`kb-session-card/1`). Prints the daemon's `text` verbatim; the CLI NEVER renders card lanes of its own (the slate-digest precedent). `--json` prints the whole card object. No daemon → a clear error; a missing session → the not-found error other `kb sessions` verbs use. A session heard only from live beats (no capture yet) prints a short live-only card whose `text` says `capture: pending`, never empty lanes as facts (`--json` carries `capture_pending: true`)
 kb sessions brief <id|prefix> [--budget N] [--json] [--daemon URL]
@@ -924,9 +1220,10 @@ kb sessions status [--local] [--json] [--no-color]
                                     RESUMING ON THEIR OWN (waiting rows whose harness reported
                                     background agents still running; AH7) / FINISHED·COLD. Default = daemon-backed (`GET
                                     /api/sessions/live-status`); `--local` is the direct-disk twin,
-                                    zero daemon, fanned out across every harness
-                                    (claude/codex/opencode/grok — `--root` overrides only the
-                                    Claude Code root). `--state` is csv over
+                                    zero daemon, fanned out across
+                                    claude/codex/opencode/grok (omp sessions appear only in the
+                                    daemon-backed view; `--root` overrides only the Claude Code
+                                    root). `--state` is csv over
                                     working/stalled/waiting/cold/finished/presumed_ended. No
                                     `--watch`: pipe `kb events --follow --types session.state --json`
                                     for a live stream instead. A row blocked on a permission prompt or a question
@@ -948,10 +1245,15 @@ kb sessions show <id> [--json] [--section a,b,..]
                                     `{evidence, checks, unnamed_edits, unnamed_edits_total}` (no extra fetch).
                                     A capture that predates V0046 prints `checked   not extracted for this capture
                                     (predates it; kb reindex <kb> fills it)`. Surfaced, never scored
-kb sessions replay <id> [--json]       Replay beat by beat on the transcript's clock: prompts, reads/edits/writes, searches, commits, decisions
+kb sessions replay <id> [--artifact ID] [--from-seq N] [--limit N] [--json]
+                                       Replay beat by beat on the transcript's clock: prompts, reads/edits/writes, searches, commits, decisions
 kb sessions resume <id> [--json]       Resume-context block (goal + branch + edited files + decisions); OL IDEA3 adds `Checks: <phrase>` + `  $ <command>` and `Not committed: no commit detected in this session` before `Resume:`
-kb sessions export <id> [--from URL]   Bundle a session as a portable `<sid>.kbsession.zip`
-kb sessions rehydrate <bundle>         Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it
+kb sessions export <id> [--from DIR] [--out FILE] [--scrub] [--scrub-paths] [--scrub-entropy] [--yes] [--json]
+                                    Offline: bundle a session as a portable `<sid>.kbsession.zip` (0600); DIR defaults to `KB_SESSIONS_DIR`. `--scrub*` redact before bundling; `--yes` is needed for a non-interactive redacted bundle
+kb sessions rehydrate <bundle> [--cwd DIR] [--dry-run] [--force]
+                                       Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it.
+                                    A bundle whose session id is not a plain id (letters, digits, `.` `_` `:` `-`)
+                                    is refused and nothing is written
 kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--tail TURNS]
    [--cwd DIR] [--from-capture] [--from DIR] [--claude-config-dir DIR] [--out FILE]
    [--print] [--launch] [--dry-run] [--json]
@@ -961,7 +1263,7 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     `~/.claude-accounts/*` projects dirs; `<id>` may be a unique prefix —
                                     several matches is an error listing them), else the newest kb capture
                                     (`--from`, default `KB_SESSIONS_DIR`; lossy for omp: leaf chain only,
-                                    tool results capped at 2000 chars; stderr says so). `--from-capture`
+                                    tool results capped at 16384 chars; stderr says so). `--from-capture`
                                     skips the raw files. BRIEF (default): deterministic, LLM-free text —
                                     goal/prompts, files touched, decisions, the last turns — that is the NEW
                                     session's first prompt. Written (0600) to `--out` or
@@ -991,21 +1293,22 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     `omitted_turns`); it cannot be combined with `--print`/`--launch`.
                                     e.g. `kb sessions handoff 01a1e4a1 --launch` (omp -> Claude Code, brief),
                                     `kb sessions handoff 08cb5496 --to omp --transplant --dry-run`
-kb sessions pull <id> [--from URL]     Fetch a session bundle from a remote kb daemon, optionally rehydrate
+kb sessions pull <id> --from URL [--out FILE] [--rehydrate [--cwd DIR] [--force]] [--json]
+                                       Fetch a session bundle from a remote kb daemon, optionally rehydrate
 kb sessions provenance-report --repo PATH
                                     W0.6 — wedge instrument: classify every commit (trailer / recorded / pre-capture / non-session / orphan)
 kb sessions why-line <file>:<line> --repo PATH
-                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup
+                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup.
+                                    Clean filters such as git-lfs are not run, so a line of a file that
+                                    uses one can read as not committed yet
 kb sessions threads                    Narrative threads — sessions clustered by folder + time
-kb sessions save-thread <project> [--narrative]
+kb sessions save-thread <project> [--title T] [--narrative]
                                     Save a folder's most-recent thread as an editable reading list.
                                     --narrative (CT-E5) orders it as each session's STORY — capture,
                                     artifacts touched (edits before reads), memories produced, memories
                                     recalled — oldest session first, and writes the session ids, capture
                                     dates and (with `[kb.*] code_url`) kb-code session-diff links into
                                     the list description
-kb sessions watch --path <artifact|folder>
-                                    SSE monitor for new session comments
 kb import claude-memory [--dir PATH] [--limit N] [--apply] [--link KBS]
    [--kb NAME] [--json]
                                     bring Claude Code's native auto-memory
@@ -1038,7 +1341,8 @@ kb import claude-memory [--dir PATH] [--limit N] [--apply] [--link KBS]
                                     name (--link a,b overrides; an unconfigured
                                     --link is an error).
 kb import claude-history [--dir PATH] [--into DIR] [--dry-run]
-   [--limit N] [--json] [--quiet]
+   [--limit N] [--json] [--quiet] [--refresh-subagents]
+   [--transcripts-root DIR] [--allow-oversized]
                                     Z5: retroactive backfill — wrap every
                                     historical Claude Code transcript under
                                     --dir (default ~/.claude/projects) in the
@@ -1054,7 +1358,14 @@ kb import claude-history [--dir PATH] [--into DIR] [--dry-run]
                                     text) gets the same secrets-only scrub as
                                     a live capture; the summary and --json
                                     carry secrets_redacted (under --dry-run,
-                                    what WOULD be redacted).
+                                    what WOULD be redacted). A transcript over
+                                    48 MiB is skipped with a warning unless
+                                    --allow-oversized. --refresh-subagents
+                                    re-reads the sidecar text blocks of
+                                    existing captures from the sidecar
+                                    directories under --transcripts-root
+                                    (default ~/.claude/projects), leaving the
+                                    transcript untouched.
 kb remember <text> [--title T] [--summary S]
    [--kb NAME | --scope global|project] [--category C]
    [--tags T,T] [--salience 0..1] [--decay slow|fast]
@@ -1064,12 +1375,19 @@ kb remember <text> [--title T] [--summary S]
    [--global | --link KB,KB] [--daemon URL] [--wait] [--json]
                                     v0.9 M5: store an agent-explicit memory —
                                     renders an HTML artifact and POSTs it to
-                                    a memory corpus. --global (default)
-                                    makes it recallable from every kb;
-                                    --link KB,KB scopes it explicitly
-                                    instead. --session-id auto-stamps from
-                                    ~/.cache/kb/current-session unless
-                                    --no-session is passed. MI-W3.3a: --type
+                                    a memory corpus. Without --kb, --scope
+                                    defaults to `project`: the corpus this
+                                    repo's `project_slugs` alias names, else
+                                    `memory-<repo>`, else the global memory
+                                    corpus. Without --global/--link the memory
+                                    is global, except when it fell back to the
+                                    global corpus and a kb named after the
+                                    repo exists: then it is linked to that kb
+                                    only. --global forces global; --link KB,KB
+                                    scopes it explicitly. The session id is
+                                    resolved by the ladder in "Session and
+                                    harness identity for CLI writes" below,
+                                    unless --no-session is passed. MI-W3.3a: --type
                                     is an OPTIONAL CoALA-minimal
                                     classification (absent = untyped, never
                                     inferred/backfilled). MI-W3.4: --source
@@ -1156,7 +1474,9 @@ kb proposals reject <id> [--kb NAME]
 kb recall <query> [--scope auto|all|global|project] [--project NAME]
    [--cwd PATH] [--limit N] [--for-kb NAME] [--no-floor] [--explain]
    [--transcript PATH] [--turns N] [--dedup-session] [--served-after UNIX]
-   [--daemon URL] [--json]
+   [--timeout SECS] [--daemon URL] [--json]
+                                    --timeout is the client timeout (default
+                                    30).
                                     SG-Q3: --dedup-session drops memories
                                     already served to this session (the
                                     session id from KB_RECALL_SESSION or the
@@ -1212,9 +1532,16 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
                                     the real one through explicitly.
                                     Explicit --scope all|global|project is
                                     UNCHANGED and always wins over auto's
-                                    derivation.
+                                    derivation. A `project_slugs` alias for
+                                    the repo wins over `memory-<slug>`. If
+                                    neither corpus is served, no project
+                                    filter is sent and one stderr line says
+                                    so; `kb context` resolves its memory lane
+                                    the same way.
 kb context <query> [--cwd PATH] [--budget N] [--session SID] [--no-floor]
-   [--daemon URL] [--json]
+   [--timeout SECS] [--daemon URL] [--json]
+                                    --timeout is the client timeout (default
+                                    30).
                                     CT-D1 (v0.38): the ONE context pack for a
                                     task — recalled memories WITH their score
                                     decomposition, prior-session POINTERS
@@ -1289,20 +1616,31 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     project=/visible_to=: BOTH candidates
                                     (the alias, then memory-<slug>) go on the
                                     wire and the daemon takes the first it
-                                    has. --slate/--slate-since add the slate
+                                    has. The same pair scopes the scent's
+                                    counts. --slate/--slate-since add the slate
                                     lane (reply carries head_seq for your
-                                    cursor). Prints `text`
+                                    cursor); with --session, a head past
+                                    --slate-since is reported to the daemon as
+                                    that session's cursor after printing, as
+                                    `kb slate delta` does (1 s cap, a failure
+                                    is ignored). `--lanes slate` alone, in a
+                                    directory no slate can be named after,
+                                    asks nothing and prints nothing. Prints `text`
                                     verbatim. A lane that timed out / failed
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped
                                     (timeout)`; stderr in human mode, the
                                     `degraded_note` field in --json). Any
                                     non-zero exit (old daemon without the
-                                    route, unreachable, slow) means "fall
-                                    back to the separate calls"; wording
+                                    route, unreachable, slow) means the turn
+                                    was not answered; wording
                                     separates `daemon slow` from `daemon not
-                                    reachable`. kb-recall.sh uses it only
-                                    when KB_TURN=1.
+                                    reachable`, and an error status reads
+                                    `turn failed: HTTP <status>`.
+                                    kb-recall.sh calls it on every prompt
+                                    unless KB_TURN=0, and tells these apart
+                                    to pick its fallback (hooks README,
+                                    "KB_TURN and the shared deadline").
 kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
    [--slate SLUG] [--cwd PATH] [--session-id SID] [--daemon URL]
                                     SL3 (v0.41): this project's shared
@@ -1324,7 +1662,7 @@ kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
                                     time only; `--all` lists them), and a
                                     `now` carrying `--ref plan:<file>#<a>`
                                     renders `→ plan <file>#<a>`.
-kb slate show #n | delta [--since SEQ] [--limit N] [--kinds a,b]
+kb slate show <n> | delta [--since SEQ] [--limit N] [--budget N] [--kinds a,b]
    | history [--since SEQ] | cursor [--seq N]
                                     unfold one post + its thread · what
                                     changed since your cursor (the
@@ -1350,24 +1688,39 @@ kb slate show #n | delta [--since SEQ] [--limit N] [--kinds a,b]
                                     no session id resolved) — `cursor` is
                                     for callers that need to report on
                                     their own schedule instead.
-kb slate now "…" | warn "…" | ask "…?" [--to you|<harness>|any] | answer #n "…"
-kb slate found "…" --ref R | idea "…" | tried "…" --failed "…" [--was #n]
-kb slate take <subject|#n> "…" [--anyway|--over #n]
+kb slate now "…" | warn "…" | ask "…?" [--to you|<harness>|any] | answer <n> "…"
+kb slate found "…" --ref R | idea "…" | tried "…" --failed "…" [--was <n>]
+kb slate take <subject|'#n'> "…" [--anyway|--over <n>]
 kb slate done <n> "…" [--abandoned "…"] | hand <subject> "…" [--to H]
-kb slate drop #n "…" [--anyway] | edit #n "…" [--body -|MD] [--anyway]
-kb slate mark #n [--pin|--unpin] | pin #n | unpin #n
+kb slate drop <n> "…" [--anyway] | edit <n> "…" [--body -|MD] [--anyway]
+kb slate mark <n> [--pin|--unpin] | pin <n> | unpin <n>
                                     The twelve kinds. `drop` removes the
                                     WHOLE post: every version of an edit
                                     chain goes (history keeps them); undo
                                     an edit with `edit` back. `drop`,
                                     `done` and `mark` are exempt from the
-                                    per-session post rate limit. The
+                                    per-session post rate limit. Only
+                                    `--body` may hold line breaks; one in
+                                    `--topic`, `--ref`, `--failed`,
+                                    `--abandoned` or a subject is refused
+                                    (`control-char`), and so is a field over
+                                    its length cap (`field-too-long`). The
                                     Stop-hook distill nudge posts no ask;
                                     `kb sessions distilled` closes only
                                     pre-existing ones. A refused `take`
                                     means a live session holds an
                                     overlapping subject: read their line,
-                                    ask, or `--anyway` to contest. Every
+                                    ask, `--anyway` to contest, or
+                                    `--over <n>` to reclaim one that is
+                                    `stale?` (silent 45 min; a bare number,
+                                    `#n` is refused). To accept a hand,
+                                    quote the number: `kb slate take '#59'
+                                    "…"`; unquoted, the shell reads `#59` as
+                                    a comment, and a bare `59` is taken as a
+                                    task label. Every other post argument
+                                    (`show`, `done`, `answer`, `drop`,
+                                    `edit`, `mark`, `pin`, `wait`) also
+                                    accepts the bare number. Every
                                     mutating verb prints what its post
                                     pushed off the finite board
                                     ("pushed off the board: #41 idea …")
@@ -1382,7 +1735,7 @@ kb slate mark #n [--pin|--unpin] | pin #n | unpin #n
                                     the write may have landed: run `kb slate
                                     delta` before posting it again. A
                                     connect failure says nothing was sent.
-kb slate promote #n --to memory|note|plan [--plan PATH] [--kb K] [--note N]
+kb slate promote <n> --to memory|note|plan [--plan PATH] [--kb K] [--note N]
 kb slate close ["…"] | reopen | rotate
 kb slate watch [--once] [--timeout S] | stats | ls | doctor
                                     `promote` composes the existing write
@@ -1396,8 +1749,16 @@ kb slate watch [--once] [--timeout S] | stats | ls | doctor
                                     done/expired/contested, asks answered,
                                     tried echoes, posts per harness and
                                     session) — counts, never a verdict.
-                                    `doctor` is a structural lint. See
-                                    `## kb slate` below.
+                                    `doctor` is a structural lint over the
+                                    daemon's digest and posts. See
+                                    [slate.md](slate.md). Every posting verb
+                                    also takes `--topic`, `--session-id`,
+                                    `--harness`, `--model`, `--origin`,
+                                    `--as you` (needed for `pin`/`unpin`),
+                                    `--job`, `--ref`, `--re`, `--supersedes`
+                                    and `--body`; `stats` takes
+                                    `--design-checks` and `watch`
+                                    `--parent-pid PID`.
 kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     Block until ask <n> is resolved. Write
                                     the number BARE: `#` starts a shell
@@ -1469,8 +1830,8 @@ kb dispatch ls [--session SID] [--state S,..] [--pending] [--root d-N]
                                     `d-12 claimed claude session s-ab12 ->
                                     omp session s-cd34 (repo) send queued
                                     parent d-9`. Acts only (start, send,
-                                    answer, ask, stop, resume, reply, rule,
-                                    policy); approve/deny/outcome rows feed
+                                    answer, ask, stop, resume, reply,
+                                    interrupt, rule, policy); approve/deny/outcome rows feed
                                     an act's state and its `show` thread.
                                     `--state refused` matches every
                                     `refused:<reason>`; an unknown filter
@@ -1543,10 +1904,18 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     duplicate within 60 s, a cycle, an
                                     unknown target, one outside kb-term, or one that
                                     has ended (`target-finished`: use `resume`).
+                                    A send types without a tap only from a
+                                    session in a kb-term terminal on the
+                                    daemon's own host; any other session's
+                                    send waits for the operator, and the
+                                    answer says why. The same holds for
+                                    `reply`, `resume` and `new`.
                                     A slash command is sorted by the daemon:
                                     `/compact` and `/clear` (and a command
                                     you added to the terminal catalogue)
-                                    follow the rules above; a built-in that
+                                    follow the rules above when they stand
+                                    alone, and wait for the operator when
+                                    words follow them; a built-in that
                                     opens a panel (`/cost`, `/model`,
                                     `/config`, ...) is refused
                                     `slash-panel` for every caller, because
@@ -1781,7 +2150,8 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     The same slash-command rules as `send`
                                     apply: a panel-opening built-in is
                                     refused `slash-panel`, an unknown
-                                    `/name` waits for the operator.
+                                    `/name`, or a known one with words after
+                                    it, waits for the operator.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·
@@ -1847,7 +2217,8 @@ kb why <path> [--daemon URL] [--json]
                                     prompt/decisions/commits that produced
                                     it. GET /api/why?path=.
 kb recollect [<query>] [--similar-to SESSION_ID] [--folder NAME]
-   [--since day|week|month|year] [--limit N] [--daemon URL] [--json]
+   [--project P] [--since day|week|month|year] [--limit N] [--raw]
+   [--daemon URL] [--json]
                                     R3: "has something like this been done?"
                                     — semantic search over past-session
                                     DIGESTS, surfacing recency/staleness,
@@ -1884,9 +2255,13 @@ kb timeline [--kb NAME] [--from D] [--to D]
                                     prints the resolved artifact ids. No
                                     streak, no goal, no --follow
 kb reading <id|path>                RP-track: reading-progress for an artifact —
-  [--kb N] [--json] [--lite]        how far it was read, per-section read vs
+  [--kb N] [--json] [--lite]        how far it was read ("N% reached": the
+                                    furthest point by words, in the web app or
+                                    through a reader link), per-section read vs
                                     skimmed vs unseen, where the reader stopped,
                                     and which sections held their attention.
+                                    `--json` adds `state` and the `mark` set by
+                                    hand.
                                     `--lite` = whole-page only; `--json` for
                                     Claude Code (consult before revising a doc).
 kb list {create,ls,show,add,rm,     RL-track (v0.18): reading lists — named,
@@ -1897,6 +2272,15 @@ kb list {create,ls,show,add,rm,     RL-track (v0.18): reading lists — named,
                                     with `update --read/--unread/--clear-read`).
                                     `<list>` = l_… id or unique title;
                                     `<entry>` = le_… id or 1-based index.
+                                    Flags: `create <title> [--description D]
+                                    [--pin]`; `ls [--archived]`; `add <list>
+                                    <target> [--section ID] [--note N]
+                                    [--before E | --after E]`; `move <list>
+                                    <entry> --before E | --after E | --to N`;
+                                    `edit <list> [--description D |
+                                    --clear-description] [--pin | --unpin]
+                                    [--archive | --unarchive]`; `delete` and
+                                    `prune` need `--yes`; `export -o FILE`.
                                     `import <file|-> [--into L] [--mode
                                     replace|append] [--dry-run]` /
                                     `export <list> [--format md|json]` speak
@@ -1915,9 +2299,12 @@ kb notes {list,show,new,edit,       N-track: free-standing notes / todo-lists
           done,archive,rm,links}    note is a Markdown artifact (`kb-category=
                                     note`), so it's searchable + commentable
                                     like any artifact. `new [--folder D]
-                                    [--title T] [--body TXT|--stdin] [--notepad]`
+                                    [--title T] [--body TXT|--stdin] [--notepad]
+                                    [--tag T] [--status S] [--no-session]`
                                     creates an ad-hoc note (or the scope's
-                                    canonical `_notepad.md`); `check <note>
+                                    canonical `_notepad.md`); `edit` takes
+                                    `--tag` and `--status` too, `list` takes
+                                    `--status`, and `rm` needs `--yes`; `check <note>
                                     --item N` / `uncheck` toggle GFM checklist
                                     items; `append <note> --item TEXT` adds one.
                                     `<note>` is an id / source-relative path /
@@ -1952,7 +2339,7 @@ kb links {suggest,apply}            CT-F3 unlinked mentions: the graph you
                                     SOURCE (invariant #29): those rows are
                                     listed with the reason and refused by
                                     `apply`, file untouched.
-kb refs [<target>]                  Code references a doc cites — paths,
+kb refs [<target>] [--limit N]    Code references a doc cites — paths,
                                     path:line, Namespace::Class, Class#method,
                                     gem paths, GitHub issues. Hints only (kb
                                     has no checkout). No <target> walks the
@@ -1972,9 +2359,10 @@ Verbs that talk to the daemon accept `--daemon URL` (default
 `~/.config/kb/kb.toml`). For the full Claude-prompt manifest of every
 verb and flag, run `kb tools`.
 
-`kb events --follow` prints each SSE event from the daemon as one JSON
-line, useful for `| grep` / `| jq` pipelines (server-side `--types` /
-`--kb` / `--artifact` filters; Last-Event-ID reconnect + backoff).
+`kb events --follow --json` prints each SSE event from the daemon as one
+JSON line, useful for `| grep` / `| jq` pipelines; without `--json` it
+prints `id  type  payload` (server-side `--types` / `--kb` / `--artifact`
+filters; Last-Event-ID reconnect + backoff).
 
 ## Session and harness identity for CLI writes
 

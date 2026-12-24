@@ -29,7 +29,11 @@ specific HTTP endpoint (`crates/kb-cli/src/commands/search.rs`); every
 request carries the bearer token via `client_with_timeout_and_bearer`. So
 "several machines, one daemon" is: run `kb daemon` on exactly one host, point
 every other machine's `kb` (and browser, for the SPA) at that host's
-`https://kb.<you>.example.com` with the shared token.
+`https://kb.<you>.example.com` with the shared token. Put the token in
+`~/.config/kb/token` and pass `--daemon https://kb.<you>.example.com` on each
+command. `KB_DAEMON_URL` is read by `kb status` and the plugin hooks only
+(`crates/kb-cli/src/commands/status.rs`); other verbs default to loopback
+(`crates/kb-cli/src/http.rs`).
 
 ## Why file-sync (Syncthing / NFS / similar) is rejected for live state
 
@@ -57,17 +61,20 @@ for three concrete reasons, each grounded in code:
    realistic outcomes are a corrupt index requiring `kb reindex`, or two
    daemons silently diverging on `.review`/`history` state with no merge.
 3. **Side-car state lives in the daemon's state dir, and file-sync never
-   carries it.** Comments (`.review/<id>.json`, kb-comments/1), reading
-   history, lists, and agent memory are NOT part of the source corpus — they
-   live under `KbPaths::state` (`~/.local/state/kb/<daemon>/<kb>/`, see
+   carries it.** Comments (`.review/<id>.json`, kb-comments/1),
+   attachments, reading history, lists, the recall ledger, slates and the
+   dispatch ledger are NOT part of the source corpus — they live under
+   `KbPaths::state` (`~/.local/state/kb/<daemon>/<kb>/`, see
    `crates/kb-core/src/paths.rs`): `kb_review_dir` for comments (guarded by
    the per-kb `review_lock`, see `crates/kb-core/src/review.rs` and
    `crates/kb-core/src/cascade.rs`), plus the `index.db` tables for history,
    lists, sessions, and recall. A tool that syncs the *source corpus dir*
    (what you point `kb add` at) never touches any of this — it would sync
    the artifacts and silently leave every comment thread, every reading
-   position, every list, and every memory desynced or absent on the second
-   machine. There is no supported way to merge two divergent `.review`
+   position, and every list desynced or absent on the second machine.
+   Memories and session captures are ordinary files in their own corpora, so
+   a file sync can carry the files but not their recall ledger, comments or
+   history. There is no supported way to merge two divergent `.review`
    trees or two divergent sqlite `history` tables — kb has no CRDT layer
    ([README → Non-goals](../README.md#non-goals): "No CRDT / multiplayer
    editing") and never will.
@@ -91,7 +98,7 @@ To be explicit: multi-machine access by the same person is squarely inside
 kb's design, not a violation of the **one trust tier** non-goal. README's
 non-goals section rules out *authorization* tiers, not additional named
 identities: kb "never *authenticates*: no passwords, sessions, roles,
-read-only tokens, ACLs or visibility tiers. Every identity holds the
+read-only operator tokens, ACLs or visibility tiers. Every identity holds the
 operator's full authority, so a teammate is a co-operator, not a guest"
 ([README → Non-goals](../README.md#non-goals)). That ruling is about
 **what** an identity can do once admitted, not **how many machines** a
@@ -130,6 +137,8 @@ deliberately rather than by accident:
   `POST /api/kb/{kb}/artifacts` for session transcripts, or an explicit
   decision that remote session capture stays out of scope while remote
   memory capture stays in.
+- **Moving one session between machines.** Use `kb sessions export` and
+  `kb sessions rehydrate`, or `kb sessions pull <id> --from URL --rehydrate`.
 - **Offline read.** The remote-daemon topology means a client machine with
   no network path to the daemon host (offline laptop, flaky connection) has
   no local fallback — search, recall, and the SPA all go dark. Whether kb

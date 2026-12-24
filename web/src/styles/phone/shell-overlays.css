@@ -149,8 +149,17 @@
   :root:root .kb-sheet-scrim:has(+ #kb-confirm-sheet) {
     z-index: calc(var(--z-modal) - 1);
   }
+  /* It ends where the visual viewport does and is never taller: iOS lays the keyboard over the page, and
+     neither `bottom: 0` nor `dvh` knows of it. The variables are set on the layer only while the keyboard
+     is up (useKeyboardInset); without them this is 0 and the sheet's own cap. */
   :root:root #kb-confirm-sheet {
     z-index: var(--z-modal);
+    bottom: max(0px, calc(100% - var(--kb-term-vvh, 100%) - var(--kb-term-vvt, 0px)));
+    max-height: min(var(--sheet-max-h), var(--kb-term-vvh, 100vh));
+  }
+  /* The layer only carries those variables; it is no box of its own. */
+  :root:root .confirm-layer {
+    display: contents;
   }
 
   /* ---- Confirm: a slim sheet. The buttons and the token field are touch sized; the field is 16 px

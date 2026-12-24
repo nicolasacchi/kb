@@ -241,6 +241,39 @@ else
   bad "plain UUID: recent clean capture still throttles (log: $(cat "$KB_CAPTURE_CALL_LOG"))"
 fi
 
+# --- 9b. the outcome marker answers first: no capture file is opened ----------
+rig="$TMPROOT/t9b"
+setup_rig6 "$rig"
+export KB_SESSIONS_DIR="$rig/sessions"
+export KB_CAPTURE_CALL_LOG="$rig/calls.log"
+export KB_CAPTURE_MIN_INTERVAL_SECS=240
+: >"$KB_CAPTURE_CALL_LOG"
+mkdir -p "$rig/bin" "$XDG_CACHE_HOME/kb"
+# `head` is what reads a capture file.
+printf '#!/usr/bin/env bash\necho head >>"%s"\nexec "%s" "$@"\n' "$rig/head.log" "$(type -P head)" >"$rig/bin/head"
+chmod +x "$rig/bin/head"
+: >"$rig/head.log"
+printf '{"sessionId":"sid-ok"}\n' >"$rig/sessions/session-20260101T000000Z-sid-ok.html"
+touch -d "@$(( $(date +%s) - 3600 ))" "$rig/sessions/session-20260101T000000Z-sid-ok.html"
+okmark() { # <age in seconds>
+  printf 'state=ok\nreason=\nbytes=9\nat=%s\nduration_ms=5\ntranscript=/tmp/x.jsonl\n' "$(( $(date +%s) - $1 ))" \
+    >"$XDG_CACHE_HOME/kb/capture-state-sid-ok"
+}
+okmark 10
+PATH="$rig/bin:$PATH" run_throttle "$rig" '{"session_id":"sid-ok","transcript_path":"/tmp/x.jsonl"}'
+if [ ! -s "$KB_CAPTURE_CALL_LOG" ] && [ ! -s "$rig/head.log" ]; then
+  ok "a landed capture inside the interval holds the trigger, and no capture file is opened"
+else
+  bad "ok marker (calls: $(cat "$KB_CAPTURE_CALL_LOG") reads: $(wc -l <"$rig/head.log"))"
+fi
+okmark 300
+PATH="$rig/bin:$PATH" run_throttle "$rig" '{"session_id":"sid-ok","transcript_path":"/tmp/x.jsonl"}'
+if [ "$(cat "$KB_CAPTURE_CALL_LOG")" = "sid-ok" ] && [ -s "$rig/head.log" ]; then
+  ok "past the interval the trigger captures again"
+else
+  bad "old ok marker (calls: $(cat "$KB_CAPTURE_CALL_LOG"))"
+fi
+
 # --- CONVLIVE: --blocked bypasses the interval, debounced per session --------
 blocked_rig() {
   rig="$TMPROOT/$1"

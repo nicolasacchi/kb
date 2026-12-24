@@ -3,9 +3,12 @@ import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { LiveState } from "../../api/generated/LiveState";
 import { openTermParam } from "../../lib/termId";
+import type { AutoNameEntry } from "./autoName";
 import {
   HUB_PATH,
+  UNPLACED_PROJECT,
   buildHubUrl,
+  coerceTermFacts,
   filterHub,
   hubFilterOptions,
   joinHub,
@@ -59,6 +62,7 @@ function live(sid: string, o: Partial<LiveStatusRow> = {}): LiveStatusRow {
 }
 
 const NOPREFS: HubPrefs = { labels: {}, pins: new Set() };
+const named = (names: Record<string, AutoNameEntry>): HubPrefs => ({ labels: {}, pins: new Set(), names });
 const prefs = (labels: Record<string, string>, pins: string[]): HubPrefs => ({
   labels,
   pins: new Set(pins),
@@ -79,9 +83,9 @@ describe("joinHub", () => {
     expect(rows[2].live).toBeNull();
   });
 
-  it("falls back to the project name when bound but no live row", () => {
+  it("falls back to the project, harness and start time when bound but no live row", () => {
     const [r] = joinHub([term("a", { cwd: "/srv/app/" })], [], NOPREFS);
-    expect(r.title).toBe("app");
+    expect(r.title).toBe("app, claude, 00:16");
     expect(r.project).toBe("app");
   });
 
@@ -102,7 +106,34 @@ describe("joinHub", () => {
     expect(r.pinned).toBe(true);
   });
 
-  it("a stale row with the wire's null facts joins without throwing (project '/')", () => {
+  it("the server's label, pin and title win over this browser's; a local copy speaks where the server has none", () => {
+    const local: HubPrefs = {
+      ...prefs({ a: "local", c: "local", f: "local" }, ["c", "f"]),
+      names: { d: { name: "", source: "osc", osc: "Seen here", at: 1 }, e: { name: "", source: "osc", osc: "Seen here", at: 1 } },
+    };
+    const rows = joinHub(
+      [
+        term("a", { label: "server", pinned: false }),
+        term("b", { label: null, pinned: false, title: "Fix login" }),
+        term("c"),
+        term("d", { label: null, pinned: true, title: "Fix login" }),
+        term("e", { label: null, pinned: false, title: null }),
+        term("f", { label: null, pinned: false, title: "Fix login" }),
+      ],
+      [live("s-e", { title: "First prompt" })],
+      local,
+    );
+    expect(rows.map((r) => [r.title, r.titleSource, r.pinned])).toEqual([
+      ["server", "label", false],
+      ["Fix login", "osc", false],
+      ["local", "label", true],
+      ["Fix login", "osc", true],
+      ["First prompt", "derived", false],
+      ["local", "label", true],
+    ]);
+  });
+
+  it("a stale row with the wire's null facts joins without throwing (filed under 'Not answering', titled by its id)", () => {
     // The runner's stale shape: every fact null (wire.rs SessionInfo stale golden).
     // One such row once threw in cwd.split("/") on every page via the app-wide notifier.
     const raw = term("s", {
@@ -116,9 +147,331 @@ describe("joinHub", () => {
       session_id: null,
     } as unknown as Partial<TermRow>);
     const [r] = joinHub([raw], [], NOPREFS);
-    expect(r.project).toBe("/");
-    expect(r.title).toBe("starting…");
+    // Nothing is known of it, so it is not a root-directory project and not "starting".
+    expect(r.project).toBe("Not answering");
+    expect(r.title).toBe("s");
+    expect(r.run).toBe("ended");
     expect(needsYouIds(joinHub([raw], [], NOPREFS))).toEqual([]);
+  });
+});
+
+/** Byte for byte what the daemon lists for a terminal whose holder does not answer: every runner fact null. */
+function staleWire(id: string): TermRow {
+  return JSON.parse(
+    `{"id":"${id}","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}`,
+  ) as TermRow;
+}
+
+describe("joinHub with the daemon's stale row (every fact null)", () => {
+  it("does not throw, and yields a whole ended row under its own heading", () => {
+    const [r] = joinHub([staleWire("deadbeef")], [], NOPREFS);
+    expect(r).toMatchObject({
+      tier: "ended",
+      run: "ended",
+      project: UNPLACED_PROJECT,
+      title: "deadbeef", // its id: the heading and the headline already say "Not answering"
+      titleSource: "fallback",
+      needsSince: null,
+    });
+    expect(r.project).not.toBe("/");
+    expect(r.activity).toMatchObject({
+      headline: "Nothing else is known about this terminal",
+      source: "state",
+      exitCode: null,
+      since: null,
+    });
+    expect(r.term).toMatchObject({ id: "deadbeef", harness: "", cwd: "", started_unix: 0, pane_pid: 0, cols: 0, rows: 0 });
+  });
+
+  it("no row says the same thing twice: heading, title and line all differ", () => {
+    const names = named({ kept: { name: "Fix login", source: "derived", at: 1 } });
+    const rows = joinHub(
+      [staleWire("nv1"), staleWire("kept"), term("known", { stale: true, cwd: "/w/folio" })],
+      [],
+      names,
+    );
+    expect(rows.map((r) => [r.project, r.title, r.activity.headline])).toEqual([
+      ["Not answering", "nv1", "Nothing else is known about this terminal"],
+      // True with a remembered name too: the name is known, nothing else.
+      ["Not answering", "Fix login", "Nothing else is known about this terminal"],
+      // A terminal whose project is known says it is not answering in its line, once.
+      ["folio", "folio, claude, 00:16", "Not answering"],
+    ]);
+    for (const r of rows) {
+      const said = [r.project, r.title, r.activity.headline].filter((s) => /not answering/i.test(s));
+      expect(said.length).toBe(1);
+    }
+  });
+
+  it("the whole pipeline takes it: order, filters, chips, needs-you", () => {
+    const rows = joinHub([staleWire("gone"), term("a", { blocked: true }), term("b", { pane_dead: true })], [], NOPREFS);
+    const { rows: ordered, endedStart } = orderHub(rows);
+    // No start time is known, so it is the oldest of the ended rows.
+    expect(ordered.map((r) => r.term.id)).toEqual(["a", "b", "gone"]);
+    expect(endedStart).toBe(1);
+    expect(needsYouIds(rows)).toEqual(["a"]);
+    expect(hubFilterOptions(rows)).toEqual({ projects: ["Not answering", "a", "b"], harnesses: ["claude"] });
+    const only = filterHub(rows, { project: UNPLACED_PROJECT, harness: null, needs: false });
+    expect(only.map((r) => r.term.id)).toEqual(["gone"]);
+    // The heading is a filter the URL can carry.
+    expect(parseHubUrl("/terminals", buildHubUrl({ filter: { project: UNPLACED_PROJECT } }).split("?")[1]).filter.project).toBe(
+      UNPLACED_PROJECT,
+    );
+  });
+
+  it("still shows the name this browser remembers for it", () => {
+    const [r] = joinHub([staleWire("gone")], [], named({ gone: { name: "Fix login", source: "derived", sid: "s-x", at: 1 } }));
+    expect([r.title, r.titleSource, r.project]).toEqual(["Fix login", "memory", UNPLACED_PROJECT]);
+  });
+
+  it("only a terminal that does not answer gets the heading: a live row with an empty cwd is still '/'", () => {
+    const rows = joinHub([term("a", { cwd: "" }), term("b", { cwd: "", stale: true }), term("c", { cwd: "/", stale: true })], [], NOPREFS);
+    expect(rows.map((r) => r.project)).toEqual(["/", UNPLACED_PROJECT, "/"]);
+  });
+
+  it("coerceTermFacts fills only what is missing and returns a whole row as it is", () => {
+    const whole = term("a");
+    expect(coerceTermFacts(whole)).toBe(whole);
+    const half = { ...term("a"), cols: null, started_unix: Number.NaN } as unknown as TermRow;
+    expect(coerceTermFacts(half)).toMatchObject({ cwd: "/work/a", harness: "claude", cols: 0, rows: 24, started_unix: 0 });
+  });
+});
+
+describe("joinHub names", () => {
+  it("says which rung named each row", () => {
+    const rows = joinHub(
+      [term("a"), term("b"), term("c", { session_id: null }), term("d"), term("e")],
+      [
+        live("s-a", { title: "Fix it" }),
+        live("s-b", { name: "refactor auth", name_source: "native", title: "t" }),
+        live("s-d", { title: "t" }),
+      ],
+      { ...prefs({ d: "mine" }, []), names: { e: { name: "old name", source: "derived", at: 1 } } },
+    );
+    expect(rows.map((r) => [r.title, r.titleSource])).toEqual([
+      ["Fix it", "derived"],
+      ["refactor auth", "native"],
+      ["starting…", "fallback"],
+      ["mine", "label"],
+      ["old name", "memory"],
+    ]);
+  });
+
+  it("an ended row with no bound session shows its remembered name", () => {
+    const t = term("a", { pane_dead: true, session_id: null });
+    const [kept] = joinHub([t], [], named({ a: { name: "Fix it", source: "derived", at: 1 } }));
+    expect(kept.title).toBe("Fix it");
+    expect(kept.titleSource).toBe("memory");
+    // With nothing remembered an ended row is named by its own facts, never "starting…".
+    const [bare] = joinHub([t], [], NOPREFS);
+    expect(bare.title).toBe("a, claude, 00:16");
+    expect(bare.titleSource).toBe("fallback");
+  });
+
+  it("two nameless terminals of one project are told apart, and neither name changes when the other appears or goes", () => {
+    const ended = { cwd: "/w/kb", pane_dead: true, session_id: null };
+    const first = term("a", { ...ended, started_unix: 1000 });
+    const second = term("b", { ...ended, started_unix: 5000 });
+    const titles = (terms: TermRow[]) => joinHub(terms, [], NOPREFS).map((r) => r.title);
+    const [a, b] = titles([first, second]);
+    expect(a).not.toBe(b);
+    expect(titles([first])).toEqual([a]);
+    expect(titles([second])).toEqual([b]);
+    // The same for two that still run, bound to sessions nobody has named.
+    const running = titles([term("c", { cwd: "/w/kb" }), term("d", { cwd: "/w/kb", started_unix: 5000 })]);
+    expect(new Set(running).size).toBe(2);
+  });
+
+  it("the program's own terminal title outranks the derived live title, minus its spinner", () => {
+    const names = named({ a: { name: "", source: "osc", osc: "\u2733 Wire the rail", at: 1 } });
+    const [r] = joinHub([term("a")], [live("s-a", { title: "kb title" })], names);
+    expect(r.title).toBe("Wire the rail");
+    expect(r.titleSource).toBe("osc");
+  });
+
+  it("a program title stamped with a session names the terminal only while that session is bound", () => {
+    const names = named({
+      a: { name: "Wire the rail", source: "osc", osc: "Wire the rail", oscSid: "s-a", at: 1 },
+      b: { name: "Old task", source: "osc", osc: "Old task", oscSid: "s-before", at: 1 },
+      c: { name: "Old task", source: "osc", osc: "Old task", oscSid: "s-c", at: 1 },
+    });
+    const rows = joinHub(
+      [term("a"), term("b"), term("c", { session_id: null, pane_dead: true })],
+      [live("s-a", { title: "kb title" }), live("s-b", { title: "New task" })],
+      names,
+    );
+    expect(rows.map((r) => [r.title, r.titleSource])).toEqual([
+      ["Wire the rail", "osc"],
+      ["New task", "derived"], // the terminal now runs another session: its name wins
+      ["Old task", "memory"], // ended and unbound: the name it last had
+    ]);
+  });
+
+  it("a remembered name is shown for its own session or a row with none, never for another session", () => {
+    const entry = (sid: string): AutoNameEntry => ({ name: "Old task", source: "derived", sid, at: 1 });
+    const rows = joinHub(
+      [
+        term("same"),
+        term("rebound"),
+        term("unbound", { session_id: null }),
+        term("ended", { session_id: null, pane_dead: true }),
+      ],
+      [],
+      named({ same: entry("s-same"), rebound: entry("s-before"), unbound: entry("s-x"), ended: entry("s-y") }),
+    );
+    expect(rows.map((r) => [r.term.id, r.title, r.titleSource])).toEqual([
+      ["same", "Old task", "memory"],
+      ["rebound", "rebound, claude, 00:16", "fallback"], // its own facts, not the old session's task
+      ["unbound", "Old task", "memory"],
+      ["ended", "Old task", "memory"],
+    ]);
+  });
+
+  it("a live title that only echoes the harness or the folder is not a name", () => {
+    const rows = joinHub(
+      [term("a"), term("b", { cwd: "/srv/app" })],
+      [live("s-a", { title: "\u2810 Claude Code" }), live("s-b", { title: "/srv/app" })],
+      NOPREFS,
+    );
+    expect(rows.map((r) => [r.title, r.titleSource])).toEqual([
+      ["a, claude, 00:16", "fallback"],
+      ["app, claude, 00:16", "fallback"],
+    ]);
+  });
+
+  it("names are read by own key only (an id that is an Object.prototype member)", () => {
+    const [r] = joinHub([term("constructor")], [], named({}));
+    expect(r.title).toBe("constructor, claude, 00:16"); // the project basename of /work/constructor
+    expect(r.titleSource).toBe("fallback");
+    expect(r.label).toBeNull();
+  });
+
+  it("another terminal's remembered name is never used", () => {
+    const [r] = joinHub([term("a")], [], named({ b: { name: "other", source: "native", at: 1 } }));
+    expect(r.titleSource).toBe("fallback");
+  });
+});
+
+describe("run state", () => {
+  it("a pinned working row keeps the pinned tier and still says it is working", () => {
+    const [r] = joinHub([term("a")], [live("s-a", { state: "working" })], prefs({}, ["a"]));
+    expect(r.tier).toBe("pinned");
+    expect(r.run).toBe("working");
+    expect(r.activity.run).toBe("working");
+  });
+
+  it("tells stalled from working, which the tier does not", () => {
+    const rows = joinHub(
+      [term("a"), term("b")],
+      [live("s-a", { state: "working" }), live("s-b", { state: "stalled" })],
+      NOPREFS,
+    );
+    expect(rows.map((r) => r.tier)).toEqual(["working", "working"]);
+    expect(rows.map((r) => r.run)).toEqual(["working", "stalled"]);
+  });
+
+  it("a live pane with no session is starting; a bound one with no beat yet is idle", () => {
+    const rows = joinHub([term("a", { session_id: null }), term("b")], [], NOPREFS);
+    expect(rows.map((r) => r.run)).toEqual(["starting", "idle"]);
+    expect(rows.map((r) => r.tier)).toEqual(["idle", "idle"]);
+  });
+
+  it("an unbound pane the term row already reports on is not starting", () => {
+    const [r] = joinHub([term("a", { session_id: null, state: "working" })], [], NOPREFS);
+    expect(r.run).toBe("working");
+  });
+
+  it("the live row's state wins over the term row's", () => {
+    const [r] = joinHub([term("a", { state: "working" })], [live("s-a", { state: "waiting" })], NOPREFS);
+    expect(r.run).toBe("idle");
+  });
+
+  it("ended and needs come from the pane and either blocked flag", () => {
+    const rows = joinHub(
+      [
+        term("a", { pane_dead: true, blocked: true, state: "working" }),
+        term("b", { blocked: true }),
+        term("c"),
+      ],
+      [live("s-c", { state: "working", blocked: true })],
+      prefs({}, ["a", "b", "c"]),
+    );
+    expect(rows.map((r) => r.run)).toEqual(["ended", "needs", "needs"]);
+  });
+
+  it("a terminal whose holder does not answer is ended in tier and run alike, and ordered with the ended rows", () => {
+    const rows = joinHub(
+      [
+        term("gone", { stale: true, started_unix: 300 }),
+        term("gone-busy", { stale: true, state: "working", blocked: true, started_unix: 200 }),
+        term("idle", { started_unix: 100 }),
+        term("dead", { pane_dead: true, stale: true, exit_code: 2, started_unix: 400 }),
+      ],
+      [live("s-gone", { state: "working", last_tool: "Edit" })],
+      NOPREFS,
+    );
+    const by = Object.fromEntries(rows.map((r) => [r.term.id, r]));
+    expect(rows.map((r) => r.run)).toEqual(["ended", "ended", "idle", "ended"]);
+    expect(by.gone.activity).toMatchObject({ headline: "Not answering", source: "state", exitCode: null, since: null });
+    expect(by["gone-busy"].activity).toMatchObject({ run: "ended", headline: "Not answering", since: null });
+    expect(by.dead.activity).toMatchObject({ headline: "Exited with code 2", source: "exit", exitCode: 2 });
+    expect(rows.map((r) => r.tier)).toEqual(["ended", "ended", "idle", "ended"]);
+    // The ended part of the order holds them, newest first, after every live row.
+    const ordered = orderHub(rows);
+    expect(ordered.rows.map((r) => r.term.id)).toEqual(["idle", "dead", "gone", "gone-busy"]);
+    expect(ordered.endedStart).toBe(1);
+    expect(ordered.rows.slice(0, ordered.endedStart).every((r) => r.run !== "ended")).toBe(true);
+    expect(ordered.rows.slice(ordered.endedStart).every((r) => r.run === "ended")).toBe(true);
+  });
+
+  it("a stale terminal that was blocked is not a needs-you row: nobody can answer it", () => {
+    const rows = joinHub(
+      [
+        term("gone-asking", { stale: true, blocked: true, started_unix: 5 }),
+        term("gone-asking-live", { stale: true, started_unix: 6 }),
+        term("asking", { blocked: true, started_unix: 50 }),
+      ],
+      [live("s-gone-asking-live", { blocked: true, blocked_since_unix: 1 })],
+      prefs({}, ["gone-asking"]),
+    );
+    expect(needsYouIds(rows)).toEqual(["asking"]);
+    expect(rows.map((r) => r.needsSince)).toEqual([null, null, 50]);
+    expect(filterHub(rows, { project: null, harness: null, needs: true }).map((r) => r.term.id)).toEqual(["asking"]);
+  });
+
+  it("tier is ended exactly when run is ended, whatever else the row reports", () => {
+    for (const stale of [false, true])
+      for (const pane_dead of [false, true])
+        for (const blocked of [false, true])
+          for (const pinned of [false, true])
+            for (const state of [null, "working", "stalled", "waiting"] as const) {
+              const [r] = joinHub([term("a", { stale, pane_dead, blocked, state })], [], prefs({}, pinned ? ["a"] : []));
+              expect(r.tier === "ended").toBe(stale || pane_dead);
+              expect(r.run === "ended").toBe(r.tier === "ended");
+            }
+  });
+
+  it("an unbound terminal that does not answer is not 'starting'", () => {
+    const [r] = joinHub([term("a", { session_id: null, stale: true })], [], NOPREFS);
+    expect(r.run).toBe("ended");
+    expect([r.title, r.titleSource]).toEqual(["a, claude, 00:16", "fallback"]);
+  });
+
+  it("the activity is worded from the row's own run state and block time", () => {
+    const blocked = live("s-a", {
+      state: "working",
+      blocked: true,
+      blocked_since_unix: 42,
+      request: { kind: "permission", summary: "Run cargo test" },
+    });
+    const [needs] = joinHub([term("a")], [blocked], NOPREFS);
+    expect(needs.activity).toMatchObject({ run: "needs", headline: "Run cargo test", source: "request", since: 42 });
+
+    const [ended] = joinHub([term("b", { pane_dead: true, exit_code: 2 })], [], NOPREFS);
+    expect(ended.activity).toMatchObject({ run: "ended", headline: "Exited with code 2", exitCode: 2, since: null });
+
+    const [busy] = joinHub([term("c")], [live("s-c", { state: "working", last_tool: "Edit" })], NOPREFS);
+    expect(busy.activity).toMatchObject({ run: "working", headline: "Last tool started: Edit", tool: "Edit", since: 500 });
   });
 });
 
@@ -139,11 +492,21 @@ describe("tier table", () => {
                 : st === "working" || st === "stalled"
                   ? "working"
                   : "idle";
-          it(`dead=${dead} blocked=${b} pinned=${pinned} state=${st} -> ${expected}`, () => {
+          // The run state ignores the pin and keeps stalled apart from working.
+          const expectedRun = dead
+            ? "ended"
+            : b !== "none"
+              ? "needs"
+              : st === "working" || st === "stalled"
+                ? st
+                : "idle";
+          it(`dead=${dead} blocked=${b} pinned=${pinned} state=${st} -> ${expected} / ${expectedRun}`, () => {
             const t = term("a", { pane_dead: dead, blocked: b === "term", state: st });
             const l = live("s-a", { blocked: b === "live", state: st ?? "waiting" });
             const [r] = joinHub([t], st === null && b !== "live" ? [] : [l], prefs({}, pinned ? ["a"] : []));
             expect(r.tier).toBe(expected);
+            expect(r.run).toBe(expectedRun);
+            expect(r.activity.run).toBe(expectedRun);
           });
         }
 

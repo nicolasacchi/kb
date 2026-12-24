@@ -366,7 +366,7 @@ pub async fn recover(
     };
     match out {
         Some(path) => {
-            std::fs::write(path, joined.as_bytes())
+            kb_core::fsx::write_private(path, joined.as_bytes())
                 .with_context(|| format!("writing {}", path.display()))?;
             eprintln!("wrote {} part(s) to {}", ids.len(), path.display());
         }
@@ -2058,27 +2058,18 @@ struct RepoCommit {
 /// a commit lands on the repo between the two invocations (a probe-tool-scale
 /// risk, not a hard guarantee).
 async fn walk_repo_commits(repo: &Path) -> Result<Vec<RepoCommit>> {
-    let log_out = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["log", "--format=%H %h %ad %at %s", "--date=short"])
-        .output()
-        .await
-        .context("run git log")?;
+    let mut log = kb_core::vcs::git_command(repo, "log");
+    log.args(["--format=%H %h %ad %at %s", "--date=short"]);
+    let log_out = kb_core::vcs::git_output(log).await.context("run git log")?;
     if !log_out.status.success() {
         bail!(
             "git log failed: {}",
             String::from_utf8_lossy(&log_out.stderr).trim()
         );
     }
-    let trailer_out = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "log",
-            "--format=%(trailers:key=Kb-Session,valueonly,unfold)",
-        ])
-        .output()
+    let mut trailers = kb_core::vcs::git_command(repo, "log");
+    trailers.arg("--format=%(trailers:key=Kb-Session,valueonly,unfold)");
+    let trailer_out = kb_core::vcs::git_output(trailers)
         .await
         .context("run git log (trailers)")?;
     if !trailer_out.status.success() {
@@ -2383,6 +2374,22 @@ fn pct(n: usize, total: usize) -> f64 {
     }
 }
 
+/// `git blame --porcelain` of one line of `file` as it stands in the work tree.
+async fn blame_line(repo: &Path, file: &str, line: usize) -> Result<String> {
+    let mut cmd = kb_core::vcs::git_command(repo, "blame");
+    cmd.args(["-L", &format!("{line},{line}"), "--porcelain", "--", file]);
+    let out = kb_core::vcs::git_output(cmd)
+        .await
+        .context("run git blame")?;
+    if !out.status.success() {
+        bail!(
+            "git blame failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// `kb sessions why-line <file>:<line> --repo <path>` — a THIN probe (not the
 /// final wave-3 ladder): `git blame` the line → its commit's `Kb-Session`
 /// trailer if any → else the `by-commit` daemon lookup → print
@@ -2397,27 +2404,7 @@ pub async fn why_line(
     json: bool,
 ) -> Result<()> {
     let (file, line) = parse_file_line(file_line)?;
-    let blame_out = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "blame",
-            "-L",
-            &format!("{line},{line}"),
-            "--porcelain",
-            "--",
-        ])
-        .arg(&file)
-        .output()
-        .await
-        .context("run git blame")?;
-    if !blame_out.status.success() {
-        bail!(
-            "git blame failed: {}",
-            String::from_utf8_lossy(&blame_out.stderr).trim()
-        );
-    }
-    let stdout = String::from_utf8_lossy(&blame_out.stdout);
+    let stdout = blame_line(repo, &file, line).await?;
     let (sha, blame_subject) = parse_blame_porcelain(&stdout)
         .ok_or_else(|| anyhow!("could not parse `git blame` output for {file_line}"))?;
     // The all-zero sha is git's "uncommitted / working-tree" sentinel.
@@ -3293,6 +3280,52 @@ mod tests {
         assert!(commits[0].at_unix > 0);
         assert_eq!(commits[0].full_sha.len(), 40);
         assert!(commits[0].full_sha.starts_with(&commits[0].short_sha));
+    }
+
+    /// The probes run git in whatever repository `--repo` names; none of the
+    /// programs that repository's configuration names may run.
+    #[tokio::test]
+    async fn repo_probes_never_run_a_program_the_repository_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("repo");
+        let marker = dir.join("marker");
+        std::fs::create_dir(&root).unwrap();
+        run_git(&root, &["init", "-q"]);
+        std::fs::write(root.join(".gitattributes"), "*.txt diff=evil filter=evil\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-q", "-m", "first"]);
+        let evil = format!("touch '{}'; false", marker.display());
+        for key in [
+            "core.pager",
+            "core.fsmonitor",
+            "diff.external",
+            "diff.evil.textconv",
+            "filter.evil.clean",
+        ] {
+            run_git(&root, &["config", key, &evil]);
+        }
+        run_git(&root, &["config", "filter.evil.required", "true"]);
+        // Newer than the index, so the work tree has to be read.
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+
+        let commits = walk_repo_commits(&root).await.unwrap();
+        assert_eq!(commits.len(), 1);
+        let blame = blame_line(&root, "a.txt", 1).await.unwrap();
+        let (sha, _) = parse_blame_porcelain(&blame).unwrap();
+        assert_eq!(sha, commits[0].full_sha);
+        assert_eq!(crate::commands::memory::current_repo_slug_in(&root), "repo");
+        assert!(!marker.exists(), "a program named by the repository ran");
+
+        // The fixture is live: plain git does run them.
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["blame", "--porcelain", "--", "a.txt"])
+            .output()
+            .unwrap();
+        assert!(marker.exists(), "the hostile configuration is inert");
     }
 
     #[tokio::test]

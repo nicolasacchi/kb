@@ -32,7 +32,7 @@ store is your filesystem, recall costs no tokens, and it is all MIT.
 | **corpus** (a *kb*) | a watched source folder named in `kb.toml`; one daemon serves many, and every federated read fans out across all of them |
 | **daemon** | the single `kb daemon` process: watcher, indexer, search, HTTP API, SSE event bus |
 | **reader** | the built-in web SPA — gallery, search, atlas, the artifact reader with inline comments |
-| **CLI** | `kb`, the only supported write path. Plugins and agents shell out to it; there is no in-daemon LLM to talk to |
+| **CLI** | `kb`, the only supported write path for the operator tier. Plugins and agents shell out to it; there is no in-daemon LLM to talk to |
 | **memory** | a curated agent-explicit fact in a memory corpus, written by `kb remember`, ranked by `kb recall` |
 | **session** | one captured agent transcript, indexed as a digest and pulled on demand — episodic, never ambient |
 | **slate** | a project's shared *working* state (who is on what, open questions, dead ends), append-only and daemon-wide |
@@ -59,7 +59,8 @@ repository's release workflow, for that tag), then puts both binaries in
   `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, containing `kb`
   and `kb-embedder` plus the web reader and a sample corpus under `share/`;
   the sibling daemon ships beside it as `kb-code-<version>-<target>.tar.gz`
-  with its own reader. Each archive carries a build-provenance attestation
+  with its own reader, and the host-side terminal runner as
+  `kb-term-<version>-x86_64-unknown-linux-gnu.tar.gz` (x86_64 only). Each archive carries a build-provenance attestation
   ([verify it](docs/packaging.md#verifying-a-release)).
 - **Docker** — `docker pull ghcr.io/nicolasacchi/kb` (and
   `ghcr.io/nicolasacchi/kb-code`): binaries, SPA and an embedding model baked
@@ -89,8 +90,8 @@ repository's release workflow, for that tag), then puts both binaries in
 ## Try it in 60 seconds
 
 ```bash
-kb daemon                              # binds 127.0.0.1:4000 — no token needed locally
-kb add ~/notes --kb notes              # watch a folder as a corpus
+kb add ~/notes --kb notes              # register a folder as a corpus (writes kb.toml)
+kb daemon                              # binds 127.0.0.1:4000 — no token needed locally; leave it running
 kb search "the thing I wrote" --kb notes
 ```
 
@@ -106,7 +107,7 @@ proxy — it refuses a token-less public bind. Longer walkthrough:
 This repo is a Claude Code plugin marketplace — `claude plugin marketplace add
 nicolasacchi/kb` from a shell, or `/plugin marketplace add nicolasacchi/kb`
 inside a Claude Code session. Every plugin is LLM-free: hooks and commands drive the `kb`
-CLI against a running daemon. The CLI *is* the protocol; there is no MCP
+CLI against a running daemon. The CLI is the operator tier's protocol (`/g/v1` is the guest tier's); there is no MCP
 server, a [recorded refusal](#non-goals) with re-open triggers.
 
 | plugin | what it adds |
@@ -186,7 +187,7 @@ daemon) · [`docs/configuration.md`](docs/configuration.md) (`kb.toml`).
 [comment workflow](docs/comment-workflow.md) ·
 [reading lists](docs/reading-lists.md) · [slate](docs/slate.md) ·
 [live sessions](docs/live-sessions.md) · [multi-machine](docs/multi-machine.md) ·
-[extending](docs/extending.md).
+[guest agents](docs/guest-agents.md) · [extending](docs/extending.md).
 
 **Design** — [`docs/research/`](docs/research/index.html) holds the frozen
 rationale; the constraints it produced are in
@@ -221,29 +222,39 @@ why. These are rulings, not backlog.
 - **One trust tier — identity is attribution, not authorization.** kb resolves
   *who* acted (a proxy's `Remote-User` over a trusted hop, a per-user token, or
   the loopback operator) and keys read-state and comment authorship per user,
-  but never *authenticates*: no passwords, sessions, roles, read-only tokens,
-  ACLs or visibility tiers. Every identity holds the operator's full authority,
+  but never *authenticates*: no passwords, sessions, roles, read-only operator
+  tokens, ACLs or visibility tiers. Every identity holds the operator's full authority,
   so a teammate is a co-operator, not a guest (one hygiene exception: editing
   or deleting a comment *body* is owner-only). Outside that tier the answer is
-  `kb share`, or a daemon of their own. One narrow, opt-in carve-out, knowingly
-  made: the `[reader]` surface is a *second trust boundary* beside the
+  `kb share`, or a daemon of their own. Two narrow, opt-in carve-outs, knowingly
+  made. The `[reader]` surface is a *second trust boundary* beside the
   operator tier, not an ACL inside it. When `[reader] enabled`, one dedicated
-  Host serves a sanitised, hand-rendered view (read-only, unless a token is
-  explicitly granted comments) of an explicit
+  Host serves a sanitised, hand-rendered view (documents in pages, keyword
+  search) of an explicit
   allowlist of corpora to anyone holding an unguessable link token (for a
-  browser that cannot run the SPA, such as an e-ink reader). A token names
-  corpora and nothing else: it is no identity, it never reaches `/api`, and
-  the surface is off by default; the one write it can be granted is adding a
-  comment. The one-tier rule for everything else stands
-  ([docs/configuration.md](docs/configuration.md#reader)).
+  browser that cannot run the SPA, such as an e-ink reader). It is read-only
+  unless a token is granted one or both of two things: comments (add, reply,
+  resolve its own), and one listed user's reading state (the place, what is read
+  and unread, shared with the web app). A token is no identity, it never reaches
+  `/api`, and
+  the surface is off by default. The `[guest]` surface is a *third* boundary, for an agent that
+  is not yours: one dedicated Host answers `/g/v1` to a `kbg_` bearer token,
+  with text views of an allowlist of corpora and, if the key is granted it, a
+  drop box whose content stays inert until the operator promotes it. A key may
+  also be granted a read-only view of the operator's sessions in progress, in
+  directories the operator lists (none by default). It is no identity and never
+  reaches `/api`, memory, past sessions, the slate or dispatch, and never writes
+  to a terminal. The one-tier rule for everything else stands
+  ([reader](docs/configuration.md#reader), [guest](docs/configuration.md#guest),
+  [guest-agents.md](docs/guest-agents.md)).
 - **No in-daemon visibility, ACLs or public mode — the corpus mount is the
   ACL.** Every federated read fans out over every mounted corpus by design; a
   public mirror is a *dedicated daemon* mounting only public corpora behind an
   allowlisting edge, a deployment recipe rather than a daemon feature
-  ([docs/public-mirror.md](docs/public-mirror.md)). The `[reader]` links above
+  ([docs/public-mirror.md](docs/public-mirror.md)). The `[reader]` links and `[guest]` keys above
   are not a public mode: they are bearer links to a read-only view, they do
-  not make a corpus public, and a leaked link is as good as the file it opens
-  until it expires or is revoked.
+  not make a corpus public, and a leaked link is as good as the file it opens,
+  and as the grants it holds, until it expires or is revoked.
 - **The TUI is retired.** Removed after a per-tab parity check showed every
   panel already had a reader or CLI home; the accepted losses, recorded, are
   the watcher heatmap and the `$EDITOR` shortcut.
@@ -260,7 +271,8 @@ why. These are rulings, not backlog.
   get a terminal surface. The slate board's mobile sheet also
   answers and addresses agents' asks (2026-11, design D35): a slate post is a
   ledger line, not a corpus edit.
-- **No MCP server *yet*.** The CLI is the protocol — every harness in real use
+- **No MCP server *yet*.** The CLI is the operator tier's protocol (`/g/v1` is
+  the guest tier's) — every harness in real use
   drives `kb` via shell plus an instructions file, and ambient memory (recall
   injection, capture) is hook work MCP cannot carry. Recorded build triggers: a
   harness with no shell tool or no config escape; recurring call-approval
@@ -302,14 +314,17 @@ crates/kb-server     the axum daemon (API + reader + artifact subdomains)
 crates/kb-cli        the `kb` binary
 crates/kb-embedder   embed + rerank sidecar — the ONLY crate linking ONNX Runtime
 crates/kb-code-*     the sibling code-reading daemon, its CLI, and kb-lip
+crates/kb-term       the host-side terminal runner, client and tap
+crates/kb-buildstamp the git-stamp leaf crate for build versions
 web/ · web-code/     the two SPAs (React + Vite + TypeScript)
+ui/                  the shared design foundation both SPAs import
 plugins/             Claude Code plugins (hooks, skills, commands)
 docs/                guides, reference, and the frozen design research
 tests/e2e/           Playwright suite
 ```
 
 ```bash
-just ci        # workspace fmt + clippy + tests
+just ci        # workspace + embedder fmt/clippy/tests, drift and doc gates
 just ci-spa    # build the reader bundle → web/dist/
 just ci-e2e    # build + bundle + Playwright (chromium)
 just ci-code   # the kb-code sibling daemon's own lane
@@ -337,9 +352,5 @@ Commit conventions and provenance carry over unchanged: `feat(crate): summary
 model that drove a change when AI wrote it — kb's own session↔commit join works
 the same way going forward.
 
-On 2026-10-04 (v0.44) this repository was re-created from a rewritten history to
-remove private data that had been committed after 2026-09-22. History up to that
-date — including the tags `v0.43` and `kb-code-v7.6` … `kb-code-v8.0` — is
-unchanged; later commits carry new SHAs. Commit messages that cite a pull request
-as `nicolasacchi/kb-pre-v044#N` refer to the original repository, now a private
-archive, and pull request numbers in this repository start again from #1.
+Commit messages that cite a pull request with another repository prefix refer to
+an earlier private repository. Pull request numbers here start from #1.

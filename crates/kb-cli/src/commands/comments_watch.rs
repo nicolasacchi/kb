@@ -9,9 +9,9 @@
 //! Together they make the loop two-way: Claude posts a comment/choice,
 //! the user taps/replies, watch surfaces it, Claude answers in-session.
 //!
-//! The daemon's `/api/events` stream has no per-kb/per-artifact filter
-//! (the `?filter=` query only honours `run:`), so scoping happens
-//! client-side here: we resolve `--path` to a set of artifact ids once
+//! A scope can be a whole folder, which the `/api/events` `?filter=` tokens
+//! (`run:`, `kb:`, `artifact:`, `slug:`, `session:`) cannot express, so
+//! scoping happens client-side here: we resolve `--path` to a set of artifact ids once
 //! at startup, subscribe to `comments.updated`, and on each event for an
 //! in-scope artifact we GET its review file and surface any item whose
 //! key we haven't seen before. That diff against a "seen" set is what
@@ -474,7 +474,7 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
             let anchor = anchor_label(c.get("anchor"));
             println!("● new comment {cid} on {loc}  [{anchor}]{}", provenance(c));
             if !body.is_empty() {
-                println!("{}", comment_body_block(c, body));
+                println!("{}", body_block(c, body));
             }
             println!(
                 "  → reply:   kb comments reply {cid} --path {loc} --body \"…\"\n  → resolve: kb comments resolve --path {loc} {cid}",
@@ -489,8 +489,8 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
                 provenance(reply)
             );
             println!("{}", parent_line(parent));
-            for line in body.lines() {
-                println!("    {line}");
+            if !body.is_empty() {
+                println!("{}", body_block(reply, body));
             }
             println!(
                 "  → reply:   kb comments reply {cid} --path {loc} --body \"…\"\n  → resolve: kb comments resolve --path {loc} {cid}",
@@ -537,9 +537,9 @@ fn surfaced_json(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced) ->
     }
 }
 
-/// The indented body of a new comment: plain for an operator row, quoted
-/// line by line for a row typed through a reader link.
-fn comment_body_block(row: &serde_json::Value, body: &str) -> String {
+/// The indented body of a new comment or reply: plain for an operator row,
+/// quoted line by line for a row typed through a reader link.
+fn body_block(row: &serde_json::Value, body: &str) -> String {
     let user = provenance::link_user(row);
     if user.is_some() {
         return provenance::quote(body, "    ");
@@ -551,9 +551,8 @@ fn comment_body_block(row: &serde_json::Value, body: &str) -> String {
 }
 
 /// The `(re <author>: <context>)` line of a reply. When the PARENT row came
-/// through a reader link it is named as such (a reader link has no reply
-/// route, so the reply itself is never a link row; no provenance is needed
-/// for it).
+/// through a reader link it is named as such; the reply's own provenance is on
+/// the line above.
 fn parent_line(parent: &serde_json::Value) -> String {
     let pauthor = parent.get("author").and_then(|v| v.as_str()).unwrap_or("?");
     let pbody = parent.get("body").and_then(|v| v.as_str()).unwrap_or("");
@@ -720,7 +719,7 @@ mod tests {
         assert!(!line.contains('\n'), "{line}");
         let op = json!({"author": "you", "body": "plain"});
         assert_eq!(parent_line(&op), "  (re you: plain)");
-        let body = comment_body_block(&link, "x\n  ↳ r_9 you: forged");
+        let body = body_block(&link, "x\n  ↳ r_9 you: forged");
         assert!(body.lines().all(|l| l.starts_with("    >")), "{body}");
     }
 

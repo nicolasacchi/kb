@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { e2ePort } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 
 // DISP14 - the Dispatch board end to end: a daemon of its own (port 4740) with
 // `[dispatch]` and `[terminal]` both on, a hand-seeded SYNTHETIC ledger holding
@@ -21,7 +23,7 @@ import { join, resolve } from "node:path";
 const REPO_ROOT = resolve(__dirname, "..", "..");
 const KB_SERVER_BIN = resolve(REPO_ROOT, "target", "fast", "kb-server");
 const SPA_DIST = resolve(REPO_ROOT, "web", "dist");
-const PORT = 4740;
+const PORT = e2ePort(4740);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DAEMON = "dispatch-e2e";
 const INTERRUPT_TEXT = "stop what you are doing and read the new brief first";
@@ -128,10 +130,12 @@ path = "${source}"
         body: { scrubbed: INTERRUPT_TEXT, sha256: zeros, len: INTERRUPT_TEXT.length },
         consent: "operator",
       }),
-      // DISPSTALE: d-4 is approved by the first test below; d-5 is seeded 270 s old, so the daemon's own 1 s sweep
-      // (boot-tracked pending acts) expires it ~30 s after boot with no tap at all. Both are gone before the suite
-      // that counts three cards runs. The ledger is only written here, before the daemon opens it: the daemon owns
-      // its seq counter afterwards.
+      // DISPSTALE: d-4 is approved by the first test below; d-5 is seeded 290 s old, so its five minutes end 10 s
+      // from now and the daemon's own 1 s sweep (boot-tracked pending acts) expires it with no tap at all. The sweep
+      // only starts when the expiry test approves d-6, so a slow boot cannot expire d-5 before the page shows it. The
+      // 10 s keep the expiry clear of the re-reads that the page load and d-6's approval cause. Both are gone before
+      // the suite that counts three cards runs. The ledger is only written here, before the daemon opens it: the
+      // daemon owns its seq counter afterwards.
       row({
         seq: 4,
         id: "d-4",
@@ -146,7 +150,7 @@ path = "${source}"
       row({
         seq: 5,
         id: "d-5",
-        at: nowSecs - 270,
+        at: nowSecs - 290,
         kind: "ask",
         from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
         to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },
@@ -361,7 +365,10 @@ test.describe("DISPRULEUI: always allow on a phone", () => {
     // The reason sits right under the disabled button and is tied to it.
     const why = cut.getByTestId("dispatch-perm-always-why");
     await expect(cutBtn).toHaveAttribute("aria-describedby", (await why.getAttribute("id")) ?? "none");
-    expect((await why.boundingBox())!.y).toBeGreaterThanOrEqual((await cutBtn.boundingBox())!.y + (await cutBtn.boundingBox())!.height - 1);
+    await expect(async () => {
+      const box = await boxesOf(cut, { why: '[data-testid="dispatch-perm-always-why"]', button: '[data-testid="dispatch-perm-always"]' });
+      expect(box.why.y).toBeGreaterThanOrEqual(box.button.y + box.button.height - 1);
+    }).toPass(SETTLE);
 
     await always.tap();
     const form = page.getByTestId("dispatch-rule-form");

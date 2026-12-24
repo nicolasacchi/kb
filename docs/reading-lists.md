@@ -8,8 +8,8 @@ bookmarks feature (clean cutover, V0016 dropped the old table).
 
 Surfaces: the SPA (`/lists`, the ContextBar/TocSpy add buttons, the trail
 queue bar) and the CLI (`kb list …`) — the CLI is how Claude Code
-generates lists. The HTTP routes are listed in the README + the generated
-[api-routes.md](api-routes.md).
+generates lists. The HTTP routes are listed in [http-api.md](http-api.md) and
+the generated [api-routes.md](api-routes.md).
 
 ## Concepts
 
@@ -19,16 +19,21 @@ generates lists. The HTTP routes are listed in the README + the generated
 - **Entry** — an ordered pointer at `(artifact, anchor?)` + note. `anchor`
   reuses the kb-comments `Anchor` (`{kind:"section", id}` is the common
   case; chapter/selection also work). Ids look like `le_02bd11aa34f0`;
-  `position` is a dense 0-based index — what `kb list show` numbers.
+  `position` is a dense 0-based index on the wire; `kb list show` prints it
+  1-based.
 - **Read state** (`unread | in_progress | read`) is **derived**:
-  - whole-artifact entry → the artifact's scroll completion / words-read
-    fraction (≥95% ⇒ read);
+  - whole-artifact entry → the artifact's own state, the same as in every other
+    list: the furthest point you reached, counted in words (≥95% ⇒ read);
   - section entry → that section's dwell classification from the
     reading-progress capture (read / skim ⇒ in-progress / unseen ⇒ unread);
   - a manual override (`read` / `unread`) beats the derivation; clear it
     to fall back. The SPA's read-dot shows a ring when an override is set.
-  - kbs with `reading_progress = false` simply stay `unread` until
-    overridden.
+  - for a whole-artifact entry, a mark set on the document itself (Mark as read
+    / unread) comes before the override. Setting an override on such an entry
+    clears a contrary mark, so the last thing you did wins.
+  - kbs with `reading_progress = false` record nothing per section: a
+    whole-artifact entry goes by how far you scrolled, and a section entry only
+    tells opened (`in_progress`) from never opened, until overridden.
 - **Time estimates** — `~Nm` per entry (artifact `word_count`, or a
   per-section estimate for anchored entries) at 220 wpm; lists show
   total + remaining.
@@ -64,6 +69,10 @@ kb list update "Async Rust, properly" 2 --clear-read  # back to derived
 kb list reanchor "Async Rust, properly" 2 --section setup
 kb list delete "Async Rust, properly" --yes
 ```
+
+`kb list prune <list> --yes` drops entries whose artifact is gone;
+`kb list edit <list> --archive` hides a list; `kb share --list <list> --local
+out.zip` exports it as an offline bundle.
 
 `<list>` = `l_…` id or unique title; `<entry>` = `le_…` id or the 1-based
 index `show` prints; `<target>` = 12-hex id, source-relative path, or a

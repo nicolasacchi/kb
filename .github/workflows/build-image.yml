@@ -19,7 +19,12 @@
 # (`workflow_run`) instead of racing inside it, under its own
 # queue-but-never-kill concurrency group (see below).
 #
-# ONE JOB PER IMAGE (matrix, 2026-09-06). The two images used to be two
+# TWO JOBS PER IMAGE, in image.yml: one builds with a read-only token, the
+# other pushes and builds nothing. Every build script and npm tool of the
+# dependency tree runs in the first; the token that writes packages exists only
+# in the second.
+#
+# ONE CALL PER IMAGE (matrix, 2026-09-06). The two images used to be two
 # sequential steps in a single job. Splitting them into a `fail-fast: false`
 # matrix buys two things: the kb image no longer waits for the kb-code image
 # to finish before it starts (wall time drops by kb-code's own compile — NOT
@@ -27,7 +32,8 @@
 # its own builder, which is the price of the parallelism), and a failure in one
 # image no longer aborts the other's publish. Everything that makes the
 # publishing gate a gate — the `workflow_run` trigger, the job `if:`, the
-# checkout `ref:` — is job-level and therefore identical on every leg.
+# commit handed to image.yml — is job-level and therefore identical on every
+# leg.
 name: build-image
 
 on:
@@ -43,10 +49,36 @@ on:
     # drops most PR-triggered ci runs — but NOT all of them: a fork PR
     # opened from a branch that happens to be named `main` matches it too.
     # The filter is a cheap pre-cut, never the gate; the job's `if:` below is.
-    branches: [main]
+    # BPH-A3: also `hotfix/**` (a fix cut from the deployed sha publishes
+    # hotfix-<sha12>). `release/**` is deliberately NOT imaged here: a point
+    # release is built by release.yml from its tag.
+    branches: [main, 'hotfix/**']
+  # BPH-A5: promote-by-tree.yml calls this workflow for a main commit whose
+  # tree already passed ci on its PR. The inputs are ignored on workflow_run.
+  workflow_call:
+    inputs:
+      sha:
+        description: "Commit to image (the pushed main sha)"
+        type: string
+        required: false
+        default: ""
+      promoted_from:
+        description: "Label text 'tree-equivalence from PR #N run R'; empty = normal path"
+        type: string
+        required: false
+        default: ""
 
+# BPH-A3: ONLY a green push run joins a shared queue group (one per branch:
+# build-image-main, build-image-hotfix/<slug>). Every other ci completion
+# (cancelled, failed, PR-triggered) is put in a unique throw-away group and is
+# skipped by the job `if:` at once. Before this, a skipped run still took the
+# single PENDING slot of the shared group and cancelled the green commit's
+# queued build, so that commit never got an image. `queue: max` is NOT used:
+# with greens arriving every 45-105 min and a ~69 min cold build, a FIFO of
+# every green would grow without bound; the single slot keeps "newest green
+# wins". Every value is a github-context expression (allowed at this level).
 concurrency:
-  group: build-image-main
+  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') && format('build-image-{0}', github.event.workflow_run.head_branch) || (github.event_name == 'push' && format('build-image-{0}', github.ref_name)) || format('build-image-noop-{0}', github.run_id) }}
   # NEVER cancel an in-flight build — that's the entire reason this
   # workflow was split out (see header). cancel-in-progress:false gives
   # QUEUE semantics: if a second main push completes ci.yml while a build
@@ -107,13 +139,13 @@ jobs:
     #                         so a fork PR's ci.yml run can never reach this
     #                         job, and with it this job's `packages: write`
     #                         and its ghcr.io login.
-    #   head_branch         — that push was to main.
+    #   head_branch         — that push was to main, or (BPH-A3) to a
+    #                         `hotfix/**` branch (tag `hotfix-<sha12>`).
     #   head_repository     — and it landed in this repo, not in a fork.
     #   conclusion          — the publishing gate proper. Every ci.yml job
-    #                         (workspace-lint/workspace-test/drift/code-drift/
-    #                         embedder-lint/embedder-test/code-lint/
-    #                         code-test/code-spa/e2e/code-e2e/web-unit/
-    #                         supply-chain/ci-gate) feeds ci.yml's own
+    #                         (the lint, test, e2e, kb-code and
+    #                         kb-term lanes, supply-chain and the ci-gate
+    #                         that needs them all) feeds ci.yml's own
     #                         conclusion and none of them runs with
     #                         continue-on-error, so `success` means the whole
     #                         sweep was green. The tag published here is what
@@ -122,159 +154,36 @@ jobs:
     if: >-
       github.repository == 'nicolasacchi/kb'
       && github.event_name != 'pull_request'
-      && github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.head_branch == 'main'
-      && github.event.workflow_run.head_repository.full_name == github.repository
-      && github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
-    # Hosted jobs use an ephemeral docker-container builder and start cold.
-    # A cold leg still compiles the release graph at CARGO_BUILD_JOBS=2 and,
-    # for kb, downloads the 1.34 GB model. Keep the 330-minute ceiling for
-    # both independent publishes; a cold cache must not waste a partial build.
-    timeout-minutes: 330
+      && (
+        (github.event.workflow_run.event == 'push'
+         && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'hotfix/'))
+         && github.event.workflow_run.head_repository.full_name == github.repository
+         && github.event.workflow_run.conclusion == 'success')
+        ||
+        (github.event_name == 'push'
+         && github.ref == 'refs/heads/main'
+         && inputs.promoted_from != ''
+         && inputs.sha == github.sha)
+      )
+    # BPH-A5: the second branch is the tree-equivalence promotion, reachable
+    # only through promote-by-tree.yml (a push-to-main workflow_call); the
+    # sha must be the pushed commit itself.
     permissions:
+      # The most a job of image.yml may ask for; its build job takes only
+      # `contents: read`.
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # THE TRAP: this is a `workflow_run`-triggered run, so a bare
-          # checkout (default `ref:`, resolving to this run's own
-          # GITHUB_SHA) would check out whatever commit happens to sit at
-          # the tip of main RIGHT NOW — not the commit ci.yml just tested
-          # and reported success for. Those two can differ (another push
-          # can land on main in the gap between ci.yml finishing and this
-          # job starting). The only correct commit is
-          # `github.event.workflow_run.head_sha`: the exact sha the
-          # upstream ci.yml run graded. Never substitute GITHUB_SHA here.
-          ref: ${{ github.event.workflow_run.head_sha }}
-          # describe (below) needs tags and ancestry. Depth 1 would fall
-          # back to a raw sha. This ref is still the graded commit.
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Free disk space (drop preinstalled SDKs)
-        # A runner starts with only ~14 GB free on /, and this leg builds the
-        # whole lance/datafusion graph, bakes in the ~1.34 GB embedding model
-        # (kb only), and keeps its image layer tree — a full disk shows up as
-        # a SIGBUS'd linker or an
-        # opaque BuildKit failure, not as a clean ENOSPC. Reclaim ~20 GB of
-        # preinstalled toolchains nothing here uses, plus the preloaded
-        # container images (a few GB more) that this job would otherwise
-        # carry alongside its own layers. Inline on purpose — no third-party
-        # action to pin/trust. Best-effort: missing dirs are ignored.
-        # If this ever still runs dry, the next lever is relocating docker's
-        # data root onto the runner's larger /mnt volume.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                      /usr/local/share/boost || true
-          docker image prune -af || true
-          df -h /
-
-      - name: Set up Buildx
-        # SHA pins for the three docker/* actions resolved 2026-09-06 from
-        # each repo's own latest release (`gh api repos/<r>/releases/latest`,
-        # then `git/ref/tags/<tag>` — all three are lightweight tags, so the
-        # ref resolves straight to the commit). These are the CURRENT majors:
-        # v3/v3/v6 were superseded in March 2026 by v4/v4/v7, whose only
-        # breaking change is the Node 24 runtime + an ESM rewrite (no input
-        # or behaviour change for the way they're used here).
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver: docker-container
-
-      - name: Log in to ghcr.io
-        # `packages: write` above grants the push; GITHUB_TOKEN is scoped to
-        # this repository's own packages and expires with the job.
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve image name + tag
-        # TAG SHAPE: main-<sha12> only — no moving `main-latest`. Dropped
-        # deliberately (it existed in ci.yml's build-image job before the
-        # split): a deployment resolves `ghcr.io/nicolasacchi/kb:main-$SHA`,
-        # never `:latest`, so no consumer exists. Worse, a moving tag across
-        # TWO separate images (kb, kb-code) pushed by two separate steps is
-        # non-atomic: a reader pulling `main-latest` for both between the two
-        # pushes gets a kb/kb-code pair built from DIFFERENT commits,
-        # silently skewed. main-<sha12> alone can't skew — both images are
-        # unambiguously tied to the one commit that produced them. sha12
-        # matches `git rev-parse --short=12`, so a checkout can ask for
-        # exactly the image built from the commit it has. Deliberately
-        # distinct from release.yml's :<version>/:latest tags, so continuous
-        # main builds never shadow a real versioned release.
-        #
-        # SHA SOURCE: same trap as the checkout `ref:` above — derive the tag
-        # from `github.event.workflow_run.head_sha`, NEVER from
-        # `git rev-parse` / GITHUB_SHA. In a workflow_run-triggered run those
-        # resolve against THIS workflow's own trigger point, not the commit
-        # ci.yml tested; a plain `git rev-parse` here would silently tag the
-        # image with the wrong sha whenever another push lands on main while
-        # this job is queued or running.
-        #
-        # Both expression values arrive via `env:` and are referenced as
-        # shell variables — never interpolated into the command body.
-        id: img
-        env:
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-          IMAGE="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-          SHA="${HEAD_SHA:0:12}"
-          # Same filter kb-buildstamp's build.rs uses (`--match v[0-9]*`) so
-          # a kb-code-* tag cannot hijack the stamp. `--always` keeps a
-          # tag-less checkout non-empty. Strip one leading v; build.rs does
-          # the same, and identity.version is conventionally bare.
-          VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)"
-          VERSION="${VERSION#v}"
-          {
-            echo "image=${IMAGE}"
-            echo "sha=${SHA}"
-            echo "version=${VERSION}"
-          } >> "$GITHUB_OUTPUT"
-
-      # The Dockerfile takes KB_GIT_SHA and KB_BUILD_VERSION as build args
-      # because its .dockerignore drops .git — it cannot probe either itself,
-      # and both are required (no "unknown" default). It also
-      # already carries the OCI labels (title/description/source/licenses/
-      # version), including
-      # org.opencontainers.image.source=https://github.com/nicolasacchi/kb,
-      # which is what links each ghcr package back to this repository; no
-      # `labels:` input is needed here.
-      #
-      # provenance:false — buildx would otherwise attach a provenance
-      # attestation, turning each push into an image index with extra
-      # unknown/unknown manifests. That is noise for these two packages
-      # (ghcr-gc.yml prunes by version) and a change from the plain
-      # `docker build`/`docker push` shape these tags have always had.
-      #
-      # No registry/gha layer cache on purpose: a cache of a full Rust release
-      # build is many GB against the repository's 10 GB Actions-cache cap,
-      # which ci.yml's rust-cache entries already live inside — buying warm
-      # image builds by evicting every PR's compile cache is the wrong trade.
-      - name: Build + push ${{ matrix.label }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ./Dockerfile
-          target: ${{ matrix.target }}
-          push: true
-          provenance: false
-          build-args: |
-            KB_GIT_SHA=${{ steps.img.outputs.sha }}
-            KB_BUILD_VERSION=${{ steps.img.outputs.version }}
-          tags: ${{ steps.img.outputs.image }}${{ matrix.suffix }}:main-${{ steps.img.outputs.sha }}
-
-      - name: Report what was published
-        env:
-          IMAGE: ${{ steps.img.outputs.image }}
-          SUFFIX: ${{ matrix.suffix }}
-          SHA: ${{ steps.img.outputs.sha }}
-        run: |
-          set -euo pipefail
-          echo "pushed ${IMAGE}${SUFFIX}:main-${SHA}" >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/image.yml
+    with:
+      label: ${{ matrix.label }}
+      target: ${{ matrix.target }}
+      suffix: ${{ matrix.suffix }}
+      # THE TRAP: in a `workflow_run`-triggered run GITHUB_SHA is whatever
+      # commit sits at the tip of main RIGHT NOW, not the commit ci.yml just
+      # tested. Those two differ when another push lands between ci.yml
+      # finishing and this run starting. The only correct commit is
+      # `github.event.workflow_run.head_sha`: the exact sha the upstream ci.yml
+      # run graded. Never substitute GITHUB_SHA here.
+      sha: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+      branch: ${{ github.event.workflow_run.head_branch || 'main' }}
+      promoted_from: ${{ inputs.promoted_from }}

@@ -21,7 +21,8 @@
 //! touched. `section_id` is the runtime's live DOM heading id, shared with
 //! the TOC mini-spy so the SPA heatmap joins on it.
 
-use serde::Serialize;
+use crate::lists::{ReadOverride, ReadState};
+use serde::{Deserialize, Serialize};
 
 /// Words-per-minute baseline for the expected-reading-time estimate. A
 /// deliberately middling silent-reading speed; the classifier only needs to
@@ -38,26 +39,364 @@ pub const MIN_EXPECTED_MS: i64 = 500;
 pub const FULLY_READ_PCT: u8 = 95;
 /// How many sections the interest ranking (`top_sections`) returns.
 pub const TOP_SECTIONS: usize = 5;
+/// A visit that ended longer ago than this belongs to an earlier reading
+/// session ("new since your last visit" measures from its end).
+pub const SESSION_GAP_SECS: i64 = 4 * 60 * 60;
 
-/// Coarse per-artifact reading rollup, batched across the whole `history`
-/// table for search filtering + sort (Q-track). Built from the *newest*
-/// open visit's scroll completion — deliberately cheaper than a full
-/// [`ReadingSummary`] (no per-section `reading_sections` work), matching
-/// the scroll-based signal the SPA reading-chip already shows. A list
-/// `read_override` is overlaid on top (override wins, mirroring
-/// [`crate::lists::derive_read_state`]). Computed read-only over the
-/// `history` and `list_entries` tables, so it never mutates storage or
-/// bumps the index generation (root invariants #8 / #15 / #19).
+/// A read/unread mark a person set by hand on a whole document.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadMark {
+    Read,
+    Unread,
+}
+
+impl ReadMark {
+    /// Stable form in sqlite, on the wire and in form fields.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReadMark::Read => "read",
+            ReadMark::Unread => "unread",
+        }
+    }
+}
+
+impl std::str::FromStr for ReadMark {
+    type Err = crate::Error;
+
+    fn from_str(s: &str) -> crate::Result<Self> {
+        match s {
+            "read" => Ok(ReadMark::Read),
+            "unread" => Ok(ReadMark::Unread),
+            _ => Err(crate::Error::BadRequest(format!(
+                "invalid read mark: {s:?} (expected one of: read | unread)"
+            ))),
+        }
+    }
+}
+
+/// Where one person is in one document (table `reading_places`): one row per
+/// `(artifact, user)`, written by the website and by the reader surface, and
+/// outliving the visits it came from.
+///
+/// Percentages count words. `pct` follows the person, also backwards;
+/// `max_pct` is the furthest point and only grows. While `mark` is
+/// [`ReadMark::Unread`] every reader of the row sees the start of the document
+/// ([`Self::visible`]); the hidden values stay stored so that clearing the
+/// mark brings them back.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReadingPlace {
+    /// Live heading id of the section the person is in.
+    pub section_id: Option<String>,
+    pub pct: u8,
+    pub max_pct: u8,
+    pub mark: Option<ReadMark>,
+    /// Unix seconds: replies up to here have been seen on the reader.
+    pub answers_seen_at: i64,
+    /// Unix seconds of the last move or mark.
+    pub updated_at: i64,
+}
+
+impl ReadingPlace {
+    /// Has the document been read into? A row can also exist only for its
+    /// mark or for `answers_seen_at`.
+    pub fn started(&self) -> bool {
+        self.section_id.is_some() || self.max_pct > 0
+    }
+
+    /// The place as everybody but the store sees it: marked unread means back
+    /// at the start.
+    pub fn visible(self) -> Self {
+        if self.mark == Some(ReadMark::Unread) {
+            Self {
+                section_id: None,
+                pct: 0,
+                max_pct: 0,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The row a new move starts from. Reading on under an unread mark is a
+    /// fresh start: the mark and the hidden values go.
+    fn for_move(&self) -> Self {
+        if self.mark == Some(ReadMark::Unread) {
+            Self {
+                answers_seen_at: self.answers_seen_at,
+                ..Self::default()
+            }
+        } else {
+            self.clone()
+        }
+    }
+}
+
+/// One page turn of the reader surface: the page `sections` was left, the
+/// person is now at `section_id` / `pct`.
+#[derive(Debug, Clone)]
+pub struct ReadingTurn {
+    pub artifact_id: String,
+    pub user: String,
+    /// Live heading id at the start of the page the person turned to.
+    pub section_id: Option<String>,
+    /// Share of the words that lies before that page; 100 for "Finished".
+    pub pct: u8,
+    pub words_done: u32,
+    pub words_total: u32,
+    /// The sections with text on the page that was left, in document order.
+    pub sections: Vec<TurnSection>,
+    /// How long that page was open.
+    pub page_ms: i64,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnSection {
+    pub section_id: String,
+    /// 0-based position in the document.
+    pub idx: i64,
+    pub text: String,
+    pub level: i64,
+    /// Words of the whole section, not only of the part on this page.
+    pub words: i64,
+    /// The section's last part was on this page.
+    pub ended: bool,
+}
+
+impl ReadingTurn {
+    /// The place after this turn: it follows the person, also after going
+    /// back; the furthest point only grows; an unread mark is cleared, a read
+    /// mark stays (reading a document again does not un-read it).
+    pub fn place_after(&self, old: &ReadingPlace) -> ReadingPlace {
+        let base = old.for_move();
+        let pct = self.pct.min(100);
+        ReadingPlace {
+            section_id: self.section_id.clone(),
+            pct,
+            max_pct: base.max_pct.max(pct),
+            updated_at: self.now,
+            ..base
+        }
+    }
+}
+
+/// Dwell to store for a section after one page of it was left. `share_ms` is
+/// its part of the page's time. Next is an explicit "I have read this", so a
+/// section that ended counts as read however short the time was; one that goes
+/// on stays below the limit until its last page is left.
+pub fn turn_dwell(prev_ms: i64, prev_enters: i64, share_ms: i64, words: i64, ended: bool) -> i64 {
+    let limit = read_threshold_ms(words);
+    let dwell = prev_ms.saturating_add(share_ms.max(0));
+    if ended || classify(prev_ms, words, prev_enters) == SectionState::Read {
+        dwell.max(limit)
+    } else {
+        dwell.min(limit - 1)
+    }
+}
+
+/// What a website visit has shown so far, as stored: cumulative counters per
+/// section, in document order.
+#[derive(Debug, Clone, Default)]
+pub struct VisitProgress {
+    pub started_at: i64,
+    /// The section the person is in.
+    pub last_section: Option<String>,
+    /// Current and furthest scroll depth in percent; used only for a document
+    /// without headings.
+    pub scroll_pct: u8,
+    pub scroll_max_pct: u8,
+    /// The end of the document has been in view.
+    pub reached_end: bool,
+    /// The place was moved on the reader surface after this visit began, so
+    /// what the visit has counted may be older than that move.
+    pub superseded: bool,
+    pub sections: Vec<VisitSection>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VisitSection {
+    pub section_id: String,
+    pub words: i64,
+    pub content_px: i64,
+    pub dwell_ms: i64,
+    pub enters: i64,
+}
+
+/// Move a place after a website beacon, or `None` when nothing changes.
+///
+/// The furthest point is the words before the furthest section that was
+/// entered, plus that section's own once it counts as read; the end of the
+/// document in view makes it 100. It only grows.
+///
+/// The place moves forward freely. It moves back only to a section after the
+/// first one that was really read in this visit, by a person who has moved in
+/// it: a page load starts at the top and must not take the place along. A
+/// superseded visit moves it only past the furthest point, which is certainly
+/// new.
+///
+/// Counters are cumulative per visit, so under an unread mark only a visit
+/// opened after the mark counts, and only once it got somewhere.
+pub fn place_after_visit(
+    old: &ReadingPlace,
+    visit: &VisitProgress,
+    now: i64,
+) -> Option<ReadingPlace> {
+    let marked_unread = old.mark == Some(ReadMark::Unread);
+    if marked_unread && visit.started_at <= old.updated_at {
+        return None;
+    }
+    let mut new = old.for_move();
+    let mut furthest: u8 = if visit.reached_end { 100 } else { 0 };
+    // From here on a position counts as a move forward.
+    let ahead = if visit.superseded {
+        new.max_pct.saturating_add(1)
+    } else {
+        new.pct
+    };
+    if visit.sections.is_empty() {
+        furthest = furthest.max(visit.scroll_max_pct);
+        if visit.scroll_pct >= ahead {
+            new.pct = visit.scroll_pct;
+        }
+    } else {
+        let sum = |f: fn(&VisitSection) -> i64| -> i64 {
+            visit.sections.iter().map(|s| f(s).max(0)).sum()
+        };
+        // Words, else pixels, else every section counts the same.
+        let weight: fn(&VisitSection) -> i64 = if sum(|s| s.words) > 0 {
+            |s| s.words
+        } else if sum(|s| s.content_px) > 0 {
+            |s| s.content_px
+        } else {
+            |_| 1
+        };
+        let total = sum(weight);
+        let moved = visit.sections.iter().filter(|s| s.enters > 0).count() > 1;
+        let mut before = 0;
+        for (i, s) in visit.sections.iter().enumerate() {
+            let own = weight(s).max(0);
+            if s.enters > 0 {
+                let read = classify(s.dwell_ms, s.words, s.enters) == SectionState::Read;
+                let start = pct(before, total);
+                furthest = furthest.max(if read {
+                    pct(before + own, total)
+                } else {
+                    start
+                });
+                if visit.last_section.as_deref() == Some(s.section_id.as_str())
+                    && (start >= ahead || (i > 0 && read && moved && !visit.superseded))
+                {
+                    new.section_id = Some(s.section_id.clone());
+                    new.pct = start;
+                }
+            }
+            before += own;
+        }
+    }
+    if marked_unread && furthest == 0 {
+        return None;
+    }
+    new.max_pct = new.max_pct.max(furthest).max(new.pct);
+    if !marked_unread
+        && (&new.section_id, new.pct, new.max_pct) == (&old.section_id, old.pct, old.max_pct)
+    {
+        return None;
+    }
+    new.updated_at = now;
+    Some(new)
+}
+
+/// State and percentage of one document for one person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocState {
+    pub state: ReadState,
+    pub pct: u8,
+}
+
+/// THE rule for a document's state and percentage. Every list of the website
+/// and every page of the reader surface gets both from here:
+///
+/// 1. the mark on the document,
+/// 2. the mark on a reading-list entry of it (`list_mark`),
+/// 3. the furthest point, read at [`FULLY_READ_PCT`].
+///
+/// The furthest point is the place's. `scrolled` (the furthest scroll depth
+/// over all visits, `None` when never opened) stands in only while no place
+/// exists: a document opened a moment ago, or a corpus that records no
+/// reading.
+pub fn doc_state(
+    place: Option<&ReadingPlace>,
+    list_mark: Option<ReadOverride>,
+    scrolled: Option<u8>,
+) -> DocState {
+    match place.and_then(|p| p.mark) {
+        Some(ReadMark::Read) => {
+            return DocState {
+                state: ReadState::Read,
+                pct: 100,
+            }
+        }
+        Some(ReadMark::Unread) => {
+            return DocState {
+                state: ReadState::Unread,
+                pct: 0,
+            }
+        }
+        None => {}
+    }
+    let furthest = place
+        .filter(|p| p.started())
+        .map(|p| p.max_pct)
+        .or(scrolled);
+    match (list_mark, furthest) {
+        (Some(ReadOverride::Read), f) => DocState {
+            state: ReadState::Read,
+            pct: f.unwrap_or(100),
+        },
+        (Some(ReadOverride::Unread), f) => DocState {
+            state: ReadState::Unread,
+            pct: f.unwrap_or(0),
+        },
+        (None, Some(pct)) => DocState {
+            state: if pct >= FULLY_READ_PCT {
+                ReadState::Read
+            } else {
+                ReadState::InProgress
+            },
+            pct,
+        },
+        (None, None) => DocState {
+            state: ReadState::Unread,
+            pct: 0,
+        },
+    }
+}
+
+/// Did the document change after the person last opened it? `false` when
+/// either time is unknown.
+pub fn changed_since(mtime_unix: Option<i64>, last_read_unix: Option<i64>) -> bool {
+    matches!((mtime_unix, last_read_unix), (Some(m), Some(r)) if m > r)
+}
+
+/// Coarse per-artifact reading rollup, batched for search filtering + sort,
+/// the library and the reader surface. State and percentage come from
+/// [`doc_state`]; deliberately cheaper than a full [`ReadingSummary`] (no
+/// per-section `reading_sections` work). Computed read-only over
+/// `reading_places`, `history` and `list_entries`, so it never mutates storage
+/// or bumps the index generation (root invariants #8 / #15 / #19).
 #[derive(Debug, Clone)]
 pub struct ReadRollup {
-    /// `started_at` of the most-recent open visit; `None` for an artifact
-    /// that was never opened but carries a list `read_override`.
+    /// `started_at` of the most-recent open visit; the place's last move when
+    /// retention has pruned the visits; `None` for an artifact that was never
+    /// opened but carries a mark.
     pub last_opened_unix: Option<i64>,
-    /// Furthest scroll completion of the latest visit, `0..=100`.
+    /// The furthest point, `0..=100`.
     pub completion_pct: u8,
-    /// Whole-artifact read state: the override when set, else derived from
-    /// `completion_pct` (`>= FULLY_READ_PCT` ⇒ Read, opened ⇒ InProgress).
-    pub state: crate::lists::ReadState,
+    /// Whole-artifact read state.
+    pub state: ReadState,
 }
 
 /// How thoroughly the reader engaged with one section.
@@ -101,12 +440,16 @@ pub fn classify(dwell_ms: i64, words: i64, enters: i64) -> SectionState {
     if enters <= 0 {
         return SectionState::Unseen;
     }
-    let threshold = (expected_ms(words) as f64 * READ_FRACTION) as i64;
-    if dwell_ms >= threshold {
+    if dwell_ms >= read_threshold_ms(words) {
         SectionState::Read
     } else {
         SectionState::Skim
     }
+}
+
+/// Dwell at which a section of `words` words counts as read.
+fn read_threshold_ms(words: i64) -> i64 {
+    (expected_ms(words) as f64 * READ_FRACTION) as i64
 }
 
 /// One stored `reading_sections` row — the merge input to [`summarize`].
@@ -127,7 +470,8 @@ pub struct ReadingSectionRow {
 
 /// Per-visit roll-up taken from the history `open` row — the other
 /// [`summarize`] input. `scroll_y_max`/`scroll_max` give the scroll-depth
-/// completion; `active_ms`/`last_section` give active time + the stop-point.
+/// completion (pixels for a website visit, words for a reader visit);
+/// `active_ms`/`last_section` give active time + the stop-point.
 #[derive(Debug, Clone)]
 pub struct VisitRollup {
     pub visit_id: i64,
@@ -137,6 +481,9 @@ pub struct VisitRollup {
     pub scroll_max: i64,
     pub active_ms: i64,
     pub last_section: Option<String>,
+    /// Words of the whole document, known for a reader visit. Such a visit
+    /// stores only the sections it has left, so their sum is not the total.
+    pub words_total: Option<i64>,
 }
 
 /// One section in a [`ReadingSummary`], merged across the artifact's visits.
@@ -176,9 +523,15 @@ pub struct StopPoint {
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadingSummary {
-    /// Furthest scroll depth reached, max across visits (the "how far"
-    /// headline + the `--lite` number).
+    /// The furthest point by words (the "how far" headline + the `--lite`
+    /// number), from [`doc_state`].
     pub completion_pct: u8,
+    /// Read state of the whole document, from [`doc_state`].
+    pub state: ReadState,
+    /// The mark set by hand, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub mark: Option<ReadMark>,
     /// Words-weighted fraction of the artifact actually **read** (Read
     /// sections' words / all sections' words) — "how much did they truly
     /// read", distinct from how far they scrolled.
@@ -209,23 +562,24 @@ fn pct(numer: i64, denom: i64) -> u8 {
     p.clamp(0.0, 100.0) as u8
 }
 
-/// Merge an artifact's section rows (across all visits) + per-visit rollups
-/// into a [`ReadingSummary`]. `lite` skips the per-section breakdown +
-/// interest ranking (whole-page numbers only) — the merge is otherwise the
-/// same. Pure: no clocks, no I/O.
+/// Merge an artifact's section rows (across all visits), the per-visit rollups
+/// and the person's place into a [`ReadingSummary`]. `lite` skips the
+/// per-section breakdown and the interest ranking (whole-page numbers only);
+/// the merge is otherwise the same. Pure: no clocks, no I/O.
 pub fn summarize(
     sections: &[ReadingSectionRow],
     visits: &[VisitRollup],
+    place: Option<&ReadingPlace>,
     lite: bool,
 ) -> ReadingSummary {
     use std::collections::HashMap;
 
     // --- per-visit headline numbers -------------------------------------
-    let completion_pct = visits
+    let scrolled = visits
         .iter()
         .map(|v| pct(v.scroll_y_max, v.scroll_max))
-        .max()
-        .unwrap_or(0);
+        .max();
+    let doc = doc_state(place, None, scrolled);
     let active_ms_total: i64 = visits.iter().map(|v| v.active_ms).sum();
     let visit_count = visits.len() as u32;
     let first_read_at = visits.iter().map(|v| v.started_at).min();
@@ -278,7 +632,11 @@ pub fn summarize(
     merged.sort_by_key(|s| (s.section_idx, s.section_id.clone()));
 
     // --- words-weighted read fraction -----------------------------------
-    let total_words: i64 = merged.iter().map(|s| s.words.max(0)).sum();
+    let known_words: i64 = merged.iter().map(|s| s.words.max(0)).sum();
+    let total_words = visits
+        .iter()
+        .filter_map(|v| v.words_total)
+        .fold(known_words, i64::max);
     let read_words: i64 = merged
         .iter()
         .filter(|s| s.state == SectionState::Read)
@@ -343,9 +701,11 @@ pub fn summarize(
     };
 
     ReadingSummary {
-        completion_pct,
+        completion_pct: doc.pct,
+        state: doc.state,
+        mark: place.and_then(|p| p.mark),
         read_pct,
-        is_fully_read: completion_pct >= FULLY_READ_PCT,
+        is_fully_read: doc.state == ReadState::Read,
         active_ms_total,
         visit_count,
         first_read_at,
@@ -362,8 +722,9 @@ pub fn summarize(
 /// visit" and "the row a new open would resume" can never drift apart.
 pub const VISIT_GAP_SECS: i64 = 30 * 60;
 
-/// One web-class visit (`history.kind = 'open'`, `source` NULL or `web`) —
-/// the input to [`since_visit_baseline`].
+/// One visit by a person (`history.kind = 'open'` from the website or the
+/// reader surface, never an agent's `cli` open) — the input to
+/// [`since_visit_baseline`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebVisit {
     pub id: i64,
@@ -382,7 +743,7 @@ pub struct SinceVisitBaseline {
 }
 
 /// Pure baseline rule for the since-visit banner (#19: an open is a visit,
-/// not a read). `visits` is the caller's web visits for one artifact, newest
+/// not a read). `visits` is the caller's visits for one artifact, newest
 /// first by `(started_at, id)`; only the first two are consulted.
 ///
 /// A visit is *live* iff `now - updated_at < VISIT_GAP_SECS` — exactly the
@@ -452,6 +813,7 @@ mod tests {
             scroll_max: smax,
             active_ms: active,
             last_section: last.map(str::to_string),
+            words_total: None,
         }
     }
 
@@ -480,7 +842,7 @@ mod tests {
 
     #[test]
     fn summarize_empty_is_zero() {
-        let s = summarize(&[], &[], false);
+        let s = summarize(&[], &[], None, false);
         assert_eq!(s.completion_pct, 0);
         assert_eq!(s.read_pct, 0);
         assert!(!s.is_fully_read);
@@ -500,7 +862,7 @@ mod tests {
             row("appendix", 3, 200, 0, 0),    // unseen (entered 0)
         ];
         let visits = vec![visit(1, 5_000, 620, 1000, 105_000, Some("risks"))];
-        let s = summarize(&rows, &visits, false);
+        let s = summarize(&rows, &visits, None, false);
 
         assert_eq!(s.visit_count, 1);
         assert_eq!(s.completion_pct, 62); // 620/1000
@@ -543,7 +905,7 @@ mod tests {
             visit(1, 1_000, 500, 1000, 12_000, Some("risks")),
             visit(2, 9_000, 1000, 1000, 30_000, Some("risks")),
         ];
-        let s = summarize(&rows, &visits, false);
+        let s = summarize(&rows, &visits, None, false);
         assert_eq!(s.visit_count, 2);
         assert_eq!(s.completion_pct, 100); // visit 2 reached the bottom
         assert!(s.is_fully_read);
@@ -559,12 +921,209 @@ mod tests {
     fn summarize_lite_omits_sections() {
         let rows = vec![row("a", 0, 200, 60_000, 1)];
         let visits = vec![visit(1, 1, 1000, 1000, 60_000, Some("a"))];
-        let s = summarize(&rows, &visits, true);
+        let s = summarize(&rows, &visits, None, true);
         assert!(s.sections.is_empty());
         assert!(s.top_sections.is_empty());
         // whole-page numbers still computed
         assert_eq!(s.completion_pct, 100);
         assert_eq!(s.visit_count, 1);
+    }
+
+    // ---- places -------------------------------------------------------
+
+    fn vs(id: &str, words: i64, dwell_ms: i64, enters: i64) -> VisitSection {
+        VisitSection {
+            section_id: id.into(),
+            words,
+            content_px: words * 5,
+            dwell_ms,
+            enters,
+        }
+    }
+
+    fn at(section: &str, pct: u8, max_pct: u8) -> ReadingPlace {
+        ReadingPlace {
+            section_id: Some(section.into()),
+            pct,
+            max_pct,
+            updated_at: 100,
+            ..Default::default()
+        }
+    }
+
+    /// Four sections of 100 words (read from 15 s on), the person in `last`.
+    fn visit_of(last: &str, seen: [(i64, i64); 4]) -> VisitProgress {
+        VisitProgress {
+            started_at: 200,
+            last_section: Some(last.into()),
+            sections: ["a", "b", "c", "d"]
+                .iter()
+                .zip(seen)
+                .map(|(id, (dwell, enters))| vs(id, 100, dwell, enters))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_visit_counts_words_before_the_furthest_section_and_its_own_once_read() {
+        let v = visit_of("c", [(20_000, 1), (1_000, 1), (1_000, 1), (0, 0)]);
+        let p = place_after_visit(&ReadingPlace::default(), &v, 300).unwrap();
+        assert_eq!(p.section_id.as_deref(), Some("c"));
+        assert_eq!((p.pct, p.max_pct), (50, 50));
+        // Staying in `c` long enough reads it; the person has not moved.
+        let v = visit_of("c", [(20_000, 1), (1_000, 1), (15_000, 1), (0, 0)]);
+        let p = place_after_visit(&p, &v, 310).unwrap();
+        assert_eq!((p.pct, p.max_pct), (50, 75));
+        // The same beacon again changes nothing.
+        assert_eq!(place_after_visit(&p, &v, 320), None);
+        // The end in view completes the document, however long the last
+        // section is.
+        let end = VisitProgress {
+            reached_end: true,
+            ..v
+        };
+        assert_eq!(place_after_visit(&p, &end, 330).unwrap().max_pct, 100);
+    }
+
+    #[test]
+    fn a_load_at_the_top_keeps_the_place_and_reading_an_earlier_section_moves_it() {
+        let old = at("c", 50, 75);
+        // Reloaded, and left at the top for a minute.
+        let top = visit_of("a", [(60_000, 1), (0, 0), (0, 0), (0, 0)]);
+        assert_eq!(place_after_visit(&old, &top, 300), None);
+        // Scrolled past `b`: still no move back.
+        let pass = visit_of("b", [(60_000, 1), (500, 1), (0, 0), (0, 0)]);
+        assert_eq!(place_after_visit(&old, &pass, 300), None);
+        // `b` was read again: the place follows, the furthest point stays.
+        let again = visit_of("b", [(1_000, 1), (15_000, 1), (0, 0), (0, 0)]);
+        let p = place_after_visit(&old, &again, 300).unwrap();
+        assert_eq!(p.section_id.as_deref(), Some("b"));
+        assert_eq!((p.pct, p.max_pct), (25, 75));
+    }
+
+    #[test]
+    fn a_visit_older_than_the_last_move_on_the_reader_only_moves_past_the_furthest_point() {
+        let old = at("b", 25, 50);
+        let seen = [(20_000, 1), (20_000, 1), (20_000, 1), (1_000, 1)];
+        let stale = |last| VisitProgress {
+            superseded: true,
+            ..visit_of(last, seen)
+        };
+        // Neither back nor to where it had been before.
+        for last in ["a", "c"] {
+            let p = place_after_visit(&old, &stale(last), 300).unwrap();
+            assert_eq!((p.section_id.as_deref(), p.pct), (Some("b"), 25));
+        }
+        let p = place_after_visit(&old, &stale("d"), 300).unwrap();
+        assert_eq!((p.section_id.as_deref(), p.pct), (Some("d"), 75));
+    }
+
+    #[test]
+    fn a_document_without_headings_goes_by_its_scroll_depth() {
+        let v = VisitProgress {
+            started_at: 200,
+            scroll_pct: 30,
+            scroll_max_pct: 60,
+            ..Default::default()
+        };
+        let p = place_after_visit(&ReadingPlace::default(), &v, 300).unwrap();
+        assert_eq!((p.section_id, p.pct, p.max_pct), (None, 30, 60));
+    }
+
+    #[test]
+    fn an_unread_mark_hides_the_place_until_a_later_visit_gets_somewhere() {
+        let marked = ReadingPlace {
+            mark: Some(ReadMark::Unread),
+            answers_seen_at: 7,
+            ..at("c", 50, 75)
+        };
+        let seen = marked.clone().visible();
+        assert_eq!((seen.section_id, seen.pct, seen.max_pct), (None, 0, 0));
+        let far = visit_of("c", [(20_000, 1), (1_000, 1), (1_000, 1), (0, 0)]);
+        // The visit that was open when the mark was set (at 100).
+        let same_visit = VisitProgress {
+            started_at: 90,
+            ..far.clone()
+        };
+        assert_eq!(place_after_visit(&marked, &same_visit, 300), None);
+        // A later one, still at the top.
+        let top = visit_of("a", [(1_000, 1), (0, 0), (0, 0), (0, 0)]);
+        assert_eq!(place_after_visit(&marked, &top, 300), None);
+        // Further down: the mark goes and the old percentage does not return.
+        let p = place_after_visit(&marked, &far, 300).unwrap();
+        assert_eq!((p.mark, p.pct, p.max_pct), (None, 50, 50));
+        assert_eq!(p.answers_seen_at, 7);
+    }
+
+    #[test]
+    fn doc_state_puts_the_document_mark_before_the_list_mark_before_the_percentage() {
+        let of = |place: Option<&ReadingPlace>, list, scrolled| {
+            let d = doc_state(place, list, scrolled);
+            (d.state, d.pct)
+        };
+        let half = at("b", 10, 50);
+        let done = at("b", 10, 95);
+        let read = ReadingPlace {
+            mark: Some(ReadMark::Read),
+            ..half.clone()
+        };
+        let unread = ReadingPlace {
+            mark: Some(ReadMark::Unread),
+            ..done.clone()
+        };
+        assert_eq!(of(None, None, None), (ReadState::Unread, 0));
+        assert_eq!(of(None, None, Some(0)), (ReadState::InProgress, 0));
+        // The place decides, not the scroll depth of some visit.
+        assert_eq!(of(Some(&half), None, Some(99)), (ReadState::InProgress, 50));
+        assert_eq!(of(Some(&done), None, None), (ReadState::Read, 95));
+        assert_eq!(
+            of(Some(&done), Some(ReadOverride::Unread), None),
+            (ReadState::Unread, 95)
+        );
+        assert_eq!(
+            of(Some(&read), Some(ReadOverride::Unread), None),
+            (ReadState::Read, 100)
+        );
+        assert_eq!(
+            of(Some(&unread), Some(ReadOverride::Read), Some(99)),
+            (ReadState::Unread, 0)
+        );
+        // A row that only remembers seen answers says nothing about reading.
+        let answers = ReadingPlace {
+            answers_seen_at: 9,
+            ..Default::default()
+        };
+        assert_eq!(
+            of(Some(&answers), None, Some(40)),
+            (ReadState::InProgress, 40)
+        );
+        assert_eq!(of(Some(&answers), None, None), (ReadState::Unread, 0));
+    }
+
+    #[test]
+    fn a_section_left_on_the_reader_is_read_only_with_its_last_page() {
+        // 200 words are read from 30 s on.
+        let first = turn_dwell(0, 0, 90_000, 200, false);
+        assert_eq!(classify(first, 200, 1), SectionState::Skim);
+        let last = turn_dwell(0, 0, 500, 200, true);
+        assert_eq!(classify(last, 200, 1), SectionState::Read);
+        // Turning an early page of a section already read leaves it read.
+        assert!(turn_dwell(last, 1, 10, 200, false) >= last);
+    }
+
+    #[test]
+    fn summarize_counts_a_reader_visit_against_the_whole_document() {
+        // One section of 100 words left, in a document of 1000.
+        let rows = vec![row("intro", 0, 100, 60_000, 1)];
+        let visits = vec![VisitRollup {
+            words_total: Some(1000),
+            ..visit(1, 1, 100, 1000, 60_000, Some("intro"))
+        }];
+        let place = at("body", 10, 10);
+        let s = summarize(&rows, &visits, Some(&place), false);
+        assert_eq!((s.completion_pct, s.read_pct), (10, 10));
+        assert_eq!(s.state, ReadState::InProgress);
     }
 
     // ---- since-visit baseline (IDEA2) ---------------------------------

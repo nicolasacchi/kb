@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import {
   GfxFake, Scenario, backgroundOf, basicScenario, bigScenario, boxDownscale, checkPictures,
@@ -215,6 +215,80 @@ for (const [title, dom] of [
     await waitPictures(page, 1);
     const m2 = await settledMetrics(page);
     expectGood(checkPictures(await shot(page), m2, [t], m2.viewportY, { edgeDev: dom ? 2 : 1 }), 5);
+    expect(opened.errors).toEqual([]);
+  });
+}
+
+// Scrolling through a scroll-back with pictures must cost what scrolling text
+// costs: the terminal-wide contrast option is not written as a picture comes
+// and goes (each write makes xterm rebuild its glyph atlas and repaint every
+// row), the decorations are those of the rows near the viewport (never of
+// every row passed), and a wheel over a picture scrolls like one over text.
+for (const [title, dom] of [
+  ["k scrolling through pictures keeps the terminal stable dom @gfx-dpr1", true],
+  ["k scrolling through pictures keeps the terminal stable webgl @gfx-dpr2", false],
+] as const) {
+  test(title, async ({ page }) => {
+    test.setTimeout(150_000);
+    const { fake, m, opened } = await boot(page, { dom });
+    const sc = bigScenario(fake, m, 2040);
+    fake.push(sc.build());
+    await expect.poll(async () => (await scanAll(page)).length, { timeout: 60_000 }).toBe(4 * 30 * 8);
+    // Land on a picture first: whatever the option is from here on, it must not move again.
+    await scrollToLine(page, sc.truth[3].line0 - 4);
+    await waitPictures(page, 1);
+    const res = await page.evaluate(
+      async ({ step }) => {
+        const host = document.querySelector("[data-kb-term]") as unknown as {
+          __kbTerm: {
+            options: { minimumContrastRatio: number };
+            scrollLines(n: number): void;
+            buffer: { active: { viewportY: number } };
+          };
+        };
+        const t = host.__kbTerm;
+        const overlay = document.querySelector<HTMLElement>(".kbgfx-overlay");
+        const raf = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+        const live = (): number => Number(overlay?.dataset.kbgfxDecosLive ?? "-1");
+        const ratios = new Set<number>();
+        let maxLive = 0;
+        let n = 0;
+        // To the top of the scroll-back, then back to the bottom.
+        for (const dir of [-1, 1]) {
+          for (;;) {
+            const before = t.buffer.active.viewportY;
+            t.scrollLines(dir * step);
+            await raf();
+            await raf();
+            if (t.buffer.active.viewportY === before) break;
+            n += 1;
+            ratios.add(t.options.minimumContrastRatio);
+            maxLive = Math.max(maxLive, live());
+          }
+        }
+        return { n, ratios: Array.from(ratios), maxLive, created: Number(overlay?.dataset.kbgfxDecosCreated ?? "-1") };
+      },
+      { step: 11 },
+    );
+    expect(res.n).toBeGreaterThan(250);
+    expect(res.ratios, "minimumContrastRatio must not change while pictures scroll in and out").toHaveLength(1);
+    // The pictures are 500 lines apart and 8 rows tall: the rows near the viewport never hold more than one.
+    expect(res.maxLive, "live decorations are bounded by the window, not by the distance scrolled").toBeLessThanOrEqual(8);
+    // ... and every picture was decorated again each time it came near.
+    expect(res.created).toBeGreaterThan(4 * 8);
+
+    // A wheel over a picture reaches xterm's scroller.
+    const t = sc.truth[1];
+    await scrollToLine(page, t.line0 - 4);
+    await waitPictures(page, 1);
+    const before = await metrics(page);
+    const at = await page.evaluate(() => {
+      const r = document.querySelector(".kbgfx-overlay .kbgfx-clip")!.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.wheel(0, -300);
+    await expect.poll(async () => (await metrics(page)).viewportY, { timeout: 10_000 }).toBeLessThan(before.viewportY);
     expect(opened.errors).toEqual([]);
   });
 }

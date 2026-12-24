@@ -264,7 +264,12 @@ export function termRow(id: string, o: Record<string, unknown> = {}): Record<str
   };
 }
 
-/** The terminal list with `n` rows (the first is `firstId`, so the fake terminal page still resolves). */
+/**
+ * The terminal list with `n` rows (the first is `firstId`, so the fake terminal page still resolves).
+ * Projects: every fourth row shares ONE long-named project and every other row has a project of its own; at
+ * the sizes the probe seeds (n <= 20) the ended rows (every seventh) each sit alone in theirs. The hub groups
+ * by project, so the probe counts its groups and its drawn rows from this shape: change it here and there together.
+ */
 export async function seedTerminals(page: Page, n: number, firstId = "t-e2e"): Promise<Teardown> {
   const harnesses = ["omp", "claude", "codex"];
   const terms = Array.from({ length: n }, (_, i) =>

@@ -256,3 +256,107 @@ fn comments_grant_is_refused_when_no_corpus_allows_it() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(rows(&fx)[0]["comments"], false);
 }
+
+#[test]
+fn a_link_reads_as_a_listed_user_and_can_stop() {
+    let fx = fixture_with("comment_corpora = [\"docs\"]\nreading_users = [\"alice\"]\n");
+    let v = issue_json(&fx, &["--reads-as", "alice"]);
+    assert_eq!(v["reads_as"], "alice");
+    let id = v["id"].as_str().unwrap().to_string();
+    let list = kb(&fx, &["list"]);
+    let human = String::from_utf8_lossy(&list.stdout).into_owned();
+    assert!(
+        human.contains("READS AS") && human.contains("alice"),
+        "{human}"
+    );
+    // One grant at a time leaves the other alone.
+    let on = kb(&fx, &["set", &id, "--comments", "on"]);
+    assert_eq!(on.status.code(), Some(0));
+    assert_eq!(rows(&fx)[0]["reads_as"], "alice");
+    let off = kb(&fx, &["set", &id, "--reads-as", "off"]);
+    assert_eq!(off.status.code(), Some(0));
+    assert!(rows(&fx)[0]["reads_as"].is_null());
+    assert_eq!(rows(&fx)[0]["comments"], true);
+    // Without a grant to change there is nothing to do.
+    assert_eq!(kb(&fx, &["set", &id]).status.code(), Some(2));
+}
+
+#[test]
+fn reading_as_somebody_the_operator_did_not_list_is_refused() {
+    let fx = fixture_with("reading_users = [\"alice\"]\n");
+    let o = kb(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--reads-as", "bob"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty(), "nothing is printed on refusal");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("reading_users"));
+    let id = issue_json(&fx, &[])["id"].as_str().unwrap().to_string();
+    let o = kb(&fx, &["set", &id, "--reads-as", "bob"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(rows(&fx)[0]["reads_as"].is_null());
+}
+
+#[test]
+fn issue_never_writes_a_reader_link_into_the_guest_directory() {
+    use kb_core::reader_tokens::{self, GUEST};
+    use std::io::Write as _;
+    let append_guest = |fx: &Fx, dir: &std::path::Path| {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fx.d.path().join("kb.toml"))
+            .unwrap();
+        write!(f, "\n[guest]\ntokens_dir = {dir:?}\n").unwrap();
+    };
+    let stderr = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    // Through config: `[guest] tokens_dir` is the reader's own directory.
+    let fx = fixture();
+    let shared = fx.d.path().join("tokens");
+    append_guest(&fx, &shared);
+    let o = kb(&fx, &["issue", "--label", "e", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+    assert!(
+        stderr(&o).contains("guest token directory"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!shared.exists() || std::fs::read_dir(&shared).unwrap().count() == 0);
+
+    // Through --tokens-dir: the guest's directory holds a live key.
+    let fx = fixture();
+    let gdir = fx.d.path().join("gtokens");
+    append_guest(&fx, &gdir);
+    let now = chrono::Utc::now().timestamp();
+    let (_, rec) =
+        reader_tokens::issue(&GUEST, "g", vec!["docs".into()], now, now + 86_400, false).unwrap();
+    reader_tokens::write_record(&gdir, &rec).unwrap();
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "e",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            gdir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+    assert_eq!(reader_tokens::read_all(&GUEST, &gdir).unwrap().len(), 1);
+    // The guest side still lists its key.
+    let g = Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_HOME", fx.d.path().join("home"))
+        .arg("--config")
+        .arg(fx.d.path().join("kb.toml"))
+        .args(["guest", "list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(g.status.code(), Some(0), "{}", stderr(&g));
+    let rows: Value = serde_json::from_slice(&g.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+}

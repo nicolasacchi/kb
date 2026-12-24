@@ -46,6 +46,7 @@
 //! DEGRADED signal for the caller to surface, never a hard failure: `kb-code
 //! backfill` exits 0 either way (see that verb's own doc).
 
+use crate::git::user_git;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -169,10 +170,7 @@ async fn walk_commits(repo_root: &Path, since: Option<i64>) -> Result<Vec<String
             args.push(format!("--since=@{since}"));
         }
         args.push("HEAD".to_string());
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
-            .args(&args)
+        let out = user_git(&repo_root, &args)
             .output()
             .map_err(BackfillError::Spawn)?;
         if !out.status.success() {

@@ -330,6 +330,93 @@ assert_contains "attribution.kb: kb session link scoped with ?kb=" "$out" \
   "$UNUSED_KB_DAEMON/sessions?focus=sess-001&kb=memory"
 stop_mock
 
+# =======================================================================
+# 9. a token is handed to curl through a pipe, never as an argument: any
+#    user of the machine can read another process's arguments
+# =======================================================================
+REAL_CURL="$(command -v curl)"
+SHIM_DIR="$TMPROOT/shim"
+CURL_ARGV_LOG="$TMPROOT/curl-argv.log"
+CURL_HEADER_LOG="$TMPROOT/curl-headers.log"
+mkdir -p "$SHIM_DIR"
+cat >"$SHIM_DIR/curl" <<'EOF'
+#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+  printf '%s\n' "$a" >>"$CURL_ARGV_LOG"
+  case "$a" in
+  @*)
+    a="$(cat "${a#@}")"
+    printf '%s\n' "$a" >>"$CURL_HEADER_LOG"
+    ;;
+  esac
+  args+=("$a")
+done
+exec "$REAL_CURL" "${args[@]}"
+EOF
+chmod +x "$SHIM_DIR/curl"
+export REAL_CURL CURL_ARGV_LOG CURL_HEADER_LOG
+TOKEN="hook-test-token-5f1c"
+printf '%s\n' "$TOKEN" >"$TMPROOT/token"
+
+port="$(free_port)"
+start_mock "$port" "$REPOS_JSON" "$TRAILER_WHY_JSON"
+for via in KB_CODE_TOKEN KB_CODE_TOKEN_FILE; do
+  : >"$CURL_ARGV_LOG"
+  : >"$CURL_HEADER_LOG"
+  value="$TOKEN"
+  [ "$via" = KB_CODE_TOKEN_FILE ] && value="$TMPROOT/token"
+  out="$(
+    unset KB_CODE_TOKEN KB_CODE_TOKEN_FILE
+    export "$via=$value" PATH="$SHIM_DIR:$PATH"
+    run_hook_env "Edit" "$REPO/src/greet.rs" 'println!("hello");' "sess-I-$via" \
+      "http://127.0.0.1:$port" "$UNUSED_KB_DAEMON" "$TMPROOT/xdg-9-$via"
+  )"
+  assert_contains "$via: the hook still injects" "$out" "fixed the gizmo race"
+  assert_eq "$via: curl's arguments do not hold the token" "0" \
+    "$(grep -cF "$TOKEN" "$CURL_ARGV_LOG")"
+  assert_eq "$via: every call carries the header" "2" \
+    "$(grep -cxF "Authorization: Bearer $TOKEN" "$CURL_HEADER_LOG")"
+done
+stop_mock
+
+# =======================================================================
+# 10. a file with nothing to inject is asked about once per session; a
+#     request that failed is asked again
+# =======================================================================
+why_calls() { grep -c '/api/why?' "$CURL_ARGV_LOG"; }
+shimmed_edit() { # <session_id> <daemon url> <xdg dir> [file]
+  (
+    export PATH="$SHIM_DIR:$PATH"
+    run_hook_env "Edit" "$REPO/src/${4:-greet.rs}" 'println!("hello");' "$1" "$2" "$UNUSED_KB_DAEMON" "$3"
+  )
+}
+port="$(free_port)"
+start_mock "$port" "$REPOS_JSON" "$FUZZY_WHY_JSON"
+: >"$CURL_ARGV_LOG"
+out="$(shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10")"
+out="$out$(shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10")"
+assert_empty "miss: two edits of a fuzzy file inject nothing" "$out"
+assert_eq "miss: and ask once" "1" "$(why_calls)"
+shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10" a.rs >/dev/null
+assert_eq "miss: another file is still asked about" "2" "$(why_calls)"
+shimmed_edit "sess-K" "http://127.0.0.1:$port" "$TMPROOT/xdg-10" >/dev/null
+assert_eq "miss: so is the same file in another session" "3" "$(why_calls)"
+[ ! -e "$TMPROOT/xdg-10/kb-code/why-hook-seen-sess-J" ] &&
+  ok "miss: a miss does not count toward the injection cap" ||
+  bad "miss: a miss does not count toward the injection cap"
+stop_mock
+
+LATE_WHY_JSON="$TMPROOT/late-why.json" # absent at first: the mock drops the request
+port="$(free_port)"
+start_mock "$port" "$REPOS_JSON" "$LATE_WHY_JSON"
+out="$(shimmed_edit "sess-L" "http://127.0.0.1:$port" "$TMPROOT/xdg-11")"
+assert_empty "failed request: silent" "$out"
+cp "$TRAILER_WHY_JSON" "$LATE_WHY_JSON"
+out="$(shimmed_edit "sess-L" "http://127.0.0.1:$port" "$TMPROOT/xdg-11")"
+assert_contains "failed request: the next edit asks again and injects" "$out" "fixed the gizmo race"
+stop_mock
+
 echo
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]

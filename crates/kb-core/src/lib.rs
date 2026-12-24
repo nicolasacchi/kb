@@ -3,6 +3,10 @@
 //! No HTTP, no terminal, no CLI. Pure library consumed by `kb-server`
 //! and `kb-cli`.
 
+// Checking that a future built on lance's index code is `Send` goes deeper than
+// the default limit allows for; lancedb raises it for the same reason.
+#![recursion_limit = "256"]
+
 pub mod anchors;
 pub mod atlas;
 pub mod atlas_field;
@@ -18,6 +22,7 @@ pub mod corkboard;
 pub mod dispatch;
 pub mod docs_query;
 pub mod embed;
+pub mod embed_digests;
 pub mod embed_ipc;
 pub(crate) mod eml_text;
 pub mod enrich;
@@ -26,6 +31,7 @@ pub mod events;
 pub mod exclusions;
 pub mod extmap;
 pub mod filestore;
+mod follow;
 pub mod fsx;
 pub mod fusion;
 pub mod graph_report;
@@ -53,6 +59,7 @@ pub mod procrustes;
 pub mod public_mirror;
 pub mod query;
 pub mod reader_html;
+pub mod reader_pages;
 pub mod reader_tokens;
 pub mod reading;
 pub mod relocate;
@@ -68,6 +75,7 @@ pub mod sibling;
 pub mod sidecar_spool;
 pub mod slate;
 pub mod slo;
+pub mod stdio;
 pub mod storage;
 pub mod strutil;
 #[cfg(test)]

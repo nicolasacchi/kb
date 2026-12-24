@@ -545,6 +545,7 @@ fn sibling_hello_from_kb_identity_validates() {
         terminal: kb_server::routes::identity::TerminalIdentity {
             enabled: false,
             files: None,
+            exec: false,
         },
         share: kb_server::routes::identity::ShareIdentity {
             configured: false,
@@ -820,7 +821,7 @@ fn guest_samples_from_real_code_validate() {
     use kb_core::guest::render::{
         Budget, Caps, Code, CorpusView, DocItem, DropItem, DropLimits, DropQuota, DropReceipt,
         DropsView, Hit, Limits, ListView, Manifest, OutlineItem, OutlineView, Problem, PromotedRef,
-        ReadView, SearchView, Withdrawn,
+        ReadView, SearchView, SessionItem, SessionListView, TerminalItem, WaitingFor, Withdrawn,
     };
     let tmp = tempfile::tempdir().unwrap();
 
@@ -860,6 +861,7 @@ fn guest_samples_from_real_code_validate() {
     full.label = Some("cloud-agent".into());
     full.kbs = Some(vec!["docs".into()]);
     full.drop_flag = Some(true);
+    full.sessions_flag = Some(true);
     full.expires = Some(1_769_000_000);
     full.refused = Some(vec!["memory".into()]);
     let full = ledger.append(full).unwrap();
@@ -935,6 +937,7 @@ fn guest_samples_from_real_code_validate() {
         Caps {
             read: true,
             drop: true,
+            sessions: false,
         },
         vec![CorpusView {
             kb: "docs".into(),
@@ -972,8 +975,53 @@ fn guest_samples_from_real_code_validate() {
             id: "0123456789ab".into(),
         }),
     };
+    let with_sessions = manifest
+        .clone()
+        .with_sessions(vec!["alpha".into(), "beta".into()]);
+    let session_item = |waiting: bool| SessionItem {
+        id: "0a1b2c3d-0000-4000-8000-000000000000".into(),
+        project: "alpha".into(),
+        harness: "claude".into(),
+        state: if waiting { "waiting" } else { "working" }.into(),
+        since_secs: 42,
+        name: "a name".into(),
+        branch: Some("main".into()),
+        model: Some("a-model".into()),
+        in_terminal: true,
+        last_line: Some("done".into()),
+        waiting_for: waiting.then(|| WaitingFor {
+            kind: "permission".into(),
+            tool: Some("Bash".into()),
+            summary: Some("run it".into()),
+            question: Some("which?".into()),
+            options: Some(vec!["a".into(), "b".into()]),
+        }),
+        background: waiting.then_some(kb_core::guest::render::BackgroundView {
+            agent: 1,
+            shell: 0,
+            other: 0,
+        }),
+    };
     let bodies: Vec<(&str, Value)> = vec![
         ("manifest", serde_json::to_value(&manifest).unwrap()),
+        (
+            "manifest-sessions",
+            serde_json::to_value(&with_sessions).unwrap(),
+        ),
+        (
+            "sessions",
+            serde_json::to_value(SessionListView::new(
+                1_767_214_800,
+                vec![session_item(true), session_item(false)],
+                Some(vec![TerminalItem {
+                    project: "alpha".into(),
+                    harness: "omp".into(),
+                    started: 1_767_214_000,
+                    ended: false,
+                }]),
+            ))
+            .unwrap(),
+        ),
         (
             "search",
             serde_json::to_value(SearchView::new(
@@ -1090,7 +1138,9 @@ fn guest_samples_from_real_code_validate() {
     let defs = &guest["$defs"];
     let mut union: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
     for (name, v) in &bodies {
-        let def: &str = if *name == "search-empty" {
+        let def: &str = if *name == "manifest-sessions" {
+            "manifest"
+        } else if *name == "search-empty" {
             "search"
         } else if *name == "outline-cut" {
             "outline"

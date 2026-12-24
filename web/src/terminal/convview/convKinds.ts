@@ -78,6 +78,17 @@ export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
   }
 }
 
+/**
+ * How many pictures came with the operator's prompt; 0 for an assistant turn. A picture is a
+ * `system` item, which no filter shows as a row, so the prompt itself says how many there are.
+ */
+export function pictureCount(turn: Pick<Turn, "role" | "items">): number {
+  if (turn.role !== "human") return 0;
+  let n = 0;
+  for (const it of turn.items) if (it.item === "Image") n += 1;
+  return n;
+}
+
 /** The two faces of a `Decision`: the prompt is Claude's, the answer (when given) is mine. */
 export function decisionKinds(item: Extract<Item, { item: "Decision" }>): {
   prompt: "claude";
@@ -296,7 +307,7 @@ interface WorkFace {
  *   - otherwise consecutive faces that are folded and not the find's active hit are a FOLDED run. It
  *     hides its members and every hidden item and time gap after them up to the face that ends it.
  *   - an open face, or the active hit, stands alone and splits the folded runs around it.
- * A run of one face is not grouped.
+ * A run of one face is not grouped. No run crosses into the turn `breakAt`: a line stands before it.
  */
 export function workLayout(
   turns: readonly Turn[],
@@ -304,6 +315,7 @@ export function workLayout(
   overrides: ReadonlyMap<string, FoldOverride>,
   openRuns: ReadonlySet<string>,
   activeKey: string | null,
+  breakAt: string | null = null,
 ): BlockWork {
   const out = new Map<string, { covered: boolean; spans: WorkSpan[] }>();
   const chain: WorkFace[] = [];
@@ -361,6 +373,7 @@ export function workLayout(
   };
   for (let t = 0; t < turns.length; t += 1) {
     const turn = turns[t];
+    if (turn.id === breakAt && chain.length > 0) flush(t - 1, turns[t - 1].items.length);
     const hitHere = activeKey !== null && activeKey.startsWith(`${turn.id}:`);
     for (let i = 0; i < turn.items.length; i += 1) {
       const item = turn.items[i];

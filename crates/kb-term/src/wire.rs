@@ -498,6 +498,11 @@ pub enum ControlMessage {
         profile: Profile,
         /// Resume coordinates, if any.
         resume: Option<ResumeInfo>,
+        /// Most history lines a full join sends; absent = all the profile
+        /// holds. A tap from before the field closes the connection on it
+        /// (see `runner::stream::answered_tap`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
     /// Close a viewer session.
     ViewerClose {
@@ -703,6 +708,18 @@ pub enum Request {
         #[serde(default)]
         grace_secs: Option<u64>,
     },
+    /// Remove the leftovers of a stale entry, and nothing else (BPH-A4). The
+    /// runner runs the kill's holder probe: when no server answers it reaps the
+    /// socket, the session dir and the systemd units exactly as a kill of a
+    /// stale entry does; when the holder answers it refuses with `not-stale`
+    /// and touches nothing. It never sends a key and never stops a holder. A
+    /// runner that predates the op answers `bad-request` (unknown variant
+    /// `reap`), which a caller must treat as a refusal, never as a cue to
+    /// fall back to `kill`.
+    Reap {
+        /// Session id.
+        id: String,
+    },
     /// Resize the session grid.
     Resize {
         /// Session id.
@@ -778,6 +795,40 @@ pub enum Request {
     Grid {
         /// Session id.
         id: String,
+    },
+    /// Whether a session exists: its holder socket is there, answered with
+    /// [`ExistsData`] and without asking the holder. True for exactly the
+    /// sessions `list` shows, a stale one included. An older runner answers
+    /// `bad-request` (unknown variant `exists`).
+    Exists {
+        /// Session id.
+        id: String,
+    },
+    /// Write what the operator puts on a session: a label and a pin. They
+    /// are options of its holder, so they live as long as the session does.
+    /// An absent field is left as it is; the runner answers [`MetaData`],
+    /// both values as they are afterwards. An older runner answers
+    /// `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label. The runner removes control and text-direction
+        /// characters, trims it and cuts it at 40 characters; nothing left
+        /// clears the label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
+    /// Search one text in the screen and the scroll-back of every session,
+    /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
+    /// [`SearchData`], which says how many sessions it did not get to. An
+    /// older runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// A plain text, compared without regard to case: 2 to 200
+        /// characters, no control character.
+        text: String,
     },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
@@ -912,7 +963,7 @@ pub enum Request {
     /// Which harness session each terminal hosts, as the RUNNER can attest
     /// it (DISPREBIND): for every listed terminal the runner reads the
     /// harness's own per-process record and answers [`TermSessionEntry`]s.
-    /// Claude only; every other terminal carries `session_id: null`.
+    /// Claude and omp (OMPATTEST); every other terminal carries `session_id: null`.
     /// READ-ONLY, no arguments. An older runner answers `bad-request`
     /// (unknown variant `term_sessions`).
     TermSessions {},
@@ -944,6 +995,28 @@ pub enum Request {
         /// Byte budget of a backward window (clamped to 16 MiB).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
+    },
+    /// Run ONE command line on the host, in a session's launch working
+    /// directory, outside the harness (EXEC). The runner starts
+    /// `<shell> -c <command>` with the pane's allow-listed environment, no
+    /// terminal and no stdin, and answers [`ExecData`] once the command
+    /// ends or its deadline passes. An expected outcome (a non-zero exit, a
+    /// timeout, a missing shell, both slots taken) is an `ok` reply, never
+    /// an error; only an invalid `command` (`bad-request`) or an unknown
+    /// session is refused. The runner applies limits, not authorization:
+    /// the daemon decides who may ask. An older runner answers
+    /// `bad-request` (unknown variant `exec`).
+    Exec {
+        /// Session id.
+        id: String,
+        /// The command line: not empty after trimming, at most 2000 bytes,
+        /// one line (no control character other than tab).
+        command: String,
+        /// The shell that runs it.
+        shell: ExecShell,
+        /// Wall-clock limit in seconds (default 30, clamped to 1..=120).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
     },
     /// Tell the tap that `viewer` just typed (T18). The phone's composer,
     /// key bar and choice bar travel over REST, not the WebSocket, so the
@@ -979,6 +1052,10 @@ pub enum Request {
         /// Newest marker sequence the client applied (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. It
+        /// counts with `from` too: a resume may still end in a full join.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
 }
 
@@ -991,6 +1068,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "list",
     "launch",
     "kill",
+    "reap",
     "resize",
     "ping",
     "paste",
@@ -1001,6 +1079,9 @@ pub const RUNNER_OPS: &[&str] = &[
     "take_size",
     "release_size",
     "grid",
+    "exists",
+    "set_meta",
+    "search",
     "viewer_open",
     "viewer_close",
     "media",
@@ -1015,6 +1096,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_recent",
     "term_sessions",
     "fs_tail",
+    "exec",
     "typed",
     "stream",
 ];
@@ -1095,6 +1177,54 @@ pub struct GridData {
     pub rows: u16,
     /// Grid owner, if any.
     pub owner: Option<String>,
+}
+
+/// Success payload for `exists` (`{"exists": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistsData {
+    /// Whether the session's holder socket is there.
+    pub exists: bool,
+}
+
+/// Success payload for `set_meta` (`{"label": ..., "pinned": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaData {
+    /// The label, if any.
+    pub label: Option<String>,
+    /// Whether the session is pinned.
+    pub pinned: bool,
+}
+
+/// Success payload for `search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchData {
+    /// The sessions with at least one hit, by id.
+    pub terms: Vec<SearchTerm>,
+    /// How many sessions were searched to the end.
+    pub searched: u32,
+    /// How many were not: they did not answer, or the time was up.
+    pub skipped: u32,
+}
+
+/// The hits of one session in a [`SearchData`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchTerm {
+    /// Session id.
+    pub id: String,
+    /// At most five lines that hold the text, newest first.
+    pub hits: Vec<SearchHit>,
+    /// Whether older lines hold it too.
+    pub more: bool,
+}
+
+/// One line that holds the searched text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// The line, cut to 240 characters around the match.
+    pub text: String,
+    /// How many lines above the last line with text it is (0: it is that
+    /// line).
+    pub from_end: u32,
 }
 
 /// Empty success payload (`{}` for keys / enter / release / resize).
@@ -1301,6 +1431,68 @@ pub struct FsDiffData {
     pub truncated: bool,
 }
 
+/// The shell an `exec` runs its command line with (a closed set; the
+/// runner looks the name up on its own PATH).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecShell {
+    /// POSIX `sh`.
+    Sh,
+    /// `bash`.
+    Bash,
+    /// `zsh`.
+    Zsh,
+}
+
+impl ExecShell {
+    /// The wire string, which is also the program name looked up on PATH.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExecShell::Sh => "sh",
+            ExecShell::Bash => "bash",
+            ExecShell::Zsh => "zsh",
+        }
+    }
+}
+
+/// Outcome of an `exec` (EXEC). Every expected outcome is a typed value of
+/// an `ok` reply, so the relay never turns one into a 5xx.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExecState {
+    /// The command ended by itself; `exit_code` carries its status.
+    Exited,
+    /// The command was ended by a signal it did not get from the runner;
+    /// `signal` carries the number.
+    Signaled,
+    /// The deadline passed and the runner ended the command; `signal` is
+    /// the signal that was needed.
+    TimedOut,
+    /// The requested shell is not on the runner's PATH; nothing ran.
+    ShellNotFound,
+    /// The runner is already running its limit of commands; nothing ran.
+    Busy,
+}
+
+/// Success payload for `exec`. Every field is always present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecData {
+    /// The outcome.
+    pub state: ExecState,
+    /// The exit status; present only for `exited`.
+    pub exit_code: Option<i32>,
+    /// The signal number; present only for `signaled` and `timed-out`.
+    pub signal: Option<i32>,
+    /// Standard output and standard error, interleaved as written, decoded
+    /// lossily as UTF-8 and cut at the output cap.
+    pub output: String,
+    /// True iff the command wrote more than the output cap (the rest was
+    /// discarded).
+    pub truncated: bool,
+    /// Wall time from spawn to reap, in milliseconds (0 when nothing ran).
+    pub duration_ms: u64,
+}
+
 /// Header payload of a successful `media` reply (`{"len": N}`). The
 /// envelope line carrying it is followed on the same connection by
 /// exactly `len` raw picture bytes (never base64).
@@ -1361,6 +1553,24 @@ pub struct SessionInfo {
     /// `fullscreen` terminal, absent means classic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. The three fields are
+/// absent from a row when they are not known (a stale socket, an older
+/// runner); `null` and `false` mean known and not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (`@kb_label`, at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it (`@kb_pinned`).
+    pub pinned: bool,
+    /// The title the program set on its own terminal, cleaned and at most
+    /// 120 characters; `null` when it set none.
+    pub title: Option<String>,
 }
 
 #[cfg(test)]
@@ -1459,6 +1669,143 @@ mod handoff_wire_tests {
         let json = serde_json::to_string(&full).unwrap();
         assert!(json.contains(r#""renderer":"fullscreen""#), "{json}");
         assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), full);
+    }
+
+    /// The label, pin and title of a row are known together or absent
+    /// together: a row from an older runner has none of the three keys, and
+    /// a row that knows them carries an unset one as `null` or `false`.
+    #[test]
+    fn session_info_meta_is_absent_when_unknown_and_explicit_when_unset() {
+        let old = r#"{"id":"abc","harness":"claude","cwd":"/w","started_unix":1,"resume_sid":null,"pane_pid":2,"cols":120,"rows":40,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":1,"anchor_pid":null,"stale":false}"#;
+        let mut info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(info.meta, None);
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
+
+        info.meta = Some(TermMeta::default());
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.ends_with(r#","label":null,"pinned":false,"title":null}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<SessionInfo>(&json).unwrap(), info);
+    }
+}
+
+#[cfg(test)]
+mod exec_wire_tests {
+    use super::*;
+
+    /// The request's exact JSON: `timeout_secs` is omitted when `None`
+    /// and present otherwise, and both shapes parse back to the same value.
+    #[test]
+    fn exec_request_json_is_pinned_and_omits_an_absent_timeout() {
+        let bare = Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "ls -la".to_string(),
+            shell: ExecShell::Sh,
+            timeout_secs: None,
+        };
+        let json = serde_json::to_string(&bare).unwrap();
+        assert_eq!(
+            json,
+            r#"{"op":"exec","id":"abcd1234","command":"ls -la","shell":"sh"}"#
+        );
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), bare);
+
+        let timed = Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "make test".to_string(),
+            shell: ExecShell::Bash,
+            timeout_secs: Some(60),
+        };
+        let json = serde_json::to_string(&timed).unwrap();
+        assert_eq!(
+            json,
+            r#"{"op":"exec","id":"abcd1234","command":"make test","shell":"bash","timeout_secs":60}"#
+        );
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), timed);
+    }
+
+    /// The request is closed: an unknown field, a missing field, a shell
+    /// outside the set or a negative timeout is refused at parse time.
+    #[test]
+    fn exec_request_rejects_unknown_and_missing_fields() {
+        for bad in [
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","extra":1}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/tmp"}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","env":{}}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls"}"#,
+            r#"{"op":"exec","id":"abcd1234","shell":"sh"}"#,
+            r#"{"op":"exec","command":"ls","shell":"sh"}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"Sh"}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","timeout_secs":-1}"#,
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","timeout_secs":"30"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Request>(bad).is_err(),
+                "must be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn exec_shell_and_state_wire_strings_are_pinned() {
+        for (shell, text) in [
+            (ExecShell::Sh, "sh"),
+            (ExecShell::Bash, "bash"),
+            (ExecShell::Zsh, "zsh"),
+        ] {
+            assert_eq!(shell.as_str(), text);
+            assert_eq!(
+                serde_json::to_string(&shell).unwrap(),
+                format!("\"{text}\"")
+            );
+        }
+        for (state, text) in [
+            (ExecState::Exited, "exited"),
+            (ExecState::Signaled, "signaled"),
+            (ExecState::TimedOut, "timed-out"),
+            (ExecState::ShellNotFound, "shell-not-found"),
+            (ExecState::Busy, "busy"),
+        ] {
+            let json = format!("\"{text}\"");
+            assert_eq!(serde_json::to_string(&state).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ExecState>(&json).unwrap(), state);
+        }
+    }
+
+    /// The reply's exact JSON: every field is always present, an absent
+    /// exit code or signal is `null`.
+    #[test]
+    fn exec_data_json_is_pinned_with_every_field_present() {
+        let exited = ExecData {
+            state: ExecState::Exited,
+            exit_code: Some(0),
+            signal: None,
+            output: "hi\n".to_string(),
+            truncated: false,
+            duration_ms: 12,
+        };
+        let json = serde_json::to_string(&exited).unwrap();
+        assert_eq!(
+            json,
+            r#"{"state":"exited","exit_code":0,"signal":null,"output":"hi\n","truncated":false,"duration_ms":12}"#
+        );
+        assert_eq!(serde_json::from_str::<ExecData>(&json).unwrap(), exited);
+
+        let busy = ExecData {
+            state: ExecState::Busy,
+            exit_code: None,
+            signal: None,
+            output: String::new(),
+            truncated: false,
+            duration_ms: 0,
+        };
+        assert_eq!(
+            serde_json::to_string(&busy).unwrap(),
+            r#"{"state":"busy","exit_code":null,"signal":null,"output":"","truncated":false,"duration_ms":0}"#
+        );
     }
 }
 

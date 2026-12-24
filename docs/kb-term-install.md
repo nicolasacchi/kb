@@ -37,10 +37,10 @@ a missing sha256 tool, a failed provenance check, or a `gh` too old to check
 the workflow and the tag aborts before anything is installed;
 `KB_INSECURE_SKIP_VERIFY=1` is the explicit override.
 
-Pin a version instead (for example when the latest kb tag predates kb-term):
+Pin a version instead (v0.52 is the first with a kb-term archive):
 
 ```bash
-KB_VERSION=0.44 sh install-kb-term.sh
+KB_VERSION=0.58 sh install-kb-term.sh
 ```
 
 `install-kb-term.sh` only ships on tags built after kb-term shipped; for a

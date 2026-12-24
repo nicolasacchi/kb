@@ -27,6 +27,8 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 
 const TERM_ID: &str = "abcd1234";
 const OTHER_ID: &str = "efgh5678";
+/// The pane pid [`list_reply`] gives every terminal: a beat binds with it.
+const PANE_PID: i64 = 4242;
 const ENV_TEXT: u8 = 0;
 const ENV_BINARY: u8 = 1;
 
@@ -101,7 +103,7 @@ fn list_reply(ids: &[&str]) -> String {
                 "cwd": "/work/proj",
                 "started_unix": 1234567890,
                 "resume_sid": null,
-                "pane_pid": 4242,
+                "pane_pid": PANE_PID,
                 "cols": 120,
                 "rows": 40,
                 "bracket_paste_flag": true,
@@ -123,6 +125,10 @@ type ReceivedItem = (u8, Vec<u8>);
 
 struct StreamFake {
     conns: Arc<AtomicUsize>,
+    /// Every op the daemon sent, in order (`stream` included).
+    ops: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The scripted replies, open to change while the fake runs.
+    replies: Arc<std::sync::Mutex<HashMap<String, String>>>,
     socket: std::path::PathBuf,
     stream_reqs: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     received: Arc<std::sync::Mutex<Vec<ReceivedItem>>>,
@@ -148,6 +154,31 @@ fn binary_frame(offset: u64, payload: &[u8]) -> Vec<u8> {
     let mut v = offset.to_be_bytes().to_vec();
     v.extend_from_slice(payload);
     v
+}
+
+/// The reply to a one-shot op: its script, or for an unscripted `exists`
+/// what the scripted `list` says about that id (a real runner answers both
+/// from the same holder sockets).
+fn scripted_reply(
+    replies: &HashMap<String, String>,
+    req: &serde_json::Value,
+    unscripted: &str,
+) -> String {
+    let op = req["op"].as_str().unwrap_or_default();
+    if let Some(reply) = replies.get(op) {
+        return reply.clone();
+    }
+    if op == "exists" {
+        let list = replies
+            .get("list")
+            .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .unwrap_or_default();
+        let exists = list["data"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == req["id"]));
+        return format!("{{\"status\":\"ok\",\"data\":{{\"exists\":{exists}}}}}");
+    }
+    unscripted.to_string()
 }
 
 fn spawn_stream_fake(
@@ -195,7 +226,9 @@ fn spawn_stream_fake_busy(
     let received = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (counter, reqs2, received2) = (conns.clone(), stream_reqs.clone(), received.clone());
     let script = Arc::new(script);
-    let replies = Arc::new(replies);
+    let replies = Arc::new(std::sync::Mutex::new(replies));
+    let ops = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (replies2, ops2) = (replies.clone(), ops.clone());
     // One distinct viewer id per stream open, as the real runner mints.
     let viewer_seq = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
@@ -207,7 +240,7 @@ fn spawn_stream_fake_busy(
             counter.fetch_add(1, Ordering::SeqCst);
             let (reqs3, received3) = (reqs2.clone(), received2.clone());
             let script3 = script.clone();
-            let replies3 = replies.clone();
+            let (replies3, ops3) = (replies2.clone(), ops2.clone());
             let viewer_seq3 = viewer_seq.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
@@ -222,6 +255,7 @@ fn spawn_stream_fake_busy(
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+                ops3.lock().unwrap().push(op.clone());
                 if op == "stream" {
                     reqs3.lock().unwrap().push(req);
                     let mut stream = reader.into_inner();
@@ -270,10 +304,11 @@ fn spawn_stream_fake_busy(
                         received3.lock().unwrap().push((kind, body));
                     }
                 } else {
-                    let reply = replies3.get(&op).cloned().unwrap_or_else(|| {
-                        "{\"status\":\"err\",\"code\":\"not_found\",\"message\":\"no script\"}"
-                            .to_string()
-                    });
+                    let reply = scripted_reply(
+                        &replies3.lock().unwrap(),
+                        &req,
+                        "{\"status\":\"err\",\"code\":\"not_found\",\"message\":\"no script\"}",
+                    );
                     let mut stream = reader.into_inner();
                     let _ = stream.write_all(reply.as_bytes()).await;
                     let _ = stream.write_all(b"\n").await;
@@ -283,6 +318,8 @@ fn spawn_stream_fake_busy(
     });
     StreamFake {
         conns,
+        ops,
+        replies,
         socket: sock,
         stream_reqs,
         received,
@@ -437,7 +474,12 @@ async fn ws_http_get(
     body_text(resp).await
 }
 
-async fn mint_ticket(addr: std::net::SocketAddr, id: &str, remote_user: Option<&str>) -> String {
+/// `POST /api/terms/{id}/ticket` as the SPA sends it: status and body.
+async fn post_ticket(
+    addr: std::net::SocketAddr,
+    id: &str,
+    remote_user: Option<&str>,
+) -> (u16, String) {
     let mut req = client()
         .post(format!("{}/api/terms/{id}/ticket", base_url(addr)))
         .header("Origin", origin_header(addr))
@@ -448,7 +490,11 @@ async fn mint_ticket(addr: std::net::SocketAddr, id: &str, remote_user: Option<&
         req = req.header("Remote-User", u);
     }
     let resp = req.send().await.unwrap();
-    let (status, text) = body_text(resp).await;
+    body_text(resp).await
+}
+
+async fn mint_ticket(addr: std::net::SocketAddr, id: &str, remote_user: Option<&str>) -> String {
+    let (status, text) = post_ticket(addr, id, remote_user).await;
     assert_eq!(status, 200, "ticket mint must succeed: {text}");
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["ticket"].as_str().unwrap().to_string()
@@ -555,6 +601,24 @@ async fn ws_read_n(ws: &mut WsStream, n: usize) -> (Vec<Message>, Option<(u16, S
     (data, close)
 }
 
+/// Read `n` data messages with `ws_read_n`'s per-message deadline and
+/// return WITHOUT waiting for a close. Use it when the test does not
+/// assert the close: against a fake that holds the stream open,
+/// `ws_read_n`'s close wait always runs to its full 5 s deadline.
+/// Like `ws_read_n`'s data loop it stops early (fewer than `n`
+/// messages) on a close, a stream end or a timeout, so callers that
+/// need the frames assert the returned length.
+async fn ws_read_data(ws: &mut WsStream, n: usize) -> Vec<Message> {
+    let mut data = Vec::new();
+    while data.len() < n {
+        match ws_next(ws, Duration::from_secs(5)).await {
+            WsOutcome::Data(m) => data.push(m),
+            WsOutcome::Close(..) | WsOutcome::Ended | WsOutcome::TimedOut => break,
+        }
+    }
+    data
+}
+
 // --------------------------------------------------------------------------
 // SSE helper.
 // --------------------------------------------------------------------------
@@ -566,11 +630,13 @@ struct SseTerm {
 }
 
 async fn sse_term_events(addr: std::net::SocketAddr, wait: Duration) -> Vec<SseTerm> {
+    sse_events(addr, "term.created,term.ended,term.state", wait).await
+}
+
+/// Every event of `types` (csv) since the daemon started, read for `wait`.
+async fn sse_events(addr: std::net::SocketAddr, types: &str, wait: Duration) -> Vec<SseTerm> {
     let mut resp = client()
-        .get(format!(
-            "{}/api/events?types=term.created,term.ended,term.state",
-            base_url(addr)
-        ))
+        .get(format!("{}/api/events?types={types}", base_url(addr)))
         .header("last-event-id", "0")
         .send()
         .await
@@ -723,7 +789,7 @@ async fn ws_requires_exact_origin() {
     // None of the refusals consumed the ticket: the same ticket upgrades.
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "same-host Origin must upgrade");
         }
         other => panic!("same-host Origin must upgrade, got {other:?}"),
@@ -777,7 +843,7 @@ async fn ws_ticket_single_use() {
     let ticket = mint_ticket(addr, TERM_ID, None).await;
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1);
             drop(ws);
         }
@@ -794,6 +860,119 @@ async fn ws_ticket_single_use() {
     .await;
     assert_eq!(status, 403, "replayed ticket must refuse");
     assert_problem(&text, "terminal-ticket-invalid");
+}
+
+// --------------------------------------------------------------------------
+// What a mint costs the runner, and how an ended terminal is refused.
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn ticket_mints_ask_about_one_terminal_and_never_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let fake = spawn_stream_fake(tmp.path(), replies, vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    let first = mint_ticket(addr, TERM_ID, None).await;
+    let second = mint_ticket(addr, TERM_ID, None).await;
+    assert_ne!(first, second);
+    assert_eq!(*fake.ops.lock().unwrap(), ["exists", "exists"]);
+
+    // An unknown terminal keeps its 404, also when the runner refuses an id
+    // its own grammar does not allow.
+    let (status, text) = post_ticket(addr, "zzzz9999", None).await;
+    assert_eq!(status, 404, "{text}");
+    assert_problem(&text, "terminal-not-found");
+    fake.replies.lock().unwrap().insert(
+        "exists".to_string(),
+        r#"{"status":"err","code":"invalid-id","message":"invalid session id"}"#.to_string(),
+    );
+    let (status, text) = post_ticket(addr, "abc", None).await;
+    assert_eq!(status, 404, "{text}");
+    assert_problem(&text, "terminal-not-found");
+    assert_eq!(*fake.ops.lock().unwrap(), ["exists"; 4]);
+}
+
+/// A terminal that ended while a tab was away: the open attempt already
+/// under way is refused with the typed 404, and so is the next mint. The
+/// mint is the refusal the web client reads (a refused upgrade is only a
+/// bare close to a browser): `terminal-not-found` there is "ended".
+#[tokio::test]
+async fn a_terminal_that_ended_is_refused_at_the_upgrade_and_at_the_next_mint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let fake = spawn_stream_fake_mode(tmp.path(), replies, vec![], true, Some("not-found"));
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    // The daemon has listed the terminal, so its own directory knows it.
+    let resp = client()
+        .get(format!("{}/api/terms", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains(TERM_ID), "{text}");
+
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    // It ends: the runner lists the other terminal only.
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("list".to_string(), list_reply(&[OTHER_ID]));
+    let origin = origin_header(addr);
+    let (status, text) = ws_http_get(addr, TERM_ID, &ticket, None, Some(&origin), None).await;
+    assert_eq!(status, 404, "{text}");
+    assert_problem(&text, "terminal-not-found");
+    let (status, text) = post_ticket(addr, TERM_ID, None).await;
+    assert_eq!(
+        status, 404,
+        "a remembered terminal is not minted for: {text}"
+    );
+    assert_problem(&text, "terminal-not-found");
+    mint_ticket(addr, OTHER_ID, None).await;
+}
+
+/// The runner deploys on its own schedule: one that predates `exists` is
+/// asked for its list, and any other refusal of the op is reported.
+#[tokio::test]
+async fn a_runner_that_predates_exists_is_asked_for_its_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    replies.insert(
+        "exists".to_string(),
+        serde_json::json!({
+            "status": "err",
+            "code": "bad-request",
+            "message": "bad request: unknown variant `exists`, expected one of `list`, `launch`",
+        })
+        .to_string(),
+    );
+    let fake = spawn_stream_fake(tmp.path(), replies, vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    mint_ticket(addr, TERM_ID, None).await;
+    let (status, text) = post_ticket(addr, OTHER_ID, None).await;
+    assert_eq!(status, 404, "{text}");
+    assert_problem(&text, "terminal-not-found");
+    assert_eq!(
+        *fake.ops.lock().unwrap(),
+        ["exists", "list", "exists", "list"]
+    );
+
+    fake.replies.lock().unwrap().insert(
+        "exists".to_string(),
+        r#"{"status":"err","code":"internal","message":"synthetic"}"#.to_string(),
+    );
+    let (status, text) = post_ticket(addr, TERM_ID, None).await;
+    assert_eq!(status, 502, "{text}");
+    assert_eq!(
+        fake.ops.lock().unwrap().len(),
+        5,
+        "no list behind a failure"
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -913,6 +1092,73 @@ async fn ws_ticket_bound_to_session_and_identity() {
 // Spec 8, test 6.
 // --------------------------------------------------------------------------
 
+/// A browser that asks gets the large frame compressed, in its place among
+/// the others. One that does not ask gets the tap's bytes.
+#[tokio::test]
+async fn ws_compresses_large_frames_only_for_a_browser_that_asks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    let seed: Vec<u8> = (0..3000)
+        .flat_map(|i| format!("\x1b[32mline {i}\x1b[0m\r\n").into_bytes())
+        .collect();
+    let (large, small) = (binary_frame(7, &seed), binary_frame(7, b"live"));
+    let seed_text = format!("{{\"t\":\"seed\",\"offset\":7,\"len\":{}}}", seed.len());
+    let exit_text = r#"{"t":"exit","seq":2,"code":0,"offset":11}"#;
+    let script = vec![
+        s2c_envelope(ENV_TEXT, br#"{"t":"hello","proto":"kb-term/1"}"#),
+        s2c_envelope(ENV_TEXT, seed_text.as_bytes()),
+        s2c_envelope(ENV_BINARY, &large),
+        s2c_envelope(ENV_BINARY, &small),
+        s2c_envelope(ENV_TEXT, exit_text.as_bytes()),
+    ];
+    let fake = spawn_stream_fake(tmp.path(), replies, script, true);
+    let (_boot, addr) = boot(enabled_terminal(), &fake).await;
+    for (query, asked) in [
+        ("0&deflate=1", true),
+        ("0&deflate=0", false),
+        ("0&deflate=", false),
+        ("0", false),
+    ] {
+        let ticket = mint_ticket(addr, TERM_ID, None).await;
+        let origin = origin_header(addr);
+        let mut ws = match ws_connect(addr, TERM_ID, &ticket, Some(query), &origin, None).await {
+            WsConnect::Ok(w) => w,
+            other => panic!("{query}: connect must succeed, got {other:?}"),
+        };
+        let (frames, close) = ws_read_n(&mut ws, 5).await;
+        assert_eq!(frames.len(), 5, "{query}");
+        assert_eq!(close, Some((1000, "normal".to_string())), "{query}");
+        assert!(
+            matches!(&frames[1], Message::Text(t) if t.as_str() == seed_text),
+            "{query}: the seed frame still names the length it has uncompressed"
+        );
+        let Message::Binary(got) = &frames[2] else {
+            panic!("{query}: frame 2 must be the seed bytes");
+        };
+        if asked {
+            assert!(got.len() < large.len() / 2, "{query}: {}", got.len());
+            assert_eq!(got[0], 0x80, "{query}: marked in the offset's top bit");
+            assert_eq!(got[1..8], large[1..8], "{query}: the same offset");
+            assert_eq!(got[8..12], (seed.len() as u32).to_be_bytes(), "{query}");
+            let mut plain = Vec::new();
+            let mut inflate = flate2::read::DeflateDecoder::new(&got[12..]);
+            std::io::Read::read_to_end(&mut inflate, &mut plain).unwrap();
+            assert!(plain == seed, "{query}: the seed comes back whole");
+        } else {
+            assert!(got.as_ref() == &large[..], "{query}: the tap's bytes");
+        }
+        assert!(
+            matches!(&frames[3], Message::Binary(b) if b.as_ref() == &small[..]),
+            "{query}: a small frame stays plain and behind the seed"
+        );
+        assert!(
+            matches!(&frames[4], Message::Text(t) if t.as_str() == exit_text),
+            "{query}: the exit comes last"
+        );
+    }
+}
+
 #[tokio::test]
 async fn ws_relays_frames_verbatim_and_in_order() {
     let tmp = tempfile::tempdir().unwrap();
@@ -992,7 +1238,7 @@ async fn ws_input_reaches_upstream_unchanged() {
         other => panic!("connect must succeed, got {other:?}"),
     };
     // Let the hello arrive (relay is up), then type.
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let key_bytes: [u8; 7] = [0x1b, 0x5b, 0x31, 0x33, 0x3b, 0x32, 0x75];
     ws.send(Message::binary(key_bytes.to_vec())).await.unwrap();
     ws.send(Message::text(r#"{"t":"resumefrom","offset":42}"#))
@@ -1058,7 +1304,7 @@ async fn ws_two_sockets_use_distinct_viewer_ids() {
                 WsConnect::Ok(w) => w,
                 other => panic!("connect must succeed, got {other:?}"),
             };
-        let _ = ws_read_n(&mut ws, 1).await;
+        let _ = ws_read_data(&mut ws, 1).await;
         ws.send(Message::binary(vec![b'x'])).await.unwrap();
         sockets.push(ws);
     }
@@ -1115,7 +1361,7 @@ async fn ws_from_param_forwarded() {
         WsConnect::Ok(w) => w,
         other => panic!("connect with ?from=1234 must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(
@@ -1132,7 +1378,7 @@ async fn ws_from_param_forwarded() {
         WsConnect::Ok(w) => w,
         other => panic!("connect without ?from must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 2);
     assert!(
@@ -1166,7 +1412,7 @@ async fn ws_from_param_forwarded() {
     );
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let _ = ws_read_n(&mut ws, 1).await;
+            let _ = ws_read_data(&mut ws, 1).await;
         }
         other => panic!("the malformed-?from ticket must survive, got {other:?}"),
     }
@@ -1195,7 +1441,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         addr,
         TERM_ID,
         &ticket,
-        Some("1234&epoch=0123abcd&mseq=7"),
+        Some("1234&epoch=0123abcd&mseq=7&history=2000"),
         &origin_header(addr),
         None,
     )
@@ -1204,7 +1450,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         WsConnect::Ok(w) => w,
         other => panic!("connect with ?epoch must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(
@@ -1225,13 +1471,25 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         "{}",
         reqs[0]
     );
+    assert_eq!(
+        reqs[0].get("history"),
+        Some(&serde_json::json!(2000)),
+        "{}",
+        reqs[0]
+    );
     drop(ws);
 
     // A malformed epoch / mseq is a 400 before any upstream work and
     // leaves the ticket usable.
     let ticket = mint_ticket(addr, TERM_ID, None).await;
     let conns_before = fake.conns.load(Ordering::SeqCst);
-    for bad in ["5&epoch=a%20b", "5&epoch=", "5&mseq=-1", "5&mseq=x"] {
+    for bad in [
+        "5&epoch=a%20b",
+        "5&epoch=",
+        "5&mseq=-1",
+        "5&mseq=x",
+        "5&history=all",
+    ] {
         let (status, _text) = ws_http_get(
             addr,
             TERM_ID,
@@ -1250,7 +1508,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
     );
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let _ = ws_read_n(&mut ws, 1).await;
+            let _ = ws_read_data(&mut ws, 1).await;
         }
         other => panic!("the refused-query ticket must survive, got {other:?}"),
     }
@@ -1259,6 +1517,10 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
 // --------------------------------------------------------------------------
 // Spec 8, test 11.
 // --------------------------------------------------------------------------
+
+/// The daemon's terminal socket cap (`ws::MAX_TERM_SOCKETS`, private to
+/// the crate; `docs/kb-term.md` and `docs/configuration.md` state it).
+const SOCKET_CAP: usize = 48;
 
 #[tokio::test]
 async fn ws_socket_cap() {
@@ -1274,20 +1536,20 @@ async fn ws_socket_cap() {
     let (tmp, addr) = boot(enabled_terminal(), &fake).await;
     let _ = tmp;
 
-    // 16 live sockets fill the cap; the 17th upgrade refuses 503 and
-    // its ticket survives; freeing one slot lets it through.
+    // SOCKET_CAP live sockets fill the cap; the next upgrade refuses 503
+    // and its ticket survives; freeing one slot lets it through.
     let mut sockets = Vec::new();
-    for _ in 0..16 {
+    for n in 1..=SOCKET_CAP {
         let ticket = mint_ticket(addr, TERM_ID, None).await;
         match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
             WsConnect::Ok(ws) => sockets.push(ws),
-            other => panic!("each of the first 16 sockets must connect, got {other:?}"),
+            other => panic!("socket {n} of {SOCKET_CAP} must connect, got {other:?}"),
         }
     }
     let spare = mint_ticket(addr, TERM_ID, None).await;
     match ws_connect(addr, TERM_ID, &spare, None, &origin_header(addr), None).await {
         WsConnect::Http(503) => {}
-        other => panic!("the 17th socket must cap at 503, got {other:?}"),
+        other => panic!("one socket past the cap must be 503, got {other:?}"),
     }
     // Free a slot, then reuse the spare ticket (it was not consumed).
     drop(sockets.remove(0));
@@ -1295,7 +1557,7 @@ async fn ws_socket_cap() {
     loop {
         match ws_connect(addr, TERM_ID, &spare, None, &origin_header(addr), None).await {
             WsConnect::Ok(mut ws) => {
-                let _ = ws_read_n(&mut ws, 1).await;
+                let _ = ws_read_data(&mut ws, 1).await;
                 break;
             }
             WsConnect::Http(503) if tokio::time::Instant::now() < deadline => {
@@ -1443,7 +1705,7 @@ async fn ws_does_not_log_ticket() {
         WsConnect::Ok(w) => w,
         other => panic!("connect must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     drop(ws);
     // Poll (no fixed sleep) until THIS test's upgrade line appears
     // — the capture is live and scoped to our term id — then pin the
@@ -1711,6 +1973,207 @@ async fn kill_out_of_range_exit_code_is_skipped_not_wrapped() {
 }
 
 // --------------------------------------------------------------------------
+// A terminal that ended ends the live row of the session bound to it.
+// --------------------------------------------------------------------------
+
+/// `GET /api/terms`, which also tells the daemon the terminals' pane pids.
+async fn list_terms(addr: std::net::SocketAddr) -> serde_json::Value {
+    let resp = client()
+        .get(format!("{}/api/terms", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn kill_term(addr: std::net::SocketAddr, id: &str) {
+    let resp = client()
+        .post(format!("{}/api/terms/{id}/kill", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+}
+
+/// One lifecycle beat; `claim` is the terminal the harness says it runs in.
+async fn beat(addr: std::net::SocketAddr, sid: &str, event: &str, claim: Option<&str>, pid: i64) {
+    let mut body = serde_json::json!({
+        "v": 1,
+        "session_id": sid,
+        "harness": "omp",
+        "event": event,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "pid": pid,
+    });
+    if let Some(term) = claim {
+        body["term"] = serde_json::json!(term);
+    }
+    let resp = client()
+        .post(format!("{}/api/sessions/beat", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "beat {event}: {text}");
+}
+
+/// The `live-status` rows by session id (`query` starts with `?` or is empty).
+async fn live_rows(addr: std::net::SocketAddr, query: &str) -> HashMap<String, serde_json::Value> {
+    let url = format!("{}/api/sessions/live-status{query}", base_url(addr));
+    let resp = client().get(url).send().await.unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 200, "{text}");
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["session_id"].as_str().unwrap().to_string(), r.clone()))
+        .collect()
+}
+
+/// Two terminals in the list and a runner that confirms every kill.
+fn two_terms_that_can_be_killed() -> HashMap<String, String> {
+    HashMap::from([
+        ("list".to_string(), list_reply(&[TERM_ID, OTHER_ID])),
+        (
+            "kill".to_string(),
+            r#"{"status":"ok","data":{"exit_code":null,"forced":true}}"#.to_string(),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn a_blocked_session_stops_asking_when_its_terminal_is_killed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), two_terms_that_can_be_killed(), vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "asks", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "asks", "blocked", Some(TERM_ID), PANE_PID).await;
+    // The same prompt in another terminal, and in no terminal kb knows.
+    beat(addr, "other", "start", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "other", "blocked", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "loose", "blocked", None, PANE_PID).await;
+    let before = live_rows(addr, "?blocked=1").await;
+    assert_eq!(before.len(), 3, "the premise: {before:?}");
+    assert_eq!(before["asks"]["term"], TERM_ID);
+
+    kill_term(addr, TERM_ID).await;
+
+    let asking = live_rows(addr, "?blocked=1").await;
+    assert!(!asking.contains_key("asks"), "{asking:?}");
+    assert!(asking.contains_key("other"), "{asking:?}");
+    assert!(asking.contains_key("loose"), "{asking:?}");
+    let row = live_rows(addr, "").await.remove("asks").unwrap();
+    assert_eq!(row["state"], "finished", "{row}");
+    assert_eq!(row["holder"], "none", "{row}");
+    assert_eq!(row["blocked"], false, "{row}");
+
+    // A later beat (the session resumed outside) makes it live again.
+    beat(addr, "asks", "start", None, 77).await;
+    let row = live_rows(addr, "").await.remove("asks").unwrap();
+    assert_eq!(row["state"], "working", "{row}");
+
+    // The pages heard of it on the kind they already follow.
+    let told: Vec<String> = sse_events(addr, "session.state", Duration::from_millis(1500))
+        .await
+        .iter()
+        .filter(|e| e.payload["session_id"] == "asks")
+        .map(|e| format!("{} {}", e.payload["state"], e.payload["blocked"]))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            r#""working" false"#,
+            r#""working" true"#,
+            r#""finished" false"#,
+            r#""working" false"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_working_session_ends_with_its_terminals_exit_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let exit = br#"{"t":"exit","seq":1,"code":null,"offset":0}"#;
+    let script = vec![s2c_envelope(ENV_TEXT, exit)];
+    let fake = spawn_stream_fake(tmp.path(), replies, script, true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "runs", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "other", "start", Some(OTHER_ID), PANE_PID).await;
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let mut ws = match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
+        WsConnect::Ok(w) => w,
+        other => panic!("connect must succeed, got {other:?}"),
+    };
+    let (_, close) = ws_read_n(&mut ws, 1).await;
+    assert_eq!(close, Some((1000, "normal".to_string())), "exit relayed");
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["runs"]["state"], "finished", "{rows:?}");
+    assert_eq!(rows["other"]["state"], "working", "{rows:?}");
+}
+
+/// tmux keeps the pane of a program that exited, so no `exit` frame comes: the
+/// runner's list is what says it. An entry that did not answer says nothing.
+#[tokio::test]
+async fn a_working_session_ends_when_the_list_shows_its_pane_dead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID, OTHER_ID]));
+    let fake = spawn_stream_fake(tmp.path(), replies, vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    beat(addr, "runs", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "slow", "start", Some(OTHER_ID), PANE_PID).await;
+    let after = serde_json::json!({"status": "ok", "data": [
+        {"id": TERM_ID, "pane_pid": null, "pane_dead": true, "stale": false},
+        {"id": OTHER_ID, "pane_pid": null, "pane_dead": false, "stale": true},
+    ]});
+    fake.replies
+        .lock()
+        .unwrap()
+        .insert("list".to_string(), after.to_string());
+
+    let listed = list_terms(addr).await;
+    assert_eq!(listed["terms"][0]["session_id"], serde_json::Value::Null);
+    assert_eq!(listed["terms"][1]["session_id"], "slow", "{listed}");
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["runs"]["state"], "finished", "{rows:?}");
+    assert_eq!(rows["slow"]["state"], "working", "{rows:?}");
+}
+
+#[tokio::test]
+async fn killing_the_old_terminal_spares_a_session_resumed_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_stream_fake(tmp.path(), two_terms_that_can_be_killed(), vec![], true);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake).await;
+    list_terms(addr).await;
+    // One moved to another terminal, one to a shell outside kb.
+    beat(addr, "moved", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "moved", "start", Some(OTHER_ID), PANE_PID).await;
+    beat(addr, "outside", "start", Some(TERM_ID), PANE_PID).await;
+    beat(addr, "outside", "start", None, 77).await;
+    kill_term(addr, TERM_ID).await;
+    let rows = live_rows(addr, "").await;
+    assert_eq!(rows["moved"]["state"], "working", "{rows:?}");
+    assert_eq!(rows["moved"]["term"], OTHER_ID, "{rows:?}");
+    assert_eq!(rows["outside"]["state"], "working", "{rows:?}");
+}
+
+// --------------------------------------------------------------------------
 // Review round 1: gate negatives, stream-error mapping, shutdown twin.
 // --------------------------------------------------------------------------
 
@@ -1750,7 +2213,7 @@ async fn ws_caller_class_token_refused_and_ticket_survives() {
     assert_problem(&text, "terminal-token-refused");
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "the ticket must survive the token refusal");
         }
         other => panic!("the ticket must survive the token refusal, got {other:?}"),
@@ -1797,7 +2260,7 @@ async fn ws_gate_order_negatives() {
     }
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "the ticket must survive the id negatives");
             drop(ws);
         }
@@ -1810,7 +2273,7 @@ async fn ws_gate_order_negatives() {
     // during the fill pins nothing.
     let fill = async {
         let mut sockets = Vec::new();
-        while sockets.len() < 15 {
+        while sockets.len() < SOCKET_CAP - 1 {
             let ticket = mint_ticket(addr, TERM_ID, None).await;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             loop {
@@ -1973,7 +2436,7 @@ async fn ws_stream_errors_map_and_upstream_failure_consumes_ticket() {
 
     // (b) Runner unreachable (socket file gone) -> 502 (spec 1.6:
     // runner unreachable is 502, not the REST ops' 503).
-    // The ticket mint needs the runner's `list`, so the socket file is
+    // The ticket mint needs the runner's answer, so the socket file is
     // removed only AFTER the mint: the stream open then finds no runner.
     let tmp2 = tempfile::tempdir().unwrap();
     let mut replies2 = HashMap::new();
@@ -2094,6 +2557,43 @@ async fn term_state_live_on_sizechanged() {
         events.iter().all(|e| e.event != "term.created"),
         "no launch means no created: {events:?}"
     );
+}
+
+// --------------------------------------------------------------------------
+// A viewer the tap dropped for lag: the tap leaves the stream open and
+// silent, so the relay closes the socket and the browser rejoins.
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn ws_too_far_behind_is_forwarded_and_closes_1013() {
+    const DROPPED: &str =
+        r#"{"t":"error","code":"too-far-behind","msg":"viewer dropped: too-far-behind"}"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    let fake = spawn_stream_fake(
+        tmp.path(),
+        replies,
+        vec![
+            s2c_envelope(ENV_TEXT, br#"{"t":"hello","proto":"kb-term/1"}"#),
+            s2c_envelope(ENV_TEXT, DROPPED.as_bytes()),
+        ],
+        false,
+    );
+    let (tmp, addr) = boot(enabled_terminal(), &fake).await;
+    let _ = tmp;
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let mut ws = match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
+        WsConnect::Ok(w) => w,
+        other => panic!("connect must succeed, got {other:?}"),
+    };
+    let (frames, close) = ws_read_n(&mut ws, 2).await;
+    assert_eq!(frames.len(), 2, "hello, then the notice: {frames:?}");
+    match &frames[1] {
+        Message::Text(t) => assert_eq!(t.as_str(), DROPPED),
+        other => panic!("the notice must reach the browser, got {other:?}"),
+    }
+    assert_eq!(close, Some((1013, "slow consumer".to_string())));
 }
 
 // --------------------------------------------------------------------------

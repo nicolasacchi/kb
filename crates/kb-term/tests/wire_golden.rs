@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    FileData, FsDiffData, FsGetData, FsLsData, FsRecentData, FsTailData, Harness, Profile, Request,
-    Response, ResumeInfo, ServerFrame, SessionInfo, TermSessionEntry, TextFrame, UploadData,
-    WireError, MAX_ENVELOPE_LEN,
+    ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
+    FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
+    SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
+    TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -74,11 +75,16 @@ fn request_goldens() -> Vec<&'static str> {
         "req_take_size.json",
         "req_release_size.json",
         "req_grid.json",
+        "req_exists.json",
+        "req_set_meta.json",
+        "req_set_meta_pin.json",
+        "req_search.json",
         "req_viewer_open.json",
         "req_viewer_close.json",
         "req_media.json",
         "req_stream.json",
         "req_stream_resume.json",
+        "req_stream_history.json",
         "req_upload.json",
         "req_upload_begin.json",
         "req_upload_append.json",
@@ -91,6 +97,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_term_sessions.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
+        "req_exec.json",
+        "req_exec_timeout.json",
         "req_fs_ls_browse.json",
         "req_fs_get_browse.json",
         "req_typed.json",
@@ -172,6 +180,13 @@ fn rpc_wire_goldens() {
         r#"{"op":"take_size","id":"abcd1234","cols":120,"rows":40,"owner":"a","force":false,"extra":1}"#,
         r#"{"op":"viewer_open","id":"abcd1234","viewer":"web","extra":1}"#,
         r#"{"op":"grid","id":"abcd1234","extra":1}"#,
+        r#"{"op":"exists","id":"abcd1234","extra":1}"#,
+        r#"{"op":"exists"}"#,
+        r#"{"op":"set_meta","id":"abcd1234","label":"a","title":"b"}"#,
+        r#"{"op":"set_meta","label":"a"}"#,
+        r#"{"op":"set_meta","id":"abcd1234","pinned":"yes"}"#,
+        r#"{"op":"search","text":"ab","regex":true}"#,
+        r#"{"op":"search"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "unknown field must be rejected: {bad}");
@@ -352,12 +367,19 @@ fn decode_text_frame_handles_unknown_and_malformed() {
             mseq: 2,
             epoch: "ab".to_string(),
         }),
+        history: Some(2000),
     })
     .expect("to value");
     match decode_text_frame(&serde_json::to_string(&open).expect("to string")).expect("open") {
-        TextFrame::Control(ControlMessage::ViewerOpen { viewer, resume, .. }) => {
+        TextFrame::Control(ControlMessage::ViewerOpen {
+            viewer,
+            resume,
+            history,
+            ..
+        }) => {
             assert_eq!(viewer, "v1");
             assert_eq!(resume.unwrap().offset, 5);
+            assert_eq!(history, Some(2000));
         }
         other => panic!("open must route, got {other:?}"),
     }
@@ -425,6 +447,8 @@ fn golden_files_are_complete() {
             "resp_err.json",
             "resp_list.json",
             "session_info.json",
+            "session_info_meta.json",
+            "meta_data.json",
             "upload_data.json",
             "file_data.json",
             "fs_ls_data.json",
@@ -433,6 +457,10 @@ fn golden_files_are_complete() {
             "fs_recent_data.json",
             "term_sessions_data.json",
             "fs_tail_data.json",
+            "exec_data.json",
+            "exec_data_timed_out.json",
+            "exists_data.json",
+            "search_data.json",
         ])
         .map(str::to_string)
         .collect();
@@ -740,6 +768,68 @@ fn fs_tail_request_shape_is_closed() {
 }
 
 #[test]
+fn exec_request_goldens_carry_the_contract_fields() {
+    let bare: Request = serde_json::from_slice(&read_golden("req_exec.json")).expect("req_exec");
+    assert_eq!(
+        bare,
+        Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "ls -la".to_string(),
+            shell: ExecShell::Sh,
+            timeout_secs: None,
+        }
+    );
+    // An absent timeout is omitted on the wire, never written as null.
+    assert!(!String::from_utf8(read_golden("req_exec.json"))
+        .unwrap()
+        .contains("timeout_secs"));
+    let timed: Request =
+        serde_json::from_slice(&read_golden("req_exec_timeout.json")).expect("req_exec_timeout");
+    assert_eq!(
+        timed,
+        Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "make test".to_string(),
+            shell: ExecShell::Bash,
+            timeout_secs: Some(60),
+        }
+    );
+}
+
+#[test]
+fn exec_request_rejects_unknown_and_missing_fields() {
+    for bad in [
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","extra":1}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/w"}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls"}"#,
+        r#"{"op":"exec","id":"abcd1234","shell":"sh"}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#,
+        r#"{"op":"exec"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn exec_data_matches_golden() {
+    for name in ["exec_data.json", "exec_data_timed_out.json"] {
+        let bytes = read_golden(name);
+        let data: ExecData =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("deserialize {name}: {e}"));
+        let out = serde_json::to_vec(&data).unwrap_or_else(|e| panic!("serialize {name}: {e}"));
+        assert_eq!(out, bytes, "exec data golden {name}");
+    }
+    // Every field is always present: an absent exit code or signal is null.
+    let timed_out: ExecData =
+        serde_json::from_slice(&read_golden("exec_data_timed_out.json")).unwrap();
+    assert_eq!(timed_out.state, ExecState::TimedOut);
+    assert_eq!((timed_out.exit_code, timed_out.signal), (None, Some(15)));
+    let text = String::from_utf8(read_golden("exec_data_timed_out.json")).unwrap();
+    assert!(text.contains(r#""exit_code":null"#), "{text}");
+}
+
+#[test]
 fn term_sessions_data_matches_golden() {
     let bytes = read_golden("term_sessions_data.json");
     let data: Vec<TermSessionEntry> =
@@ -757,4 +847,75 @@ fn term_sessions_request_rejects_unknown_fields() {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");
     }
+}
+
+/// A row whose label, pin and title are known, and the plain
+/// `session_info` golden: a row without the three keys (an older runner, a
+/// stale socket) reads as "not known", never as "not set".
+#[test]
+fn session_info_meta_matches_golden_and_an_older_row_has_none() {
+    let bytes = read_golden("session_info_meta.json");
+    let info: SessionInfo =
+        serde_json::from_slice(&bytes).expect("deserialize session_info_meta.json");
+    assert_eq!(
+        info.meta,
+        Some(TermMeta {
+            label: Some("release #{pane_pid}".to_string()),
+            pinned: true,
+            title: None,
+        })
+    );
+    let out = serde_json::to_vec(&info).expect("serialize session_info_meta.json");
+    assert_eq!(out, bytes, "session_info_meta golden");
+
+    let old: SessionInfo =
+        serde_json::from_slice(&read_golden("session_info.json")).expect("an older runner's row");
+    assert_eq!(old.meta, None);
+}
+
+#[test]
+fn meta_data_matches_golden() {
+    let bytes = read_golden("meta_data.json");
+    let data: MetaData = serde_json::from_slice(&bytes).expect("deserialize meta_data.json");
+    assert_eq!(
+        data,
+        MetaData {
+            label: None,
+            pinned: true
+        }
+    );
+    let out = serde_json::to_vec(&data).expect("serialize meta_data.json");
+    assert_eq!(out, bytes, "meta_data golden");
+}
+
+#[test]
+fn search_data_matches_golden() {
+    let bytes = read_golden("search_data.json");
+    let data: SearchData = serde_json::from_slice(&bytes).expect("deserialize search_data.json");
+    assert_eq!(
+        data,
+        SearchData {
+            terms: vec![SearchTerm {
+                id: "abcd1234".to_string(),
+                hits: vec![SearchHit {
+                    text: "curl: (7) connection refused".to_string(),
+                    from_end: 12,
+                }],
+                more: false,
+            }],
+            searched: 2,
+            skipped: 1,
+        }
+    );
+    let out = serde_json::to_vec(&data).expect("serialize search_data.json");
+    assert_eq!(out, bytes, "search_data golden");
+}
+
+#[test]
+fn exists_data_matches_golden() {
+    let bytes = read_golden("exists_data.json");
+    let data: ExistsData = serde_json::from_slice(&bytes).expect("deserialize exists_data.json");
+    assert_eq!(data, ExistsData { exists: true });
+    let out = serde_json::to_vec(&data).expect("serialize exists_data.json");
+    assert_eq!(out, bytes, "exists_data golden");
 }

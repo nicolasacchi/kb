@@ -4,8 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   fetchAtlasEdges,
   fetchDocByPath,
-  fetchKbs,
-  isAbortError,
   type AtlasEdge,
   type DocSummary,
   type KbSummary,
@@ -37,6 +35,7 @@ import { folderDownloadUrl, triggerDownload } from "../lib/download";
 import { folderIndexNote } from "../lib/folderIndexNote";
 import { galleryUrl, type GallerySort } from "../lib/galleryUrl";
 import { useDocs } from "../hooks/useDocs";
+import { useKbs } from "../hooks/useKbs";
 import { useAtlasPoints } from "../hooks/useAtlasPoints";
 import { useRovingCursor } from "../hooks/useRovingCursor";
 import { useSessions, useSessionFolders } from "../hooks/useSessions";
@@ -60,6 +59,12 @@ import {
   type SortDir,
   type SortKey,
 } from "../lib/sort";
+
+// The kb list while it loads. One array, so the effects keyed on it do not re-run.
+const NO_KBS: KbSummary[] = [];
+// A Library visit this long after the kb list was read reads it again. Far above
+// the shell-to-route-chunk gap of a cold load, which must stay one request.
+const KBS_REVALIDATE_MS = 30_000;
 
 // W2.5 — "press" is the broadsheet home: a fifth mode (`?view=press`)
 // packing the CURRENT filter set into a deterministic front page (see
@@ -199,10 +204,16 @@ export default function Gallery() {
   // captured-as-draft artifacts stay off the grid until filed (tags edited).
   const draftView = isDraftView(params);
 
-  const [kbs, setKbs] = useState<KbSummary[]>([]);
+  // The app's one ["kbs"] entry: the shell is already asking for it when this
+  // route mounts, so the first load is one request. Coming back to the Library
+  // later revalidates it, so the artifact counts below follow the corpus.
+  const kbsQuery = useKbs({ revalidateAfterMs: KBS_REVALIDATE_MS });
+  const kbs = kbsQuery.data ?? NO_KBS;
   const [docsKb, setDocsKb] = useState<string | null>(null);
   const [edges, setEdges] = useState<AtlasEdge[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  // A failed revalidation keeps the list it already had; only a list that never
+  // arrived is an error of this page.
+  const error = kbsQuery.error && !kbsQuery.data ? String(kbsQuery.error) : null;
   // S8 (S-milestone) — paginated useDocs is the only path. Earlier
   // S-phases ran this behind localStorage.kbScaleMode so a rollback
   // was one localStorage flip away; with S8 the flag is gone and
@@ -314,7 +325,7 @@ export default function Gallery() {
     if (
       hasSessionDocs &&
       sessionList.hasMore &&
-      !sessionList.loadingMore &&
+      !sessionList.fetching &&
       sessPagesRef.current < 20
     ) {
       sessPagesRef.current += 1;
@@ -323,7 +334,7 @@ export default function Gallery() {
   }, [
     hasSessionDocs,
     sessionList.hasMore,
-    sessionList.loadingMore,
+    sessionList.fetching,
     sessionList.rows,
     sessionList,
   ]);
@@ -373,17 +384,6 @@ export default function Gallery() {
     return null;
   }, [activeFolder, activeTags, category, fromUnix, toUnix, view]);
   useDocumentTitle(titlePart);
-
-  useEffect(() => {
-    const ctl = new AbortController();
-    fetchKbs(ctl.signal)
-      .then(setKbs)
-      .catch((e) => {
-        if (isAbortError(e)) return;
-        setError(String(e));
-      });
-    return () => ctl.abort();
-  }, []);
 
   // Track the kb name useDocs is loaded against so downstream views
   // (history, atlas-edges fetch) key off the right name.

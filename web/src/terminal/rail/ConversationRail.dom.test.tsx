@@ -9,9 +9,25 @@ const clip = vi.hoisted(() => vi.fn());
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: clip }));
 const detailMock = vi.hoisted(() => vi.fn());
 const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
-vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
-vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
+// One confirm function for the whole run, as the real provider's context value is.
+const confirmFn = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => confirmFn }));
+// The real ResendActions, with its renders logged: every row renders exactly one, so these are the rows' renders.
+const rowRenders = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("./resend/ResendActions", async (orig) => {
+  const real = await orig<typeof import("./resend/ResendActions")>();
+  type P = Parameters<typeof real.ResendActions>[0];
+  return {
+    ...real,
+    // Called as a function: the real component's hooks run as this component's own.
+    ResendActions: (p: P) => {
+      rowRenders.ids.push(p.row.id);
+      return real.ResendActions(p);
+    },
+  };
+});
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveMock.rows, loading: false }) }));
 vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: liveMock.terms, isLoading: false, isError: false }) }));
 
@@ -19,6 +35,8 @@ import { ConversationRail } from "./ConversationRail";
 import { TermRailContext } from "./context";
 import { requestPendingJump, resetPendingJumpForTests, hasPendingJump } from "../needs/pendingJump";
 import { mirrorFind, mkRows, serverWindow, type FullText } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
+import { __resetLooked, watchLooking, writeMark } from "../looked";
 
 const NOW = 1_700_000_000;
 const rowsBody = {
@@ -88,6 +106,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetPendingJumpForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -308,6 +327,39 @@ describe("ConversationRail", () => {
   });
 });
 
+describe("ConversationRail memoised rows", () => {
+  it("the freshness tick redraws the caption and re-renders no row", async () => {
+    const timers = vi.spyOn(window, "setInterval");
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    await act(async () => {});
+    expect(screen.getByTestId("conv-fresh").textContent).toBe("As of last capture, 5 min ago");
+    const ticks = timers.mock.calls.filter((c) => c[1] === 30_000).map((c) => c[0] as unknown as () => void);
+    expect(ticks.length).toBeGreaterThan(0);
+
+    rowRenders.ids = [];
+    vi.mocked(Date.now).mockReturnValue((NOW + 120) * 1000);
+    act(() => ticks.forEach((tick) => tick()));
+    expect(screen.getByTestId("conv-fresh").textContent).toBe("As of last capture, 7 min ago");
+    expect(rowRenders.ids).toEqual([]);
+  });
+
+  it("a find keystroke re-renders only the rows whose match mark changed", async () => {
+    mockFetch(200);
+    mount("sid-1");
+    await screen.findAllByTestId("conv-row");
+    await act(async () => {});
+    rowRenders.ids = [];
+    openSearch();
+    expect(rowRenders.ids).toEqual([]);
+    // Only the second turn's prompt says "second".
+    fireEvent.change(screen.getByTestId("conv-search"), { target: { value: "second" } });
+    expect(screen.getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"))).toEqual([null, "current", null]);
+    expect(rowRenders.ids).toEqual(["t-bbbbbbbbbbbb"]);
+  });
+});
+
 describe("CONVPAGE paging, search and row labels", () => {
   it("rows say Open turn and Copy excerpt, and the aria label says what is copied", async () => {
     mockFetch(200);
@@ -433,5 +485,59 @@ describe("CONVPAGE paging, search and row labels", () => {
     expect(screen.getByTestId("conv-find-caption").textContent).toBe("Searched all 130 loaded turns (excerpts)");
     expect(screen.getByTestId("conv-find-caption").getAttribute("data-lane")).toBe("client");
     expect(screen.getByTestId("conv-search-count").textContent).toBe("1 of 11");
+  });
+});
+
+describe("New since you looked", () => {
+  /** `count` rows, one a minute, the last one a minute ago. */
+  const dated = (count: number) =>
+    mkRows(count).map((r, i) => ({ ...r, ts: new Date((NOW - (count - i) * 60) * 1000).toISOString() }));
+  let stop: (() => void) | null = null;
+  const look = (): void => {
+    act(() => {
+      stop = watchLooking("t1", "sid-1", () => true);
+    });
+  };
+  beforeEach(() => {
+    window.localStorage.clear();
+    __resetLooked();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+  afterEach(() => {
+    act(() => stop?.());
+    stop = null;
+  });
+
+  it("stands before the first turn asked since, with the number and a control that goes there", async () => {
+    const rows = dated(5);
+    serverFetch(rows);
+    writeMark("sid-1", { at: (NOW - 150) * 1000, turn: null });
+    mount("sid-1");
+    look();
+    await screen.findAllByTestId("conv-row");
+    expect(screen.getByTestId("conv-since").textContent).toBe("New since you looked: 2 prompts");
+    expect(screen.getByTestId("conv-since").closest("[data-turn]")!.getAttribute("data-turn")).toBe(rows[3].id);
+    expect(screen.getByRole("button", { name: "2 new prompts since you looked. Go to the first" })).toBeTruthy();
+  });
+
+  it("a first visit has neither", async () => {
+    serverFetch(dated(5));
+    mount("sid-1");
+    look();
+    await screen.findAllByTestId("conv-row");
+    expect(screen.queryByTestId("conv-since")).toBeNull();
+    expect(screen.queryByTestId("conv-jump-since")).toBeNull();
+  });
+
+  it("with more new turns than are loaded it has no place yet, and the number says there are more", async () => {
+    const rows = dated(130);
+    serverFetch(rows);
+    writeMark("sid-1", { at: (NOW - 125 * 60 - 30) * 1000, turn: null });
+    mount("sid-1");
+    look();
+    expect((await screen.findByTestId("conv-jump-since")).textContent).toBe("100+ new prompts since you looked. Go to the first");
+    expect(screen.queryByTestId("conv-since")).toBeNull();
+    fireEvent.click(screen.getByTestId("conv-load-earlier"));
+    await waitFor(() => expect(screen.getByTestId("conv-jump-since").textContent).toBe("125 new prompts since you looked. Go to the first"));
   });
 });

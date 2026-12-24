@@ -11,7 +11,7 @@ use kb_core::events::EventBus;
 use kb_core::history::{QueriesRing, RunsRing};
 use kb_core::ids::SourceSlug;
 use kb_core::paths::KbPaths;
-use kb_core::storage::lance::DocSummary;
+use kb_core::storage::lance::{DocSummary, RowFilter, RowKinds};
 use kb_core::storage::StorageHandle;
 use kb_core::types::KbName;
 use kb_core::watcher::Watcher;
@@ -370,12 +370,12 @@ pub struct KbContext {
     /// false, `POST …/history/reading` no-ops (204) so nothing per-section
     /// is captured; scroll-resume + the TOC mini-spy stay on.
     pub reading_progress: bool,
-    /// P1 — the gallery row-set memo (see [`GalleryCache`]). `None` until
+    /// P1 — the gallery row-set memo (see [`GalleryMemo`]). `None` until
     /// the first `GET /docs`; invalidated implicitly by the storage
     /// actor's index-generation counter (a hit requires the stored
     /// generation to equal `storage.index_generation()`), so no explicit
     /// eviction path is needed.
-    pub gallery_cache: Arc<Mutex<Option<GalleryCache>>>,
+    pub gallery_cache: Arc<Mutex<Option<GalleryMemo>>>,
     /// Wave-2 — per-(kb, index-generation) precomputed wikilink candidate
     /// index (see [`LinksCache`]). Shares the gallery memo's one
     /// `list_docs(u32::MAX)` scan, then caches the per-doc lowercased
@@ -429,6 +429,18 @@ pub struct KbContext {
     /// pre-gate without a redundant re-embed (invariant #27). Hold the
     /// mutex only in short synchronous scopes (invariant #15).
     pub dedup: kb_core::indexer::DedupCache,
+}
+
+/// The gallery memo slot: the newest snapshot, and the lock a caller holds
+/// while it builds the next one. Callers that miss together wait on `build`
+/// and then take what the first one published, instead of each scanning the
+/// corpus. `build` is a tokio lock because it is held across the scan; the
+/// std lock around this struct never is (invariant #15). A build that fails
+/// or whose request is dropped frees the lock, and the next caller tries.
+#[derive(Default)]
+pub struct GalleryMemo {
+    pub ready: Option<GalleryCache>,
+    pub build: Arc<AsyncMutex<()>>,
 }
 
 /// P1 — a per-(kb, index-generation) snapshot of the gallery's decorated
@@ -646,6 +658,28 @@ pub struct RequestMetrics {
     /// lock-free `get` + atomic bump — never an insert. A request for an
     /// unknown kb just misses + skips.
     pub per_kb: HashMap<String, RouteMetrics>,
+    /// Request timing by registered route, keyed `GET /api/kb/{kb}/docs`. The
+    /// families above are too coarse to name a slow route. Bounded by the
+    /// number of routes: a key never holds a path as it was asked for.
+    pub by_template: std::sync::RwLock<HashMap<String, Arc<TemplateMetrics>>>,
+}
+
+/// Timing of one registered route.
+#[derive(Debug, Default)]
+pub struct TemplateMetrics {
+    pub hist: LatencyHist,
+    pub total_ms: std::sync::atomic::AtomicU64,
+    pub max_ms: std::sync::atomic::AtomicU64,
+}
+
+/// The `by_template` key for a request. `None` for a method no route has: the
+/// client chooses that word, so it must not become a key.
+pub fn template_key(method: &str, template: &str) -> Option<String> {
+    matches!(
+        method,
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+    )
+    .then(|| format!("{method} {template}"))
 }
 
 /// TM-track — the search pipeline stages timed individually when the detailed
@@ -718,6 +752,27 @@ impl RequestMetrics {
         if let Some(rm) = self.per_kb.get(kb) {
             rm.observe(ms);
         }
+    }
+
+    /// Record one request under its [`template_key`] (no-op when detail is off).
+    pub fn observe_template(&self, key: String, ms: u64) {
+        use std::sync::atomic::Ordering;
+        if !self.detailed_enabled() {
+            return;
+        }
+        let known = self
+            .by_template
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let timing = known.unwrap_or_else(|| {
+            let mut all = self.by_template.write().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(all.entry(key).or_default())
+        });
+        timing.hist.observe(ms);
+        timing.total_ms.fetch_add(ms, Ordering::Relaxed);
+        timing.max_ms.fetch_max(ms, Ordering::Relaxed);
     }
 }
 
@@ -1020,18 +1075,25 @@ pub struct KbHandles {
     /// (memory-only; see `crate::touches_scan`).
     pub touches_flights: Arc<crate::touches_scan::TouchesFlights>,
     /// W3.R-b — small LRU memoising the per-session replay timeline
-    /// (`GET /api/sessions/{sid}/replay`). Keyed on `(kb, artifact_id,
-    /// mtime_unix, scrub-posture)`; a re-indexed capture invalidates on
-    /// mtime and a redaction-posture change never reads another posture's
-    /// entry (invariant #4). Process-local — NOT a storage message, never
-    /// bumps the index generation (#15). See `crate::replay_cache`.
+    /// (`GET /api/sessions/{sid}/replay`), bounded by entries and by
+    /// transcript bytes. One entry per session and redaction posture: a
+    /// newer capture takes the old one's place, and a request under another
+    /// posture never reads it (invariant #4). Process-local — NOT a storage
+    /// message, never bumps the index generation (#15). See
+    /// `crate::replay_cache`.
     pub replay_cache:
         Arc<crate::replay_cache::ReplayCache<Arc<crate::routes::sessions::ResolvedReplay>>>,
+    /// Where a session's newest capture and its chain live, so a `/view` cache
+    /// hit asks storage nothing. An entry holds while no corpus has written a
+    /// session ([`KbHandles::session_epoch`]).
+    pub(crate) session_places: crate::routes::sessions_chain_view::SessionPlaces,
     /// W2/R1 — small LRU memoising the per-session `session-view/1` IR
-    /// (`GET /api/sessions/{sid}/view`). Same key shape + posture discipline
-    /// as `replay_cache` (reused verbatim, `ReplayCache` is generic over its
-    /// value); `?fields=`/`?turns=` projection is applied AFTER the cache
-    /// hit, so every projection of one capture shares ONE cached IR build.
+    /// (`GET /api/sessions/{sid}/view`). Same bounds + posture discipline as
+    /// `replay_cache` (`ReplayCache` is generic over its value). A segmented
+    /// session has one entry for its whole chain, found by its first part and
+    /// told apart by the state of every part. `?fields=`/`?turns=` projection
+    /// is applied AFTER the cache hit, so every projection shares ONE cached
+    /// IR build.
     pub view_cache:
         Arc<crate::replay_cache::ReplayCache<Arc<kb_core::sessions::view::SessionView>>>,
     /// W7 (R15/LF-4) — the `(sid, inode)`-keyed live-tail carry LRU behind
@@ -1530,6 +1592,7 @@ impl KbHandles {
             touches_cache: Arc::new(crate::touches_cache::TouchesCache::default()),
             touches_flights: Arc::new(crate::touches_scan::TouchesFlights::from_env()),
             replay_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
+            session_places: Default::default(),
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
@@ -1622,6 +1685,68 @@ impl KbHandles {
 
     pub fn get(&self, kb: &KbName) -> Option<&KbContext> {
         self.kbs.get(kb)
+    }
+
+    /// The corpora a read of ONLY the session tables or the recall ledger has
+    /// to ask, in `kbs` order: the ones that hold such a row. Reads that also
+    /// touch history or the lance `kb_session` column stay on every corpus.
+    ///
+    /// When none is marked this is every corpus. The mark is set by the actor,
+    /// so a row another process wrote is unknown until the next open, and a
+    /// daemon without sessions has no busy sessions corpus to spare.
+    pub fn session_kbs(&self) -> Vec<(&KbName, &KbContext)> {
+        let marked: Vec<(&KbName, &KbContext)> = self
+            .kbs
+            .iter()
+            .filter(|(_, ctx)| ctx.storage.has_session_rows())
+            .collect();
+        if marked.is_empty() {
+            self.kbs.iter().collect()
+        } else {
+            marked
+        }
+    }
+
+    /// Advances before any corpus changes where a session's captures are. Each
+    /// term only grows, so an equal sum means no corpus moved.
+    pub(crate) fn session_epoch(&self) -> u64 {
+        self.kbs
+            .values()
+            .fold(0, |sum, ctx| sum.wrapping_add(ctx.storage.session_epoch()))
+    }
+
+    /// The `candidates` that can hold a row `want` admits, in the order given,
+    /// each with the storage filter its query needs. Called before a federated
+    /// read embeds or fans out: a corpus left out costs no message and is not a
+    /// degraded one. Costs one message per corpus whose rows changed since the
+    /// last call. A corpus that cannot say within `deadline` is kept.
+    pub(crate) async fn corpora_holding<'a>(
+        &self,
+        candidates: Vec<(&'a KbName, &'a KbContext)>,
+        want: RowFilter,
+        deadline: Option<std::time::Instant>,
+    ) -> Vec<(&'a KbName, &'a KbContext, RowFilter)> {
+        let mut futs: Vec<crate::routes::CorpusFut<'a, Option<RowFilter>>> = Vec::new();
+        for &(name, ctx) in &candidates {
+            futs.push(Box::pin(async move {
+                let read = ctx.storage.row_kinds();
+                let kinds = match crate::routes::context::within_deadline(deadline, read).await {
+                    Ok(Ok(kinds)) => kinds,
+                    Ok(Err(e)) => {
+                        tracing::warn!(kb = %name, error = %e, "row kinds unreadable; corpus is queried unconditionally");
+                        RowKinds::BOTH
+                    }
+                    Err(()) => RowKinds::BOTH,
+                };
+                kinds.filter_for(want)
+            }));
+        }
+        let filters = crate::routes::buffered_join(futs, self.fanout_cap).await;
+        candidates
+            .into_iter()
+            .zip(filters)
+            .filter_map(|((name, ctx), filter)| Some((name, ctx, filter?)))
+            .collect()
     }
 }
 
@@ -1757,7 +1882,7 @@ pub(crate) fn save_saved_queries(paths: &KbPaths, queries: &[SavedQuery]) -> std
         std::fs::create_dir_all(parent)?;
     }
     let body = serde_json::to_vec_pretty(queries).map_err(std::io::Error::other)?;
-    std::fs::write(&path, body)
+    kb_core::fsx::write_private(&path, &body)
 }
 
 #[cfg(test)]

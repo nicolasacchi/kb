@@ -4,7 +4,8 @@
 //! `session.state`: `term.created` (launch confirmed), `term.ended`
 //! (exactly once per id, from the kill handler or from an `exit` text
 //! frame passing through the WS relay), `term.state` (only on
-//! `sizechanged` and on `ended` — never per data frame).
+//! `sizechanged`, on `ended`, on a changed label or pin and when another
+//! session is bound — never per data frame, never per beat).
 //!
 //! The dedup set for `term.ended` lives in memory (`TerminalState`)
 //! behind a sync lock never held across an await (invariant #15); a
@@ -75,7 +76,8 @@ pub(crate) fn term_ended_payload(id: &str, exit_code: Option<i32>) -> serde_json
 
 /// The `term.state` payload `{id, state, cols?, rows?, grid_owner?}` —
 /// `state` is `"live"` or `"ended"`. Emitted only when a `sizechanged`
-/// text frame passes through, or on `ended`.
+/// text frame passes through, on `ended`, when the label or the pin of
+/// the terminal was written, or when another session was bound to it.
 pub(crate) fn term_state_payload(
     id: &str,
     state: &str,
@@ -110,15 +112,47 @@ pub(crate) fn emit_created(state: &KbHandles, id: &str, harness: &str, cols: u16
 /// an SPA waiting for the ended state never hangs on an `ended` it
 /// already saw. The state follows the ended event so a listener that
 /// reconciles on `ended` still finds the state next, in order.
+/// The sessions bound to the terminal end with it, on a duplicate too: a
+/// late beat may have made one live again since.
 pub(crate) fn emit_ended(state: &KbHandles, id: &str, exit_code: Option<i32>) -> bool {
-    if !ended_claim(state, id) {
-        return false;
+    let first = ended_claim(state, id);
+    if first {
+        state
+            .bus
+            .emit("term.ended", term_ended_payload(id, exit_code));
+        emit_state(state, id, false, None, None, None);
     }
-    state
-        .bus
-        .emit("term.ended", term_ended_payload(id, exit_code));
-    emit_state(state, id, false, None, None, None);
-    true
+    end_bound_sessions(state, id, chrono::Utc::now().timestamp());
+    first
+}
+
+/// End the live rows bound to a terminal that has ended, and do for each what
+/// an `end` beat does: `session.state`, and the dispatch service forgets it.
+fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
+    for outcome in state.live_registry.end_for_term(id, now_unix) {
+        tracing::debug!(
+            session = %outcome.row.session_id,
+            term = %id,
+            "the session's terminal ended"
+        );
+        if let Some(payload) = crate::routes::sessions::session_state_payload(&outcome) {
+            state.bus.emit("session.state", payload);
+        }
+        if let Some(svc) = state.dispatch_start.current() {
+            svc.forget_session(&outcome.row.session_id);
+        }
+    }
+}
+
+/// End the sessions of every bound terminal the runner `list` reply `data`
+/// proves ended. A program that exits leaves its pane in the list and sends no
+/// `exit` frame, so the list is the only place its end shows. `term.ended`
+/// stays with [`emit_ended`]: the dead pane is still there to be removed.
+pub(crate) fn end_sessions_from_list(state: &KbHandles, data: &serde_json::Value, now_unix: i64) {
+    let bound = state.live_registry.bound_terms();
+    for id in crate::terminal::binding::ended_in_list(data, &bound, now_unix) {
+        end_bound_sessions(state, &id, now_unix);
+    }
 }
 
 /// Emit `term.state` (live on `sizechanged`, ended on `term.ended`).
@@ -135,6 +169,30 @@ pub(crate) fn emit_state(
         "term.state",
         term_state_payload(id, state_str, cols, rows, grid_owner),
     );
+}
+
+/// Tell every page to read the terminals list again because the row of `id`
+/// changed (its label, its pin, or the session bound to it): `term.state`
+/// with the state this daemon last knew. What changed is in the list, not on
+/// the event: a label is the operator's text.
+pub(crate) fn emit_row_changed(state: &KbHandles, id: &str) {
+    let ended = state
+        .terminals
+        .ended
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(id);
+    emit_state(state, id, !ended, None, None, None);
+}
+
+/// [`emit_row_changed`] for the terminal of each session in `bound`: the
+/// sessions `LiveRegistry::reevaluate_claims` has just bound.
+pub(crate) fn emit_bound(state: &KbHandles, bound: &[String], now_unix: i64) {
+    for sid in bound {
+        if let Some(term) = state.live_registry.term_for_session(sid, now_unix) {
+            emit_row_changed(state, &term);
+        }
+    }
 }
 
 #[cfg(test)]

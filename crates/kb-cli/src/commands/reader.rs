@@ -15,7 +15,7 @@ use super::{load_config_or_default, resolve_config_path};
 use anyhow::{anyhow, bail, Result};
 use kb_core::config::{KbConfig, ReaderSection};
 use kb_core::paths::KbPaths;
-use kb_core::reader_tokens::{self, TokenRecord};
+use kb_core::reader_tokens::{self, GrantChange, TokenRecord};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -28,6 +28,8 @@ pub struct IssueArgs<'a> {
     pub json: bool,
     /// Grant the right to read and add comments.
     pub comments: bool,
+    /// The user whose reading state the link shows and changes.
+    pub reads_as: Option<&'a str>,
 }
 
 pub struct ListArgs<'a> {
@@ -39,7 +41,10 @@ pub struct ListArgs<'a> {
 pub struct SetArgs<'a> {
     pub config: Option<&'a PathBuf>,
     pub id: &'a str,
-    pub comments: bool,
+    /// `None` leaves the grant as it is.
+    pub comments: Option<bool>,
+    /// A username, or `off`; `None` leaves the grant as it is.
+    pub reads_as: Option<&'a str>,
     pub tokens_dir: Option<&'a PathBuf>,
 }
 
@@ -57,7 +62,7 @@ fn fail(msg: &str) -> ! {
 /// Where the daemon records last-use (its state directory, not the token
 /// directory). `None` when the state path cannot be derived; last-use is
 /// informational, so `list` then shows "-".
-fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
+pub(super) fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
     KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))
         .ok()
         .map(|p| p.state)
@@ -140,6 +145,10 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     if a.comments && comment_kbs.is_empty() {
         bail!(no_effect(&kbs));
     }
+    let reading_kbs = match a.reads_as {
+        Some(user) => reading_corpora(&cfg, user, &kbs)?,
+        None => Vec::new(),
+    };
     let days = match a.expires {
         Some(s) => parse_expiry_days(s)?,
         None => r.default_expiry_days(),
@@ -154,9 +163,24 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
+    // The guest token store is the other family's: one of its records in a
+    // reader directory makes the daemon deny every reader link.
+    {
+        let paths = KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))?;
+        if kb_server::guest_runtime::same_dir(
+            &dir,
+            &kb_server::guest_runtime::guest_tokens_dir(&cfg, &paths),
+        ) {
+            bail!(
+                "{} is the guest token directory; a reader link never shares a directory with guest keys (use a separate `[reader] tokens_dir`)",
+                dir.display()
+            );
+        }
+    }
     let (token, mut rec) =
         reader_tokens::issue(&reader_tokens::READER, label, kbs, now, expires, false)?;
     rec.comments = a.comments;
+    rec.reads_as = a.reads_as.map(str::to_string);
     reader_tokens::write_record(&dir, &rec)?;
 
     let host = if r.hostname.trim().is_empty() {
@@ -173,6 +197,7 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
                 "label": rec.label,
                 "kbs": rec.kbs,
                 "comments": rec.comments,
+                "reads_as": rec.reads_as,
                 "expires": rec.expires,
                 "token": token,
                 "url": url,
@@ -190,12 +215,20 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
                 comment_kbs.join(", ")
             );
         }
+        if let Some(user) = &rec.reads_as {
+            println!(
+                "Reads as: {user}, shows and changes what {user} has read in {}",
+                reading_kbs.join(", ")
+            );
+        }
         println!();
         println!("{url}");
         println!();
         println!("This link is shown ONCE and is not stored; only its hash is. Anyone holding");
-        if rec.comments {
-            println!("it can read the corpora above, and add comments where listed, until it");
+        if rec.comments || rec.reads_as.is_some() {
+            println!(
+                "it can read the corpora above, and use the grants listed with them, until it"
+            );
             println!("expires or is revoked (`kb reader");
         } else {
             println!("it can read the corpora above until it expires or is revoked (`kb reader");
@@ -221,7 +254,34 @@ fn no_effect(kbs: &[String]) -> String {
     )
 }
 
-fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
+/// The corpora of `kbs` in which reading as `user` has an effect. An error when
+/// there are none, or when the operator has not listed the user.
+fn reading_corpora(cfg: &KbConfig, user: &str, kbs: &[String]) -> Result<Vec<String>> {
+    if !cfg.reader.reading_users.iter().any(|u| u == user) {
+        bail!(
+            "`{user}` is not in `[reader] reading_users`, so a link could never read as them; \
+             add the name there first"
+        );
+    }
+    let on: Vec<String> = kbs
+        .iter()
+        .filter(|k| {
+            cfg.kb
+                .iter()
+                .any(|(name, s)| name.as_str() == k.as_str() && s.reading_progress_enabled())
+        })
+        .cloned()
+        .collect();
+    if on.is_empty() {
+        bail!(
+            "--reads-as would have no effect: none of {} records reading (`reading_progress`)",
+            kbs.join(", ")
+        );
+    }
+    Ok(on)
+}
+
+pub(super) fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     if rec.revoked {
         "revoked"
     } else if now >= rec.expires {
@@ -231,7 +291,7 @@ fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     }
 }
 
-fn date(ts: i64) -> String {
+pub(super) fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "?".into())
@@ -263,6 +323,7 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
                     "state": state_of(r, now),
                     "kbs": r.kbs,
                     "comments": r.comments,
+                    "reads_as": r.reads_as,
                     "created": r.created,
                     "expires": r.expires,
                     "revoked_at": r.revoked_at,
@@ -278,12 +339,12 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} CORPORA",
-        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED", "COMMENTS"
+        "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} {:<12} CORPORA",
+        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED", "COMMENTS", "READS AS"
     );
     for r in &recs {
         println!(
-            "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} {}",
+            "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} {:<12} {}",
             r.id,
             r.label.chars().take(16).collect::<String>(),
             state_of(r, now),
@@ -292,6 +353,7 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
                 .get(&r.id)
                 .map_or_else(|| "-".to_string(), |t| date(*t)),
             if r.comments { "write" } else { "-" },
+            r.reads_as.as_deref().unwrap_or("-"),
             r.kbs.join(",")
         );
     }
@@ -316,37 +378,54 @@ fn set_inner(a: SetArgs<'_>) -> Result<()> {
         bail!("give the token id shown by `kb reader list`");
     }
     let now = chrono::Utc::now().timestamp();
-    if a.comments {
-        // Look the record up first so the config check names ITS corpora.
+    let change = GrantChange {
+        comments: a.comments,
+        reads_as: a.reads_as.map(|u| (u != "off").then(|| u.to_string())),
+    };
+    let new_user = change.reads_as.as_ref().and_then(|u| u.as_deref());
+    if a.comments == Some(true) || new_user.is_some() {
+        // Look the record up first so the config checks name ITS corpora.
         let rec = reader_tokens::read_all(&reader_tokens::READER, &dir)?
             .into_iter()
             .filter(|r| r.id.starts_with(id))
             .collect::<Vec<_>>();
         if let [one] = rec.as_slice() {
-            if !one
-                .kbs
-                .iter()
-                .any(|k| cfg.reader.comment_corpora.iter().any(|c| c == k))
+            if a.comments == Some(true)
+                && !one
+                    .kbs
+                    .iter()
+                    .any(|k| cfg.reader.comment_corpora.iter().any(|c| c == k))
             {
                 bail!(no_effect(&one.kbs));
             }
+            if let Some(user) = new_user {
+                reading_corpora(&cfg, user, &one.kbs)?;
+            }
         }
     }
-    let (rec, changed) =
-        reader_tokens::set_comments(&reader_tokens::READER, &dir, id, a.comments, now)?;
-    let state = if a.comments { "on" } else { "off" };
+    let (rec, changed) = reader_tokens::set_grants(&reader_tokens::READER, &dir, id, &change, now)?;
+    let already = if changed { "" } else { "already " };
+    let mut state = Vec::new();
+    if let Some(on) = a.comments {
+        state.push(format!(
+            "comments {already}{}",
+            if on { "on" } else { "off" }
+        ));
+    }
+    if a.reads_as.is_some() {
+        let user = rec.reads_as.as_deref().unwrap_or("nobody");
+        state.push(format!("{already}reads as {user}"));
+    }
+    let state = state.join(", ");
     if changed {
         println!(
-            "Reader token {} ({}): comments {state}. The daemon applies it within about {} seconds.",
+            "Reader token {} ({}): {state}. The daemon applies it within about {} seconds.",
             rec.id,
             rec.label,
             reader_tokens::RECHECK.as_secs()
         );
     } else {
-        println!(
-            "Reader token {} ({}): comments already {state}.",
-            rec.id, rec.label
-        );
+        println!("Reader token {} ({}): {state}.", rec.id, rec.label);
     }
     Ok(())
 }

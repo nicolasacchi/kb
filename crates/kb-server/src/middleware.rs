@@ -25,11 +25,17 @@ use std::sync::Arc;
 /// non-safe methods, if the `Origin` header is present, it must:
 ///   - match the configured `parent_origin` (default
 ///     `http://localhost:4000`), OR
-///   - end in the configured `artifact_host_suffix` (default
-///     `.artifacts.localhost`) — i.e. sandboxed iframe origin, OR
 ///   - match the request's own `Host:` header — i.e. same-origin
 ///     requests from the SPA the daemon itself served, OR
 ///   - be any `localhost` / `127.0.0.1` origin when KB_DEV_ORIGIN_ANY=1.
+///
+/// An ARTIFACT origin (a host under `artifact_host_suffix`, default
+/// `.artifacts.localhost`) is refused before any of those rules is read.
+/// Artifact pages are untrusted content, and a "simple" cross-origin POST
+/// needs no CORS preflight, so this check is what stops a script in an
+/// artifact from writing to `/api` with the operator's authority. The
+/// in-page scripts kb injects talk to the parent through `postMessage`
+/// and never send a state-changing request themselves.
 ///
 /// Absent Origin = passes (curl, CLI, in-process tests). GETs are not
 /// Origin-checked.
@@ -70,6 +76,15 @@ pub async fn origin_allowlist(
         // middleware doesn't yet require it.
         return next.run(req).await;
     };
+    // Ahead of `origin_allowed` and unconditional: no arm there (the
+    // `Origin == Host` one included) and no environment override may
+    // admit an artifact page.
+    if is_artifact_origin(origin, &origin_cfg.artifact_host_suffix) {
+        return forbidden(
+            ERR_ORIGIN_REFUSED,
+            format!("origin {origin} is an artifact page and may not change state"),
+        );
+    }
     let host = req
         .headers()
         .get(header::HOST)
@@ -126,12 +141,6 @@ fn origin_allowed(origin: &str, host: Option<&str>, cfg: &OriginConfig) -> bool 
             }
         }
         let host_no_port = rest.split(':').next().unwrap_or(rest);
-        // *.<artifact_host_suffix> subdomains (production iframe origin
-        // per topic 06; configured via `[server] artifact_host_suffix`).
-        let suffix = cfg.artifact_host_suffix.as_str();
-        if host_no_port.ends_with(suffix) && host_no_port.len() > suffix.len() {
-            return true;
-        }
         // Dev convenience: when KB_DEV_ORIGIN_ANY=1 is set, accept any
         // localhost / 127.0.0.1 port. Lets the SPA's `npm run dev` server
         // (Vite picks a random port) talk to the daemon during development.
@@ -505,6 +514,12 @@ fn is_artifact_host(host: &str, suffix: &str) -> bool {
     !suffix.is_empty() && label.len() > suffix.len() && label.ends_with(&suffix)
 }
 
+/// True when an `Origin` header value names an artifact page: an `http(s)`
+/// origin whose host is under `suffix`, on any port.
+fn is_artifact_origin(origin: &str, suffix: &str) -> bool {
+    parent_origin_host(origin).is_some_and(|host| is_artifact_host(&host, suffix))
+}
+
 /// The name a request was made to, or `None` if it carries none at all.
 /// `Host` header first, then the request URI's AUTHORITY.
 ///
@@ -731,8 +746,12 @@ pub enum IdentitySource {
     Token,
     /// Legacy shared daemon token (`<config>/token`).
     Legacy,
-    /// Loopback admit with no credentials (or `KB_ALLOW_NO_AUTH` fallback).
+    /// Loopback admit with no credentials.
     Loopback,
+    /// No credential and NOT loopback: only `KB_ALLOW_NO_AUTH=1` admits such
+    /// a request. It keeps the operator attribution and everything `/api`
+    /// admission grants; the tiers that ask for operator intent refuse it.
+    Unauthenticated,
 }
 
 impl IdentitySource {
@@ -743,6 +762,7 @@ impl IdentitySource {
             Self::Token => "token",
             Self::Legacy => "legacy",
             Self::Loopback => "loopback",
+            Self::Unauthenticated => "unauthenticated",
         }
     }
 }
@@ -757,13 +777,12 @@ pub const X_KB_TOKEN: &str = "x-kb-token";
 /// embedding, with the v0.3 outbound scrubbing layer running separately).
 ///
 /// Loopback bypass: the check is skipped only when the *genuine* client
-/// — resolved through any trusted reverse-proxy hops — is a loopback
-/// address. See [`request_is_loopback`] for the exact rule; the short
-/// version is that the immediate TCP peer must be a trusted hop
-/// (loopback, or a `[server] trusted_proxies` entry) before
-/// `X-Forwarded-For` is consulted at all, and the header is walked
-/// right-to-left so a spoofed leftmost `X-Forwarded-For: 127.0.0.1`
-/// cannot manufacture a loopback origin.
+/// is a process on this machine. See [`is_loopback_origin`] for the exact
+/// rule; the short version is that the immediate TCP peer must itself be
+/// loopback AND every `X-Forwarded-For` entry must be a readable loopback
+/// address. A `[server] trusted_proxies` entry on another address never
+/// gets the bypass, whatever chain it forwards: it needs a token like any
+/// other peer.
 ///
 /// v0.34 Y1 — ADMISSION and IDENTITY are split: admission stays
 /// byte-identical (loopback always admits; 401 semantics unchanged), but
@@ -795,22 +814,44 @@ pub async fn auth_bearer(
     }
 
     // --- IDENTITY (every admitted request; pure ladder) ---
-    let identity = resolve_identity(&auth, peer_trusted, req.headers());
+    let identity = resolve_identity(&auth, peer_trusted, is_loopback, req.headers());
     req.extensions_mut().insert(identity);
     next.run(req).await
 }
 
 /// True when the immediate TCP peer is a trusted hop (loopback or in
-/// `trusted_proxies`). Same gate as XFF / loopback determination — reused
-/// for the identity-header step (fail-closed: untrusted peers never have
-/// their header read).
+/// `trusted_proxies`). A trusted hop may name the client address
+/// (`X-Forwarded-For`, for the budgets) and the user (the identity header;
+/// fail-closed: untrusted peers never have theirs read), and its `Host` is
+/// always checked. It does NOT grant the loopback bypass: that is
+/// [`is_loopback_origin`]'s narrower question.
 pub fn peer_is_trusted(peer: Option<IpAddr>, trusted_proxies: &[IpAddr]) -> bool {
-    match peer {
-        Some(ip) => ip.is_loopback() || trusted_proxies.contains(&ip),
+    match peer.map(|ip| ip.to_canonical()) {
+        Some(ip) => is_trusted_hop(ip, trusted_proxies),
         // Missing ConnectInfo fails CLOSED for trust (invariant #3/#4),
         // matching is_loopback_origin — not a trusted hop.
         None => false,
     }
+}
+
+/// [`peer_is_trusted`] for one CANONICAL address (a peer or a forwarded
+/// entry). An IPv4 peer of a dual-stack `[::]` listener arrives as
+/// `::ffff:a.b.c.d`, which is neither `is_loopback` nor equal to the IPv4
+/// literal an operator lists, so callers canonicalise `ip` and the listed
+/// side is canonicalised here.
+fn is_trusted_hop(ip: IpAddr, trusted_proxies: &[IpAddr]) -> bool {
+    ip.is_loopback() || trusted_proxies.iter().any(|p| p.to_canonical() == ip)
+}
+
+/// Would [`auth_bearer`] admit this caller? For a handler outside the `/api`
+/// nest that shows a caller something `/api` serves.
+pub(crate) fn caller_is_admitted(
+    auth: &AuthConfig,
+    peer: Option<IpAddr>,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    let is_loopback = is_loopback_origin(peer, headers, &auth.trusted_proxies.load());
+    request_is_admitted(auth, is_loopback, headers, allow_no_auth())
 }
 
 /// Admission verdict. Pure so unit tests can pin the truth table without
@@ -860,10 +901,17 @@ fn request_is_admitted(
 /// 1. **Token** — registry match on `Authorization` then `X-Kb-Token`
 /// 2. **Header** — trusted peer + configured header, valid username
 /// 3. **Legacy** — bearer matches shared daemon token → operator
-/// 4. **Loopback** — operator (also the `KB_ALLOW_NO_AUTH` fallback)
+/// 4. **Loopback** — operator; the same attribution with source
+///    **Unauthenticated** when `is_loopback` is false (the
+///    `KB_ALLOW_NO_AUTH` fallback)
+///
+/// `peer_trusted` is [`peer_is_trusted`] and `is_loopback` is
+/// [`is_loopback_origin`]; the second is the narrower one, and a same-host
+/// proxy forwarding a remote client has only the first.
 pub fn resolve_identity(
     auth: &AuthConfig,
     peer_trusted: bool,
+    is_loopback: bool,
     headers: &axum::http::HeaderMap,
 ) -> Identity {
     // 1. Registry token (Authorization first, then X-Kb-Token).
@@ -910,7 +958,11 @@ pub fn resolve_identity(
     // 4. Loopback / no-auth fallback → operator.
     Identity {
         user: auth.operator.clone(),
-        source: IdentitySource::Loopback,
+        source: if is_loopback {
+            IdentitySource::Loopback
+        } else {
+            IdentitySource::Unauthenticated
+        },
     }
 }
 
@@ -1026,35 +1078,66 @@ pub fn refuse_public_bind_without_auth(
     !bind_is_loopback && !has_token && !allow_no_auth
 }
 
-/// Resolve the genuine client IP from an `X-Forwarded-For` value by
+/// The forwarded chain holds something that is not an address, so nothing
+/// to the left of it can be attributed to anyone. A caller must read this
+/// as "the client is unknown", never as "there is no client".
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UnreadableChain;
+
+/// Resolve the genuine client IP from the `X-Forwarded-For` chain by
 /// walking it RIGHT-TO-LEFT, skipping entries that are loopback or in
 /// `trusted_proxies` (the proxy hops we put there ourselves). The first
-/// untrusted entry from the right is the real client; `None` means every
-/// entry was a trusted hop, so the original client was loopback too.
-/// Unparseable entries (obfuscated `unknown` tokens, garbage) are skipped
-/// — they can't be an address we'd trust, and skipping keeps the walk
-/// robust rather than letting one bad hop poison the chain.
+/// other entry from the right is the real client. `Ok(None)` means the
+/// chain names nobody else: there is no header, or every entry is a
+/// trusted hop.
 ///
 /// This is the load-bearing anti-spoof step: a real reverse proxy
 /// *appends* the client's address to the right of whatever the client
 /// sent, so a forged leftmost `127.0.0.1` sits to the LEFT of the true
 /// client IP and is never the value returned here.
 ///
-/// `pub` (W1.2): `kb-code-server` imports this directly — see the note on
-/// [`is_loopback_origin`].
-pub fn xff_real_client(xff: &str, trusted_proxies: &[IpAddr]) -> Option<IpAddr> {
-    for entry in xff.rsplit(',') {
-        let entry = entry.trim();
-        if entry.is_empty() {
-            continue;
+/// The client writes the left part of the chain, so everything it can put
+/// there has to fail CLOSED:
+///  - a proxy may append by adding a header LINE of its own, so every line
+///    is read, the last one first;
+///  - a line that is not text, a line with no entry in it, or an entry that
+///    is not an address (`unknown`, garbage) ends the walk with
+///    [`UnreadableChain`]. Skipping it would let the client erase the
+///    address the proxy put on the same line. Empty list elements beside
+///    real entries (`a, , b`) carry nothing and are ignored, as HTTP lists
+///    require.
+pub(crate) fn xff_real_client(
+    headers: &axum::http::HeaderMap,
+    trusted_proxies: &[IpAddr],
+) -> Result<Option<IpAddr>, UnreadableChain> {
+    for line in headers.get_all("x-forwarded-for").iter().rev() {
+        let line = line.to_str().map_err(|_| UnreadableChain)?;
+        let mut entries = line
+            .rsplit(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .peekable();
+        if entries.peek().is_none() {
+            return Err(UnreadableChain);
         }
-        match entry.parse::<IpAddr>() {
-            Ok(ip) if ip.is_loopback() || trusted_proxies.contains(&ip) => continue,
-            Ok(ip) => return Some(ip),
-            Err(_) => continue,
+        for entry in entries {
+            let ip = parse_forwarded_entry(entry)?;
+            if !is_trusted_hop(ip, trusted_proxies) {
+                return Ok(Some(ip));
+            }
         }
     }
-    None
+    Ok(None)
+}
+
+/// One `X-Forwarded-For` entry as a canonical address. Some proxies append
+/// `ip:port` or `[v6]:port`; the port is dropped.
+fn parse_forwarded_entry(entry: &str) -> Result<IpAddr, UnreadableChain> {
+    entry
+        .parse::<IpAddr>()
+        .or_else(|_| entry.parse::<SocketAddr>().map(|addr| addr.ip()))
+        .map(|ip| ip.to_canonical())
+        .map_err(|_| UnreadableChain)
 }
 
 /// Decide whether a request's genuine client is a loopback address —
@@ -1068,13 +1151,19 @@ pub fn xff_real_client(xff: &str, trusted_proxies: &[IpAddr]) -> Option<IpAddr> 
 ///     a missing peer as loopback (the pre-v0.7.1 P2 behaviour) made
 ///     the whole security layer silently fail-OPEN whenever a future
 ///     refactor or a test harness served the router bare.
-///  2. The immediate TCP peer must be a *trusted hop* — loopback, or a
-///     configured `trusted_proxies` IP — before `X-Forwarded-For` is
-///     consulted at all. A direct non-loopback client is never loopback,
-///     whatever headers it sends.
-///  3. With no `X-Forwarded-For`, the trusted peer *is* the client.
-///  4. Otherwise [`xff_real_client`] resolves the true client through the
-///     proxy chain; only a loopback (or all-trusted) chain bypasses.
+///  2. The TCP peer must itself be loopback (an IPv4-mapped
+///     `::ffff:127.0.0.1` counts). No header can make up for a peer on
+///     another address.
+///  3. With no `X-Forwarded-For`, the loopback peer *is* the client.
+///  4. Otherwise EVERY entry of the chain must be a loopback address. An
+///     entry that is anything else, or that cannot be read as an
+///     address, means the client is not local.
+///
+/// `_trusted_proxies` is deliberately NOT consulted. A listed proxy is
+/// trusted to name the client and the user, never to vouch for "this
+/// machine": in a container or on another host, the `127.0.0.1` it
+/// forwards is its OWN loopback, and its own address in the chain only
+/// says somebody was translated to it.
 ///
 /// `pub` (W1.2): `kb-code-server` imports this — the sibling daemon reuses
 /// kb's exact loopback-determination rule rather than re-deriving it, so a
@@ -1082,19 +1171,12 @@ pub fn xff_real_client(xff: &str, trusted_proxies: &[IpAddr]) -> Option<IpAddr> 
 pub fn is_loopback_origin(
     peer: Option<IpAddr>,
     headers: &axum::http::HeaderMap,
-    trusted_proxies: &[IpAddr],
+    _trusted_proxies: &[IpAddr],
 ) -> bool {
-    let Some(peer) = peer else {
-        return false;
-    };
-    let peer_trusted = peer.is_loopback() || trusted_proxies.contains(&peer);
-    if !peer_trusted {
-        return false;
-    }
-    let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) else {
-        return peer.is_loopback();
-    };
-    xff_real_client(xff, trusted_proxies).is_none()
+    // With an empty trusted list the walk skips loopback entries only, so
+    // `Ok(None)` is exactly "no header, or an all-loopback chain".
+    peer.is_some_and(|ip| ip.to_canonical().is_loopback())
+        && xff_real_client(headers, &[]) == Ok(None)
 }
 
 /// Convenience wrapper for middleware that has a full [`Request`] in hand.
@@ -1301,12 +1383,14 @@ fn rate_limit_key_for_identity(id: &Identity, headers: &axum::http::HeaderMap) -
         IdentitySource::Header | IdentitySource::Token => {
             format!("user:{}", id.user)
         }
-        IdentitySource::Legacy | IdentitySource::Loopback => headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .map(token_key)
-            .unwrap_or_else(|| "<no-token>".to_string()),
+        IdentitySource::Legacy | IdentitySource::Loopback | IdentitySource::Unauthenticated => {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+                .map(token_key)
+                .unwrap_or_else(|| "<no-token>".to_string())
+        }
     }
 }
 
@@ -1340,6 +1424,7 @@ fn rate_limited(retry_after_seconds: u64) -> Response<Body> {
 /// elapsed time + per-route counter against the matching `RouteKind`
 /// slot. Lock-free: one path classification + 3 atomic adds per
 /// request (1 for total, 1 for route count, 1 for the latency bucket).
+/// Detailed metrics add one short read lock, to find the route's timing.
 pub async fn count_requests(
     State(metrics): State<std::sync::Arc<crate::state::RequestMetrics>>,
     req: Request<Body>,
@@ -1357,12 +1442,24 @@ pub async fn count_requests(
     } else {
         None
     };
+    // The route as it was registered, never the path that was asked for: names
+    // and ids stay out of the metrics. A request no route matched has none.
+    let template = if metrics.detailed_enabled() {
+        req.extensions()
+            .get::<axum::extract::MatchedPath>()
+            .and_then(|t| crate::state::template_key(req.method().as_str(), t.as_str()))
+    } else {
+        None
+    };
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
     let ms = started.elapsed().as_millis() as u64;
     metrics.by_route[kind as usize].observe(ms);
     if let Some(kb) = kb {
         metrics.observe_kb(&kb, ms);
+    }
+    if let Some(template) = template {
+        metrics.observe_template(template, ms);
     }
     resp
 }
@@ -1464,18 +1561,43 @@ mod tests {
         assert!(origin_allowed("http://localhost:4000", None, &dev()));
     }
 
+    /// Artifact pages are untrusted content: no allowlist rule names them.
     #[test]
-    fn artifact_subdomain_origin_allowed() {
-        assert!(origin_allowed(
+    fn artifact_subdomain_origin_refused() {
+        for origin in [
             "http://kitchen-sink.artifacts.localhost:4000",
-            None,
-            &dev()
-        ));
-        assert!(origin_allowed(
             "http://abc123.artifacts.localhost",
-            None,
-            &dev()
-        ));
+        ] {
+            assert!(!origin_allowed(origin, None, &dev()), "{origin}");
+            assert!(
+                !origin_allowed(origin, Some("localhost:4000"), &dev()),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_artifact_origin_reads_the_host_not_the_string() {
+        let suffix = ".artifacts.localhost";
+        for origin in [
+            "http://abc123.artifacts.localhost",
+            "https://abc123.artifacts.localhost:4000",
+            "http://smoke--abc123.artifacts.localhost:4000",
+            "http://ABC123.Artifacts.Localhost:4000",
+            "http://abc123.artifacts.localhost.:4000",
+        ] {
+            assert!(is_artifact_origin(origin, suffix), "{origin}");
+        }
+        for origin in [
+            "http://localhost:4000",
+            "http://artifacts.localhost",
+            "http://abc123.artifacts.localhost.example.com",
+            "https://kb.example.com",
+            "null",
+            "",
+        ] {
+            assert!(!is_artifact_origin(origin, suffix), "{origin}");
+        }
     }
 
     #[test]
@@ -1519,9 +1641,9 @@ mod tests {
     // --- production OriginConfig (custom domain) -------------------------
 
     #[test]
-    fn production_parent_and_artifact_origins_accepted() {
+    fn production_parent_origin_accepted_and_artifact_origin_refused() {
         assert!(origin_allowed("https://kb.example.com", None, &prod()));
-        assert!(origin_allowed(
+        assert!(!origin_allowed(
             "https://kitchen-sink.artifacts.example.com",
             None,
             &prod()
@@ -1542,21 +1664,115 @@ mod tests {
 
     // --- v0.7.1 C1 — X-Forwarded-For anti-spoof ------------------------
 
+    /// One `X-Forwarded-For` header line per element, in wire order. Bytes,
+    /// because a client can send a value that is not text.
+    fn xff_lines(lines: &[&[u8]]) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        for line in lines {
+            h.append("x-forwarded-for", HeaderValue::from_bytes(line).unwrap());
+        }
+        h
+    }
+
+    fn xff(line: &str) -> axum::http::HeaderMap {
+        xff_lines(&[line.as_bytes()])
+    }
+
     #[test]
-    fn xff_real_client_empty_and_loopback_yield_none() {
-        assert_eq!(xff_real_client("", &[]), None);
-        assert_eq!(xff_real_client("127.0.0.1", &[]), None);
-        assert_eq!(xff_real_client("::1", &[]), None);
-        assert_eq!(xff_real_client(" 127.0.0.1 , ::1 ", &[]), None);
+    fn xff_real_client_absent_and_loopback_yield_none() {
+        assert_eq!(xff_real_client(&xff_lines(&[]), &[]), Ok(None));
+        for chain in [
+            "127.0.0.1",
+            "::1",
+            " 127.0.0.1 , ::1 ",
+            // Empty list elements beside a real entry carry nothing.
+            "127.0.0.1, ,::1,",
+            "127.0.0.1:4711",
+            "[::1]:4711",
+            "::ffff:127.0.0.1",
+        ] {
+            assert_eq!(xff_real_client(&xff(chain), &[]), Ok(None), "{chain}");
+        }
     }
 
     #[test]
     fn xff_real_client_returns_external_ip() {
-        assert_eq!(xff_real_client("8.8.8.8", &[]), Some(ip("8.8.8.8")));
+        assert_eq!(
+            xff_real_client(&xff("8.8.8.8"), &[]),
+            Ok(Some(ip("8.8.8.8")))
+        );
         // Trailing loopback hop is skipped; the external client is found.
         assert_eq!(
-            xff_real_client("8.8.8.8, 127.0.0.1", &[]),
-            Some(ip("8.8.8.8"))
+            xff_real_client(&xff("8.8.8.8, 127.0.0.1"), &[]),
+            Ok(Some(ip("8.8.8.8")))
+        );
+    }
+
+    #[test]
+    fn xff_real_client_strips_a_port_and_canonicalises() {
+        for (chain, want) in [
+            ("203.0.113.9:4711", "203.0.113.9"),
+            ("[2001:db8::1]:443", "2001:db8::1"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("::ffff:203.0.113.9", "203.0.113.9"),
+        ] {
+            assert_eq!(
+                xff_real_client(&xff(chain), &[]),
+                Ok(Some(ip(want))),
+                "{chain}"
+            );
+        }
+    }
+
+    /// A proxy may append its own header line instead of extending the
+    /// client's, so the last line is the one nearest to the daemon.
+    #[test]
+    fn xff_real_client_reads_every_line_last_first() {
+        assert_eq!(
+            xff_real_client(&xff_lines(&[b"127.0.0.1", b"203.0.113.9"]), &[]),
+            Ok(Some(ip("203.0.113.9")))
+        );
+        assert_eq!(
+            xff_real_client(&xff_lines(&[b"203.0.113.9", b"127.0.0.1"]), &[]),
+            Ok(Some(ip("203.0.113.9")))
+        );
+        assert_eq!(
+            xff_real_client(&xff_lines(&[b"198.51.100.7", b"203.0.113.9"]), &[]),
+            Ok(Some(ip("203.0.113.9")))
+        );
+        // What the client wrote on an earlier line does not matter once the
+        // proxy's own line names the client.
+        assert_eq!(
+            xff_real_client(&xff_lines(&[b"\xff", b"203.0.113.9"]), &[]),
+            Ok(Some(ip("203.0.113.9")))
+        );
+    }
+
+    #[test]
+    fn xff_real_client_stops_at_what_it_cannot_read() {
+        for line in [
+            &b"\xff, 203.0.113.9"[..],
+            b"\xff",
+            b"",
+            b"   ",
+            b",",
+            b"unknown",
+            b"garbage",
+            b"203.0.113.9, unknown",
+            b"127.0.0.1, _hidden",
+            b"203.0.113.9:notaport",
+        ] {
+            assert_eq!(
+                xff_real_client(&xff_lines(&[line]), &[]),
+                Err(UnreadableChain),
+                "{:?}",
+                String::from_utf8_lossy(line)
+            );
+        }
+        // An unreadable last line hides nothing: the walk ends there.
+        assert_eq!(
+            xff_real_client(&xff_lines(&[b"127.0.0.1", b""]), &[]),
+            Err(UnreadableChain)
         );
     }
 
@@ -1566,31 +1782,104 @@ mod tests {
         // proxy APPENDS the true client IP to the right. Walking
         // right-to-left finds the appended IP, not the forged one.
         assert_eq!(
-            xff_real_client("127.0.0.1, 8.8.8.8", &[]),
-            Some(ip("8.8.8.8"))
+            xff_real_client(&xff("127.0.0.1, 8.8.8.8"), &[]),
+            Ok(Some(ip("8.8.8.8")))
         );
         assert_eq!(
-            xff_real_client("::1, 203.0.113.7", &[]),
-            Some(ip("203.0.113.7"))
+            xff_real_client(&xff("::1, 203.0.113.7"), &[]),
+            Ok(Some(ip("203.0.113.7")))
         );
     }
 
     #[test]
-    fn xff_real_client_skips_trusted_proxies_and_garbage() {
+    fn xff_real_client_skips_trusted_proxies() {
+        // The listed side may be written in the mapped form too.
+        for trusted in [[ip("10.0.0.1")], [ip("::ffff:10.0.0.1")]] {
+            // 10.0.0.1 is a trusted hop → skipped; 8.8.8.8 is the client.
+            for chain in [
+                "8.8.8.8, 10.0.0.1",
+                "8.8.8.8, 10.0.0.1:4711",
+                "8.8.8.8, ::ffff:10.0.0.1",
+            ] {
+                assert_eq!(
+                    xff_real_client(&xff(chain), &trusted),
+                    Ok(Some(ip("8.8.8.8"))),
+                    "{chain}"
+                );
+            }
+            // All hops trusted/loopback → the chain names nobody else.
+            assert_eq!(
+                xff_real_client(&xff("127.0.0.1, 10.0.0.1"), &trusted),
+                Ok(None)
+            );
+        }
+    }
+
+    /// The bypass question itself, for a same-host proxy (loopback peer):
+    /// anything but a readable all-loopback chain is a remote client.
+    // invariant:4 xff-walk
+    #[test]
+    fn loopback_peer_with_an_unreadable_or_foreign_chain_is_not_loopback() {
+        let lo = Some(ip("127.0.0.1"));
+        let remote: [&[&[u8]]; 10] = [
+            &[b"\xff, 203.0.113.9"],
+            &[b"\xff"],
+            &[b"127.0.0.1", b"203.0.113.9"],
+            &[b"203.0.113.9", b"127.0.0.1"],
+            &[b"203.0.113.9:4711"],
+            &[b"[2001:db8::1]:443"],
+            &[b"unknown"],
+            &[b"unknown, 127.0.0.1"],
+            &[b""],
+            &[b"127.0.0.1", b""],
+        ];
+        for lines in remote {
+            assert!(!is_loopback_origin(lo, &xff_lines(lines), &[]), "{lines:?}");
+        }
+        let local: [&[&[u8]]; 5] = [
+            &[],
+            &[b"127.0.0.1"],
+            &[b"127.0.0.1, ::1"],
+            &[b"127.0.0.1", b"::1"],
+            &[b"127.0.0.1:4711"],
+        ];
+        for lines in local {
+            assert!(is_loopback_origin(lo, &xff_lines(lines), &[]), "{lines:?}");
+        }
+    }
+
+    /// A listed proxy's own address in the chain is not this machine, even
+    /// when the TCP peer is.
+    #[test]
+    fn a_listed_proxy_in_the_chain_is_not_loopback() {
         let trusted = [ip("10.0.0.1")];
-        // 10.0.0.1 is a trusted hop → skipped; 8.8.8.8 is the client.
-        assert_eq!(
-            xff_real_client("8.8.8.8, 10.0.0.1", &trusted),
-            Some(ip("8.8.8.8"))
-        );
-        // All hops trusted/loopback → no genuine remote client.
-        assert_eq!(xff_real_client("127.0.0.1, 10.0.0.1", &trusted), None);
-        // Obfuscated/garbage entries are skipped, not fatal.
-        assert_eq!(
-            xff_real_client("8.8.8.8, unknown", &[]),
-            Some(ip("8.8.8.8"))
-        );
-        assert_eq!(xff_real_client("garbage", &[]), None);
+        for chain in ["127.0.0.1, 10.0.0.1", "10.0.0.1"] {
+            assert!(
+                !is_loopback_origin(Some(ip("127.0.0.1")), &xff(chain), &trusted),
+                "{chain}"
+            );
+        }
+    }
+
+    /// An IPv4 peer of a dual-stack `[::]` listener arrives IPv4-mapped.
+    #[test]
+    fn an_ipv4_mapped_peer_is_the_address_it_maps() {
+        let lo = Some(ip("::ffff:127.0.0.1"));
+        assert!(is_loopback_origin(lo, &xff_lines(&[]), &[]));
+        assert!(is_loopback_origin(lo, &xff("127.0.0.1"), &[]));
+        assert!(!is_loopback_origin(lo, &xff("203.0.113.9"), &[]));
+        assert!(!is_loopback_origin(
+            Some(ip("::ffff:203.0.113.9")),
+            &xff_lines(&[]),
+            &[]
+        ));
+
+        assert!(peer_is_trusted(lo, &[]));
+        let (v4, mapped) = (ip("172.17.0.1"), ip("::ffff:172.17.0.1"));
+        for (peer, listed) in [(v4, v4), (mapped, v4), (v4, mapped), (mapped, mapped)] {
+            assert!(peer_is_trusted(Some(peer), &[listed]), "{peer} vs {listed}");
+        }
+        assert!(!peer_is_trusted(Some(ip("::ffff:172.17.0.2")), &[v4]));
     }
 
     // invariant:3 fail-closed
@@ -1649,16 +1938,22 @@ mod tests {
     #[test]
     fn request_is_loopback_trusted_proxy_peer() {
         let trusted = vec![ip("172.17.0.1")];
-        // A configured (non-loopback) proxy IP is a trusted hop: XFF is
-        // consulted, and a real remote client still enforces.
-        assert!(!request_is_loopback(
-            &req_with("172.17.0.1", Some("8.8.8.8")),
-            &trusted
-        ));
-        assert!(request_is_loopback(
-            &req_with("172.17.0.1", Some("127.0.0.1")),
-            &trusted
-        ));
+        // A listed proxy on another address never vouches for "this
+        // machine": not with a remote client, not with a loopback chain
+        // (its own loopback, not ours), not with its own address, and not
+        // with no chain at all.
+        for chain in [
+            Some("8.8.8.8"),
+            Some("127.0.0.1"),
+            Some("127.0.0.1, ::1"),
+            Some("172.17.0.1"),
+            None,
+        ] {
+            assert!(
+                !request_is_loopback(&req_with("172.17.0.1", chain), &trusted),
+                "{chain:?}"
+            );
+        }
         // The same proxy IP, but NOT configured as trusted → enforce.
         assert!(!request_is_loopback(
             &req_with("172.17.0.1", Some("127.0.0.1")),
@@ -1746,6 +2041,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(metrics.total.load(Ordering::Relaxed), 3);
+    }
+
+    /// A request is timed under the route as registered. No name or id from the
+    /// path, no unmatched path and no made-up method becomes a key, and nothing
+    /// is kept while detailed metrics are off.
+    #[tokio::test]
+    async fn requests_are_timed_by_route_template_only() {
+        use crate::state::RequestMetrics;
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+        for detailed in [true, false] {
+            let metrics = Arc::new(RequestMetrics::with_detail(detailed, []));
+            let api: Router = Router::new()
+                .route("/kb/{kb}/docs/{id}", get(|| async { "doc" }))
+                .fallback(|| async { StatusCode::NOT_FOUND })
+                .layer(axum::middleware::from_fn_with_state(
+                    metrics.clone(),
+                    count_requests,
+                ));
+            let app = Router::new().nest("/api", api);
+            for (method, uri) in [
+                ("GET", "/api/kb/private/docs/one"),
+                ("GET", "/api/kb/other/docs/two"),
+                ("BREW", "/api/kb/private/docs/one"),
+                ("GET", "/api/private/nowhere"),
+            ] {
+                let req = Request::builder().method(method).uri(uri);
+                let req = req.body(Body::empty()).unwrap();
+                app.clone().oneshot(req).await.unwrap();
+            }
+            assert_eq!(metrics.total.load(Ordering::Relaxed), 4);
+            let timed: Vec<(String, u64)> = metrics
+                .by_template
+                .read()
+                .unwrap()
+                .iter()
+                .map(|(key, timing)| (key.clone(), timing.hist.count()))
+                .collect();
+            let want = match detailed {
+                true => vec![("GET /api/kb/{kb}/docs/{id}".to_string(), 2)],
+                false => vec![],
+            };
+            assert_eq!(timed, want);
+        }
     }
 
     // --- v0.7.1 H6 — rate-limiter eviction -----------------------------
@@ -1879,6 +2218,59 @@ mod tests {
 
     // --- v0.34 Y1 identity ladder -----------------------------------------
 
+    /// What a listed proxy on another address still gets, and what it does
+    /// not: its identity header is honoured (in the mapped form too), but
+    /// every request needs a credential, whatever chain it forwards.
+    // invariant:4 a listed proxy names the user, it does not vouch for loopback
+    #[tokio::test]
+    async fn a_listed_proxy_needs_a_token_and_keeps_its_identity_header() {
+        use tower::ServiceExt;
+        let mut auth = auth_with_registry();
+        auth.trusted_proxies = crate::state::TrustedProxies::new(vec![ip("172.17.0.1")]);
+        let app = axum::Router::new()
+            .route(
+                "/api/x",
+                axum::routing::get(
+                    |axum::Extension(id): axum::Extension<Identity>| async move {
+                        format!("{}:{}", id.user, id.source.as_str())
+                    },
+                ),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::new(auth),
+                auth_bearer,
+            ));
+        for peer in ["172.17.0.1", "::ffff:172.17.0.1"] {
+            for chain in ["127.0.0.1", "172.17.0.1", "203.0.113.9"] {
+                let request = |bearer: Option<&str>| {
+                    let mut b = Request::builder()
+                        .uri("/api/x")
+                        .header("x-forwarded-for", chain)
+                        .header("remote-user", "alice")
+                        .extension(ConnectInfo(SocketAddr::new(ip(peer), 50000)));
+                    if let Some(t) = bearer {
+                        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+                    }
+                    b.body(Body::empty()).unwrap()
+                };
+                let resp = app.clone().oneshot(request(None)).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{peer} forwarding {chain} without a token"
+                );
+                let resp = app
+                    .clone()
+                    .oneshot(request(Some("legacy-shared")))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "{peer} {chain}");
+                let body = to_bytes(resp.into_body(), 1024).await.unwrap();
+                assert_eq!(&body[..], b"alice:header", "{peer} {chain}");
+            }
+        }
+    }
+
     fn auth_with_registry() -> AuthConfig {
         use kb_core::identity::{TokenEntry, TokenSecret};
         AuthConfig {
@@ -1924,31 +2316,31 @@ mod tests {
             ("authorization", "Bearer alice-secret"),
             ("remote-user", "bob"),
         ]);
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "alice");
         assert_eq!(id.source, IdentitySource::Token);
 
         // X-Kb-Token also resolves as Token (and beats header).
         let h = headers_of(&[("x-kb-token", "alice-secret"), ("remote-user", "bob")]);
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "alice");
         assert_eq!(id.source, IdentitySource::Token);
 
         // Header when no registry secret.
         let h = headers_of(&[("remote-user", "Bob")]); // folds to bob
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "bob");
         assert_eq!(id.source, IdentitySource::Header);
 
         // Legacy shared token → operator.
         let h = headers_of(&[("authorization", "Bearer legacy-shared")]);
-        let id = resolve_identity(&auth, false, &h);
+        let id = resolve_identity(&auth, false, false, &h);
         assert_eq!(id.user, "operator");
         assert_eq!(id.source, IdentitySource::Legacy);
 
         // Loopback fallback.
         let h = headers_of(&[]);
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "operator");
         assert_eq!(id.source, IdentitySource::Loopback);
     }
@@ -1958,9 +2350,34 @@ mod tests {
     fn identity_untrusted_peer_header_ignored() {
         let auth = auth_with_registry();
         let h = headers_of(&[("remote-user", "alice")]);
-        let id = resolve_identity(&auth, false, &h);
+        let id = resolve_identity(&auth, false, false, &h);
         assert_eq!(id.user, "operator");
-        assert_eq!(id.source, IdentitySource::Loopback);
+        assert_eq!(id.source, IdentitySource::Unauthenticated);
+    }
+
+    /// invariant:4 — with no credential, the source says whether the client
+    /// is this machine. The attribution is the operator either way.
+    #[test]
+    fn identity_fallback_tells_loopback_from_an_unauthenticated_outsider() {
+        let auth = AuthConfig::default();
+        let none = headers_of(&[]);
+        for (peer_trusted, is_loopback, want) in [
+            (true, true, IdentitySource::Loopback),
+            // A trusted hop forwarding a remote client, without the header.
+            (true, false, IdentitySource::Unauthenticated),
+            (false, false, IdentitySource::Unauthenticated),
+        ] {
+            let id = resolve_identity(&auth, peer_trusted, is_loopback, &none);
+            assert_eq!(id.source, want, "{peer_trusted} {is_loopback}");
+            assert_eq!(id.user, auth.operator);
+        }
+        // The identity header from a trusted hop still names the user.
+        let named = headers_of(&[("remote-user", "alice")]);
+        let id = resolve_identity(&auth, true, false, &named);
+        assert_eq!(
+            (id.user.as_str(), id.source),
+            ("alice", IdentitySource::Header)
+        );
     }
 
     /// invariant:4 — invalid username on header falls through.
@@ -1968,7 +2385,7 @@ mod tests {
     fn identity_invalid_header_username_falls_through() {
         let auth = auth_with_registry();
         let h = headers_of(&[("remote-user", "has space")]);
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "operator");
         assert_eq!(id.source, IdentitySource::Loopback);
     }
@@ -1978,7 +2395,7 @@ mod tests {
     fn identity_loopback_header_honored() {
         let auth = auth_with_registry();
         let h = headers_of(&[("remote-user", "alice")]);
-        let id = resolve_identity(&auth, true, &h);
+        let id = resolve_identity(&auth, true, true, &h);
         assert_eq!(id.user, "alice");
         assert_eq!(id.source, IdentitySource::Header);
     }
@@ -1988,7 +2405,7 @@ mod tests {
     fn identity_registry_sha256_matches() {
         let auth = auth_with_registry();
         let h = headers_of(&[("authorization", "Bearer bob-secret")]);
-        let id = resolve_identity(&auth, false, &h);
+        let id = resolve_identity(&auth, false, false, &h);
         assert_eq!(id.user, "bob");
         assert_eq!(id.source, IdentitySource::Token);
     }
@@ -2379,6 +2796,73 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&body[..], b"proposed");
+    }
+
+    /// An artifact page may not change state, whatever name it calls. The
+    /// `Origin == Host` case is the one `origin_allowed` would admit, so it
+    /// pins that the refusal runs ahead of every allowlist rule. Built
+    /// without `host_guard`, which would refuse that Host by itself.
+    #[tokio::test]
+    async fn an_artifact_origin_is_refused_ahead_of_every_allowlist_rule() {
+        use tower::ServiceExt;
+        let app: Router = Router::new()
+            .route(
+                "/x",
+                get(|| async { "read" })
+                    .post(|| async { "wrote" })
+                    .put(|| async { "wrote" })
+                    .patch(|| async { "wrote" })
+                    .delete(|| async { "wrote" }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::new(dev()),
+                origin_allowlist,
+            ));
+        let artifact = "abc123.artifacts.localhost:4000";
+        let origin = format!("http://{artifact}");
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            for host in ["localhost:4000", artifact] {
+                let resp = app
+                    .clone()
+                    .oneshot(guarded_request(
+                        "127.0.0.1",
+                        method.clone(),
+                        "/x",
+                        Some(host),
+                        Some(origin.as_str()),
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {host}");
+                let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let body = String::from_utf8(body.to_vec()).unwrap();
+                assert!(body.contains(ERR_ORIGIN_REFUSED), "{body}");
+            }
+            let resp = app
+                .clone()
+                .oneshot(guarded_request(
+                    "127.0.0.1",
+                    method.clone(),
+                    "/x",
+                    Some("localhost:4000"),
+                    Some("http://localhost:4000"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{method} parent origin");
+        }
+        // Reads are not Origin-checked.
+        let resp = app
+            .oneshot(guarded_request(
+                "127.0.0.1",
+                Method::GET,
+                "/x",
+                Some(artifact),
+                Some(origin.as_str()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     /// The reader Host is left to its own POST gate; every other Host keeps
@@ -2818,6 +3302,26 @@ mod tests {
             StatusCode::FORBIDDEN,
             "the guard is really on for the documented proxy hop"
         );
+    }
+
+    /// On a dual-stack `[::]` bind the rebinding victim's peer is
+    /// `::ffff:127.0.0.1`. It is still a loopback peer, so the guard applies
+    /// with no configuration; likewise for a listed proxy.
+    #[tokio::test]
+    async fn an_ipv4_mapped_peer_is_host_checked_like_its_ipv4_form() {
+        let cfg = from_section("https://kb.example.com", &["172.17.0.1"], &[]);
+        for peer in ["::ffff:127.0.0.1", "::ffff:172.17.0.1"] {
+            assert_eq!(
+                status_for(&cfg, peer, "attacker.example", None).await,
+                StatusCode::FORBIDDEN,
+                "{peer}"
+            );
+            assert_eq!(
+                status_for(&cfg, peer, "kb.example.com", None).await,
+                StatusCode::OK,
+                "{peer}"
+            );
+        }
     }
 
     /// The same-host proxy shape (quickstart): loopback bind, a proxy on

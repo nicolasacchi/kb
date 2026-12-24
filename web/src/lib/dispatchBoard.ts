@@ -438,6 +438,19 @@ export function controlledSessions(acts: readonly DispatchAct[]): Set<string> {
   return out;
 }
 
+/**
+ * Whether the board is where session `sid` gets its answer now: an open act is addressed to it, or its own
+ * permission request waits there for the operator.
+ */
+export function boardHolds(acts: readonly DispatchAct[], sid: string): boolean {
+  return (
+    controlledSessions(acts).has(sid) ||
+    acts.some(
+      (a) => isPermission(a) && !isPermProposal(a) && a.state === "pending-operator" && a.actor.id === sid,
+    )
+  );
+}
+
 /** The acts the control banner lists for `sid`: addressed to it, in flight, newest first. */
 export function bannerActs(acts: readonly DispatchAct[], sid: string): DispatchAct[] {
   return acts
@@ -549,7 +562,7 @@ export function permFlags(args: string): { sandboxOff: boolean; background: bool
  * a rule made from it could never match the real request.
  */
 export function ruleFormFromPerm(
-  a: Pick<DispatchAct, "answers" | "to" | "kind">,
+  a: Pick<DispatchAct, "answers" | "to" | "kind" | "target_unclear">,
 ): { ok: true; form: RuleForm } | { ok: false; why: string } {
   const ans = a.answers;
   const sid = a.to?.session_id;
@@ -560,6 +573,7 @@ export function ruleFormFromPerm(
     return { ok: false, why: "omp requests may arrive without their whole arguments, so no rule is pre-filled from one." };
   }
   if (!PREFILL_TOOLS.has(ans.tool)) return { ok: false, why: "Standing rules cover Bash and file tools only." };
+  if (a.target_unclear) return { ok: false, why: "The target of this call is not fully known, so no rule covers it." };
   // DISPFIX3: the daemon appends fixed flag words to a Bash argument; they
   // are not part of the command a rule matches.
   const flags = permFlags(ans.args_scrubbed);
@@ -571,6 +585,10 @@ export function ruleFormFromPerm(
   if (arg.endsWith("...[truncated]")) return { ok: false, why: "The argument was cut: a rule needs the whole of it." };
   if (/\[redacted:|\[masked\]/.test(arg)) {
     return { ok: false, why: "The argument holds a redacted secret, which a rule could never match." };
+  }
+  // The daemon spells an invisible character out as \u{202E}, and never lets an allow rule match one.
+  if (/\\u\{[0-9A-F]{4,6}\}/.test(arg)) {
+    return { ok: false, why: "The argument holds an invisible character, which no allow rule covers." };
   }
   return {
     ok: true,

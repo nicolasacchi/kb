@@ -9,6 +9,37 @@ throughout this directory's comments) are internal planning documents kept
 outside this repository; the behavior they describe is implemented in
 `crates/kb-lip` and documented here and in `crates/kb-code-server`.
 
+## A language server runs the repository's own code
+
+Read this before you point kb-lip at a repository. Opening a file in most of
+these servers makes them run programs that the repository chooses:
+
+- **rust-analyzer** builds and runs build scripts (`build.rs`) and proc
+  macros. Both settings are on in `rust-analyzer.toml`.
+- **ruby-lsp** and **solargraph** evaluate the `Gemfile` and load gems.
+- **typescript-language-server** can load the TypeScript version installed
+  inside the project (`node_modules`).
+
+Those programs run as the user that started kb-lip. They get its whole
+environment, so any token exported there, and its network access. kb-lip does
+not sandbox the language server. So:
+
+- Only configure a repository you would build yourself on that machine. A
+  checkout of an untrusted pull request in the same working tree counts.
+- Start kb-lip from an environment without secrets, for example
+  `env -i PATH="$PATH" HOME="$HOME" kb-lip --config ...`.
+- The reference Dockerfiles separate the files, not more than that. The
+  process runs as uid 1000 inside the container and its network is open. Mount
+  the repository read-only.
+- kb-lip listens on loopback unless `--listen <IP>` says otherwise, and it has
+  no token: everybody who can reach that address can read the repository and
+  drive its language server. A container needs `--listen 0.0.0.0`, because a
+  published port cannot reach the container's own loopback. Publish the port
+  to the host's loopback only (`-p 127.0.0.1:4841:4841`; the header of each
+  Dockerfile has the full command). Other containers on the same Docker
+  network can reach it as well, so give it a network of its own when others
+  run there.
+
 ## Files
 
 - **`ruby-lsp.toml`** — RECOMMENDED default for Ruby/Rails. Wraps
@@ -19,7 +50,7 @@ outside this repository; the behavior they describe is implemented in
   ruby-lsp's composed-bundle bootstrap (see below) isn't practical for a
   given repo. NOT part of the smoke evidence below — validate it against
   your own target repo before relying on it.
-- **`Dockerfile.ruby`** — reference multi-stage image (rust builder + a slim
+- **`Dockerfile.ruby`** (at the repo root) — reference multi-stage image (rust builder + a slim
   ruby runtime with ruby-lsp installed) proving the "can also live in a
   different docker image" deployment shape from the design doc. CI never
   builds this file — it's a reference, not a shipped artifact.
@@ -38,7 +69,7 @@ outside this repository; the behavior they describe is implemented in
   [gopls](https://pkg.go.dev/golang.org/x/tools/gopls), the Go team's own
   language server. Port 4851.
 - **`Dockerfile.rust`**, **`Dockerfile.typescript`**, **`Dockerfile.python`**,
-  **`Dockerfile.go`** — one reference multi-stage image per language above,
+  **`Dockerfile.go`** (all at the repo root) — one reference multi-stage image per language above,
   same shape and same "CI never builds this" posture as `Dockerfile.ruby`.
 
 None of the four new `.toml` files above were part of the PRR-L3/L4/L5
@@ -90,9 +121,13 @@ bearer-create/loopback-apply suggestion split), entirely outside kb-lip.
    kb-lip --config providers/ruby-lsp.toml
    ```
 
-   It binds loopback-only HTTP (`127.0.0.1:<port>`, `4841` by default for
-   ruby-lsp.toml) and spawns the configured language server as a child
-   process. `GET /lip/identity` reports whether the child is up:
+   It binds HTTP to loopback (`127.0.0.1:<port>`, `4841` by default for
+   ruby-lsp.toml; `--listen` changes the address) and spawns the configured
+   language server as a child process. There is no token. A request with an
+   `Origin` header, or with a `Host` that is not `localhost`, a loopback
+   address or the address kb-lip listens on, gets `403`, so a web page cannot
+   read the repository through it. A proxy in front of kb-lip must send such a
+   `Host`. `GET /lip/identity` reports whether the child is up:
 
    ```bash
    curl -s http://127.0.0.1:4841/lip/identity | jq
@@ -113,9 +148,11 @@ is workspace-relative, `blob_sha` is the caller's own git-blob-sha1 of the
 file content it's asking about (`git hash-object <file>`, or the equivalent
 kb-code already tracks in its live mirror). kb-lip hashes the file on disk
 **before and after** talking to the LSP; if either hash doesn't match the
-caller's `blob_sha`, it answers `{"refused": "blob_mismatch", "have":
-"<actual>", "want": "<yours>"}` — HTTP 200, never a 5xx, and never a
-best-effort answer against possibly-stale bytes.
+caller's `blob_sha`, it answers `{"refused": "blob_mismatch", "want":
+"<yours>"}` — HTTP 200, never a 5xx, and never a best-effort answer against
+possibly-stale bytes. The answer does not carry the current hash: a caller
+that has not read the file must not learn from it how to pass the guard. The
+path must stay inside `workspace_root` after symbolic links are followed.
 
 This is the mechanism that lets kb-code label a lip/1 answer `trust:
 "exact"` without violating its own "a wrong exact is a release blocker"
@@ -124,9 +161,10 @@ LSP was queried against the exact bytes the caller already has open. A
 `blob_mismatch` refusal means "the file changed under us mid-query, ask
 again" — not "the language server is wrong."
 
-The other two closed refusal reasons: `server_down` (the LSP child isn't
-up, or the request to it failed) and `unsupported` (bad path, or the
-configured server doesn't support that LSP method). All three are `refused`
+The other three closed refusal reasons: `server_down` (the LSP child isn't
+up, or the request to it failed), `unsupported` (bad path, or the
+configured server doesn't support that LSP method) and `indexing` (the server
+is still building its index; ask again). All four are `refused`
 fields in an otherwise-200 response — feature-detect the `capabilities`
 array on `/lip/identity` if you need to know ahead of time whether a given
 verb is worth trying.
@@ -226,7 +264,7 @@ and:
 ```bash
 kb-lip --config providers/ruby-lsp-target.toml
 curl -s http://127.0.0.1:4842/lip/identity | jq '.healthy, .capabilities'
-kb-code usages app/services/apply_coupon_service.rb:47:4 \
+kb-code usages app/services/check_coupon_service.rb:47:4 \
   --repo acme-shop --v2
 ```
 
@@ -753,7 +791,7 @@ below).
 ## Enable go lsp-live on the local daemon — operator steps
 
 1. Get gopls running against your target repo (`go install
-   golang.org/x/tools/gopls@latest`, see `providers/gopls.toml`'s own
+   golang.org/x/tools/gopls@v0.23.0`, see `providers/gopls.toml`'s own
    prerequisites) and confirm it's healthy:
 
    ```bash

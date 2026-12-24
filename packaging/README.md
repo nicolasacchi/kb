@@ -13,17 +13,14 @@ further down is the runbook for pushing the next tag.
 | Installer | [`scripts/install.sh`](../scripts/install.sh) | POSIX `curl \| sh`-safe. Detects OS/arch, downloads the latest release tarball, installs both binaries into `~/.local/bin` (honors `$PREFIX`), verifies `kb --version`. |
 | Bootstrap command | [`../plugins/kb-memory/commands/kb-setup.md`](../plugins/kb-memory/commands/kb-setup.md) | `/kb-setup` inside Claude Code — guided first-run: install → daemon → `kb.toml` (memory + sessions) → start → verify. |
 
-The Dockerfile ([`../Dockerfile`](../Dockerfile)) and `ci.yml` predate this
-release pipeline and are unchanged by it.
-
 ## What a `v*` tag ships
 
 One tag, three shipping surfaces (kb, kb-code and the host-side kb-term), one workflow. `release.yml` publishes:
 
 | Half | Release assets (per target) | Image |
 |---|---|---|
-| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
-| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
+| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL`, `share/kb` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
+| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL`, `share/kb-code` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
 | **kb-term** | `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` + `.sha256` — `kb-termd`, `kb-term`, `kb-tap`, tmux 3.7c, `share/kb-term` | — (x86_64 only, no image) |
 
 `<triple>` is `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` —
@@ -58,8 +55,8 @@ feature unifies and links ONNX Runtime into `kb` (architecture invariant
 members together, and it generates+owns its own release workflow with
 un-pinned action refs — fighting both that split and ci.yml's 40-char-SHA
 action-pinning discipline. The hand-rolled `release.yml` keeps the two
-builds explicit and mirrors ci.yml's pins (using the preinstalled `gh` /
-`docker` CLIs so there are no extra actions to pin). Full rationale is in
+builds explicit and mirrors ci.yml's pins: every action it uses is pinned to a
+commit SHA. Full rationale is in
 the header comment of `release.yml`.
 
 kb-code's three binaries were added to the **same** per-target `binaries`
@@ -81,7 +78,8 @@ fix** landing on `main`. kb-code milestone tags (`kb-code-vN.M`) do not trigger
 Before tagging: confirm the `ci.yml` push run on `main` is green for the exact
 commit (the release's `verify-ci` job refuses otherwise), and dry-run the gate
 with `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. That run
-builds and publishes nothing. A curated
+builds and publishes nothing. Never push a throwaway plain `vX.Y` tag: it is a
+real release and takes over `:latest`. A curated
 release note placed at `packaging/release-notes/<tag>.md` becomes the release
 body (`--generate-notes` is thin on direct-to-main commits). After the run, the
 `channels exist` job must be green: it anonymously resolves `:latest` and
@@ -94,17 +92,26 @@ uses. `ghcr-gc` never deletes a version carrying a semver or `latest` tag
 Run top-to-bottom for any new `vX.Y.Z` tag.
 
 1. **Pre-flight.**
-   - `just ci` green on `main`; `bash -n scripts/install.sh` clean.
+   - `just ci` green locally (or the PR's CI green); `bash -n scripts/install.sh` clean.
+   - `just ci-selfcheck` prints no `SELFCHECK PENDING` line. Each such line
+     names a download that has no committed sha256 yet and the command that
+     fills it in. A release stops while the one for Bun is missing.
+   - Dry run: `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. It
+     runs the `verify-ci` gate and the plan, and builds nothing.
    - Optional rehearsal: push a throwaway tag **with a `-` suffix** (e.g.
-     `v0.0.0-rc1`, deletable afterward) to run `release.yml` end-to-end
-     **before** the real tag. It is public, but nobody gets it by default: a
-     suffixed tag makes a GitHub prerelease and pushes only the `:0.0.0-rc1`
-     image tag. `:latest` and the "latest release" that `install.sh` reads do
-     not move. A plain `v0.0.1` tag is a real release, not a rehearsal.
+     `v0.0.0-rc1`) to run `release.yml` end-to-end **before** the real tag. It
+     is public, but nobody gets it by default: a suffixed tag makes a GitHub
+     prerelease and pushes only the `:0.0.0-rc1` image tag. `:latest` and the
+     "latest release" that `install.sh` reads do not move. Delete the tag, the
+     prerelease and the two image versions by hand afterwards; `ghcr-gc` never
+     removes them. A plain `v0.0.1` tag is a real release, not a rehearsal.
 
-2. **Tag the release.**
+2. **Tag the release.** Push to `main`, wait for that commit's `ci` push run
+   to finish green (`verify-ci` requires it and does not wait), then tag the
+   same commit and push the tag.
    ```bash
    git push origin main
+   # wait for the ci push run on main for this commit to be green
    git tag -a vX.Y.Z -m "kb vX.Y.Z"
    git push origin vX.Y.Z
    ```
@@ -150,7 +157,8 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
    ≥ 2.39** (kb-embedder's static ORT forces it — it needs GCC 12+/
    GLIBCXX_3.4.30 to build and glibc 2.39 to run, so it will neither build on
    ubuntu-22.04 nor run on Debian 12 / Ubuntu 22.04 / RHEL 9 / Alpine);
-   `install.sh` detects that and points at the Docker image instead. To
+   `install.sh` detects that before it replaces anything and points at the
+   Docker image instead. To
    reproduce this kind of smoke test without a real release:
    `KB_BASE_URL=http://host:PORT KB_VERSION=X.Y.Z sh install.sh` against a
    locally-served tarball.

@@ -8,13 +8,14 @@ import type { ReactNode } from "react";
 const toastErr = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
 const detailMock = vi.hoisted(() => vi.fn());
-vi.mock("../../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
 import { BoardRail } from "./BoardRail";
 import { useBoardBadge } from "./useBoardBadge";
 import { TermRailContext } from "../context";
 import { SID, board, card, who } from "./boardRows.testkit";
 import type { SlateBoardResponse } from "../../../api/slateTypes";
+import { clearDrafts } from "../../drafts";
 
 type Reply = { status: number; body: unknown };
 let boardReply: Reply;
@@ -94,6 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.unstubAllGlobals();
   toastErr.mockReset();
   detailMock.mockReset();
@@ -273,5 +275,68 @@ describe("useBoardBadge", () => {
     };
     const second = run();
     await waitFor(() => expect(second.result.current).toBe(2));
+  });
+});
+
+describe("an unsent answer (drafts.ts)", () => {
+  const answer = async (): Promise<void> => {
+    await screen.findByTestId("board-sec-asks");
+    fireEvent.click(screen.getAllByTestId("board-ask")[0].querySelector('[data-act="answer"]') as HTMLElement);
+  };
+
+  it("one that is on its way cannot be sent again by a form that comes back", async () => {
+    let let_go!: () => void;
+    const held = new Promise<void>((r) => {
+      let_go = r;
+    });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const reply = await real(url, init);
+      if (init?.method === "POST") await held;
+      return reply;
+    });
+    const one = mount();
+    await answer();
+    fireEvent.change(screen.getByTestId("board-answer-input"), { target: { value: "once only" } });
+    fireEvent.click(screen.getByTestId("board-answer-send"));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    one.unmount();
+    mount();
+    await screen.findByTestId("board-answer-input");
+    expect((screen.getByTestId("board-answer-send") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId("board-answer-form"));
+    let_go();
+    await waitFor(() => expect(screen.queryByTestId("board-answer-form")).toBeNull());
+    expect(posts).toHaveLength(1);
+  });
+
+  it("comes back under its ask without taking the focus; Cancel ends it", async () => {
+    const one = mount();
+    await answer();
+    expect(document.activeElement).toBe(screen.getByTestId("board-answer-input"));
+    fireEvent.change(screen.getByTestId("board-answer-input"), { target: { value: "half an answer" } });
+    one.unmount();
+    const two = mount();
+    const field = (await screen.findByTestId("board-answer-input")) as HTMLInputElement;
+    expect(field.value).toBe("half an answer");
+    expect(screen.getAllByTestId("board-ask")[0].contains(field)).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByTestId("board-answer-cancel"));
+    two.unmount();
+    mount();
+    await answer();
+    expect((screen.getByTestId("board-answer-input") as HTMLInputElement).value).toBe("");
+  });
+
+  it("an answer that is accepted after the panel left the page is not there again", async () => {
+    const one = mount();
+    await answer();
+    fireEvent.change(screen.getByTestId("board-answer-input"), { target: { value: "yes" } });
+    fireEvent.click(screen.getByTestId("board-answer-send"));
+    one.unmount();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    mount();
+    await screen.findByTestId("board-sec-asks");
+    await waitFor(() => expect(screen.queryByTestId("board-answer-form")).toBeNull());
   });
 });

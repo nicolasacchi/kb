@@ -22,7 +22,6 @@ use kb_core::paths::doc_rel_path;
 use kb_core::relocate::{self, RelocateCtx, RelocateOutcome};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
@@ -74,48 +73,13 @@ fn build_ctx(state: &KbHandles, kb_name: &KbName, ctx: &KbContext) -> RelocateCt
         review_lock: Some(state.review_lock_for(kb_name)),
         pending: relocate::shared_pending(),
         dedup: Some(ctx.dedup.clone()),
+        extensions: ctx.ext_map.clone(),
         kb: kb_name.clone(),
     }
 }
 
-/// Emit the bridge-compatible removed+indexed pair for one successful move,
-/// plus one `list.updated` per reading list whose entries were rekeyed
-/// (SPA lists cache keys on `list.updated {kb,id}`).
 async fn emit_move_events(ctx: &KbContext, kb_name: &KbName, out: &RelocateOutcome) {
-    let old_abs = ctx.source_path.join(&out.old_rel);
-    let new_abs = ctx.source_path.join(&out.new_rel);
-    ctx.bus.emit(
-        "artifact.removed",
-        json!({
-            "artifact_id": out.old_id,
-            "kb": kb_name.as_str(),
-            "path": old_abs.to_string_lossy(),
-        }),
-    );
-    ctx.bus.emit(
-        "artifact.indexed",
-        json!({
-            "artifact_id": out.new_id,
-            "kb": kb_name.as_str(),
-            "path": new_abs.to_string_lossy(),
-            "change_kind": "moved",
-        }),
-    );
-    // Match lists.rs payload shape: {kb, id, title}.
-    for list_id in &out.affected_list_ids {
-        let title = match ctx.storage.list_get(list_id.clone()).await {
-            Ok(Some(row)) => row.title,
-            _ => String::new(),
-        };
-        ctx.bus.emit(
-            "list.updated",
-            json!({
-                "kb": kb_name.as_str(),
-                "id": list_id,
-                "title": title,
-            }),
-        );
-    }
+    relocate::emit_move_events(&ctx.bus, &ctx.storage, kb_name, &ctx.source_path, out).await;
 }
 
 /// `POST /api/kb/{kb}/docs/{id}/move` body `{"to":"<new source-rel>"}`.

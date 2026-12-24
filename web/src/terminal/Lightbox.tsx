@@ -3,11 +3,14 @@
 // Esc closes through an explicit keydown handler on the dialog (focus is
 // inside it), so it works in every browser. `useCloseRequest` is added for
 // Android Back where the CloseWatcher API exists; both paths are
-// idempotent. React 18.3 and 19 compatible (common APIs only).
+// idempotent. Like the phone's More sheet it owns no history entry. The shared
+// focus trap keeps Tab inside and gives the focus back on close. React 18.3 and
+// 19 compatible (common APIs only).
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { MediaCache } from "./gfx/media";
 import type { OpenPicture } from "./gfx/attach";
 import "./gfx/lightbox.css";
@@ -22,6 +25,7 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
   const open = picture !== null;
   const sha = picture?.sha ?? null;
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -29,11 +33,12 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
     onClose();
   }, [onClose]);
   useCloseRequest(open, close);
+  // Before the effect that moves the focus: the trap notes where it was.
+  useFocusTrap(dialogRef, open);
 
-  // Pin the cache entry while open, then focus the dialog and restore focus on close.
+  // Focus the dialog and pin the cache entry while open.
   useEffect(() => {
     if (sha === null) return;
-    const before = document.activeElement as HTMLElement | null;
     media.pin(sha);
     dialogRef.current?.focus();
     let live = true;
@@ -51,15 +56,17 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
     return () => {
       live = false;
       media.unpin(sha);
-      if (before !== null && typeof before.focus === "function") before.focus();
     };
   }, [sha, media]);
 
   if (picture === null) return null;
 
+  // No key pressed here reaches what is behind (the panel's F6 would take the focus there). Escape is
+  // prevented too: the browser would answer it by closing the next layer, the phone's terminal sheet.
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    e.stopPropagation();
     if (e.key === "Escape") {
-      e.stopPropagation();
+      e.preventDefault();
       close();
     }
   };
@@ -84,6 +91,7 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
         <span className="kbgfx-lightbox__wait">{failed ? "image unavailable" : "loading"}</span>
       )}
       <button
+        ref={closeRef}
         type="button"
         className="kbgfx-lightbox__close"
         aria-label="Close picture"

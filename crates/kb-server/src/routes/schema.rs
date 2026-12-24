@@ -267,6 +267,10 @@ const V0_0_1_TYPES: &[&str] = &[
     // durable change, payload `{rev}` only, never catalogue text).
     // Emitter: `terminal::command_store`.
     "term.commands",
+    // The saved launches changed (one event per durable mutation, payload
+    // `{rev}` only, never a name, a folder or a prompt).
+    // Emitter: `terminal::launches`.
+    "term.launches",
 ];
 
 #[derive(Debug, Serialize)]
@@ -304,7 +308,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             json!({"type": kind, "payload": ["artifact_id", "kb", "path", "hash", "mtime", "change_kind"]})
         }
         "artifact.removed" => {
-            json!({"type": kind, "payload": ["artifact_id", "kb", "path"]})
+            // `moved_to` (source-relative) only when the document moved.
+            json!({"type": kind, "payload": ["artifact_id", "kb", "path", "moved_to?"]})
         }
         // v0.24 X3 — `path` is source-relative (the exclusion store's key);
         // `artifact_id` the deterministic id that path derives to.
@@ -386,7 +391,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         }
         "session.captured" => {
             json!({"type": kind, "payload": [
-                "kb", "artifact_id", "session_id", "started_at", "message_count"
+                "kb", "artifact_id", "session_id", "started_at", "message_count",
+                "parent_session_id", "root_session_id", "continued_from_session_id"
             ]})
         }
         "session.deleted" => {
@@ -485,6 +491,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.state" => json!({"type": kind, "payload": TERM_STATE_KEYS}),
         "term.prompts" => json!({"type": kind, "payload": TERM_PROMPTS_KEYS}),
         "term.commands" => json!({"type": kind, "payload": TERM_COMMANDS_KEYS}),
+        "term.launches" => json!({"type": kind, "payload": TERM_LAUNCHES_KEYS}),
         _ => unreachable!("contains-check above"),
     };
     Json(schema).into_response()
@@ -525,7 +532,8 @@ pub const TERM_CREATED_KEYS: [&str; 4] = ["id", "harness", "cols", "rows"];
 pub const TERM_ENDED_KEYS: [&str; 2] = ["id", "exit_code?"];
 
 /// The declared payload keys of `term.state` (emitted only on a
-/// `sizechanged` frame or on `ended`, never per data frame).
+/// `sizechanged` frame, on `ended`, on a written label or pin or when another
+/// session is bound, never per data frame).
 /// `state` is `"live"` or `"ended"`.
 pub const TERM_STATE_KEYS: [&str; 5] = ["id", "state", "cols?", "rows?", "grid_owner?"];
 
@@ -538,6 +546,11 @@ pub const TERM_PROMPTS_KEYS: [&str; 2] = ["project", "rev"];
 /// revision, nothing else. The catalogue is operator-authored content and
 /// never rides an event; a client refetches.
 pub const TERM_COMMANDS_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `term.launches`: the new revision, nothing
+/// else. A saved launch is operator-authored content and never rides an event;
+/// a client refetches.
+pub const TERM_LAUNCHES_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `maintenance.backup.written`.
 pub const BACKUP_WRITTEN_KEYS: [&str; 3] = ["kb", "path", "remote"];

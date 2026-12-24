@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 vi.mock("../../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: vi.fn(async () => true) }));
 const detailMock = vi.hoisted(() => vi.fn());
-vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../useTerms", () => ({ useTerms: () => ({ terms: [{ id: "t1", pane_dead: false }], isLoading: false, isError: false }) }));
@@ -16,6 +16,7 @@ import { ConversationRail } from "./ConversationRail";
 import { TermRailContext, type TermRailContextValue } from "./context";
 import { BM_KEY_PREFIX, MAX_BOOKMARKS_PER_SESSION, resetBookmarksForTests } from "./convBookmarks";
 import { mkRows, serverWindow } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -57,6 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();

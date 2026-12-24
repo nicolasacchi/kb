@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
+import { tellOnce } from "../inputLine";
 import { CAPTION } from "./planSend";
 import { DriveError, pressEnter, sendKey, type Drive } from "./driveApi";
 import { CommandSheet } from "./CommandSheet";
@@ -48,8 +49,7 @@ export interface KeyBarProps {
   /** The composer's caption line (shared so a refused Enter shows where the operator is looking). */
   onCaption: (text: string | null) => void;
   /** A key or menu entry went to the session (the OSC 52 typing clock). */
-  /** `submit` marks a REST Enter (CVTYPE). Direct-typing sends close through the shared `send` instead. */
-  onTyped?: (submit?: boolean) => void;
+  onTyped?: () => void;
   /** POLISH2 — receives the span the landscape quick replies render into (end of the key row). */
   repliesRef?: (el: HTMLElement | null) => void;
   /** PHIN3: open the Long message sheet; the key shows only with direct typing effective. */
@@ -61,9 +61,9 @@ export function moreToRight(el: { scrollLeft: number; clientWidth: number; scrol
   return el.clientWidth > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
 }
 
-/** Report a failed Drive call: a toast (invariant #32), never a silent catch. */
+/** Report a failed Drive call: a toast (invariant #32), never a silent catch. Keys that failed together say it once. */
 function failed(e: unknown): void {
-  toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+  if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
 }
 
 /** A button that never moves focus; `act` runs on pointerdown. An icon key is icon-only: it names itself on a long press. */
@@ -241,8 +241,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
     sendKey(drive, key).then(
       (r) => {
         if (r.kind !== "sent") return;
-        if (key === "Enter") onTyped?.(true);
-        else onTyped?.();
+        onTyped?.();
       },
       failed,
     );
@@ -264,7 +263,7 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
       return;
     }
     pressEnter(drive).then(
-      () => onTyped?.(true),
+      () => onTyped?.(),
       (e: unknown) => {
         // A 409 is the runner saying "not now" (blocked, paste-only, busy):
         // an answer, not a failure — shown where the composer shows its own.

@@ -1,5 +1,6 @@
-//! The guest ACCESS log (`kb-guest-access/1`): one row per
-//! admitted identity / search / list / read / outline / drops-list call.
+//! The guest ACCESS log (`kb-guest-access/1`): one row per admitted call:
+//! identity / search / list / read / outline, and the three drop calls (the
+//! drops list, the submit and the withdraw), served or refused.
 //!
 //! It is an operational audit window, not a record of decisions (those are in
 //! [`super::acts`]): it is written with `write(2)` and NOT fsynced per row
@@ -43,7 +44,19 @@ pub enum Verb {
     List,
     Read,
     Outline,
+    /// `GET /g/v1/sessions`: the sessions in progress; a call like `list`.
+    Sessions,
+    /// `GET /g/v1/sessions/{id}`: one session's text. A read: it counts in
+    /// `reads`, its session id counts as a distinct document and its bytes
+    /// count against the daily bytes.
+    Session,
+    /// `GET /g/v1/drops`: status polling, in the log and never presence.
     Drops,
+    /// `POST /g/v1/drops`: a call, and a refusal when refused; never a read.
+    Drop,
+    /// `DELETE /g/v1/drops/{id}`: a call, and a refusal when refused; never a
+    /// read.
+    Withdraw,
     /// A call that names no verb of this surface (an unknown path or method).
     /// It is a call and a refusal in the board's numbers, never a read.
     Unknown,
@@ -394,18 +407,46 @@ impl AccessLog {
 
     /// Up to `limit` rows matching `filter` with `seq < before_seq`, newest
     /// first, across generations: no gap and no duplicate between pages.
+    ///
+    /// The CURRENT file is read BEFORE the archives are listed: a rotation
+    /// between the two then shows the same rows twice (once in the file read,
+    /// once in the new archive) instead of hiding a whole generation of the
+    /// newest rows; a row whose seq is not below the last one visited is
+    /// skipped, so the overlap is dropped.
     pub fn page(&self, before_seq: Option<u64>, limit: usize, filter: &Filter) -> Result<Page> {
         let limit = limit.max(1);
         let before = before_seq.unwrap_or(u64::MAX);
         let mut rows: Vec<AccessRow> = Vec::new();
-        'files: for path in self.files_newest_first() {
-            let (file_rows, _) = parse_lines(&read_text(&path)?);
+        let mut last_seen = u64::MAX;
+        let mut full = false;
+        let mut take = |file_rows: Vec<AccessRow>| {
             for r in file_rows.into_iter().rev() {
+                if r.seq >= last_seen {
+                    continue;
+                }
+                last_seen = r.seq;
                 if r.seq < before && filter.matches(&r) {
                     rows.push(r);
                     if rows.len() > limit {
-                        break 'files;
+                        return true;
                     }
+                }
+            }
+            false
+        };
+        let (current, _) = parse_lines(&read_text(&self.current())?);
+        full |= take(current);
+        if !full {
+            // Best effort, as in `files_newest_first`: an unlistable directory
+            // shows only the current file.
+            for g in archive_generations(&self.dir, STEM)
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+            {
+                let path = self.dir.join(format!("access.{g}.jsonl"));
+                if take(parse_lines(&read_text(&path)?).0) {
+                    break;
                 }
             }
         }
@@ -419,10 +460,21 @@ impl AccessLog {
     }
 
     /// The `at` of the oldest retained row: how far back the log reaches.
+    /// Reads the oldest generation line by line and stops at the first row
+    /// that decodes, so an 8 MiB archive is not parsed to learn one number.
     pub fn floor_at(&self) -> Result<Option<i64>> {
+        use std::io::BufRead as _;
         for path in self.files_newest_first().into_iter().rev() {
-            if let Some(first) = parse_lines(&read_text(&path)?).0.into_iter().next() {
-                return Ok(Some(first.at));
+            let f = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for line in std::io::BufReader::new(f).split(b'\n') {
+                let line = line?;
+                if let Ok(r) = serde_json::from_slice::<AccessRow>(&line) {
+                    return Ok(Some(r.at));
+                }
             }
         }
         Ok(None)
@@ -556,6 +608,9 @@ impl Aggregates {
             (Verb::Read | Verb::Outline, Some(kb), Some(doc)) if row.status < 400 => {
                 Some(format!("{kb}/{doc}"))
             }
+            // A session is a document of its own namespace: the id of a
+            // session can never collide with a `{kb}/{doc}` key.
+            (Verb::Session, _, Some(doc)) if row.status < 400 => Some(format!("session:{doc}")),
             _ => None,
         };
         g.events.push_back(Ev {
@@ -595,10 +650,10 @@ impl Aggregates {
             s.bytes_out = s.bytes_out.saturating_add(e.bytes_out);
             s.refusals += u64::from(e.refusal);
             match e.verb {
-                Verb::Read | Verb::Outline => s.reads += 1,
+                Verb::Read | Verb::Outline | Verb::Session => s.reads += 1,
                 Verb::Search => s.searches += 1,
-                Verb::List => s.lists += 1,
-                Verb::Identity | Verb::Drops | Verb::Unknown => {}
+                Verb::List | Verb::Sessions => s.lists += 1,
+                Verb::Identity | Verb::Drops | Verb::Drop | Verb::Withdraw | Verb::Unknown => {}
             }
             if let Some(d) = &e.doc {
                 docs.insert(d.as_str());
@@ -911,6 +966,52 @@ mod tests {
     }
 
     #[test]
+    fn page_shows_a_row_once_when_a_rotation_left_it_in_two_files() {
+        // What a rotation between "read the current file" and "list the
+        // archives" leaves behind: the same rows in the file read AND in the
+        // new archive. The page must still hold each seq once.
+        let t = tempfile::tempdir().unwrap();
+        let l = open(t.path(), 1 << 20, 16);
+        for i in 0..6 {
+            l.append(row(i, "g", Verb::List)).unwrap();
+        }
+        let dir = t.path().join("guest").join("access");
+        std::fs::copy(dir.join("access.jsonl"), dir.join("access.1.jsonl")).unwrap();
+        let p = l.page(None, 100, &Filter::default()).unwrap();
+        let got: Vec<u64> = p.rows.iter().map(|r| r.seq).collect();
+        assert_eq!(got, vec![6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn floor_at_is_the_first_decodable_row_of_the_oldest_generation() {
+        let t = tempfile::tempdir().unwrap();
+        let l = open(t.path(), 300, 16);
+        assert_eq!(l.floor_at().unwrap(), None);
+        for i in 0..25 {
+            l.append(row(1000 + i, "g", Verb::List)).unwrap();
+        }
+        assert_eq!(l.floor_at().unwrap(), Some(1000));
+        // A damaged leading line and a blank one do not hide the first row
+        // that decodes, and an emptied oldest archive falls through to the
+        // next one.
+        let dir = t.path().join("guest").join("access");
+        let gens = archive_generations(&dir, STEM).unwrap();
+        let oldest = dir.join(format!("access.{}.jsonl", gens[0]));
+        let text = std::fs::read_to_string(&oldest).unwrap();
+        std::fs::write(&oldest, format!("{{ not a row\n\n{text}")).unwrap();
+        assert_eq!(l.floor_at().unwrap(), Some(1000));
+        std::fs::write(&oldest, "").unwrap();
+        let next = dir.join(format!("access.{}.jsonl", gens[1]));
+        let first_at = std::fs::read_to_string(&next)
+            .unwrap()
+            .lines()
+            .find_map(|l| serde_json::from_str::<AccessRow>(l).ok())
+            .unwrap()
+            .at;
+        assert_eq!(l.floor_at().unwrap(), Some(first_at));
+    }
+
+    #[test]
     fn filters_select_by_grant_verb_kb_doc_and_status_class() {
         let t = tempfile::tempdir().unwrap();
         let l = open(t.path(), 1 << 20, 4);
@@ -1096,6 +1197,71 @@ mod tests {
             vec!["n1", "n2"]
         );
         assert_eq!(s.networks[1].first_at, 100_020);
+    }
+
+    /// The submit and the withdraw are calls and refusals, never reads and
+    /// never documents of the budget; the list is in the log but not a call.
+    /// Make `record` skip `Drop`/`Withdraw` (like `Drops`) and `calls` is 0.
+    #[test]
+    fn a_submit_and_a_withdraw_count_as_calls_and_refusals_but_never_as_reads() {
+        let mut a = Aggregates::default();
+        a.record(&mk(
+            1,
+            100,
+            "g",
+            Verb::Drop,
+            Some("d-00000001"),
+            9,
+            201,
+            "n",
+        ));
+        a.record(&mk(2, 101, "g", Verb::Drop, None, 9, 422, "n"));
+        a.record(&mk(3, 102, "g", Verb::Withdraw, None, 9, 404, "n"));
+        a.record(&mk(4, 103, "g", Verb::Drops, None, 9, 200, "n"));
+        let s = a.stats("g", 200);
+        assert_eq!(s.calls, 3);
+        assert_eq!(s.refusals, 2);
+        assert_eq!((s.reads, s.searches, s.lists), (0, 0, 0));
+        assert_eq!(s.distinct_docs, 0, "a drop id is never a budget document");
+        assert_eq!(s.last_call_at, Some(102), "the list is not presence");
+        for v in [Verb::Drop, Verb::Withdraw] {
+            let j = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<Verb>(&j).unwrap(), v);
+        }
+    }
+
+    /// A session read is a read of a document of its own namespace (its row
+    /// names no corpus), its bytes count, and the session list is a list. Drop
+    /// the `Session` arms and `reads` or `distinct_docs` stays 0.
+    #[test]
+    fn a_session_read_is_a_read_of_a_distinct_document_and_the_session_list_is_a_list() {
+        let mut a = Aggregates::default();
+        let mut s1 = mk(1, 100, "g", Verb::Session, Some("sess-1"), 700, 200, "n");
+        s1.kb = None;
+        a.record(&s1);
+        let mut again = mk(2, 101, "g", Verb::Session, Some("sess-1"), 300, 200, "n");
+        again.kb = None;
+        a.record(&again);
+        let mut s2 = mk(3, 102, "g", Verb::Session, Some("sess-2"), 100, 200, "n");
+        s2.kb = None;
+        a.record(&s2);
+        // a refused read is no document
+        let mut gone = mk(4, 103, "g", Verb::Session, Some("sess-3"), 10, 404, "n");
+        gone.kb = None;
+        a.record(&gone);
+        a.record(&mk(5, 104, "g", Verb::Sessions, None, 50, 200, "n"));
+        let s = a.stats("g", 200);
+        assert_eq!(
+            (s.reads, s.lists),
+            (4, 1),
+            "a refused read is still a read call"
+        );
+        assert_eq!(s.distinct_docs, 2, "two sessions, the repeat counted once");
+        assert_eq!(s.bytes_out, 700 + 300 + 100 + 10 + 50);
+        for v in [Verb::Sessions, Verb::Session] {
+            let j = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<Verb>(&j).unwrap(), v);
+        }
     }
 
     #[test]

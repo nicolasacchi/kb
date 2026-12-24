@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -7,6 +7,10 @@ import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 // spa-terminal-visual.spec.ts: goldens are generated ONLY on CI
 // (workflow_dispatch update_snapshots=true), the term list and sessions reads
 // are synthetic, and the clock is fixed. Taken on top of HUBACT (row actions).
+// TERMUI: the list is the tally plus one group per project (three here: the
+// blocked one first, the one with only an ended terminal last, its Completed
+// group open). The goldens pin that page (the launch shots show it behind the
+// dialog), so a change to the grouping moves all six.
 
 const MAX_DIFF = 0.01;
 const T0 = 1_760_000_000;
@@ -93,6 +97,11 @@ for (const vp of [
     test("hub list", async ({ page }) => {
       await openHub(page);
       await expect(page.locator(id("hub-row")).first()).toHaveAttribute("data-tier", "needs");
+      await expect(page.locator(id("hub-group"))).toHaveCount(3);
+      await expect(page.locator(id("hub-group")).first()).toHaveAttribute("data-project", "project-alpha");
+      await expect(page.locator(id("hub-tally"))).toBeVisible();
+      // The ended terminal is drawn (its project has nothing running), so the golden shows a completed row too.
+      await expect(page.locator(`${id("hub-group-ended")} ${id("hub-row")}`)).toBeVisible();
       await shot(page, `hub-${vp.tag}-list.png`);
     });
 

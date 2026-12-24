@@ -5,11 +5,15 @@
 # `gh attestation verify`, an attestation of another workflow or another ref
 # and a missing sha tool all abort before anything is installed,
 # KB_INSECURE_SKIP_VERIFY=1 is the only override, and the share/ tree (web
-# reader + sample corpus) is installed next to bin/.
+# reader + sample corpus) is installed next to bin/. Also that an upgrade
+# replaces a running kb, changes kb and kb-embedder together or not at all, and
+# does not write through a link.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 install_sh="$here/../install.sh"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)"
+stub="" # pid of the running kb of case 9
+trap '[ -z "$stub" ] || kill "$stub" 2>/dev/null || :; rm -rf "$work"' EXIT
 
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;;
@@ -124,7 +128,7 @@ grep -q "gh is not signed in" "$work/out" || fail "no signed-out message"
 # 7. no sha256 tool at all -> hard error. A PATH of symlinks to exactly the
 # tools install.sh needs, minus sha256sum/shasum.
 mkdir -p "$work/min-bin"
-for t in sh curl uname mktemp tar find head awk sed grep cp mkdir rm chmod basename cat dirname tr; do
+for t in sh curl uname mktemp tar find head awk sed grep cp mkdir mv rm chmod basename cat dirname tr; do
   p="$(command -v "$t" || true)"; [ -z "$p" ] || ln -sf "$p" "$work/min-bin/$t"
 done
 if run "$work/p8" PATH="$work/min-bin"; then fail "missing sha tool must abort"; fi
@@ -140,8 +144,78 @@ grep -q "checksum OK" "$work/out" || fail "no checksum OK without gh"
 printf '#!/bin/sh\nexit 1\n' > "$work/src/$pkg/kb"
 tar -czf "$work/mirror/$pkg.tar.gz" -C "$work/src" "$pkg"
 sha256sum "$work/mirror/$pkg.tar.gz" > "$work/mirror/$pkg.tar.gz.sha256"
+mkdir -p "$work/p10/bin" "$work/p10/share/kb/web/dist"
+for f in bin/kb bin/kb-embedder share/kb/web/dist/index.html; do echo old > "$work/p10/$f"; done
 if run "$work/p10"; then fail "a kb that cannot run must fail the install"; fi
+for f in bin/kb bin/kb-embedder share/kb/web/dist/index.html; do
+  [ "$(cat "$work/p10/$f")" = old ] || fail "a kb that cannot run replaced $f"
+done
 grep -qF "docker run --network host ghcr.io/nicolasacchi/kb:$ver" "$work/out" || fail "no container command"
 if grep -qE -- '-p [0-9]+:' "$work/out"; then fail "the container command publishes a port on every interface"; fi
 grep -q "reverse proxy" "$work/out" || fail "no hint for remote access"
+
+# ---- upgrades: the archive's kb runs again --------------------------------------
+printf '#!/bin/sh\necho "kb 9.9.9-selftest"\n' > "$work/src/$pkg/kb"
+tar -czf "$work/mirror/$pkg.tar.gz" -C "$work/src" "$pkg"
+sha256sum "$work/mirror/$pkg.tar.gz" > "$work/mirror/$pkg.tar.gz.sha256"
+is_new() { cmp -s "$1/bin/kb" "$work/src/$pkg/kb" && cmp -s "$1/bin/kb-embedder" "$work/src/$pkg/kb-embedder"; }
+only_the_pair() { # no staged or saved file is left behind
+  [ "$(ls -A "$1/bin")" = "$(printf 'kb\nkb-embedder')" ] || { ls -A "$1/bin" >&2; fail "$2: leftovers in bin/"; }
+  [ -z "$(find "$1/share" -name '.new.*' 2>/dev/null)" ] || fail "$2: leftovers in share/"
+}
+
+# 9. a running kb is upgraded. The kernel refuses to WRITE to a running
+# executable, so the stub is a real one: a copy of bash that waits on a fifo.
+p="$work/p11"
+mkdir -p "$p/bin" "$p/share/kb/web/dist"
+cp "$(command -v bash)" "$p/bin/kb"
+echo old > "$p/bin/kb-embedder"
+echo old > "$p/share/kb/web/dist/gone.js"
+mkfifo "$work/up" "$work/stop"
+"$p/bin/kb" -c 'echo up > "$1"; read -r _ < "$2"' stub "$work/up" "$work/stop" &
+stub=$!
+read -r _ < "$work/up" # it runs now
+run "$p" || fail "a running kb could not be upgraded"
+is_new "$p" || fail "the upgrade did not replace both binaries"
+only_the_pair "$p" "upgrade"
+[ ! -e "$p/share/kb/web/dist/gone.js" ] || fail "a file of the old web reader survived"
+grep -q "restart it" "$work/out" || fail "the upgrade does not say that the daemon needs a restart"
+kill -0 "$stub" 2>/dev/null || fail "the running kb did not survive the upgrade"
+echo stop > "$work/stop"
+wait "$stub" || fail "the running kb was disturbed by the upgrade"
+stub=""
+
+# 10. the second rename fails -> the first one is taken back. This mv refuses to
+# put a NEW file at bin/kb; everything else, the way back included, works.
+mkdir -p "$work/mv-bin"
+cat > "$work/mv-bin/mv" <<MV
+#!/bin/sh
+case "\$*" in *".kb.new."*) echo "fake mv: no" >&2; exit 1 ;; esac
+exec "$(command -v mv)" "\$@"
+MV
+chmod +x "$work/mv-bin/mv"
+p="$work/p12"
+mkdir -p "$p/bin"
+echo "old kb" > "$p/bin/kb"
+echo "old embedder" > "$p/bin/kb-embedder"
+if run "$p" PATH="$work/mv-bin:$PATH"; then fail "a failed rename must fail the install"; fi
+[ "$(cat "$p/bin/kb")" = "old kb" ] || fail "kb changed although the switch failed"
+[ "$(cat "$p/bin/kb-embedder")" = "old embedder" ] || fail "kb-embedder is new beside an old kb"
+only_the_pair "$p" "failed switch"
+grep -q "the old ones are kept" "$work/out" || fail "the failure does not say what is installed now"
+# the same on a first install: nothing is left, not one of the two
+if run "$work/p13" PATH="$work/mv-bin:$PATH"; then fail "a failed rename must fail the install"; fi
+[ -z "$(ls -A "$work/p13/bin")" ] || fail "a failed first install left something in bin/"
+
+# 11. bin/kb is a link -> the link is replaced, the file it names is not
+# written, and the installer says so
+p="$work/p14"
+mkdir -p "$p/bin" "$work/elsewhere"
+echo "not yours" > "$work/elsewhere/kb"
+ln -s "$work/elsewhere/kb" "$p/bin/kb"
+run "$p" || fail "a link at bin/kb must not stop the install"
+[ "$(cat "$work/elsewhere/kb")" = "not yours" ] || fail "the installer wrote through the link"
+[ ! -L "$p/bin/kb" ] || fail "bin/kb is still a link"
+is_new "$p" || fail "the link was not replaced by the new kb"
+grep -qF "is a link to $work/elsewhere/kb" "$work/out" || fail "the replaced link is not mentioned"
 echo "install selftest OK"

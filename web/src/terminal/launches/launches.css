@@ -1,0 +1,114 @@
+/* The saved launches: the list and the save form in the launch dialog, and the menu on the Terminals page.
+ * The rows, fields and buttons are the dialog's own (hub/LaunchDialog.css). Tokens only. */
+.kb-saved {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-saved__title {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-launch__rows.kb-saved__rows {
+  max-height: 30vh;
+}
+.kb-saved__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--pad-1);
+}
+.kb-saved__item > .kb-saved__go,
+.kb-saved__item > .kb-launch__search {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.kb-saved__go[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-saved__more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-saved__acts {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-saved__editing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-saved__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--pad-2);
+}
+.kb-saved__form > .kb-launch__field {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.kb-saved__form > .kb-launch__err {
+  flex: 1 0 100%;
+}
+
+.kb-savedmenu {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--pad-2);
+}
+.kb-savedmenu__status {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-savedmenu__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-savedmenu__surface {
+  max-width: min(360px, 90vw);
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.kb-savedmenu__surface .kb-menu__label {
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .kb-savedmenu__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-savedmenu__surface .kb-menu__item {
+    min-height: var(--touch-min);
+  }
+}

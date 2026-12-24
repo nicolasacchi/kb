@@ -22,17 +22,17 @@ Every artifact needs:
 
 - A `<title>` tag — primary BM25 field. Falls back to first `<h1>`,
   then first `<p>`, but explicit `<title>` is always better
-  (`crates/kb-core/src/parser.rs:345-347`).
+  (`crates/kb-core/src/parser.rs:350-352`).
 - A `<body>` containing the substance. Text under `<script>`,
   `<style>`, `<template>`, `<noscript>` is **invisible to indexing
-  and embedding** — don't hide content there (`crates/kb-core/src/parser.rs:1051`).
+  and embedding** — don't hide content there (`crates/kb-core/src/parser.rs:1338`).
 - A real heading hierarchy (`<h1>` … `<h6>`). The parser collects
   these into a separate BM25 field `headings` and they're the basis
-  for kb-comments Chapter-scope anchors (`crates/kb-core/src/parser.rs:158, 959-978`).
+  for kb-comments Chapter-scope anchors (`crates/kb-core/src/parser.rs:159, 543`).
 
 The embedder (bge-small, 384-dim) sees the `body` field only — not
 title, not headings, not the prompt. Make sure substantive text
-lives in body, not just in a fancy heading (`crates/kb-core/src/indexer.rs:2546-2553`).
+lives in body, not just in a fancy heading (`crates/kb-core/src/indexer.rs:3198-3205`).
 
 ## `<template id="kb-prompt">` — the model prompt
 
@@ -51,15 +51,18 @@ strips it on non-loopback serves so it never leaks to public URLs
 
 ## Metadata via `<meta>` tags
 
-Two meta names are recognised; everything else is ignored (a third,
-kb-code-rev, is recognized separately by the code-reference extraction pass —
-see **Code references** below):
+Two meta names matter for most artifacts. The indexer also reads `kb-status`,
+`kb-severity`, `kb-salience`, `kb-decay`, `kb-supersedes`, `kb-session`,
+`kb-created`, `kb-summary`, `kb-memory-type`, `kb-source`, `kb-author`,
+`kb-source-kb`, `kb-source-artifact`, `kb-source-anchor`, `kb-global` and
+`kb-linked-kbs`; `kb-ticket` (lookup), `kb-reading` and `kb-code-rev` are read
+by their own passes (see **Code references** below):
 
 - `<meta name="kb-category" content="notes">` — single string,
-  stored as-is (`crates/kb-core/src/parser.rs:357-361`).
+  stored as-is (`crates/kb-core/src/parser.rs:362-366`).
 - `<meta name="kb-tags" content="rust, atlas, design">` — comma-
   separated; each is slugified (lowercase, alphanumeric + dash)
-  (`crates/kb-core/src/parser.rs:363-374`). If absent, the indexer derives tags from
+  (`crates/kb-core/src/parser.rs:368-379`). If absent, the indexer derives tags from
   path segments instead — better to be explicit.
 
 Both are also editable after the fact from the SPA: the detail-view
@@ -95,7 +98,7 @@ Things to know about the house voice:
   the frame for now.
 - In dark mode fenced code stays a light card (syntax colours are light-theme
   only), so it reads as a bright block on a dark page.
-- Reader keys `r o b [ ] n p u` pressed with focus inside the artifact are
+- Reader keys `r o b [ ] n p u x` pressed with focus inside the artifact are
   forwarded to the reader unless your page already called `preventDefault` on
   that keydown earlier in the bubble order. An artifact that binds those keys
   itself (a deck or visualisation using `n`/`p`) should call `preventDefault`
@@ -349,9 +352,9 @@ Markdown artifacts (the rendered `<code>` elements either way), never over the
   through unchanged (same mechanism the Headings/ids section above uses for
   `<section id="…">`): `` <code data-kb-ref="app/models/order.rb#L42">order.rb:42</code> ``.
 - **`<meta name="kb-code-rev" content="<repo-label>@<sha>[+dirty]">`** — a
-  THIRD recognized meta name (the "Metadata via `<meta>` tags" section above
-  documents `kb-category`/`kb-tags` as the only two the general indexer
-  reads; `kb-code-rev` is read separately, by the code-ref extraction pass
+  separately recognized meta name (the "Metadata via `<meta>` tags" section above
+  documents `kb-category`/`kb-tags` as the two that matter for most artifacts;
+  `kb-code-rev` is read separately, by the code-ref extraction pass
   only, not the general metadata pipeline). When present, kb-code can
   confirm line numbers against that exact commit (blame-remap) rather than
   guessing from doc prose. `<repo-label>` matches a `name` in the reader's
@@ -438,8 +441,10 @@ edits, and reanchor on the rare deliberate move.
 
 kb serves each artifact from its own `<id>.artifacts.localhost`
 subdomain inside an iframe in the parent SPA (`iframe.rs`,
-`kb-server/src/scrub.rs`). The daemon injects two scripts:
+`kb-server/src/scrub.rs`). The daemon injects three scripts:
 
+- `/_kb/runtime.js` (always) — scroll, table of contents, links, keys and
+  reading mode.
 - `/_kb/probe.js` (always) — detects multi-page navigation and
   notifies the SPA via `postMessage`.
 - `/_kb/annotate.js` (when `?cm=on`) — the kb-comments annotator.
@@ -474,9 +479,9 @@ What is **safe**:
   uses title; the artifact page sees the `<h1>`.
 - **Code blocks**: `<pre><code class="language-…">…</code></pre>`.
   Outer `<pre>` count drives the gallery glyph strip; inner `<code>`
-  text is preserved for BM25 (`crates/kb-core/src/parser.rs:159, 548`).
+  text is preserved for BM25 (`crates/kb-core/src/parser.rs:160, 544`).
 - **Long-form**: ≥1500 body words trips the `longread` flag
-  (`crates/kb-core/src/parser.rs:549-550`) and shows the corresponding gallery glyph. Don't
+  (`crates/kb-core/src/parser.rs:563`) and shows the corresponding gallery glyph. Don't
   pad short artifacts to hit it.
 - **Multi-page**: link sibling pages with relative URLs
   (`<a href="part-2.html">`). The probe handles cross-page
@@ -528,7 +533,8 @@ The contract is a small **interface plus five outcomes**, not a stylesheet:
 - **AA by verification.** Every known role pair (`--fg` on `--bg`,
   `--muted` on `--surface`, `--accent-fg` on `--accent`, …) must compute
   ≥4.5:1 (WCAG AA) in both themes. The kb-artifact skill's
-  `scripts/contrast-check.py` (driven by `validate-kb.sh`) computes the
+  `scripts/contrast-check.py` (driven by `validate-kb.sh`; shipped with the
+  operator's installed skill, not in this repo) computes the
   ratios and warns on failures — report-only, never blocking.
 - **A11y outcomes.** Honour `prefers-reduced-motion`; a visible
   `:focus-visible` ring; a working skip-link (an
@@ -630,7 +636,8 @@ a[target="_blank"]::after{content:" \2197";font-size:.8em}
   is honored.
 
 The **checker is canonical**; this block is only the worked example (the
-`kb-artifact` skill's `assets/style.css` mirrors it, hand-synced — both
+`kb-artifact` skill's `assets/style.css` (shipped with the operator's installed
+skill, not in this repo) mirrors it, hand-synced — both
 carry the `── kb visual floor ──` markers). The `~/project/research`
 catch-all corpus keeps its own `_template/style.css` house style and is
 intentionally **not** governed by this floor — per-corpus consistency is

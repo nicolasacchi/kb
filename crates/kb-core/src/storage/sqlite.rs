@@ -10,6 +10,7 @@
 use crate::config::RetentionSection;
 use crate::ids::{ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
+use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -27,9 +28,78 @@ pub fn schema_epoch() -> u32 {
     crate::sibling::binary_epoch(&embedded::migrations::runner())
 }
 
+/// The furthest scroll depth of a visit in whole percent, over `history`
+/// columns: pixels for a website visit, words for a reader visit.
+const SCROLL_PCT: &str = "CASE WHEN scroll_max > 0 \
+     THEN MIN(100, MAX(0, CAST(ROUND(100.0 * scroll_y_max / scroll_max) AS INTEGER))) \
+     ELSE 0 END";
+
+/// The most time one page of the reader surface may add: a book left open
+/// overnight is not being read.
+const MAX_PAGE_MS: i64 = 15 * 60 * 1000;
+
+/// The columns [`place_from_row`] reads, in its order.
+const PLACE_COLUMNS: &str = "section_id, pct, max_pct, mark, answers_seen_at, updated_at";
+
+fn place_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReadingPlace> {
+    // The table's CHECK admits only the two marks and NULL.
+    let mark: Option<String> = row.get(3)?;
+    Ok(ReadingPlace {
+        section_id: row.get(0)?,
+        pct: row.get(1)?,
+        max_pct: row.get(2)?,
+        mark: mark.and_then(|m| m.parse().ok()),
+        answers_seen_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+/// The row as stored: under an unread mark it still holds the hidden values.
+fn stored_place(conn: &Connection, artifact_id: &str, user: &str) -> Result<Option<ReadingPlace>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {PLACE_COLUMNS} FROM reading_places WHERE artifact_id = ?1 AND \"user\" = ?2"
+        ))?
+        .query_row(params![artifact_id, user], place_from_row)
+        .optional()?)
+}
+
+/// Write a place after a visit or a turn changed it. `source` (`web` |
+/// `reader`) and `moved_at` tell which surface last moved it, and when.
+fn store_place(
+    conn: &Connection,
+    artifact_id: &str,
+    user: &str,
+    place: &ReadingPlace,
+    source: &str,
+    moved_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO reading_places
+            (artifact_id, \"user\", section_id, pct, max_pct, mark, answers_seen_at,
+             source, moved_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            artifact_id,
+            user,
+            place.section_id,
+            place.pct,
+            place.max_pct,
+            place.mark.map(ReadMark::as_str),
+            place.answers_seen_at,
+            source,
+            moved_at,
+            place.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
 /// Per-kb SQLite handle. Owns one rusqlite `Connection`.
 pub struct Db {
     conn: Connection,
+    /// See [`Db::set_records_reading`].
+    records_reading: bool,
 }
 
 /// Invariant #11 — the ONE newest-capture collapse, as a SQL predicate.
@@ -218,6 +288,51 @@ fn i64_as_u64_sat(v: i64) -> u64 {
     u64::try_from(v.max(0)).unwrap_or(u64::MAX)
 }
 
+/// Runs kept per source in `index_runs`; [`Db::start_run`] prunes past it.
+/// Only the newest run is ever shown. The rest is recent history, and room for
+/// the runs one ingest batch holds open at once.
+const INDEX_RUNS_KEPT: u32 = 200;
+
+/// Most rows one [`Db::start_run`] deletes. A database from before the bound
+/// can hold one row per file ever indexed, so its backlog drains over many
+/// runs instead of in one long write on the storage actor.
+const INDEX_RUNS_PRUNE_MAX: u32 = 100;
+
+/// Newest run of one source, over `idx_runs_source_started`. Runs that share a
+/// second resolve to the one inserted first.
+const LAST_RUN_SQL: &str = "SELECT id, source_slug, started_at, finished_at, ok_count, err_count
+     FROM index_runs WHERE source_slug = ?1
+     ORDER BY started_at DESC, rowid ASC LIMIT 1";
+
+/// Prune one source to its `?2` newest runs, at most `?3` rows at a time.
+/// Same order as [`LAST_RUN_SQL`], so the row that names is never deleted.
+const PRUNE_RUNS_SQL: &str = "DELETE FROM index_runs WHERE rowid IN (
+         SELECT rowid FROM index_runs WHERE source_slug = ?1
+         ORDER BY started_at DESC, rowid ASC LIMIT ?3 OFFSET ?2)";
+
+/// The children of one session: `?1` counts a root's whole tree, `?2` a
+/// session's direct children. Callers bind exactly one.
+const SESSIONS_CHILDREN_COUNT_SQL: &str = "SELECT COUNT(*) FROM sessions
+     WHERE is_newest = 1 AND ((
+         (?1 IS NOT NULL AND root_session_id = ?1)
+         OR (?2 IS NOT NULL AND parent_session_id = ?2)
+     ))";
+
+/// The exclusive upper bound of the BINARY range that holds every string
+/// starting with `prefix`: the prefix with its last byte bumped. `None` when
+/// the prefix is empty or not plain ASCII, which no stored id starts with.
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    if !prefix.is_ascii() {
+        return None;
+    }
+    let mut upper = prefix.as_bytes().to_vec();
+    match upper.last_mut() {
+        Some(b) if *b < 0x7f => *b += 1,
+        _ => return None,
+    }
+    String::from_utf8(upper).ok()
+}
+
 /// The `sessions` column list [`SessionRow`] is read from — shared by
 /// `sessions_list_with` and `sessions_active_since` so both go through
 /// `Db::map_session_row` with one positional contract.
@@ -304,7 +419,10 @@ impl Db {
             .run(&mut conn)
             .map_err(|e| crate::Error::Storage(format!("migration: {e}")))?;
 
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            records_reading: true,
+        })
     }
 
     // --- Sources -----------------------------------------------------------
@@ -404,12 +522,21 @@ impl Db {
 
     // --- Runs --------------------------------------------------------------
 
+    /// Open a run, and prune the source's oldest runs past `INDEX_RUNS_KEPT`
+    /// in the same transaction.
     pub fn start_run(&mut self, source_slug: &SourceSlug, started_at_unix: i64) -> Result<RunId> {
         let id = RunId::new();
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO index_runs (id, source_slug, started_at) VALUES (?1, ?2, ?3)",
             params![id.as_str(), source_slug.as_str(), started_at_unix],
         )?;
+        tx.prepare_cached(PRUNE_RUNS_SQL)?.execute(params![
+            source_slug.as_str(),
+            INDEX_RUNS_KEPT,
+            INDEX_RUNS_PRUNE_MAX
+        ])?;
+        tx.commit()?;
         Ok(id)
     }
 
@@ -428,25 +555,212 @@ impl Db {
         Ok(())
     }
 
+    /// [`Self::finish_run`] for a document whose follow-up work is done too:
+    /// the run closes and its `index_follow_ups` row goes in one transaction,
+    /// so a normal pass pays no write of its own for the second.
+    pub fn finish_indexed_run(
+        &mut self,
+        run_id: &RunId,
+        artifact_id: &str,
+        finished_at_unix: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE index_runs SET ok_count = 1, err_count = 0, finished_at = ?1
+             WHERE id = ?2",
+            params![finished_at_unix, run_id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Follow-up work of the indexer (V0051) ------------------------------
+    //
+    // The document row lives in lance, everything derived from the document
+    // lives here, and no transaction spans both. A row in `index_follow_ups`
+    // from before the first write until after the last one is what lets the
+    // next start finish the documents a stop cut in half, and only those.
+
+    /// Note that the follow-up work of `rows` is about to be owed. Called once
+    /// per batch, before anything of the batch is stored. Returns the ids that
+    /// were already owed for the same bytes: for those this is another try.
+    /// New bytes start the count again.
+    pub fn follow_ups_open(&mut self, rows: &[FollowUpRow]) -> Result<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let mut again = Vec::new();
+        {
+            let mut owed = tx.prepare_cached(
+                "SELECT 1 FROM index_follow_ups WHERE artifact_id = ?1 AND content_hash = ?2",
+            )?;
+            let mut open = tx.prepare_cached(
+                "INSERT INTO index_follow_ups (artifact_id, rel_path, content_hash)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(artifact_id) DO UPDATE SET
+                     rel_path = excluded.rel_path,
+                     retries = CASE WHEN content_hash = excluded.content_hash
+                                    THEN retries ELSE 0 END,
+                     content_hash = excluded.content_hash,
+                     waiting = 0",
+            )?;
+            for row in rows {
+                if owed.exists(params![row.artifact_id, row.content_hash])? {
+                    again.push(row.artifact_id.clone());
+                }
+                open.execute(params![row.artifact_id, row.rel_path, row.content_hash])?;
+            }
+        }
+        tx.commit()?;
+        Ok(again)
+    }
+
+    /// Count one more try at a document's follow-up work, before it is made.
+    /// Returns the count with this try in it; 0 when nothing is owed.
+    pub fn follow_up_retry(&mut self, artifact_id: &str) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE index_follow_ups SET retries = retries + 1 WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        let retries: Option<u32> = tx
+            .query_row(
+                "SELECT retries FROM index_follow_ups WHERE artifact_id = ?1",
+                params![artifact_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(retries.unwrap_or(0))
+    }
+
+    /// Leave a document's follow-up work for the next reconcile pass.
+    pub fn follow_up_defer(&mut self, artifact_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE index_follow_ups SET waiting = 1 WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Nothing is owed for this document any more.
+    pub fn follow_up_forget(&mut self, artifact_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Everything an earlier run of the indexer left unfinished, oldest first,
+    /// for the indexer that starts now. All of it is marked as waiting, so what
+    /// this start cannot take up (a paused source) is taken up by a reconcile
+    /// pass. With nothing left behind this is one read.
+    pub fn follow_ups_take(&mut self) -> Result<FollowUpsTaken> {
+        let rows = self.follow_up_rows(
+            "SELECT artifact_id, rel_path, content_hash, retries FROM index_follow_ups
+             ORDER BY rowid",
+        )?;
+        if !rows.is_empty() {
+            self.conn.execute(
+                "UPDATE index_follow_ups SET waiting = 1 WHERE waiting = 0",
+                [],
+            )?;
+        }
+        let check_due = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM index_follow_ups_check)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(FollowUpsTaken { rows, check_due })
+    }
+
+    /// The follow-up work no run of the indexer has in hand, oldest first.
+    pub fn follow_ups_waiting(&self) -> Result<Vec<FollowUpRow>> {
+        self.follow_up_rows(
+            "SELECT artifact_id, rel_path, content_hash, retries FROM index_follow_ups
+             WHERE waiting = 1 ORDER BY rowid",
+        )
+    }
+
+    fn follow_up_rows(&self, sql: &str) -> Result<Vec<FollowUpRow>> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FollowUpRow {
+                    artifact_id: r.get(0)?,
+                    rel_path: r.get(1)?,
+                    content_hash: r.get(2)?,
+                    retries: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Of the `stored` documents, owe the follow-up work of those that an older
+    /// binary, which kept no record of it, demonstrably left half done:
+    ///
+    /// - no `doc_first_seen` row: that row is written first of all, so none of
+    ///   the work ran. Not asked while the table is empty (its bring-up seed
+    ///   failed): then it says nothing about any document;
+    /// - a code-reference header made from other bytes than the stored ones:
+    ///   the work ran for an earlier version and not for this one.
+    ///
+    /// A document without a header is not a sign: one indexed before code
+    /// references existed has none either. Clears the mark that asks for this
+    /// check, so it runs once per volume. Returns how many were found.
+    pub fn follow_ups_add_unfinished(&mut self, stored: &[FollowUpRow]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut found = 0;
+        {
+            let first_seen_known: bool =
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM doc_first_seen)", [], |r| {
+                    r.get(0)
+                })?;
+            let mut unfinished = tx.prepare(
+                "SELECT (?3 AND NOT EXISTS (
+                            SELECT 1 FROM doc_first_seen WHERE artifact_id = ?1))
+                     OR EXISTS (
+                            SELECT 1 FROM code_refs_docs
+                            WHERE artifact_id = ?1 AND doc_hash != ?2)",
+            )?;
+            let mut add = tx.prepare(
+                "INSERT OR IGNORE INTO index_follow_ups
+                     (artifact_id, rel_path, content_hash, waiting)
+                 VALUES (?1, ?2, ?3, 1)",
+            )?;
+            for doc in stored {
+                let half_done: bool = unfinished.query_row(
+                    params![doc.artifact_id, doc.content_hash, first_seen_known],
+                    |r| r.get(0),
+                )?;
+                if half_done {
+                    found +=
+                        add.execute(params![doc.artifact_id, doc.rel_path, doc.content_hash])?;
+                }
+            }
+        }
+        tx.execute("DELETE FROM index_follow_ups_check", [])?;
+        tx.commit()?;
+        Ok(found)
+    }
+
     pub fn last_run_for_source(&self, slug: &SourceSlug) -> Result<Option<RunRow>> {
         let row = self
             .conn
-            .query_row(
-                "SELECT id, source_slug, started_at, finished_at, ok_count, err_count
-                 FROM index_runs WHERE source_slug = ?1
-                 ORDER BY started_at DESC LIMIT 1",
-                params![slug.as_str()],
-                |row| {
-                    Ok(RunRow {
-                        id: row.get(0)?,
-                        source_slug: row.get(1)?,
-                        started_at_unix: row.get(2)?,
-                        finished_at_unix: row.get(3)?,
-                        ok_count: row.get(4)?,
-                        err_count: row.get(5)?,
-                    })
-                },
-            )
+            .query_row(LAST_RUN_SQL, params![slug.as_str()], |row| {
+                Ok(RunRow {
+                    id: row.get(0)?,
+                    source_slug: row.get(1)?,
+                    started_at_unix: row.get(2)?,
+                    finished_at_unix: row.get(3)?,
+                    ok_count: row.get(4)?,
+                    err_count: row.get(5)?,
+                })
+            })
             .optional()?;
         Ok(row)
     }
@@ -1077,6 +1391,18 @@ impl Db {
         Ok(v)
     }
 
+    /// Whether a session read could return anything from this kb: it holds a
+    /// capture, or a recall-ledger row (live-serve rows need no capture). The
+    /// other `session_*` tables are only ever read through a `sessions` row.
+    pub fn has_session_rows(&self) -> Result<bool> {
+        let v: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM memory_recalls)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(v)
+    }
+
     /// CT-F5 — which of `session_ids` have a `sessions` row here. Presence
     /// only: the orphan indicator needs a set-membership answer, not a row, so
     /// this is a one-column projection rather than a
@@ -1492,7 +1818,9 @@ impl Db {
     /// `source` untouched (append-only, invariant #8: a resume doesn't
     /// retroactively relabel who started the visit). A web-class open never
     /// resumes a `cli` row (it starts its own visit); a `cli` open still
-    /// resumes the newest row of any source.
+    /// resumes the newest row of any source, but never extends a person's visit:
+    /// `updated_at` of a website or reader row is when that person was last
+    /// there, and "new answer" measures from it.
     pub fn history_record_open(
         &mut self,
         artifact_id: &str,
@@ -1507,33 +1835,68 @@ impl Db {
         // row must not swallow the operator's real browser visit into a
         // cli-labelled row (that visit is what since-visit measures from).
         // A cli open keeps the old lookup (newest row of any source).
-        let web_class = matches!(source, None | Some("web"));
-        let resume_sql = if web_class {
-            "SELECT id, scroll_y, updated_at FROM history
-             WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
-               AND (source IS NULL OR source = 'web')
-             ORDER BY started_at DESC, id DESC LIMIT 1"
-        } else {
-            "SELECT id, scroll_y, updated_at FROM history
-             WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
-             ORDER BY started_at DESC LIMIT 1"
+        // A reader open only resumes a reader row: its scroll columns count
+        // words, a web row's count pixels.
+        let resume_sql = match source {
+            None | Some("web") => {
+                "SELECT id, scroll_y, updated_at, source, started_at FROM history
+                 WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
+                   AND (source IS NULL OR source = 'web')
+                 ORDER BY started_at DESC, id DESC LIMIT 1"
+            }
+            Some("reader") => {
+                "SELECT id, scroll_y, updated_at, source, started_at FROM history
+                 WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
+                   AND source = 'reader'
+                 ORDER BY started_at DESC, id DESC LIMIT 1"
+            }
+            Some(_) => {
+                "SELECT id, scroll_y, updated_at, source, started_at FROM history
+                 WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
+                 ORDER BY started_at DESC LIMIT 1"
+            }
         };
-        let existing: Option<(i64, i64, i64)> = self
+        type Row = (i64, i64, i64, Option<String>, i64);
+        let existing: Option<Row> = self
             .conn
-            .query_row(resume_sql, params![artifact_id, user], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            .query_row(resume_sql, params![artifact_id, user], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        if let Some((id, scroll_y, updated_at)) = existing {
-            if now_unix - updated_at < VISIT_GAP_SECS {
-                self.conn.execute(
-                    "UPDATE history SET updated_at = ?1 WHERE id = ?2",
-                    params![now_unix, id],
-                )?;
+        // A website visit is over once the place was moved on the reader
+        // surface or marked unread after it began: neither its scroll offset nor
+        // its cumulative counters may come back with the next open, which starts
+        // at the place instead.
+        let web_class = matches!(source, None | Some("web"));
+        let moved_at: Option<i64> = if web_class && self.records_reading {
+            self.conn
+                .query_row(
+                    "SELECT max(CASE WHEN mark = 'unread' THEN updated_at ELSE 0 END,
+                                CASE WHEN source = 'reader' THEN moved_at ELSE 0 END)
+                     FROM reading_places WHERE artifact_id = ?1 AND \"user\" = ?2",
+                    params![artifact_id, user],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .filter(|at| *at > 0)
+        } else {
+            None
+        };
+        let place_moved =
+            moved_at.is_some_and(|at| existing.as_ref().is_none_or(|row| at >= row.4));
+        if let Some((id, scroll_y, updated_at, row_source, _)) = existing {
+            if !place_moved && now_unix - updated_at < VISIT_GAP_SECS {
+                if source != Some("cli") || row_source.as_deref() == Some("cli") {
+                    self.conn.execute(
+                        "UPDATE history SET updated_at = ?1 WHERE id = ?2",
+                        params![now_unix, id],
+                    )?;
+                }
                 return Ok(OpenResult {
                     id,
                     scroll_y,
                     is_new_visit: false,
+                    place_moved,
                 });
             }
         }
@@ -1547,6 +1910,7 @@ impl Db {
             id,
             scroll_y: 0,
             is_new_visit: true,
+            place_moved,
         })
     }
 
@@ -1853,11 +2217,12 @@ impl Db {
                  FROM reading_sections rs
                  INNER JOIN history h ON h.id = rs.visit_id
                  WHERE rs.artifact_id = ?1 AND h.kind = 'open' AND h.\"user\" = ?2
-                   AND (h.source IS NULL OR h.source = 'web')
+                   AND (h.source IS NULL OR h.source IN ('web', 'reader'))
                  ORDER BY rs.section_idx, rs.visit_id",
-                "SELECT id, started_at, updated_at, scroll_y_max, scroll_max, active_ms, last_section
+                "SELECT id, started_at, updated_at, scroll_y_max, scroll_max, active_ms, last_section,
+                        CASE WHEN source = 'reader' THEN scroll_max END
                  FROM history WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
-                   AND (source IS NULL OR source = 'web')
+                   AND (source IS NULL OR source IN ('web', 'reader'))
                  ORDER BY started_at",
             )
         } else {
@@ -1865,9 +2230,10 @@ impl Db {
                 "SELECT visit_id, section_id, section_idx, section_text, level, words, content_px,
                         dwell_ms, enters, first_at, last_at
                  FROM reading_sections WHERE artifact_id = ?1 ORDER BY section_idx, visit_id",
-                "SELECT id, started_at, updated_at, scroll_y_max, scroll_max, active_ms, last_section
+                "SELECT id, started_at, updated_at, scroll_y_max, scroll_max, active_ms, last_section,
+                        CASE WHEN source = 'reader' THEN scroll_max END
                  FROM history WHERE kind = 'open' AND artifact_id = ?1
-                   AND (source IS NULL OR source = 'web')
+                   AND (source IS NULL OR source IN ('web', 'reader'))
                  ORDER BY started_at",
             )
         };
@@ -1921,6 +2287,7 @@ impl Db {
                         scroll_max: row.get(4)?,
                         active_ms: row.get(5)?,
                         last_section: row.get(6)?,
+                        words_total: row.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -1935,6 +2302,7 @@ impl Db {
                         scroll_max: row.get(4)?,
                         active_ms: row.get(5)?,
                         last_section: row.get(6)?,
+                        words_total: row.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -1985,7 +2353,7 @@ impl Db {
                  FROM reading_sections rs
                  INNER JOIN history h ON h.id = rs.visit_id
                  WHERE rs.artifact_id IN ({placeholders}) AND h.kind = 'open' AND h.\"user\" = ?
-                   AND (h.source IS NULL OR h.source = 'web')
+                   AND (h.source IS NULL OR h.source IN ('web', 'reader'))
                  ORDER BY rs.artifact_id, rs.section_idx, rs.visit_id"
             )
         } else {
@@ -2032,18 +2400,20 @@ impl Db {
         let vsql = if user.is_some() {
             format!(
                 "SELECT artifact_id, id, started_at, updated_at, scroll_y_max, scroll_max,
-                        active_ms, last_section
+                        active_ms, last_section,
+                        CASE WHEN source = 'reader' THEN scroll_max END
                  FROM history WHERE kind = 'open' AND artifact_id IN ({placeholders})
                    AND \"user\" = ?
-                   AND (source IS NULL OR source = 'web')
+                   AND (source IS NULL OR source IN ('web', 'reader'))
                  ORDER BY artifact_id, started_at"
             )
         } else {
             format!(
                 "SELECT artifact_id, id, started_at, updated_at, scroll_y_max, scroll_max,
-                        active_ms, last_section
+                        active_ms, last_section,
+                        CASE WHEN source = 'reader' THEN scroll_max END
                  FROM history WHERE kind = 'open' AND artifact_id IN ({placeholders})
-                   AND (source IS NULL OR source = 'web')
+                   AND (source IS NULL OR source IN ('web', 'reader'))
                  ORDER BY artifact_id, started_at"
             )
         };
@@ -2068,6 +2438,7 @@ impl Db {
                         scroll_max: row.get(5)?,
                         active_ms: row.get(6)?,
                         last_section: row.get(7)?,
+                        words_total: row.get(8)?,
                     },
                 ))
             })?
@@ -2093,69 +2464,53 @@ impl Db {
         Ok(rows)
     }
 
-    /// Cheap latest-visit reading state for recall enrichment:
-    /// `(completion_pct, last_section, last_read_at_unix)` from the
-    /// most-recent visit, or `None` if the artifact was never opened.
-    /// One indexed row — safe on the recall hot path.
+    /// Cheap reading state for recall enrichment:
+    /// `(completion_pct, last_section, last_read_at_unix)`, or `None` if the
+    /// artifact was never opened. The single-id form of
+    /// [`Self::reading_latest_for_ids`].
     pub fn reading_latest_for_artifact(
         &self,
         artifact_id: &str,
         user: &str,
     ) -> Result<Option<(u8, Option<String>, i64)>> {
-        // Per-user: recall enrichment is the requester's reading (v0.34 X1).
-        let row: Option<(i64, i64, Option<String>, i64)> = self
-            .conn
-            .query_row(
-                "SELECT scroll_y_max, scroll_max, last_section, updated_at FROM history
-                 WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
-                   AND (source IS NULL OR source = 'web')
-                 ORDER BY started_at DESC, id DESC LIMIT 1",
-                params![artifact_id, user],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?;
-        Ok(row.map(|(ymax, smax, last_section, updated_at)| {
-            let pct = if smax > 0 {
-                (ymax as f64 / smax as f64 * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            } else {
-                0
-            };
-            (pct, last_section, updated_at)
-        }))
+        let mut map = self.reading_latest_for_ids(&[artifact_id.to_string()], user)?;
+        Ok(map.remove(artifact_id))
     }
 
-    /// Batched variant of [`Self::reading_latest_for_artifact`]: the
-    /// newest-open-visit `(completion_pct, last_section, last_read_at_unix)`
-    /// for a SET of artifact ids, in one `ROW_NUMBER()` window pass, keyed by
-    /// artifact id. Used by recall enrichment so a page of hits is one query
-    /// per kb instead of one round-trip per hit. An id that was never opened
-    /// is simply absent from the map (callers leave the fields unset), matching
-    /// the single-id `None`. Empty input → empty map (no query). Ids are bound
-    /// parameters; the recall limit keeps the set well under SQLite's cap.
+    /// `(completion_pct, last_section, last_read_at_unix)` for a SET of
+    /// artifact ids, keyed by artifact id: the percentage from
+    /// [`crate::reading::doc_state`], the section from the person's place, else
+    /// from their newest visit, whose end is the time. Used by recall
+    /// enrichment, so a page of hits is one `ROW_NUMBER()` window pass per kb
+    /// instead of one round-trip per hit. An id that was never opened is absent
+    /// from the map (callers leave the fields unset). Empty input → empty map
+    /// (no query). Ids are bound parameters; the recall limit keeps the set
+    /// well under SQLite's cap.
     #[allow(clippy::type_complexity)]
     pub fn reading_latest_for_ids(
         &self,
         artifact_ids: &[String],
         user: &str,
     ) -> Result<std::collections::HashMap<String, (u8, Option<String>, i64)>> {
-        // Per-user batch (v0.34 X1) — same rationale as single-id form.
+        use crate::reading::doc_state;
+        // Per-user: recall enrichment is the requester's reading (v0.34 X1).
         let mut map: std::collections::HashMap<String, (u8, Option<String>, i64)> =
             std::collections::HashMap::new();
         if artifact_ids.is_empty() {
             return Ok(map);
         }
+        let places = self.reading_places_inner(Some(artifact_ids), user)?;
         let placeholders = vec!["?"; artifact_ids.len()].join(",");
         let sql = format!(
-            "SELECT artifact_id, scroll_y_max, scroll_max, last_section, updated_at FROM (
-                 SELECT artifact_id, scroll_y_max, scroll_max, last_section, updated_at,
+            "SELECT artifact_id, furthest, last_section, updated_at FROM (
+                 SELECT artifact_id, last_section, updated_at,
+                        MAX({SCROLL_PCT}) OVER (PARTITION BY artifact_id) AS furthest,
                         ROW_NUMBER() OVER (
                             PARTITION BY artifact_id
                             ORDER BY started_at DESC, id DESC) AS rn
                  FROM history
                  WHERE kind = 'open' AND \"user\" = ? AND artifact_id IN ({placeholders})
-                   AND (source IS NULL OR source = 'web')
+                   AND (source IS NULL OR source IN ('web', 'reader'))
              ) WHERE rn = 1"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -2167,37 +2522,40 @@ impl Db {
         let rows = stmt.query_map(binds.as_slice(), |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, u8>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })?;
         for r in rows {
-            let (id, ymax, smax, last_section, updated_at) = r?;
-            let pct = if smax > 0 {
-                (ymax as f64 / smax as f64 * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            } else {
-                0
+            let (id, scrolled, visit_section, updated_at) = r?;
+            let place = places.get(&id);
+            let pct = doc_state(place, None, Some(scrolled)).pct;
+            let section = match place {
+                Some(p) if p.mark == Some(ReadMark::Unread) => None,
+                Some(p) => p.section_id.clone().or(visit_section),
+                None => visit_section,
             };
-            map.insert(id, (pct, last_section, updated_at));
+            map.insert(id, (pct, section, updated_at));
+        }
+        // Retention may have pruned the visits; the place stays.
+        for (id, p) in places {
+            if p.started() && !map.contains_key(&id) {
+                let pct = doc_state(Some(&p), None, None).pct;
+                map.insert(id, (pct, p.section_id, p.updated_at));
+            }
         }
         Ok(map)
     }
 
-    /// Batched read-state rollup over the entire `history` table — one
-    /// entry per artifact that has an open visit OR a list `read_override`.
-    /// Backs the search read-state facet and the `opened` / `progress`
-    /// sorts (Q-track). A `ROW_NUMBER()` window picks each artifact's
-    /// newest open visit in one indexed pass (the partial index
-    /// `idx_history_artifact_open` covers the filter + ordering), reusing
-    /// the scroll math of [`Self::reading_latest_for_artifact`]; list
-    /// overrides are then overlaid (`read` beats `unread`, override wins
-    /// absolutely — matching [`crate::lists::derive_read_state`]). Pure
-    /// reads: never mutates, so it can't bump the index generation
-    /// (invariants #8 / #15 / #19).
+    /// Batched read-state rollup: one entry per artifact this user has opened,
+    /// read into, or marked (on the document or on a list entry of it). State
+    /// and percentage come from [`crate::reading::doc_state`]. Backs the
+    /// library, the search read-state facet, the `opened` / `progress` sorts
+    /// (Q-track) and the reader surface. The visits are one grouped pass over
+    /// the partial index `idx_history_artifact_open`. Pure reads: never
+    /// mutates, so it can't bump the index generation (invariants #8 / #15 /
+    /// #19).
     pub fn reading_rollup(
         &self,
         user: &str,
@@ -2207,8 +2565,8 @@ impl Db {
 
     /// Q-track — [`Self::reading_rollup`] scoped to a candidate id set. The
     /// search page only consumes rollup entries for the surviving hits (≤ the
-    /// filtered pool), so constraining both the window scan and the
-    /// `list_entries` override overlay to those ids keeps the cost
+    /// filtered pool), so constraining the visits, the places and the list
+    /// marks to those ids keeps the cost
     /// proportional to the page instead of the whole append-only
     /// (unboundedly-growing, invariant #8) `history` table. The output is
     /// byte-identical to filtering the full rollup down to `ids`: an id absent
@@ -2225,10 +2583,10 @@ impl Db {
         self.reading_rollup_inner(Some(ids), user)
     }
 
-    /// The caller's web visits to one artifact, newest first by
-    /// `(started_at DESC, id DESC)`, capped at `limit`. Web-class only:
-    /// `source IS NULL OR source = 'web'` (V0022: NULL means web), so agent
-    /// CLI opens (`kb cat`/`get`/`read`) never appear. Per user (V0034).
+    /// The caller's own visits to one artifact, newest first by
+    /// `(started_at DESC, id DESC)`, capped at `limit`: on the website (`source`
+    /// NULL or `web`, V0022) and on the reader surface (`reader`). Agent CLI
+    /// opens (`kb cat`/`get`/`read`) never appear. Per user (V0034).
     /// Pure read — no generation bump (#15). Input to
     /// [`crate::reading::since_visit_baseline`].
     pub fn history_web_visits(
@@ -2240,7 +2598,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT id, started_at, updated_at FROM history
              WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
-               AND (source IS NULL OR source = 'web')
+               AND (source IS NULL OR source IN ('web', 'reader'))
              ORDER BY started_at DESC, id DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![artifact_id, user, limit], |row| {
@@ -2257,9 +2615,27 @@ impl Db {
         Ok(out)
     }
 
-    /// Per artifact, the newest web visit's `started_at` for `user` (the
-    /// `?read=changed` Library filter's input). Web-class only, like
-    /// [`Self::reading_rollup`] (READ3: agent opens never count as a read). Pure read — no generation bump (#15).
+    /// Per artifact, the end of the newest WEBSITE visit for `user`. Reader
+    /// visits are left out on purpose: the reader surface asks this to decide
+    /// which answers are new, and opening a document there does not show them.
+    pub fn reading_last_website_open(
+        &self,
+        user: &str,
+    ) -> Result<std::collections::HashMap<String, i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT artifact_id, MAX(updated_at) FROM history
+             WHERE kind = 'open' AND artifact_id IS NOT NULL AND \"user\" = ?1
+               AND (source IS NULL OR source = 'web')
+             GROUP BY artifact_id",
+        )?;
+        let rows = stmt.query_map(params![user], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Per artifact, the newest `started_at` of a visit by `user` themselves,
+    /// on the website or the reader surface (the `?read=changed` Library
+    /// filter's input). Agent opens never count, as in
+    /// [`Self::reading_rollup`] (READ3). Pure read — no generation bump (#15).
     pub fn reading_last_web_open(
         &self,
         user: &str,
@@ -2267,7 +2643,7 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT artifact_id, MAX(started_at) FROM history
              WHERE kind = 'open' AND artifact_id IS NOT NULL AND \"user\" = ?1
-               AND (source IS NULL OR source = 'web')
+               AND (source IS NULL OR source IN ('web', 'reader'))
              GROUP BY artifact_id",
         )?;
         let rows = stmt.query_map(params![user], |row| {
@@ -2283,142 +2659,427 @@ impl Db {
 
     /// Shared body for [`Self::reading_rollup`] (`ids = None`, whole table) and
     /// [`Self::reading_rollup_for_ids`] (`ids = Some(&[…])`, scoped). When an
-    /// id set is given, both the window scan and the override overlay are
-    /// constrained to it via a bound-parameter `IN (…)`; an empty set returns
-    /// an empty map without querying.
+    /// id set is given, every query is constrained to it via a bound-parameter
+    /// `IN (…)`; an empty set returns an empty map without querying.
     fn reading_rollup_inner(
         &self,
         ids: Option<&[String]>,
         user: &str,
     ) -> Result<std::collections::HashMap<String, crate::reading::ReadRollup>> {
-        use crate::lists::ReadState;
-        use crate::reading::{ReadRollup, FULLY_READ_PCT};
-        let mut map: std::collections::HashMap<String, ReadRollup> =
-            std::collections::HashMap::new();
-
-        // Optional artifact_id IN (…) fragment. `None` → whole table.
-        let scoped = match ids {
-            Some(ids) => {
-                if ids.is_empty() {
-                    return Ok(map);
-                }
-                ids
-            }
-            None => &[][..],
-        };
-        let hist_in = if ids.is_some() {
-            format!(
-                " AND artifact_id IN ({})",
-                vec!["?"; scoped.len()].join(",")
-            )
-        } else {
-            String::new()
-        };
-        let ov_in = if ids.is_some() {
-            format!(
-                " AND le.artifact_id IN ({})",
-                vec!["?"; scoped.len()].join(",")
-            )
-        } else {
-            String::new()
-        };
-
-        // user first, then optional id set — WHERE user = ? BEFORE the
-        // ROW_NUMBER PARTITION so two users never share a rollup row.
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT artifact_id, scroll_y_max, scroll_max, started_at FROM (
-                 SELECT artifact_id, scroll_y_max, scroll_max, started_at,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY artifact_id
-                            ORDER BY started_at DESC, id DESC) AS rn
-                 FROM history
-                 WHERE kind = 'open' AND artifact_id IS NOT NULL
-                   AND \"user\" = ?
-                   AND (source IS NULL OR source = 'web'){hist_in}
-             ) WHERE rn = 1"
-        ))?;
-        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + scoped.len());
-        binds.push(&user);
-        for id in scoped {
+        use crate::lists::ReadOverride;
+        use crate::reading::{doc_state, ReadRollup};
+        use std::collections::{HashMap, HashSet};
+        if ids.is_some_and(<[String]>::is_empty) {
+            return Ok(HashMap::new());
+        }
+        // Every query binds the user first, then the optional id set.
+        let mut binds: Vec<&dyn rusqlite::ToSql> = vec![&user];
+        for id in ids.unwrap_or_default() {
             binds.push(id);
         }
+        let in_ids = |col: &str| match ids {
+            Some(ids) => format!(" AND {col} IN ({})", vec!["?"; ids.len()].join(",")),
+            None => String::new(),
+        };
+
+        // Newest open and furthest scroll depth per artifact.
+        let mut visits: HashMap<String, (i64, u8)> = HashMap::new();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT artifact_id, MAX(started_at), MAX({SCROLL_PCT})
+             FROM history
+             WHERE kind = 'open' AND artifact_id IS NOT NULL AND \"user\" = ?
+               AND (source IS NULL OR source IN ('web', 'reader')){}
+             GROUP BY artifact_id",
+            in_ids("artifact_id")
+        ))?;
         let rows = stmt.query_map(binds.as_slice(), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
+            Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
         })?;
         for r in rows {
-            let (id, ymax, smax, started_at) = r?;
-            let pct = if smax > 0 {
-                (ymax as f64 / smax as f64 * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            } else {
-                0
-            };
-            let state = if pct >= FULLY_READ_PCT {
-                ReadState::Read
-            } else {
-                ReadState::InProgress
-            };
-            map.insert(
-                id,
-                ReadRollup {
-                    last_opened_unix: Some(started_at),
-                    completion_pct: pct,
-                    state,
-                },
-            );
+            let (id, visit) = r?;
+            visits.insert(id, visit);
         }
 
-        // Per-user overrides from list_entry_user_state (NOT the frozen
-        // list_entries.read_override column — load-bearing for ?read=).
-        let mut ostmt = self.conn.prepare(&format!(
+        // Per-user marks from list_entry_user_state (NOT the frozen
+        // list_entries.read_override column — load-bearing for ?read=). With
+        // several entries of one artifact, `read` beats `unread`.
+        let mut list_marks: HashMap<String, ReadOverride> = HashMap::new();
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT le.artifact_id, us.read_override
              FROM list_entry_user_state us
              JOIN list_entries le ON le.id = us.entry_id
-             WHERE us.\"user\" = ? AND us.read_override IS NOT NULL{ov_in}"
+             WHERE us.\"user\" = ? AND us.read_override IS NOT NULL{}",
+            in_ids("le.artifact_id")
         ))?;
-        let mut obinds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + scoped.len());
-        obinds.push(&user);
-        for id in scoped {
-            obinds.push(id);
-        }
-        let orows = ostmt.query_map(obinds.as_slice(), |row| {
+        let rows = stmt.query_map(binds.as_slice(), |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut overrides: std::collections::HashMap<String, ReadState> =
-            std::collections::HashMap::new();
-        for r in orows {
+        for r in rows {
             let (id, ov) = r?;
-            let st = match ov.as_str() {
-                "read" => ReadState::Read,
-                "unread" => ReadState::Unread,
-                _ => continue,
+            let Ok(ov) = ov.parse::<ReadOverride>() else {
+                continue;
             };
-            overrides
-                .entry(id)
-                .and_modify(|cur| {
-                    if st == ReadState::Read {
-                        *cur = ReadState::Read;
-                    }
-                })
-                .or_insert(st);
-        }
-        for (id, st) in overrides {
-            map.entry(id)
-                .and_modify(|r| r.state = st)
-                .or_insert(ReadRollup {
-                    last_opened_unix: None,
-                    completion_pct: if st == ReadState::Read { 100 } else { 0 },
-                    state: st,
-                });
+            let slot = list_marks.entry(id).or_insert(ov);
+            if ov == ReadOverride::Read {
+                *slot = ov;
+            }
         }
 
-        Ok(map)
+        let places = self.reading_places_inner(ids, user)?;
+
+        let known: HashSet<&String> = visits
+            .keys()
+            .chain(list_marks.keys())
+            .chain(
+                places
+                    .iter()
+                    .filter(|(_, p)| p.started() || p.mark.is_some())
+                    .map(|(id, _)| id),
+            )
+            .collect();
+        Ok(known
+            .into_iter()
+            .map(|id| {
+                let visit = visits.get(id);
+                let place = places.get(id);
+                let doc = doc_state(place, list_marks.get(id).copied(), visit.map(|v| v.1));
+                let rollup = ReadRollup {
+                    last_opened_unix: visit
+                        .map(|v| v.0)
+                        .or_else(|| place.filter(|p| p.started()).map(|p| p.updated_at)),
+                    completion_pct: doc.pct,
+                    state: doc.state,
+                };
+                (id.clone(), rollup)
+            })
+            .collect())
+    }
+
+    // --- Reading places (V0052) ------------------------------------------
+
+    /// Does this corpus record reading (`[kb.*] reading_progress`)? Where it
+    /// does not, no beacon moves a place any more, so every read leaves out the
+    /// places that are stored: a percentage from before the switch, or from the
+    /// migration's fill, would otherwise stand for ever. They stay stored for
+    /// when it is switched on again. `true` until set.
+    pub fn set_records_reading(&mut self, on: bool) {
+        self.records_reading = on;
+    }
+
+    /// Record that a document was opened on the reader surface: a visit with
+    /// source `reader`, resumed within the usual gap. Changes no place.
+    pub fn reading_open(&mut self, artifact_id: &str, user: &str, now_unix: i64) -> Result<()> {
+        self.history_record_open(artifact_id, now_unix, Some("reader"), user)?;
+        Ok(())
+    }
+
+    /// Where `user` is in one document, as everybody but the store sees it
+    /// ([`ReadingPlace::visible`]).
+    pub fn reading_place(&self, artifact_id: &str, user: &str) -> Result<Option<ReadingPlace>> {
+        if !self.records_reading {
+            return Ok(None);
+        }
+        Ok(stored_place(&self.conn, artifact_id, user)?.map(ReadingPlace::visible))
+    }
+
+    /// Batched [`Self::reading_place`]; an artifact without a row is absent.
+    pub fn reading_places(
+        &self,
+        ids: &[String],
+        user: &str,
+    ) -> Result<std::collections::HashMap<String, ReadingPlace>> {
+        self.reading_places_inner(Some(ids), user)
+    }
+
+    fn reading_places_inner(
+        &self,
+        ids: Option<&[String]>,
+        user: &str,
+    ) -> Result<std::collections::HashMap<String, ReadingPlace>> {
+        if !self.records_reading || ids.is_some_and(<[String]>::is_empty) {
+            return Ok(Default::default());
+        }
+        let mut binds: Vec<&dyn rusqlite::ToSql> = vec![&user];
+        let mut sql =
+            format!("SELECT {PLACE_COLUMNS}, artifact_id FROM reading_places WHERE \"user\" = ?");
+        if let Some(ids) = ids {
+            sql.push_str(&format!(
+                " AND artifact_id IN ({})",
+                vec!["?"; ids.len()].join(",")
+            ));
+            for id in ids {
+                binds.push(id);
+            }
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(binds.as_slice(), |row| {
+            Ok((row.get::<_, String>(6)?, place_from_row(row)?.visible()))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Record one page turn of the reader surface: the visit, its time and
+    /// sections, and the place, in one transaction. Repeating a turn (a double
+    /// tap, a resent form) finds the person already there and changes nothing.
+    pub fn reading_turn(&mut self, turn: &ReadingTurn) -> Result<ReadingPlace> {
+        use crate::reading::{turn_dwell, VISIT_GAP_SECS};
+        let (words_done, words_total) = (i64::from(turn.words_done), i64::from(turn.words_total));
+        let tx = self.conn.transaction()?;
+        let old = stored_place(&tx, &turn.artifact_id, &turn.user)?.unwrap_or_default();
+        let visit: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT id, scroll_y, scroll_max FROM history
+                 WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
+                   AND source = 'reader' AND updated_at > ?3
+                 ORDER BY started_at DESC, id DESC LIMIT 1",
+                params![
+                    turn.artifact_id,
+                    turn.user,
+                    turn.now.saturating_sub(VISIT_GAP_SECS)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let new = turn.place_after(&old);
+        if let Some((_, done, total)) = visit {
+            if (done, total) == (words_done, words_total)
+                && old.mark == new.mark
+                && old.pct == new.pct
+                && old.section_id == new.section_id
+            {
+                return Ok(old);
+            }
+        }
+        let visit_id = match visit {
+            Some((id, _, _)) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO history (kind, artifact_id, scroll_y, scroll_max, started_at, updated_at, source, \"user\")
+                     VALUES ('open', ?1, 0, 0, ?2, ?2, 'reader', ?3)",
+                    params![turn.artifact_id, turn.now, turn.user],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+
+        let page_ms = turn.page_ms.clamp(0, MAX_PAGE_MS);
+        // The stop-point names a section that has a row, so the summary can
+        // show its title.
+        let last_section = turn
+            .sections
+            .last()
+            .map(|s| s.section_id.as_str())
+            .or(turn.section_id.as_deref());
+        tx.execute(
+            "UPDATE history SET scroll_y = ?1, scroll_max = ?2,
+                                scroll_y_max = max(scroll_y_max, ?1),
+                                active_ms = active_ms + ?3,
+                                last_section = COALESCE(?4, last_section),
+                                updated_at = ?5
+             WHERE id = ?6",
+            params![
+                words_done,
+                words_total,
+                page_ms,
+                last_section,
+                turn.now,
+                visit_id
+            ],
+        )?;
+        // The page's time is shared out by section length.
+        let weight = |s: &crate::reading::TurnSection| s.words.max(1);
+        let page_weight: i64 = turn.sections.iter().map(weight).sum();
+        for s in &turn.sections {
+            let (dwell, enters): (i64, i64) = tx
+                .query_row(
+                    "SELECT dwell_ms, enters FROM reading_sections
+                     WHERE visit_id = ?1 AND section_id = ?2",
+                    params![visit_id, s.section_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let share = page_ms.saturating_mul(weight(s)) / page_weight;
+            tx.execute(
+                "INSERT INTO reading_sections
+                   (visit_id, artifact_id, section_id, section_idx, section_text, level,
+                    words, content_px, dwell_ms, enters, first_at, last_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?10)
+                 ON CONFLICT(visit_id, section_id) DO UPDATE SET
+                   section_idx  = excluded.section_idx,
+                   section_text = excluded.section_text,
+                   level        = excluded.level,
+                   words        = excluded.words,
+                   dwell_ms     = excluded.dwell_ms,
+                   enters       = excluded.enters,
+                   last_at      = excluded.last_at",
+                params![
+                    visit_id,
+                    turn.artifact_id,
+                    s.section_id,
+                    s.idx,
+                    s.text,
+                    s.level,
+                    s.words,
+                    turn_dwell(dwell, enters, share, s.words, s.ended),
+                    enters + 1,
+                    turn.now,
+                ],
+            )?;
+        }
+        store_place(&tx, &turn.artifact_id, &turn.user, &new, "reader", turn.now)?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Move the place after a website beacon was stored for `visit_id`
+    /// ([`crate::reading::place_after_visit`]). The visit row names the
+    /// document and the person. Writes only when something moved: a beacon
+    /// comes every few seconds.
+    pub fn reading_place_from_visit(
+        &mut self,
+        visit_id: i64,
+        reached_end: bool,
+        now_unix: i64,
+    ) -> Result<()> {
+        use crate::reading::{place_after_visit, VisitProgress, VisitSection};
+        let depth = |y: i64, max: i64| {
+            if max > 0 {
+                (y.clamp(0, max) as f64 / max as f64 * 100.0).round() as u8
+            } else {
+                0
+            }
+        };
+        let head = self
+            .conn
+            .query_row(
+                "SELECT artifact_id, \"user\", started_at, last_section,
+                        scroll_y, scroll_y_max, scroll_max
+                 FROM history
+                 WHERE id = ?1 AND kind = 'open' AND artifact_id IS NOT NULL
+                   AND (source IS NULL OR source = 'web')",
+                params![visit_id],
+                |r| {
+                    let max: i64 = r.get(6)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        VisitProgress {
+                            started_at: r.get(2)?,
+                            last_section: r.get(3)?,
+                            scroll_pct: depth(r.get(4)?, max),
+                            scroll_max_pct: depth(r.get(5)?, max),
+                            reached_end,
+                            superseded: false,
+                            sections: Vec::new(),
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((artifact_id, user, mut visit)) = head else {
+            return Ok(());
+        };
+        visit.sections = self
+            .conn
+            .prepare_cached(
+                "SELECT section_id, words, content_px, dwell_ms, enters
+                 FROM reading_sections WHERE visit_id = ?1 ORDER BY section_idx, id",
+            )?
+            .query_map(params![visit_id], |r| {
+                Ok(VisitSection {
+                    section_id: r.get(0)?,
+                    words: r.get(1)?,
+                    content_px: r.get(2)?,
+                    dwell_ms: r.get(3)?,
+                    enters: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let old = stored_place(&self.conn, &artifact_id, &user)?.unwrap_or_default();
+        let (source, moved_at): (String, i64) = self
+            .conn
+            .prepare_cached(
+                "SELECT source, moved_at FROM reading_places
+                 WHERE artifact_id = ?1 AND \"user\" = ?2",
+            )?
+            .query_row(params![artifact_id, user], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_else(|| ("web".to_string(), 0));
+        visit.superseded = source == "reader" && moved_at >= visit.started_at;
+        if let Some(new) = place_after_visit(&old, &visit, now_unix) {
+            // When only the furthest point grew, the last move is still the
+            // one before.
+            let stayed = (&new.section_id, new.pct) == (&old.section_id, old.pct);
+            let (source, moved_at) = if stayed {
+                (source.as_str(), moved_at)
+            } else {
+                ("web", now_unix)
+            };
+            store_place(&self.conn, &artifact_id, &user, &new, source, moved_at)?;
+        }
+        Ok(())
+    }
+
+    /// Set or clear (`None`) the mark on a document. The place itself stays
+    /// stored, so clearing an unread mark brings it back. A mark is no move:
+    /// `source` and `moved_at` stay.
+    pub fn reading_mark(
+        &mut self,
+        artifact_id: &str,
+        user: &str,
+        mark: Option<ReadMark>,
+        now_unix: i64,
+    ) -> Result<ReadingPlace> {
+        // 'web' only fills the column of a row that holds nothing but a mark.
+        self.conn.execute(
+            "INSERT INTO reading_places (artifact_id, \"user\", mark, source, updated_at)
+             VALUES (?1, ?2, ?3, 'web', ?4)
+             ON CONFLICT(artifact_id, \"user\") DO UPDATE SET
+                mark = excluded.mark, updated_at = excluded.updated_at",
+            params![artifact_id, user, mark.map(ReadMark::as_str), now_unix],
+        )?;
+        Ok(self.reading_place(artifact_id, user)?.unwrap_or_default())
+    }
+
+    /// Note that the person has seen the replies in these documents up to
+    /// `now_unix`. Leaves `updated_at` of an existing row alone: it dates the
+    /// place and the mark.
+    pub fn reading_answers_seen(
+        &mut self,
+        ids: &[String],
+        user: &str,
+        now_unix: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "INSERT INTO reading_places
+                    (artifact_id, \"user\", answers_seen_at, source, updated_at)
+                 VALUES (?1, ?2, ?3, 'reader', ?3)
+                 ON CONFLICT(artifact_id, \"user\") DO UPDATE SET
+                    answers_seen_at = max(answers_seen_at, excluded.answers_seen_at)",
+                params![id, user, now_unix],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// End of the person's newest visit that ended more than
+    /// [`crate::reading::SESSION_GAP_SECS`] ago, i.e. of the reading session
+    /// before the current one.
+    pub fn reading_last_session(&self, user: &str, now_unix: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(updated_at) FROM history
+             WHERE kind = 'open' AND \"user\" = ?1 AND updated_at < ?2
+               AND (source IS NULL OR source IN ('web', 'reader'))",
+            params![
+                user,
+                now_unix.saturating_sub(crate::reading::SESSION_GAP_SECS)
+            ],
+            |r| r.get(0),
+        )?)
     }
 
     /// Open-visits whose `started_at` falls in `[from_unix, to_unix]` —
@@ -2527,7 +3188,8 @@ impl Db {
         Ok(rows)
     }
 
-    /// S5 admin — wipe the history table (and its cascaded reading rows).
+    /// S5 admin — wipe the history table (and its cascaded reading rows) and
+    /// every person's reading places.
     /// Returns the number of rows deleted. This is the operator's
     /// unconditional "start over" button — it wipes ALL rows regardless of
     /// age. `kb.toml`-driven *age-based* retention (R3, `retention_prune`)
@@ -2539,8 +3201,9 @@ impl Db {
         let tx = self.conn.transaction()?;
         let r = tx.execute("DELETE FROM reading_sections", [])?;
         let h = tx.execute("DELETE FROM history", [])?;
+        let p = tx.execute("DELETE FROM reading_places", [])?;
         tx.commit()?;
-        Ok(r + h)
+        Ok(r + h + p)
     }
 
     /// R3 (v0.24) — opt-in age-based retention prune. Deletes rows OLDER
@@ -2568,7 +3231,8 @@ impl Db {
     ///
     /// This is invariant #8's documented retention exception: `history` is
     /// append-only EXCEPT this coarse delete of OLD rows — a delete, never
-    /// an edit, and it never touches a live/recent row. It deliberately does
+    /// an edit, and it never touches a live/recent row. `reading_places` is
+    /// not pruned: where somebody is in a document does not age. It deliberately does
     /// NOT manage the R2-cascade tables (sessions/edges/…); those are pruned
     /// per-artifact on delete, not by age (and `edges` has no timestamp to
     /// prune on).
@@ -2701,10 +3365,14 @@ impl Db {
         // (ON DELETE CASCADE rows aren't counted by execute()).
         let r = tx.execute("DELETE FROM reading_sections", [])?;
         let h = tx.execute("DELETE FROM history", [])?;
+        let p = tx.execute("DELETE FROM reading_places", [])?;
         let e = tx.execute("DELETE FROM errors", [])?;
         let ed = tx.execute("DELETE FROM edges", [])?;
+        // The documents are gone, so nothing is owed for them. Bookkeeping,
+        // not data: left out of the count.
+        tx.execute("DELETE FROM index_follow_ups", [])?;
         tx.commit()?;
-        Ok(r + h + e + ed)
+        Ok(r + h + p + e + ed)
     }
 
     // --- Shares (kb share registry, V0004) ------------------------------
@@ -2928,27 +3596,35 @@ impl Db {
             .optional()?)
     }
 
-    /// Record (`Some`) or clear (`None`) the producer model of an artifact's
-    /// vector. A blank id or model is ignored on set. Idempotent: an
-    /// unchanged value performs no write.
-    pub fn embedding_model_set(&mut self, artifact_id: &str, model: Option<&str>) -> Result<()> {
-        match model.map(str::trim) {
-            Some(m) if !artifact_id.is_empty() && !m.is_empty() => {
-                self.conn.execute(
-                    "INSERT INTO doc_embedding_model (artifact_id, model) VALUES (?1, ?2)
-                     ON CONFLICT(artifact_id) DO UPDATE SET model = excluded.model
-                     WHERE model != excluded.model",
-                    params![artifact_id, m],
-                )?;
-            }
-            Some(_) => {}
-            None => {
-                self.conn.execute(
-                    "DELETE FROM doc_embedding_model WHERE artifact_id = ?1",
-                    params![artifact_id],
-                )?;
+    /// Record (`Some`) or clear (`None`) the producer model of each artifact's
+    /// vector, in one transaction. A blank id or model is ignored on set.
+    /// Idempotent: an unchanged value performs no write.
+    pub fn embedding_models_set(&mut self, rows: &[(String, Option<String>)]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut set = tx.prepare_cached(
+                "INSERT INTO doc_embedding_model (artifact_id, model) VALUES (?1, ?2)
+                 ON CONFLICT(artifact_id) DO UPDATE SET model = excluded.model
+                 WHERE model != excluded.model",
+            )?;
+            let mut clear =
+                tx.prepare_cached("DELETE FROM doc_embedding_model WHERE artifact_id = ?1")?;
+            for (artifact_id, model) in rows {
+                match model.as_deref().map(str::trim) {
+                    Some(m) if !artifact_id.is_empty() && !m.is_empty() => {
+                        set.execute(params![artifact_id, m])?;
+                    }
+                    Some(_) => {}
+                    None => {
+                        clear.execute(params![artifact_id])?;
+                    }
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2980,7 +3656,8 @@ impl Db {
     /// (phase Y) the daemon calls this once config is in hand:
     ///
     /// 1. If `identity_backfill_done` marker row exists → return `Ok(0)`.
-    /// 2. `UPDATE history SET user = operator WHERE user = ''`
+    /// 2. `UPDATE history SET user = operator WHERE user = ''`, and the same
+    ///    for `reading_places`
     /// 3. Copy non-null legacy overrides into `list_entry_user_state`
     ///    for the operator (`INSERT OR IGNORE` — never overwrites a
     ///    fresher per-user row).
@@ -3007,6 +3684,13 @@ impl Db {
             "UPDATE history SET \"user\" = ?1 WHERE \"user\" = ''",
             params![operator],
         )? as u64;
+        // The places V0052 filled from those rows; one the operator already
+        // has wins.
+        tx.execute(
+            "UPDATE OR IGNORE reading_places SET \"user\" = ?1 WHERE \"user\" = ''",
+            params![operator],
+        )?;
+        tx.execute("DELETE FROM reading_places WHERE \"user\" = ''", [])?;
         let ov = tx.execute(
             "INSERT OR IGNORE INTO list_entry_user_state
                 (entry_id, \"user\", read_override, updated_at)
@@ -3026,7 +3710,11 @@ impl Db {
     /// Set (or clear) a per-user list-entry read override in
     /// `list_entry_user_state`. `override_ = None` deletes the row.
     /// Does NOT touch the frozen `list_entries.read_override` column.
-    /// Never bumps the index generation (invariant #25).
+    ///
+    /// For an entry on the whole document, a contrary mark on the document
+    /// itself is cleared too. That mark comes first in
+    /// [`crate::reading::doc_state`], so the switch in the list would otherwise
+    /// do nothing. Never bumps the index generation (invariant #25).
     pub fn list_entry_set_user_override(
         &mut self,
         entry_id: &str,
@@ -3034,8 +3722,8 @@ impl Db {
         override_: Option<&str>,
         now_unix: i64,
     ) -> Result<()> {
-        let exists: Option<i64> = self
-            .conn
+        let tx = self.conn.transaction()?;
+        let exists: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM list_entries WHERE id = ?1",
                 params![entry_id],
@@ -3047,14 +3735,14 @@ impl Db {
         }
         match override_ {
             None => {
-                self.conn.execute(
+                tx.execute(
                     "DELETE FROM list_entry_user_state
                      WHERE entry_id = ?1 AND \"user\" = ?2",
                     params![entry_id, user],
                 )?;
             }
             Some(ov) => {
-                self.conn.execute(
+                tx.execute(
                     "INSERT INTO list_entry_user_state
                         (entry_id, \"user\", read_override, updated_at)
                      VALUES (?1, ?2, ?3, ?4)
@@ -3063,8 +3751,17 @@ impl Db {
                         updated_at = excluded.updated_at",
                     params![entry_id, user, ov, now_unix],
                 )?;
+                tx.execute(
+                    "UPDATE reading_places SET mark = NULL
+                     WHERE \"user\" = ?2 AND mark <> ?3
+                       AND artifact_id = (SELECT artifact_id FROM list_entries
+                                           WHERE id = ?1
+                                             AND (anchor IS NULL OR anchor = '{\"kind\":\"file\"}'))",
+                    params![entry_id, user, ov],
+                )?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -4483,6 +5180,9 @@ impl Db {
     }
 
     /// Replace the full commits list for one session artifact in one tx.
+    /// Shas are stored lower-case, as git prints them: the prefix lookup
+    /// ([`Self::session_commits_by_sha_prefix`]) is a case-sensitive range,
+    /// and `sha` is lifted from tool output that could carry any case.
     pub fn session_commits_replace(
         &mut self,
         artifact_id_session: &str,
@@ -4506,9 +5206,9 @@ impl Db {
                     c.session_id,
                     c.seq,
                     c.kind,
-                    c.sha,
+                    c.sha.as_deref().map(str::to_ascii_lowercase),
                     c.subject,
-                    c.sha_full,
+                    c.sha_full.as_deref().map(str::to_ascii_lowercase),
                     c.repo_root,
                     c.resolved,
                     c.author,
@@ -4612,30 +5312,23 @@ impl Db {
 
     /// kb-code Wave 0 (W0.6) — `GET /api/sessions/by-commit?sha=`:
     /// `session_commits` rows whose `sha` OR `sha_full` (V0025) starts with
-    /// `prefix` (SQLite `LIKE` is ASCII case-insensitive by default, so the
-    /// route needn't pre-lowercase), scoped to each session's NEWEST capture
+    /// `prefix` in any case, scoped to each session's NEWEST capture
     /// (#11 — an older re-recorded capture would otherwise duplicate a
     /// match). `prefix` is expected pre-validated by the route (>=7 hex
-    /// chars — no other characters can reach a `LIKE` pattern here since hex
-    /// digits never collide with `%`/`_`). Joined in the SAME query with the
+    /// chars). Joined in the SAME query with the
     /// owning session's `started_at`/`title`/`first_user_prompt` (co-located
     /// in this kb's sqlite db) so the route needs no second round trip to
     /// compute a display name.
     pub fn session_commits_by_sha_prefix(&self, prefix: &str) -> Result<Vec<SessionCommitMatch>> {
-        let like = format!("{prefix}%");
-        let sql = format!(
-            "SELECT {}, s.title, s.first_user_prompt, s.segment_of
-             FROM session_commits sc
-             JOIN sessions s ON s.artifact_id = sc.artifact_id_session
-             WHERE (sc.sha LIKE ?1 OR sc.sha_full LIKE ?1)
-               AND {}
-             ORDER BY s.started_at DESC, sc.seq ASC",
-            Self::COMMIT_JOIN_COLS,
-            newest_capture_pred("sc.artifact_id_session", "sc.session_id")
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let prefix = prefix.to_ascii_lowercase();
+        let Some(upper) = prefix_upper_bound(&prefix) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::session_commits_by_sha_prefix_sql())?;
         let rows = stmt
-            .query_map(params![like], |r| {
+            .query_map(params![prefix, upper], |r| {
                 let (commit, started_at) = Self::map_commit_join_row(r)?;
                 Ok(SessionCommitMatch {
                     commit,
@@ -4647,6 +5340,23 @@ impl Db {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Half-open BINARY ranges `[?1, ?2)`, never a `LIKE`: it folds case, so
+    /// neither V0031 sha index can serve it. The trailing rowid fixes the
+    /// order of commits that share a start time and a `seq`.
+    fn session_commits_by_sha_prefix_sql() -> String {
+        format!(
+            "SELECT {}, s.title, s.first_user_prompt, s.segment_of
+             FROM session_commits sc
+             JOIN sessions s ON s.artifact_id = sc.artifact_id_session
+             WHERE ((sc.sha >= ?1 AND sc.sha < ?2)
+                    OR (sc.sha_full >= ?1 AND sc.sha_full < ?2))
+               AND {}
+             ORDER BY s.started_at DESC, sc.seq ASC, sc.rowid ASC",
+            Self::COMMIT_JOIN_COLS,
+            newest_capture_pred("sc.artifact_id_session", "sc.session_id")
+        )
     }
 
     /// kb-code Wave 0 (W0.6) — `GET /api/sessions/commit-map`: every
@@ -5419,7 +6129,19 @@ impl Db {
         &self,
         target_artifact_id: &str,
     ) -> Result<Vec<SessionFileRow>> {
-        let sql = format!(
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::session_files_for_artifact_sql())?;
+        let rows = stmt
+            .query_map(params![target_artifact_id], Self::map_session_file)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// `in_corpus = 1` must stay a literal term: it is what lets SQLite use
+    /// the partial `idx_session_files_target_artifact`.
+    fn session_files_for_artifact_sql() -> String {
+        format!(
             "SELECT artifact_id_session, session_id, path, basename, action,
                     in_corpus, target_kb, target_artifact_id, via_subagent
              FROM session_files
@@ -5432,12 +6154,7 @@ impl Db {
             // different session_ids at once — exactly the trigger condition
             // for the bare-`session_id` self-correlation bug.
             newest_capture_pred("artifact_id_session", "session_files.session_id")
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params![target_artifact_id], Self::map_session_file)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        )
     }
 
     /// R2 (`kb why`) — every session edge whose file BASENAME matches. The
@@ -5608,10 +6325,48 @@ impl Db {
         // subagent children hide and trees read as their roots. A pure
         // WHERE term with no bind params — like `collapse_logical` —
         // so the keyset cursor stays coherent. `false` (every caller of
-        // the `sessions_list` wrapper, live-status Tier-0, funnels,
-        // digests) means flat: no hidden row changes their byte output.
+        // the `sessions_list` wrapper, funnels, digests) means flat: no
+        // hidden row changes their byte output.
         tree_collapsed: bool,
     ) -> Result<Vec<SessionRow>> {
+        let (sql, binds) = Self::sessions_list_sql(
+            limit,
+            before,
+            before_id,
+            folder,
+            q,
+            project,
+            substance,
+            harness,
+            collapse_logical,
+            tree_collapsed,
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
+                Self::map_session_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The statement and its binds, in placeholder order, for
+    /// [`Self::sessions_list_with`]. The unfiltered forms (tree, flat, and
+    /// both with a cursor) walk `idx_sessions_newest_started` in order.
+    #[allow(clippy::too_many_arguments)]
+    fn sessions_list_sql(
+        limit: u32,
+        before: Option<i64>,
+        before_id: Option<String>,
+        folder: Option<&str>,
+        q: Option<&str>,
+        project: &crate::sessions::ProjectFilter,
+        substance: &[String],
+        harness: &[String],
+        collapse_logical: bool,
+        tree_collapsed: bool,
+    ) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
         // Build the WHERE dynamically: the optional keyset cursor and the
         // optional folder (A1) filter are ANDed; placeholder indices are
         // assigned in bind order so the two stay in lockstep. The folder
@@ -5771,14 +6526,7 @@ impl Db {
             "SELECT {SESSION_ROW_COLS} FROM sessions {where_clause} \
              ORDER BY started_at DESC, artifact_id ASC LIMIT ?{lim}"
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
-                Self::map_session_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        (sql, binds)
     }
 
     /// OL IDEA5 — sessions with ACTIVITY after `since_unix`, newest activity
@@ -5787,13 +6535,9 @@ impl Db {
     /// `started_at` floor would miss it). Newest capture only (#11); parts of
     /// a segmented session are separate rows (V0045). Bounded by `limit`.
     pub fn sessions_active_since(&self, since_unix: i64, limit: u32) -> Result<Vec<SessionRow>> {
-        let sql = format!(
-            "SELECT {SESSION_ROW_COLS} FROM sessions \
-             WHERE is_newest = 1 AND MAX(ended_at, started_at) > ?1 \
-             ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
-             LIMIT ?2"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::sessions_active_since_sql())?;
         let rows = stmt
             .query_map(
                 rusqlite::params![since_unix, limit as i64],
@@ -5801,6 +6545,18 @@ impl Db {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// `MAX(ended_at, started_at)` must match the expression
+    /// `idx_sessions_newest_activity` (V0049) is built on, argument order
+    /// included, or SQLite falls back to a scan and a sort.
+    fn sessions_active_since_sql() -> String {
+        format!(
+            "SELECT {SESSION_ROW_COLS} FROM sessions \
+             WHERE is_newest = 1 AND MAX(ended_at, started_at) > ?1 \
+             ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
+             LIMIT ?2"
+        )
     }
 
     /// [`Self::sessions_list_with`] with the default (show every part)
@@ -6430,11 +7186,7 @@ impl Db {
             "sessions_children_count requires exactly one of root_of/parent_of"
         );
         let row = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions
-             WHERE is_newest = 1 AND ((
-                 (?1 IS NOT NULL AND root_session_id = ?1)
-                 OR (?2 IS NOT NULL AND parent_session_id = ?2)
-             ))",
+            SESSIONS_CHILDREN_COUNT_SQL,
             params![root_of, parent_of],
             |r| r.get::<_, i64>(0),
         )?;
@@ -6509,15 +7261,9 @@ impl Db {
         prefix: &str,
         limit: u32,
     ) -> Result<Vec<SessionIdPrefixRow>> {
-        if prefix.is_empty() || !prefix.is_ascii() {
+        let Some(upper) = prefix_upper_bound(prefix) else {
             return Ok(Vec::new());
-        }
-        let mut upper = prefix.as_bytes().to_vec();
-        match upper.last_mut() {
-            Some(b) if *b < 0x7f => *b += 1,
-            _ => return Ok(Vec::new()),
-        }
-        let upper = String::from_utf8(upper).unwrap_or_default();
+        };
         let mut stmt = self.conn.prepare_cached(
             "SELECT session_id, harness, title FROM sessions
              WHERE is_newest = 1 AND session_id >= ?1 AND session_id < ?2
@@ -6613,14 +7359,9 @@ impl Db {
             if members.is_empty() {
                 continue;
             }
-            let ph = vec!["?"; members.len()].join(",");
-            let sql = format!(
-                "SELECT {branch}, COUNT(*) FROM sessions \
-                 WHERE is_newest = 1 AND {branch} IS NOT NULL \
-                   AND {branch} IN ({ph}) \
-                 GROUP BY {branch}"
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
+            let mut stmt = self
+                .conn
+                .prepare(&Self::sessions_child_counts_sql(branch, members.len()))?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(members.iter()), |r| {
                     Ok((r.get::<_, String>(0)?, i64_as_u32_sat(r.get(1)?)))
@@ -6629,6 +7370,18 @@ impl Db {
             out.extend(rows);
         }
         Ok(out)
+    }
+
+    /// `branch` is the lineage column; its `IS NOT NULL` term is what admits
+    /// that column's partial index.
+    fn sessions_child_counts_sql(branch: &str, ids: usize) -> String {
+        let ph = vec!["?"; ids].join(",");
+        format!(
+            "SELECT {branch}, COUNT(*) FROM sessions \
+             WHERE is_newest = 1 AND {branch} IS NOT NULL \
+               AND {branch} IN ({ph}) \
+             GROUP BY {branch}"
+        )
     }
 
     /// Map a `sessions` row in the canonical column order shared by
@@ -6742,13 +7495,13 @@ impl Db {
         Ok(rows)
     }
 
-    /// The verbatim source text of one snapshot, by row id.
-    pub fn snapshot_raw(&self, id: i64) -> Result<Option<String>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT raw_source FROM artifact_snapshots WHERE id = ?1")?;
+    /// Verbatim source of one of `artifact_id`'s snapshots (`None` for another's row).
+    pub fn snapshot_raw(&self, artifact_id: &str, id: i64) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT raw_source FROM artifact_snapshots WHERE id = ?1 AND artifact_id = ?2",
+        )?;
         let raw = stmt
-            .query_row(params![id], |r| r.get::<_, String>(0))
+            .query_row(params![id, artifact_id], |r| r.get::<_, String>(0))
             .optional()?;
         Ok(raw)
     }
@@ -6817,7 +7570,8 @@ impl Db {
     /// an old_rel as `key`.
     ///
     /// Callers consult `moves` only after a live miss — the seed is a stale
-    /// id/rel, and the walk aims for the live endpoint of the chain.
+    /// id/rel, and the walk aims for the live endpoint of the chain. Abandoned
+    /// moves never took place and are skipped.
     pub fn moves_lookup(&self, key: &str) -> Result<Option<(String, String)>> {
         // Walk the chain (bounded) so A→B→C resolves A to C.
         // Seed: match either old_id or old_rel on the newest row.
@@ -6827,9 +7581,9 @@ impl Db {
             .conn
             .query_row(
                 "SELECT old_id, new_id, new_rel FROM moves
-                 WHERE old_id = ?1 OR old_rel = ?1
+                 WHERE (old_id = ?1 OR old_rel = ?1) AND completed_at IS NOT ?2
                  ORDER BY id DESC LIMIT 1",
-                params![key],
+                params![key, crate::relocate::MOVE_ABANDONED_AT],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
@@ -6847,9 +7601,9 @@ impl Db {
                 .conn
                 .query_row(
                     "SELECT new_id, new_rel FROM moves
-                     WHERE old_id = ?1
+                     WHERE old_id = ?1 AND completed_at IS NOT ?2
                      ORDER BY id DESC LIMIT 1",
-                    params![cur_id],
+                    params![cur_id, crate::relocate::MOVE_ABANDONED_AT],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -6989,6 +7743,20 @@ impl Db {
             )?;
         }
 
+        // Follow-up work still owed moves with the document, path included. A
+        // pass that has the document in hand right now is working under the old
+        // id, so whatever it still writes is not the end of it: waiting.
+        tx.execute(
+            "UPDATE OR IGNORE index_follow_ups
+             SET artifact_id = ?2, rel_path = ?3, waiting = 1
+             WHERE artifact_id = ?1",
+            params![old_id, new_id, new_rel],
+        )?;
+        tx.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![old_id],
+        )?;
+
         // code_refs: PK (artifact_id, ordinal). `UPDATE OR IGNORE` keeps a row
         // already present at `new_id` (destination wins, same rule as every
         // table above), then the leftovers under the old key are dropped.
@@ -7111,7 +7879,7 @@ impl Db {
             params![old_rel, new_rel],
         )?;
 
-        // reading_sections + history (nullable artifact_id on history).
+        // reading_sections, history (nullable artifact_id) and reading_places.
         tx.execute(
             "UPDATE reading_sections SET artifact_id = ?2 WHERE artifact_id = ?1",
             params![old_id, new_id],
@@ -7119,6 +7887,12 @@ impl Db {
         tx.execute(
             "UPDATE history SET artifact_id = ?2 \
              WHERE artifact_id IS NOT NULL AND artifact_id = ?1",
+            params![old_id, new_id],
+        )?;
+        // PK (artifact_id, user): the place in the moved document wins over one
+        // left by an earlier file at the new path.
+        tx.execute(
+            "UPDATE OR REPLACE reading_places SET artifact_id = ?2 WHERE artifact_id = ?1",
             params![old_id, new_id],
         )?;
 
@@ -7182,8 +7956,9 @@ impl Db {
     /// [`cascade_cleanup_tables`] reports and the golden test pins.
     ///
     /// Returns the `sessions` row count (so the caller emits `session.deleted`,
-    /// preserving the pre-R2 SSE surface). `KeepUserData` skips the two
-    /// user-data tables (`history` + `reading_sections`); everything else goes
+    /// preserving the pre-R2 SSE surface). `KeepUserData` skips the
+    /// user-data tables (`history`, `reading_sections`, `reading_places`);
+    /// everything else goes
     /// in both modes. `list_entries` is NOT touched by either mode — a deleted
     /// artifact's list entry survives as a read-time tombstone.
     pub fn cascade_delete_doc(
@@ -7260,7 +8035,8 @@ impl Db {
     /// (every live lance id, unioned with any X2-exempt ids by the caller),
     /// prune the sqlite dependent tables the pre-v0.24 delete path leaked —
     /// `edges` (by dead `src`), `corkboard`, `pinned_memories`,
-    /// `history` + `reading_sections` — of every row whose artifact id is NOT
+    /// `history`, `reading_sections`, `reading_places` — of every row whose
+    /// artifact id is NOT
     /// in `keep`. `list_entries` is excluded: an entry pointing at a deleted
     /// artifact is an intentional tombstone, not a leak. Cheap when clean: one
     /// `SELECT DISTINCT`
@@ -7345,8 +8121,8 @@ struct CascadeStep {
     shape: DeleteShape,
     /// `true` ⇒ pruned in BOTH modes. `false` ⇒ a user-data table that
     /// [`crate::cascade::CascadeMode::KeepUserData`] preserves (today:
-    /// `history` + `reading_sections`, mirrored on disk by the kept
-    /// `.review` sidecar).
+    /// `history`, `reading_sections` and `reading_places`, mirrored on disk by
+    /// the kept `.review` sidecar).
     keep_user_data_prunes: bool,
 }
 
@@ -7381,6 +8157,12 @@ const CASCADE_STEPS: &[CascadeStep] = &[
     // v0.44 I1 — producer model of the stored vector; derived at index time.
     CascadeStep {
         table: "doc_embedding_model",
+        shape: DeleteShape::ByArtifactId,
+        keep_user_data_prunes: true,
+    },
+    // A document that left the index owes nothing.
+    CascadeStep {
+        table: "index_follow_ups",
         shape: DeleteShape::ByArtifactId,
         keep_user_data_prunes: true,
     },
@@ -7497,6 +8279,11 @@ const CASCADE_STEPS: &[CascadeStep] = &[
         shape: DeleteShape::ByArtifactId,
         keep_user_data_prunes: false,
     },
+    CascadeStep {
+        table: "reading_places",
+        shape: DeleteShape::ByArtifactId,
+        keep_user_data_prunes: false,
+    },
 ];
 
 /// `(table, orphan-key column, extra predicate)` for the reconcile orphan
@@ -7519,8 +8306,12 @@ const SWEEP_TABLES: &[(&str, &str, Option<&str>)] = &[
     ("pinned_memories", "artifact_id", None),
     ("reading_sections", "artifact_id", None),
     ("history", "artifact_id", None),
+    ("reading_places", "artifact_id", None),
     // v0.44 I1 — derived at index time; an orphan row is a leak.
     ("doc_embedding_model", "artifact_id", None),
+    // Only waiting rows: one that is not waiting may belong to a document whose
+    // lance row is about to be written.
+    ("index_follow_ups", "artifact_id", Some("waiting = 1")),
     // DCB W1.A — derived rows; an orphan here is a leak, never a tombstone.
     ("code_refs", "artifact_id", None),
     ("code_refs_docs", "artifact_id", None),
@@ -7583,6 +8374,27 @@ pub struct MoveRow {
     pub new_rel: String,
     pub moved_at: i64,
     pub completed_at: Option<i64>,
+}
+
+/// One document the indexer owes follow-up work (`index_follow_ups`, V0051).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpRow {
+    pub artifact_id: String,
+    /// Source-relative path, the id's pre-image.
+    pub rel_path: String,
+    /// The bytes the work is owed for.
+    pub content_hash: String,
+    /// Tries after the first one. Ignored when a row is written.
+    pub retries: u32,
+}
+
+/// What [`Db::follow_ups_take`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpsTaken {
+    pub rows: Vec<FollowUpRow>,
+    /// Nobody has looked yet for documents an older binary left half done
+    /// ([`Db::follow_ups_add_unfinished`]).
+    pub check_due: bool,
 }
 
 /// R2 — result of [`Db::cascade_delete_doc`].
@@ -7890,6 +8702,10 @@ pub struct OpenResult {
     pub id: i64,
     pub scroll_y: i64,
     pub is_new_visit: bool,
+    /// A website open only: since the previous website visit began, the place
+    /// was moved on the reader surface or marked unread, so any scroll offset
+    /// from before is out of date.
+    pub place_moved: bool,
 }
 
 /// One row from `history_list`. The discriminator `kind` is one of
@@ -7911,9 +8727,10 @@ pub struct HistoryRow {
     pub scroll_y_max: i64,
     pub started_at_unix: i64,
     pub updated_at_unix: i64,
-    /// GC-B5 — who opened this row: `Some("web")`/`Some("cli")`, or `None`
-    /// for rows written before the `source` column existed (treated as
-    /// "web" by callers). Only meaningful for `kind = 'open'`.
+    /// GC-B5 — who opened this row: `Some("web")`, `Some("reader")` (the
+    /// reader surface) or `Some("cli")` (an agent), or `None` for rows
+    /// written before the `source` column existed (treated as "web" by
+    /// callers). Only meaningful for `kind = 'open'`.
     pub source: Option<String>,
     /// v0.34 X1 — attribution username (lowercase). Empty string means a
     /// pre-multi-user row not yet rewritten by [`Db::identity_backfill`].
@@ -9001,6 +9818,81 @@ mod tests {
         assert_eq!(last.err_count, 1);
     }
 
+    fn run_count(db: &Db, slug: &SourceSlug) -> u32 {
+        db.conn
+            .query_row(
+                "SELECT COUNT(*) FROM index_runs WHERE source_slug = ?1",
+                params![slug.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn index_runs_stay_bounded_and_keep_the_newest() {
+        let mut db = db();
+        let slug = SourceSlug::from_path(Path::new("/tmp/canon"));
+        let other = SourceSlug::from_path(Path::new("/tmp/other"));
+        for (s, p) in [(&slug, "/tmp/canon"), (&other, "/tmp/other")] {
+            db.upsert_source(s, Path::new(p), 1_700_000_000).unwrap();
+        }
+        let untouched = db.start_run(&other, 1).unwrap();
+
+        // Four runs per second: of the runs that share the newest second, the
+        // one inserted first is the one shown.
+        let mut first_of_second = None;
+        for i in 0..i64::from(INDEX_RUNS_KEPT) * 2 {
+            let run = db.start_run(&slug, 1_700_000_000 + i / 4).unwrap();
+            if i % 4 == 0 {
+                first_of_second = Some(run);
+            }
+            assert!(run_count(&db, &slug) <= INDEX_RUNS_KEPT);
+        }
+        let newest = first_of_second.unwrap();
+        assert_eq!(run_count(&db, &slug), INDEX_RUNS_KEPT);
+        let last = db.last_run_for_source(&slug).unwrap().unwrap();
+        assert_eq!(last.id, newest.as_str());
+
+        // A clock that steps back opens a run older than all that are kept.
+        // The newest run survives it.
+        let stale = db.start_run(&slug, 5).unwrap();
+        db.finish_run(&stale, 1, 0, 6).unwrap();
+        let last = db.last_run_for_source(&slug).unwrap().unwrap();
+        assert_eq!(last.id, newest.as_str());
+
+        // Another source's runs are not counted or pruned.
+        let last = db.last_run_for_source(&other).unwrap().unwrap();
+        assert_eq!(last.id, untouched.as_str());
+    }
+
+    /// A database from before the bound drains in steps, never in one write.
+    #[test]
+    fn index_runs_backlog_drains_in_bounded_steps() {
+        let mut db = db();
+        let slug = SourceSlug::from_path(Path::new("/tmp/canon"));
+        db.upsert_source(&slug, Path::new("/tmp/canon"), 1_700_000_000)
+            .unwrap();
+        let backlog = INDEX_RUNS_KEPT + INDEX_RUNS_PRUNE_MAX * 3;
+        for i in 0..backlog {
+            db.conn
+                .execute(
+                    "INSERT INTO index_runs (id, source_slug, started_at) VALUES (?1, ?2, ?3)",
+                    params![format!("old-{i}"), slug.as_str(), i],
+                )
+                .unwrap();
+        }
+        let mut before = backlog;
+        for i in 0..5i64 {
+            let run = db.start_run(&slug, 1_700_000_000 + i).unwrap();
+            let after = run_count(&db, &slug);
+            assert!(before + 1 - after <= INDEX_RUNS_PRUNE_MAX);
+            before = after;
+            let last = db.last_run_for_source(&slug).unwrap().unwrap();
+            assert_eq!(last.id, run.as_str());
+        }
+        assert_eq!(before, INDEX_RUNS_KEPT);
+    }
+
     #[test]
     fn record_error_dedup_by_path_hash() {
         let mut db = db();
@@ -9859,7 +10751,10 @@ mod tests {
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         embedded::migrations::runner().run(&mut conn).unwrap();
-        Db { conn }
+        Db {
+            conn,
+            records_reading: true,
+        }
     }
 
     /// Reopening an EXISTING (already-migrated) database must NOT flip
@@ -12003,6 +12898,198 @@ mod tests {
         );
     }
 
+    /// The whole plan of a statement the code runs, one step per line. The
+    /// placeholders stay unbound: SQLite plans without looking at them.
+    fn query_plan(db: &Db, sql: &str) -> String {
+        let mut stmt = db
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let mut rows = stmt.raw_query();
+        let mut steps: Vec<String> = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            steps.push(r.get(3).unwrap());
+        }
+        steps.join("\n")
+    }
+
+    /// Every step seeks (no table or index is walked) and nothing is sorted.
+    fn assert_seeks(plan: &str, index: &str) {
+        assert!(
+            plan.contains(&format!("INDEX {index} (")),
+            "expected a seek on {index}, got: {plan}"
+        );
+        assert!(!plan.contains("SCAN "), "full scan in: {plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "sort in: {plan}");
+    }
+
+    /// A page of the session list walks one index in list order and stops at
+    /// its limit. With a cursor it seeks to the cursor first.
+    #[test]
+    fn session_list_forms_read_one_index_in_order() {
+        let db = db();
+        for tree in [true, false] {
+            for (before, before_id) in [
+                (None, None),
+                (Some(1_000), Some("art".to_string())),
+                (Some(1_000), None),
+            ] {
+                let cursor = before.is_some();
+                let (sql, _) = Db::sessions_list_sql(
+                    50,
+                    before,
+                    before_id,
+                    None,
+                    None,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    false,
+                    tree,
+                );
+                let plan = query_plan(&db, &sql);
+                let want = if cursor {
+                    "SEARCH sessions USING INDEX idx_sessions_newest_started ("
+                } else {
+                    // An ordered index walk, which SQLite also calls a scan.
+                    "SCAN sessions USING INDEX idx_sessions_newest_started"
+                };
+                assert!(plan.contains(want), "tree={tree} cursor={cursor}: {plan}");
+                assert_eq!(plan.lines().count(), 1, "nothing else runs: {plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_path_lookups_seek_their_indexes() {
+        let db = db();
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_active_since_sql()),
+            "idx_sessions_newest_activity",
+        );
+        assert_seeks(
+            &query_plan(&db, &Db::session_files_for_artifact_sql()),
+            "idx_session_files_target_artifact",
+        );
+        let count = query_plan(&db, SESSIONS_CHILDREN_COUNT_SQL);
+        assert_seeks(&count, "idx_sessions_root");
+        assert_seeks(&count, "idx_sessions_parent");
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_child_counts_sql("root_session_id", 2)),
+            "idx_sessions_root",
+        );
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_child_counts_sql("parent_session_id", 2)),
+            "idx_sessions_parent",
+        );
+        assert_seeks(&query_plan(&db, LAST_RUN_SQL), "idx_runs_source_started");
+        assert_seeks(&query_plan(&db, PRUNE_RUNS_SQL), "idx_runs_source_started");
+
+        // The commit lookup orders its few matches by the owning session's
+        // start, which no commit index holds, so it alone may sort.
+        let sha = query_plan(&db, &Db::session_commits_by_sha_prefix_sql());
+        assert!(sha.contains("INDEX idx_session_commits_sha ("), "{sha}");
+        assert!(
+            sha.contains("INDEX idx_session_commits_sha_full ("),
+            "{sha}"
+        );
+        assert!(!sha.contains("SCAN "), "full scan in: {sha}");
+    }
+
+    /// Sessions with shared start times, several captures, tree children and
+    /// ends that precede their start, plus the newest capture of each worked
+    /// out here without the database.
+    fn mixed_sessions() -> (Db, Vec<SessionRow>) {
+        let mut db = db();
+        let mut newest: std::collections::BTreeMap<String, SessionRow> = Default::default();
+        for i in 0..60i64 {
+            let sid = format!("sid-{:02}", i % 40);
+            let mut r = session_row(
+                &format!("art-{:02}", (i * 37) % 60),
+                &sid,
+                1_000 + (i * 7) % 13,
+            );
+            r.ended_at = r.started_at + (i % 5) * 3 - 4;
+            r.root_session_id = (i % 3 == 0).then(|| "tree-root".to_string());
+            db.sessions_upsert(&r).unwrap();
+            let newer = newest.get(&sid).is_none_or(|cur| {
+                (r.started_at, std::cmp::Reverse(&r.artifact_id))
+                    > (cur.started_at, std::cmp::Reverse(&cur.artifact_id))
+            });
+            if newer {
+                newest.insert(sid, r);
+            }
+        }
+        (db, newest.into_values().collect())
+    }
+
+    #[test]
+    fn session_list_forms_return_the_same_rows_in_the_same_order() {
+        let (db, newest) = mixed_sessions();
+        for tree in [true, false] {
+            let mut want: Vec<&SessionRow> = newest
+                .iter()
+                .filter(|r| !tree || r.root_session_id.is_none())
+                .collect();
+            want.sort_by_key(|r| (std::cmp::Reverse(r.started_at), r.artifact_id.clone()));
+            let want: Vec<&str> = want.iter().map(|r| r.artifact_id.as_str()).collect();
+
+            let page = |limit: u32, last: Option<&SessionRow>| {
+                db.sessions_list_with(
+                    limit,
+                    last.map(|r| r.started_at),
+                    last.map(|r| r.artifact_id.clone()),
+                    None,
+                    None,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    false,
+                    tree,
+                )
+                .unwrap()
+            };
+            let whole = page(1_000, None);
+            let got: Vec<&str> = whole.iter().map(|r| r.artifact_id.as_str()).collect();
+            assert_eq!(got, want, "tree={tree}");
+
+            let mut walked: Vec<SessionRow> = Vec::new();
+            loop {
+                let next = page(7, walked.last());
+                if next.is_empty() {
+                    break;
+                }
+                walked.extend(next);
+            }
+            assert_eq!(walked, whole, "cursor pages, tree={tree}");
+        }
+    }
+
+    #[test]
+    fn sessions_active_since_equals_a_filter_over_every_newest_capture() {
+        let (db, newest) = mixed_sessions();
+        let activity = |r: &SessionRow| r.ended_at.max(r.started_at);
+        assert!(
+            newest.iter().any(|r| r.ended_at < r.started_at),
+            "the fixture must cover an end before its start"
+        );
+        for since in 995..1_025 {
+            let mut want: Vec<&SessionRow> =
+                newest.iter().filter(|r| activity(r) > since).collect();
+            want.sort_by_key(|r| {
+                (
+                    std::cmp::Reverse(activity(r)),
+                    r.session_id.clone(),
+                    r.artifact_id.clone(),
+                )
+            });
+            let want: Vec<&str> = want.iter().map(|r| r.artifact_id.as_str()).collect();
+            let rows = db.sessions_active_since(since, 1_000).unwrap();
+            let got: Vec<&str> = rows.iter().map(|r| r.artifact_id.as_str()).collect();
+            assert_eq!(got, want, "since={since}");
+        }
+    }
+
     /// W0 (sessions-rethink P4.fix) — the folder facet was a bare
     /// `GROUP BY cwd` over EVERY capture: a session captured at 2 Stops
     /// counted twice and summed its `files_edited_count`/`token_total` twice.
@@ -12112,6 +13199,47 @@ mod tests {
             .session_commits_by_sha_prefix("ffffff0")
             .unwrap()
             .is_empty());
+    }
+
+    /// The lookup is a case-sensitive range, so both sides are lower-cased:
+    /// the prefix on read and the sha on write. The range ends where the
+    /// prefix does.
+    #[test]
+    fn commits_by_sha_prefix_ignores_case_and_stops_at_the_prefix() {
+        let mut db = db();
+        db.sessions_upsert(&session_row("a1", "s-a1", 1_700_000_000))
+            .unwrap();
+        db.session_commits_replace(
+            "a1",
+            &[
+                commit_row(
+                    "a1",
+                    "s-a1",
+                    0,
+                    Some("abcdef9"),
+                    Some("abcdef9000000000000000000000000000000000"),
+                ),
+                commit_row("a1", "s-a1", 1, Some("ABCDEFA"), None),
+                commit_row("a1", "s-a1", 2, None, Some("abcdeff0")),
+                commit_row("a1", "s-a1", 3, Some("abcdf00"), None),
+                commit_row("a1", "s-a1", 4, Some("abcdee0"), None),
+                commit_row("a1", "s-a1", 5, None, None),
+            ],
+        )
+        .unwrap();
+        for prefix in ["abcdef", "ABCDEF", "aBcDeF"] {
+            let seqs: Vec<i64> = db
+                .session_commits_by_sha_prefix(prefix)
+                .unwrap()
+                .iter()
+                .map(|m| m.commit.seq)
+                .collect();
+            assert_eq!(seqs, [0, 1, 2], "{prefix}");
+        }
+        let hit = db.session_commits_by_sha_prefix("abcdefa").unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].commit.sha.as_deref(), Some("abcdefa"));
+        assert!(db.session_commits_by_sha_prefix("").unwrap().is_empty());
     }
 
     #[test]
@@ -13014,6 +14142,94 @@ mod tests {
             plan.contains("idx_memory_recalls_artifact_id"),
             "plan: {plan}"
         );
+    }
+
+    /// A served row's coverage check runs once per served row of every ledger
+    /// read, so it must seek on the memory AND the session: a seek on the
+    /// memory alone walks every recall of a popular memory each time.
+    #[test]
+    fn served_coverage_seeks_the_ledger_by_memory_and_session() {
+        let db = db();
+        let plan = query_plan(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM memory_recalls WHERE memory_id IN (?, ?) AND ({} OR {})",
+                newest_capture_pred("artifact_id", "memory_recalls.session_id"),
+                served_uncovered_pred("memory_recalls"),
+            ),
+        );
+        assert!(
+            plan.contains(
+                "SEARCH cap USING INDEX idx_memory_recalls_memory_session \
+                 (memory_id=? AND session_id=?)"
+            ),
+            "{plan}"
+        );
+        // The lookup by memory alone uses the same index.
+        assert!(
+            plan.contains(
+                "SEARCH memory_recalls USING INDEX idx_memory_recalls_memory_session (memory_id=?)"
+            ),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN memory_recalls"), "{plan}");
+    }
+
+    /// V0050 on a ledger that already holds rows: the index changes, the rows
+    /// and the counts read from them do not.
+    #[test]
+    fn v0050_reindexes_a_populated_ledger_without_changing_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(49))
+                .run(&mut conn)
+                .unwrap();
+            // One capture, the serve it covers and a serve it does not.
+            conn.execute_batch(
+                "INSERT INTO sessions (artifact_id, session_id, started_at, ended_at,
+                                       message_count, source_relative, is_newest)
+                 VALUES ('cap-1', 'sid-1', 100, 200, 1, 'a.html', 1);
+                 INSERT INTO memory_recalls (memory_kb, memory_id, session_id, recalled_at,
+                                             artifact_id, pos)
+                 VALUES ('notes', 'aaaaaaaaaaaa', 'sid-1', 150, 'cap-1', 1),
+                        ('notes', 'aaaaaaaaaaaa', 'sid-1', 151, 'served-1', 1),
+                        ('notes', 'aaaaaaaaaaaa', 'sid-1', 9000, 'served-2', 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let mut stmt = db
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'memory_recalls' ORDER BY name",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                "idx_memory_recalls_artifact_id",
+                "idx_memory_recalls_memory_session",
+                "idx_memory_recalls_session_id",
+            ]
+        );
+        let rows: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM memory_recalls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+        let counts = db
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .unwrap();
+        assert_eq!(counts[0].count, 2, "the covered serve is not counted twice");
     }
 
     /// CT-C5 (V0037) — `used` round-trips through `memory_recalls_replace` +
@@ -15018,7 +16234,7 @@ mod tests {
         assert_eq!(rows[1].content_hash, "hash-aaa");
         // raw body fetched by id.
         assert_eq!(
-            db.snapshot_raw(rows[1].id).unwrap().as_deref(),
+            db.snapshot_raw("art-1", rows[1].id).unwrap().as_deref(),
             Some("<p>one</p>")
         );
     }
@@ -15055,7 +16271,7 @@ mod tests {
     #[test]
     fn snapshot_raw_none_for_missing_id() {
         let db = db();
-        assert!(db.snapshot_raw(99999).unwrap().is_none());
+        assert!(db.snapshot_raw("art-1", 99999).unwrap().is_none());
     }
 
     // --- Reading lists (V0015, RL-track) ---------------------------------
@@ -15796,6 +17012,8 @@ mod tests {
         let visit = db.history_record_open(id, 100, None, "operator").unwrap();
         db.reading_upsert_sections(visit.id, id, &[dwell("s1", 0, 10, 1_000, 1)], 100)
             .unwrap();
+        db.reading_mark(id, "operator", Some(ReadMark::Read), 100)
+            .unwrap();
         db.list_create("l_1", "R2 List", None, false, 100).unwrap();
         db.list_entry_add(
             &nle("le_1", "l_1", id, None),
@@ -15833,6 +17051,7 @@ mod tests {
             + count_where(db, "memory_recalls", "artifact_id", id)
             + count_where(db, "reading_sections", "artifact_id", id)
             + count_where(db, "history", "artifact_id", id)
+            + count_where(db, "reading_places", "artifact_id", id)
     }
 
     #[test]
@@ -15840,7 +17059,7 @@ mod tests {
         let mut db = db();
         let id = "aaaaaaaaaaaa";
         seed_all_cascade_tables(&mut db, id);
-        assert!(total_cascade_rows_for(&db, id) >= 15, "seed sanity");
+        assert!(total_cascade_rows_for(&db, id) >= 16, "seed sanity");
         let out = db
             .cascade_delete_doc(id, crate::cascade::CascadeMode::Full)
             .unwrap();
@@ -15868,8 +17087,9 @@ mod tests {
         seed_all_cascade_tables(&mut db, id);
         db.cascade_delete_doc(id, crate::cascade::CascadeMode::KeepUserData)
             .unwrap();
-        // Kept — the reading history + section dwell.
+        // Kept — the reading history, section dwell and the person's place.
         assert_eq!(count_where(&db, "history", "artifact_id", id), 1);
+        assert_eq!(count_where(&db, "reading_places", "artifact_id", id), 1);
         assert_eq!(count_where(&db, "reading_sections", "artifact_id", id), 1);
         // Everything else still goes, both edge directions included.
         assert_eq!(count_where(&db, "edges", "src_artifact", id), 0);
@@ -15894,6 +17114,7 @@ mod tests {
                 "corkboard",
                 "doc_first_seen",
                 "doc_embedding_model",
+                "index_follow_ups",
                 "pinned_memories",
                 "memory_links",
                 "memory_links_seeded",
@@ -15918,6 +17139,7 @@ mod tests {
                 "session_research",
                 "reading_sections",
                 "history",
+                "reading_places",
             ]
         );
         assert_eq!(
@@ -15927,6 +17149,7 @@ mod tests {
                 "corkboard",
                 "doc_first_seen",
                 "doc_embedding_model",
+                "index_follow_ups",
                 "pinned_memories",
                 "memory_links",
                 "memory_links_seeded",
@@ -15950,7 +17173,9 @@ mod tests {
                 "pinned_memories",
                 "reading_sections",
                 "history",
+                "reading_places",
                 "doc_embedding_model",
+                "index_follow_ups",
                 // DCB W1.A — appended, matching SWEEP_TABLES' own order.
                 "code_refs",
                 "code_refs_docs",
@@ -16017,7 +17242,7 @@ mod tests {
             artifact_id: id.to_string(),
             doc_hash: hash.to_string(),
             extracted_at,
-            code_rev: Some("shopfront@bcd13a1d3".to_string()),
+            code_rev: Some("shopfront@abc12def3".to_string()),
             ref_count: 1,
             group_count: 0,
             ungrouped_count: 1,
@@ -16348,7 +17573,7 @@ mod tests {
             artifact_id: "aaaaaaaaaaaa".to_string(),
             doc_hash: "deadbeef0001".to_string(),
             extracted_at: 1_700_000_000,
-            code_rev: Some("shopfront@bcd13a1d3+dirty".to_string()),
+            code_rev: Some("shopfront@abc12def3+dirty".to_string()),
             ref_count: 1,
             group_count: 1,
             ungrouped_count: 0,
@@ -16362,8 +17587,8 @@ mod tests {
             line_start: Some(30),
             line_end: Some(119),
             line_spans: Some("30,51-65,113-119".to_string()),
-            symbol_container: Some("Checkout::UpdateCartService".to_string()),
-            symbol_member: Some("item_attributes_for".to_string()),
+            symbol_container: Some("Checkout::CartRefillService".to_string()),
+            symbol_member: Some("line_attributes_for".to_string()),
             context: "see the cart update path".to_string(),
             context_tokens: "cart update_cart_service".to_string(),
             group_key: Some("kb-h-a1-token-identity".to_string()),
@@ -16789,6 +18014,10 @@ mod tests {
             .unwrap();
         db.reading_upsert_sections(vo.id, orphan, &[dwell("s", 0, 1, 1, 1)], 100)
             .unwrap();
+        for id in [orphan, live] {
+            db.reading_mark(id, "operator", Some(ReadMark::Read), 100)
+                .unwrap();
+        }
         // A search history row has a NULL artifact_id and must NEVER be swept.
         db.history_record_search("q", 100, "operator").unwrap();
         db.list_create("l_9", "L9", None, false, 100).unwrap();
@@ -16814,6 +18043,8 @@ mod tests {
         assert_eq!(count_where(&db, "corkboard", "artifact_id", orphan), 0);
         assert_eq!(count_where(&db, "edges", "src_artifact", orphan), 0);
         assert_eq!(count_where(&db, "history", "artifact_id", orphan), 0);
+        assert_eq!(count_where(&db, "reading_places", "artifact_id", orphan), 0);
+        assert_eq!(count_where(&db, "reading_places", "artifact_id", live), 1);
         assert_eq!(
             count_where(&db, "reading_sections", "artifact_id", orphan),
             0
@@ -16836,6 +18067,57 @@ mod tests {
             .unwrap();
         assert_eq!(searches, 1);
         assert!(out.edges_removed >= 1 && out.corkboard_removed >= 1);
+    }
+
+    fn follow_up(id: &str, content_hash: &str) -> FollowUpRow {
+        FollowUpRow {
+            artifact_id: id.to_string(),
+            rel_path: format!("{id}.html"),
+            content_hash: content_hash.to_string(),
+            retries: 0,
+        }
+    }
+
+    /// The count of tries belongs to the bytes: it survives another try with
+    /// the same ones and starts over with new ones.
+    #[test]
+    fn follow_up_tries_are_counted_per_content() {
+        let mut db = db();
+        let id = "aaaaaaaaaaaa";
+        let row = follow_up(id, "h1");
+        let same = std::slice::from_ref(&row);
+        assert!(db.follow_ups_open(same).unwrap().is_empty());
+        assert!(db.follow_ups_waiting().unwrap().is_empty(), "in hand");
+        assert_eq!(db.follow_up_retry(id).unwrap(), 1);
+        db.follow_up_defer(id).unwrap();
+        let waiting = db.follow_ups_waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].retries, 1);
+
+        assert_eq!(db.follow_ups_open(same).unwrap(), [id]);
+        assert!(db.follow_ups_waiting().unwrap().is_empty(), "in hand again");
+        assert_eq!(db.follow_up_retry(id).unwrap(), 2);
+
+        let edited = [follow_up(id, "h2")];
+        assert!(db.follow_ups_open(&edited).unwrap().is_empty());
+        assert_eq!(db.follow_up_retry(id).unwrap(), 1);
+        db.follow_up_forget(id).unwrap();
+        assert_eq!(db.follow_up_retry(id).unwrap(), 0, "nothing is owed");
+    }
+
+    /// Between the note and the lance commit a document has no row the sweep
+    /// could know about, so only a note nobody works on may go.
+    #[test]
+    fn sweep_spares_a_follow_up_in_hand() {
+        let mut db = db();
+        let rows = [follow_up("inhand", "h"), follow_up("orphan", "h")];
+        db.follow_ups_open(&rows).unwrap();
+        db.follow_up_defer("orphan").unwrap();
+        let out = db.sweep_orphans(&Default::default()).unwrap();
+        assert_eq!(out.total_rows, 1);
+        let left = db.follow_ups_take().unwrap().rows;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].artifact_id, "inhand");
     }
 
     #[test]
@@ -16955,6 +18237,7 @@ mod tests {
             ("session_commits", "kind", "commit"),
             ("session_research", "kind", "web"),
             ("session_files", "action", "read"),
+            ("reading_places", "source", "web"),
         ];
 
         let probe = db();
@@ -17594,6 +18877,628 @@ mod tests {
         assert_eq!(db.sessions_ids_with_prefix("abcdef", 1).unwrap().len(), 1);
         assert!(db.sessions_ids_with_prefix("nope", 10).unwrap().is_empty());
         assert!(db.sessions_ids_with_prefix("", 10).unwrap().is_empty());
+    }
+
+    // --- Reading places (V0052) ------------------------------------------
+
+    /// A document of 1000 words: two pages in `a` (200 words), then `b`.
+    fn turn_to(section: &str, done: u32, left: &[(&str, i64, i64, bool)], now: i64) -> ReadingTurn {
+        ReadingTurn {
+            artifact_id: "art".into(),
+            user: "alice".into(),
+            section_id: Some(section.into()),
+            pct: (done / 10) as u8,
+            words_done: done,
+            words_total: 1000,
+            sections: left
+                .iter()
+                .map(|(id, idx, words, ended)| crate::reading::TurnSection {
+                    section_id: (*id).into(),
+                    idx: *idx,
+                    text: (*id).into(),
+                    level: 2,
+                    words: *words,
+                    ended: *ended,
+                })
+                .collect(),
+            page_ms: 1_000,
+            now,
+        }
+    }
+
+    fn at(p: &ReadingPlace) -> (Option<&str>, u8, u8) {
+        (p.section_id.as_deref(), p.pct, p.max_pct)
+    }
+
+    /// V0052 on a volume with visits: every person gets the furthest point of
+    /// all their website visits, not the 0 % of the newest one.
+    #[test]
+    fn the_migration_fills_the_places_from_the_website_visits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(51))
+                .run(&mut conn)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO history (id, kind, artifact_id, scroll_y_max, scroll_max,
+                                      started_at, updated_at, last_section, source, user)
+                 VALUES (1, 'open', 'art', 620, 1000, 100, 110, 'c', NULL, 'alice'),
+                        (2, 'open', 'art', 0, 0, 9000, 9010, NULL, 'web', 'alice'),
+                        (3, 'open', 'art', 300, 1000, 50, 60, NULL, 'web', 'bob'),
+                        (4, 'open', 'opened', 0, 0, 100, 110, NULL, 'web', 'alice'),
+                        (5, 'open', 'agent', 900, 1000, 100, 110, NULL, 'cli', 'alice');
+                 INSERT INTO reading_sections (visit_id, artifact_id, section_id, section_idx,
+                                               section_text, level, words, dwell_ms, enters,
+                                               first_at, last_at)
+                 VALUES (1, 'art', 'a', 0, 'A', 2, 100, 20000, 1, 100, 110),
+                        (1, 'art', 'b', 1, 'B', 2, 100, 100, 1, 100, 110),
+                        (1, 'art', 'c', 2, 'C', 2, 100, 15000, 1, 100, 110),
+                        (1, 'art', 'd', 3, 'D', 2, 100, 0, 0, 100, 110);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        // Three of four sections: further than the 62 % of the scroll depth.
+        let alice = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(at(&alice), (Some("c"), 50, 75));
+        assert_eq!((alice.mark, alice.updated_at), (None, 9010));
+        // No sections stored: the scroll depth.
+        let bob = db.reading_place("art", "bob").unwrap().unwrap();
+        assert_eq!(at(&bob), (None, 0, 30));
+        assert!(db.reading_place("opened", "alice").unwrap().is_none());
+        assert!(db.reading_place("agent", "alice").unwrap().is_none());
+        assert_eq!(
+            db.reading_rollup("alice").unwrap()["art"].completion_pct,
+            75
+        );
+    }
+
+    #[test]
+    fn a_turn_moves_the_place_once_however_often_it_is_sent() {
+        use crate::lists::ReadState;
+        let mut db = db();
+        db.reading_open("art", "alice", 1_000).unwrap();
+        // First page of `a`: the section goes on, so it is not read yet.
+        let first = turn_to("a", 100, &[("a", 0, 200, false)], 1_010);
+        let p = db.reading_turn(&first).unwrap();
+        assert_eq!(at(&p), (Some("a"), 10, 10));
+        let again = ReadingTurn {
+            now: 1_020,
+            ..first
+        };
+        assert_eq!(db.reading_turn(&again).unwrap(), p, "a double tap");
+        let p = db
+            .reading_turn(&turn_to("b", 200, &[("a", 0, 200, true)], 1_030))
+            .unwrap();
+        assert_eq!(at(&p), (Some("b"), 20, 20));
+
+        // The website's summary shows the same, and one visit.
+        let (secs, visits) = db
+            .reading_inputs_for_artifact("art", Some("alice"))
+            .unwrap();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].active_ms, 2_000);
+        let s = crate::reading::summarize(&secs, &visits, Some(&p), false);
+        assert_eq!((s.completion_pct, s.read_pct), (20, 20));
+        assert_eq!(s.sections[0].state, crate::reading::SectionState::Read);
+        assert_eq!(s.stopped_at.unwrap().section_id, "a");
+        let roll = db.reading_rollup("alice").unwrap();
+        assert_eq!(roll["art"].completion_pct, 20);
+        assert_eq!(roll["art"].state, ReadState::InProgress);
+        assert_eq!(roll["art"].last_opened_unix, Some(1_000));
+        let rows = db.history_list(10, None, None, None).unwrap();
+        assert_eq!(rows[0].source.as_deref(), Some("reader"));
+    }
+
+    #[test]
+    fn going_back_moves_the_place_and_keeps_the_furthest_point() {
+        let mut db = db();
+        db.reading_turn(&turn_to("b", 600, &[("a", 0, 200, true)], 1_000))
+            .unwrap();
+        let p = db
+            .reading_turn(&turn_to("a", 100, &[("a", 0, 200, false)], 1_010))
+            .unwrap();
+        assert_eq!(at(&p), (Some("a"), 10, 60));
+        assert_eq!(
+            db.reading_rollup("alice").unwrap()["art"].completion_pct,
+            60
+        );
+    }
+
+    #[test]
+    fn marks_decide_the_state_and_an_unread_mark_can_be_taken_back() {
+        use crate::lists::ReadState;
+        let mut db = db();
+        let turn = turn_to("b", 200, &[("a", 0, 200, true)], 1_000);
+        db.reading_turn(&turn).unwrap();
+        let state = |db: &Db| {
+            let roll = db.reading_rollup("alice").unwrap();
+            (roll["art"].state, roll["art"].completion_pct)
+        };
+
+        db.reading_mark("art", "alice", Some(ReadMark::Read), 1_010)
+            .unwrap();
+        assert_eq!(state(&db), (ReadState::Read, 100));
+        // Reading on does not un-read it.
+        let p = db
+            .reading_turn(&turn_to("b", 400, &[("b", 1, 800, false)], 1_020))
+            .unwrap();
+        assert_eq!((p.mark, p.pct), (Some(ReadMark::Read), 40));
+
+        let p = db
+            .reading_mark("art", "alice", Some(ReadMark::Unread), 1_030)
+            .unwrap();
+        assert_eq!(at(&p), (None, 0, 0));
+        assert_eq!(state(&db), (ReadState::Unread, 0));
+        let p = db.reading_mark("art", "alice", None, 1_040).unwrap();
+        assert_eq!(at(&p), (Some("b"), 40, 40), "taken back");
+
+        // The next turn clears it and starts over, even when it is the very
+        // turn that was sent last.
+        db.reading_mark("art", "alice", Some(ReadMark::Unread), 1_050)
+            .unwrap();
+        let p = db.reading_turn(&turn).unwrap();
+        assert_eq!((p.mark, at(&p)), (None, (Some("b"), 20, 20)));
+        assert_eq!(state(&db), (ReadState::InProgress, 20));
+    }
+
+    #[test]
+    fn an_unread_mark_ends_the_website_visit_before_it() {
+        let mut db = db();
+        let v = db
+            .history_record_open("art", 1_000, Some("web"), "alice")
+            .unwrap();
+        db.history_update_scroll(v.id, 800, 1_000, 1_010).unwrap();
+        db.reading_mark("art", "alice", Some(ReadMark::Unread), 1_020)
+            .unwrap();
+        let next = db
+            .history_record_open("art", 1_030, Some("web"), "alice")
+            .unwrap();
+        assert!(next.is_new_visit);
+        assert_eq!(next.scroll_y, 0);
+        // Without the mark the same open resumes.
+        db.reading_mark("art", "alice", None, 1_040).unwrap();
+        let v = db
+            .history_record_open("art", 1_050, Some("web"), "alice")
+            .unwrap();
+        assert_eq!(v.id, next.id);
+    }
+
+    #[test]
+    fn a_website_beacon_moves_the_readers_place_and_a_reopen_keeps_the_percentage() {
+        let mut db = db();
+        db.reading_turn(&turn_to("a", 100, &[("a", 0, 200, false)], 1_000))
+            .unwrap();
+        let v = db
+            .history_record_open("art", 1_100, Some("web"), "alice")
+            .unwrap();
+        assert!(v.is_new_visit, "a pixel visit never resumes a word visit");
+        db.reading_set_active(v.id, 1_000, Some("c"), 1_110)
+            .unwrap();
+        db.reading_upsert_sections(
+            v.id,
+            "art",
+            &[
+                dwell("a", 0, 500, 1_000, 1),
+                dwell("b", 1, 100, 1_000, 1),
+                dwell("c", 2, 400, 1_000, 1),
+            ],
+            1_110,
+        )
+        .unwrap();
+        db.reading_place_from_visit(v.id, false, 1_110).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(at(&p), (Some("c"), 60, 60));
+
+        // A day later: opened, and still at the top.
+        let v = db
+            .history_record_open("art", 90_000, Some("web"), "alice")
+            .unwrap();
+        db.reading_upsert_sections(v.id, "art", &[dwell("a", 0, 500, 1_000, 1)], 90_010)
+            .unwrap();
+        db.reading_set_active(v.id, 1_000, Some("a"), 90_010)
+            .unwrap();
+        db.reading_place_from_visit(v.id, false, 90_010).unwrap();
+        assert_eq!(db.reading_place("art", "alice").unwrap().unwrap(), p);
+        let roll = db.reading_rollup("alice").unwrap();
+        assert_eq!(roll["art"].completion_pct, 60);
+        assert_eq!(roll["art"].last_opened_unix, Some(90_000));
+        let latest = db.reading_latest_for_artifact("art", "alice").unwrap();
+        assert_eq!(latest, Some((60, Some("c".into()), 90_010)));
+        // The end of the document came into view.
+        db.reading_place_from_visit(v.id, true, 90_020).unwrap();
+        assert_eq!(
+            db.reading_rollup("alice").unwrap()["art"].completion_pct,
+            100
+        );
+    }
+
+    /// Read to `b` in the web app, on to 70 % on the reader, back to the web
+    /// app within the half hour.
+    #[test]
+    fn a_website_visit_does_not_undo_a_later_move_on_the_reader() {
+        let mut db = db();
+        let read_b = [
+            dwell("a", 0, 200, 60_000, 1),
+            dwell("b", 1, 400, 90_000, 1),
+            dwell("c", 2, 400, 0, 0),
+        ];
+        let v = db
+            .history_record_open("art", 1_000, Some("web"), "alice")
+            .unwrap();
+        db.history_update_scroll(v.id, 200, 1_000, 1_010).unwrap();
+        db.reading_set_active(v.id, 150_000, Some("b"), 1_010)
+            .unwrap();
+        db.reading_upsert_sections(v.id, "art", &read_b, 1_010)
+            .unwrap();
+        db.reading_place_from_visit(v.id, false, 1_010).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(at(&p), (Some("b"), 20, 60));
+
+        let there = db
+            .reading_turn(&turn_to("c", 700, &[("b", 1, 400, true)], 1_100))
+            .unwrap();
+        // The page was still open: its last beacon when it closes.
+        db.reading_set_active(v.id, 150_000, Some("b"), 1_200)
+            .unwrap();
+        db.reading_place_from_visit(v.id, false, 1_200).unwrap();
+        assert_eq!(db.reading_place("art", "alice").unwrap().unwrap(), there);
+
+        let back = db
+            .history_record_open("art", 1_210, Some("web"), "alice")
+            .unwrap();
+        assert!(back.is_new_visit && back.place_moved);
+        assert_eq!(back.scroll_y, 0, "opens at the place instead");
+        assert!(db
+            .reading_state_for_visit(back.id)
+            .unwrap()
+            .sections
+            .is_empty());
+        db.reading_set_active(back.id, 1_000, Some("a"), 1_220)
+            .unwrap();
+        db.reading_upsert_sections(back.id, "art", &[dwell("a", 0, 200, 1_000, 1)], 1_220)
+            .unwrap();
+        db.reading_place_from_visit(back.id, false, 1_220).unwrap();
+        assert_eq!(db.reading_place("art", "alice").unwrap().unwrap(), there);
+        // That visit is resumed as usual.
+        let again = db
+            .history_record_open("art", 1_300, Some("web"), "alice")
+            .unwrap();
+        assert_eq!(again.id, back.id);
+        assert!(!again.place_moved);
+        // A pause alone moves nothing; the reader does, however long ago the
+        // last website visit was.
+        let later = db
+            .history_record_open("art", 90_000, Some("web"), "alice")
+            .unwrap();
+        assert!(later.is_new_visit && !later.place_moved);
+        db.reading_turn(&turn_to("c", 800, &[("c", 2, 400, false)], 95_000))
+            .unwrap();
+        let later = db
+            .history_record_open("art", 190_000, Some("web"), "alice")
+            .unwrap();
+        assert!(later.is_new_visit && later.place_moved);
+    }
+
+    #[test]
+    fn a_furthest_point_grown_on_the_website_leaves_the_move_with_the_reader() {
+        let mut db = db();
+        let v = db
+            .history_record_open("art", 1_000, Some("web"), "alice")
+            .unwrap();
+        db.reading_set_active(v.id, 1, Some("a"), 1_010).unwrap();
+        db.reading_upsert_sections(v.id, "art", &[dwell("a", 0, 200, 1_000, 1)], 1_010)
+            .unwrap();
+        db.reading_turn(&turn_to("b", 400, &[("a", 0, 200, true)], 1_100))
+            .unwrap();
+        db.reading_place_from_visit(v.id, true, 1_200).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(at(&p), (Some("b"), 40, 100));
+        // So the old visit still cannot come back.
+        let back = db
+            .history_record_open("art", 1_210, Some("web"), "alice")
+            .unwrap();
+        assert!(back.is_new_visit);
+    }
+
+    /// A read mark, and one taken back, say nothing about where the person is.
+    #[test]
+    fn a_mark_on_the_website_is_not_a_move_on_the_reader() {
+        let mut db = db();
+        db.reading_turn(&turn_to("b", 200, &[("a", 0, 200, true)], 1_000))
+            .unwrap();
+        let v = db
+            .history_record_open("art", 1_100, Some("web"), "alice")
+            .unwrap();
+        db.history_update_scroll(v.id, 300, 1_000, 1_110).unwrap();
+        let mut now = 1_110;
+        for marks in [
+            &[Some(ReadMark::Read)][..],
+            &[None],
+            &[Some(ReadMark::Unread), None],
+        ] {
+            for mark in marks {
+                now += 10;
+                db.reading_mark("art", "alice", *mark, now).unwrap();
+            }
+            now += 10;
+            let back = db
+                .history_record_open("art", now, Some("web"), "alice")
+                .unwrap();
+            assert_eq!((back.id, back.scroll_y), (v.id, 300), "{marks:?}");
+            assert!(!back.place_moved, "{marks:?}");
+        }
+        // The visit still counts in full: it may also move the place back.
+        let secs = [
+            dwell("top", 0, 50, 20_000, 1),
+            dwell("a", 1, 150, 60_000, 1),
+            dwell("b", 2, 800, 0, 0),
+        ];
+        db.reading_upsert_sections(v.id, "art", &secs, now).unwrap();
+        db.reading_set_active(v.id, 1, Some("a"), now).unwrap();
+        db.reading_place_from_visit(v.id, false, now).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(at(&p), (Some("a"), 5, 20));
+    }
+
+    /// Reading switched off after a place was stored: every list goes by the
+    /// scroll depth again.
+    #[test]
+    fn a_corpus_that_records_no_reading_ignores_its_stored_places() {
+        let mut db = db();
+        db.reading_mark("marked", "alice", Some(ReadMark::Read), 1_000)
+            .unwrap();
+        let v = db
+            .history_record_open("art", 1_000, Some("web"), "alice")
+            .unwrap();
+        db.history_update_scroll(v.id, 300, 1_000, 1_010).unwrap();
+        db.reading_place_from_visit(v.id, true, 1_010).unwrap();
+        let pct = |db: &Db| db.reading_rollup("alice").unwrap()["art"].completion_pct;
+        assert_eq!(pct(&db), 100);
+
+        db.set_records_reading(false);
+        assert_eq!(pct(&db), 30);
+        let latest = db.reading_latest_for_artifact("art", "alice").unwrap();
+        assert_eq!(latest.unwrap().0, 30);
+        assert!(!db.reading_rollup("alice").unwrap().contains_key("marked"));
+        // What `summarize` is given.
+        assert!(db.reading_place("art", "alice").unwrap().is_none());
+        let ids = ["art".to_string()];
+        assert!(db.reading_places(&ids, "alice").unwrap().is_empty());
+
+        db.set_records_reading(true);
+        assert_eq!(pct(&db), 100, "still stored");
+    }
+
+    #[test]
+    fn an_agents_read_does_not_extend_a_persons_visit() {
+        let mut db = db();
+        for (source, id) in [("web", "w"), ("reader", "r")] {
+            let v = db
+                .history_record_open(id, 1_000, Some(source), "alice")
+                .unwrap();
+            let c = db
+                .history_record_open(id, 1_500, Some("cli"), "alice")
+                .unwrap();
+            assert_eq!(c.id, v.id);
+        }
+        let rows = db.history_list(10, None, None, None).unwrap();
+        assert!(rows.iter().all(|r| r.updated_at_unix == 1_000), "{rows:?}");
+        // An answer written at 1200 is newer than her last look.
+        assert_eq!(db.reading_last_website_open("alice").unwrap()["w"], 1_000);
+        // Its own visit it does extend.
+        let c = db
+            .history_record_open("c", 1_000, Some("cli"), "alice")
+            .unwrap();
+        db.history_record_open("c", 1_500, Some("cli"), "alice")
+            .unwrap();
+        let rows = db.history_list(10, None, None, None).unwrap();
+        let own = rows.iter().find(|r| r.id == c.id).unwrap();
+        assert_eq!(own.updated_at_unix, 1_500);
+    }
+
+    #[test]
+    fn reopening_keeps_the_scroll_percentage_where_no_reading_is_recorded() {
+        let mut db = db();
+        let v = db.history_record_open("art", 1_000, None, "alice").unwrap();
+        db.history_update_scroll(v.id, 620, 1_000, 1_010).unwrap();
+        db.history_record_open("art", 90_000, None, "alice")
+            .unwrap();
+        assert_eq!(
+            db.reading_rollup("alice").unwrap()["art"].completion_pct,
+            62
+        );
+        let latest = db.reading_latest_for_artifact("art", "alice").unwrap();
+        assert_eq!(latest.unwrap().0, 62);
+    }
+
+    // invariant:19 reading state is per person
+    #[test]
+    fn a_place_never_shows_for_another_user() {
+        let mut db = db();
+        db.reading_turn(&turn_to("b", 600, &[("a", 0, 200, true)], 1_000))
+            .unwrap();
+        db.reading_mark("other", "alice", Some(ReadMark::Read), 1_000)
+            .unwrap();
+        let ids = ["art".to_string(), "other".to_string()];
+        assert!(db.reading_place("art", "bob").unwrap().is_none());
+        assert!(db.reading_places(&ids, "bob").unwrap().is_empty());
+        assert!(db.reading_rollup("bob").unwrap().is_empty());
+        assert!(db.reading_latest_for_ids(&ids, "bob").unwrap().is_empty());
+        assert!(db.reading_last_web_open("bob").unwrap().is_empty());
+        assert_eq!(db.reading_last_session("bob", 90_000).unwrap(), None);
+        // Bob's own mark leaves alice's place alone.
+        db.reading_mark("art", "bob", Some(ReadMark::Unread), 1_010)
+            .unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!((p.mark, p.max_pct), (None, 60));
+        assert_eq!(db.reading_places(&ids, "alice").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn purges_empty_the_places_and_retention_keeps_them() {
+        let mut db = db();
+        let turn = turn_to("b", 600, &[("a", 0, 200, true)], 1_000);
+        db.reading_turn(&turn).unwrap();
+        db.retention_prune(1_000_000, Some(10), None).unwrap();
+        assert!(db.history_list(10, None, None, None).unwrap().is_empty());
+        let roll = db.reading_rollup("alice").unwrap();
+        assert_eq!(roll["art"].completion_pct, 60, "outlives its visits");
+        assert_eq!(roll["art"].last_opened_unix, Some(1_000));
+        db.history_purge().unwrap();
+        assert!(db.reading_rollup("alice").unwrap().is_empty());
+        db.reading_turn(&turn).unwrap();
+        db.purge_kb_data().unwrap();
+        assert!(db.reading_rollup("alice").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_document_keeps_its_place() {
+        let mut db = db();
+        db.reading_turn(&turn_to("b", 600, &[("a", 0, 200, true)], 1_000))
+            .unwrap();
+        // Left behind by an earlier file at the target path.
+        db.reading_mark("new", "alice", Some(ReadMark::Unread), 900)
+            .unwrap();
+        let row = db
+            .moves_insert_intent("art", "new", "a.html", "b.html", 1_100)
+            .unwrap();
+        db.cascade_relocate_doc("art", "new", "a.html", "b.html", row, 1_100)
+            .unwrap();
+        assert!(db.reading_place("art", "alice").unwrap().is_none());
+        let p = db.reading_place("new", "alice").unwrap().unwrap();
+        assert_eq!((p.mark, at(&p)), (None, (Some("b"), 60, 60)));
+    }
+
+    #[test]
+    fn seen_answers_and_the_last_session() {
+        let mut db = db();
+        let ids = ["art".to_string()];
+        db.reading_answers_seen(&ids, "alice", 500).unwrap();
+        db.reading_answers_seen(&ids, "alice", 400).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(p.answers_seen_at, 500, "never goes back");
+        assert!(
+            !db.reading_rollup("alice").unwrap().contains_key("art"),
+            "looking at comments is not reading"
+        );
+
+        const H: i64 = 3_600;
+        let v = db
+            .history_record_open("art", H, Some("web"), "alice")
+            .unwrap();
+        db.reading_set_active(v.id, 1, None, 2 * H).unwrap();
+        db.history_record_open("art", 5 * H, Some("cli"), "alice")
+            .unwrap();
+        db.reading_open("art", "alice", 20 * H).unwrap();
+        // The visit of an hour ago belongs to the current session.
+        assert_eq!(
+            db.reading_last_session("alice", 21 * H).unwrap(),
+            Some(2 * H)
+        );
+        let web = db.reading_last_website_open("alice").unwrap();
+        assert_eq!(web["art"], 2 * H, "the reader visit does not count here");
+        assert_eq!(db.reading_last_web_open("alice").unwrap()["art"], 20 * H);
+    }
+
+    #[test]
+    fn a_list_switch_on_the_whole_document_clears_a_contrary_document_mark() {
+        use crate::lists::ReadState;
+        let mut db = db();
+        db.list_create("l_1", "L", None, false, 100).unwrap();
+        db.list_entry_add(
+            &nle("le_1", "l_1", "art", None),
+            &PositionSpec::Last,
+            "alice",
+            100,
+        )
+        .unwrap();
+        db.reading_mark("art", "alice", Some(ReadMark::Read), 100)
+            .unwrap();
+        db.list_entry_set_user_override("le_1", "alice", Some("unread"), 110)
+            .unwrap();
+        let roll = db.reading_rollup("alice").unwrap();
+        assert_eq!(roll["art"].state, ReadState::Unread);
+    }
+
+    #[test]
+    fn identity_backfill_moves_the_filled_places_to_the_operator() {
+        let mut db = db();
+        db.reading_mark("art", "", Some(ReadMark::Read), 100)
+            .unwrap();
+        db.identity_backfill("alice", 200).unwrap();
+        let p = db.reading_place("art", "alice").unwrap().unwrap();
+        assert_eq!(p.mark, Some(ReadMark::Read));
+        assert!(db.reading_place("art", "").unwrap().is_none());
+    }
+
+    /// V0049 on a database that already holds rows: indexes change, rows do
+    /// not, and the root index no longer lists the sessions without a root.
+    #[test]
+    fn v0049_reindexes_a_populated_volume_without_changing_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(48))
+                .run(&mut conn)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO sources (slug, path, added_at) VALUES ('src', '/tmp/src', 1);
+                 INSERT INTO index_runs (id, source_slug, started_at, finished_at)
+                 VALUES ('r-1', 'src', 10, 11), ('r-2', 'src', 20, 21);
+                 INSERT INTO sessions (artifact_id, session_id, started_at, ended_at,
+                                       message_count, source_relative, is_newest, root_session_id)
+                 VALUES ('art-1', 'sid-1', 100, 200, 1, 'a.html', 1, NULL),
+                        ('art-2', 'sid-2', 150, 160, 1, 'b.html', 1, 'sid-1');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert!(schema_epoch() >= 49, "epoch is {}", schema_epoch());
+        let index_sql = |name: &str| -> Option<String> {
+            db.conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+        };
+        for name in [
+            "idx_sessions_parent",
+            "idx_sessions_newest_started",
+            "idx_sessions_newest_activity",
+            "idx_session_files_target_artifact",
+            "idx_runs_source_started",
+        ] {
+            assert!(index_sql(name).is_some(), "{name} must exist");
+        }
+        assert!(index_sql("idx_sessions_root")
+            .unwrap()
+            .contains("root_session_id IS NOT NULL"));
+        assert_eq!(index_sql("idx_runs_source"), None, "superseded");
+
+        let list = db
+            .sessions_list(10, None, None, None, None, &Default::default(), &[], &[])
+            .unwrap();
+        let ids: Vec<&str> = list.iter().map(|r| r.artifact_id.as_str()).collect();
+        assert_eq!(ids, ["art-2", "art-1"]);
+        assert_eq!(
+            db.sessions_children_count(Some("sid-1"), None).unwrap(),
+            1,
+            "the rebuilt root index holds the rows that were there"
+        );
+        let runs: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM index_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(runs, 2, "the migration itself deletes nothing");
     }
 
     #[test]

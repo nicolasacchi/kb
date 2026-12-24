@@ -1,0 +1,49 @@
+# SPA-only hotfix overlay (BPH-A3). Builds the web SPA and lays it on top of an
+# image that is ALREADY deployed:
+#
+#   FROM ghcr.io/<owner>/kb:main-<base12>      (the exact daemon that runs)
+#   COPY the freshly built web/dist            (one ~4 MiB layer)
+#
+# It exists so a fix that touches only web/ or ui/ ships in minutes instead of
+# waiting for a ~69 min cold Rust image build. The base is the running daemon,
+# so there is no daemon/SPA wire skew PROVIDED the hotfix branch was cut from
+# the deployed sha; .github/workflows/spa-hotfix.yml enforces that (ancestry +
+# a web/ui-only path allowlist) before it builds. The main Dockerfile is
+# untouched and stays the way every regular image is built.
+#
+# The COPY MERGES into the existing dist directory: old content-hashed chunks
+# stay servable for tabs that are still open on the previous bundle, which is
+# wanted. index.html and the new chunks overwrite/add.
+#
+# Build args (all required):
+#   KB_BASE_IMAGE   full reference of the deployed image (e.g. ...:main-<sha12>)
+#   KB_GIT_SHA      the SPA stamp, "<base12>+spa.<spa12>" (web/src/lib/
+#                   artifactHost.ts baseSha strips the "+spa.<hex>" suffix so
+#                   the build-mismatch banner compares on <base12>)
+#   KB_BUILD_VERSION  informational version string baked into the bundle
+ARG KB_BASE_IMAGE
+
+# Keep this node stage byte-for-byte aligned with the `spa` stage of
+# ./Dockerfile (same pinned base image, same steps).
+FROM node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436 AS spa
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY ui/ /ui/
+COPY web/ ./
+ARG KB_GIT_SHA
+ARG KB_BUILD_VERSION
+RUN test -n "$KB_GIT_SHA" || { echo "KB_GIT_SHA build-arg is required"; exit 1; }
+ENV KB_GIT_SHA=${KB_GIT_SHA}
+ENV KB_BUILD_VERSION=${KB_BUILD_VERSION}
+RUN npm run build
+
+FROM ${KB_BASE_IMAGE}
+ARG KB_GIT_SHA
+# The base image's org.opencontainers.image.version label (= the daemon sha)
+# is deliberately NOT overridden: the redeploy tooling reads it to learn which
+# daemon is running. These two labels record the overlay.
+LABEL io.kb.spa-overlay="true" \
+      io.kb.spa-stamp="${KB_GIT_SHA}"
+# Same destination and owner as ./Dockerfile's runtime stage (KB_SPA_DIST).
+COPY --from=spa --chown=kb:kb /web/dist /usr/local/share/kb/web/dist

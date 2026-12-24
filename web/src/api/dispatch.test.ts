@@ -14,6 +14,7 @@ import {
   setPaused,
   stopChain,
 } from "./dispatch";
+import { setDaemonBase } from "./base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "./terms";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -50,6 +51,22 @@ describe("reads", () => {
     const f = stubFetch(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
     await fetchDispatchList({ session: "s-1", root: "d-9", limit: 50 });
     expect(String(f.mock.calls[0][0])).toBe("/api/dispatch?session=s-1&root=d-9&limit=50");
+  });
+
+  it("marks a same-origin read as the operator's, and never sends the marker to another daemon", async () => {
+    const f = stubFetch(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    await fetchDispatchList();
+    setDaemonBase("http://localhost:4001");
+    try {
+      await fetchDispatchList();
+    } finally {
+      setDaemonBase("");
+    }
+    const [own, other] = f.mock.calls.map(
+      (c) => (c as unknown as [string, RequestInit])[1].headers as Record<string, string>,
+    );
+    expect(own[TERMINAL_INTENT_HEADER]).toBe(TERMINAL_INTENT_VALUE);
+    expect(other[TERMINAL_INTENT_HEADER]).toBeUndefined();
   });
 
   it("throws on a server error so the board can say degraded", async () => {

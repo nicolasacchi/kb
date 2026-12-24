@@ -46,6 +46,20 @@ pub fn bind_runner_socket(path: &Path) -> std::io::Result<UnixListener> {
         }
         let _ = std::fs::remove_file(path);
     }
+    bind_private(path, &umask_lock())
+}
+
+/// The umask belongs to the whole process: without the lock, two binds at
+/// once can each restore the other's 077 and leave it in force for good.
+fn umask_lock() -> std::sync::MutexGuard<'static, ()> {
+    static UMASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    UMASK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn bind_private(
+    path: &Path,
+    _held: &std::sync::MutexGuard<'_, ()>,
+) -> std::io::Result<UnixListener> {
     let old_umask = unsafe { libc::umask(RUNNER_UMASK) };
     let result = UnixListener::bind(path);
     unsafe {
@@ -173,6 +187,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             from,
             epoch,
             mseq,
+            history,
         }) = rpc::parse_request(line.as_bytes())
         {
             if !crate::runner::ids::valid_id(&id) {
@@ -187,12 +202,14 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // comes from the line reader (any spliced frame starts
             // here), the write half is the one the RPC loop holds.
             let client_read = reader.into_inner();
+            let history = history.filter(|_| !runner.tap_wants_no_history_field(&id));
             let (tap, viewer, _slot) = match crate::runner::stream::connect_tap(
                 &runner,
                 &id,
                 from,
                 epoch.as_deref(),
                 mseq,
+                history,
             )
             .await
             {
@@ -216,6 +233,35 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             if respond(&mut write_half, req_id, ok).await.is_err() {
                 return;
             }
+            let tap = if history.is_some() {
+                let plain = crate::runner::stream::join_envelope(
+                    &viewer,
+                    from,
+                    epoch.as_deref(),
+                    mseq,
+                    None,
+                );
+                let answered = match plain {
+                    Ok(plain) => {
+                        crate::runner::stream::answered_tap(&runner, &id, tap, &plain).await
+                    }
+                    Err(e) => Err(std::io::Error::other(e.to_string())),
+                };
+                match answered {
+                    Ok((tap, first)) => {
+                        if write_half.write_all(&first).await.is_err() {
+                            return;
+                        }
+                        tap
+                    }
+                    Err(e) => {
+                        tracing::debug!(%id, %viewer, error = %e, "the tap is gone");
+                        return;
+                    }
+                }
+            } else {
+                tap
+            };
             let (tap_read, tap_write) = tap.into_split();
             let mut input = crate::runner::stream::HiddenInput::new(&runner, &id, &viewer);
             let ended = crate::runner::stream::splice(
@@ -302,6 +348,17 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                 }
                 continue;
             }
+            // An `exec` command must not outlive the connection that asked
+            // for it: when the peer hangs up first the dispatch future is
+            // dropped, and its guard ends the command
+            // (see `crate::runner::exec`). A `search` ends its captures the
+            // same way, so the next one does not run beside it.
+            Ok(req @ (crate::wire::Request::Exec { .. } | crate::wire::Request::Search { .. })) => {
+                tokio::select! {
+                    resp = rpc::dispatch(&runner, &req) => resp,
+                    () = peer_gone(&mut reader) => return,
+                }
+            }
             Ok(req) => rpc::dispatch(&runner, &req).await,
             Err(e) => crate::wire::Response::Err {
                 code: e.code().to_string(),
@@ -311,6 +368,16 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
         if respond(&mut write_half, req_id, resp).await.is_err() {
             return;
         }
+    }
+}
+
+/// Resolves once the peer has closed its sending side (or the read fails).
+/// Bytes of a further request arriving first leave it pending for good:
+/// they stay buffered for the request loop, which reads them next.
+async fn peer_gone(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) {
+    match reader.fill_buf().await {
+        Ok(buf) if !buf.is_empty() => std::future::pending().await,
+        _ => {}
     }
 }
 
@@ -630,8 +697,12 @@ mod tests {
         let root = dir.path().to_path_buf();
         let sock = root.join("runner").join("runner.sock");
         let _ = std::fs::create_dir_all(sock.parent().unwrap());
-        // Bind then drop the listener WITHOUT unlinking: a dead socket file.
-        drop(bind_runner_socket(&sock).unwrap());
+        // Bind then drop WITHOUT unlinking: a dead socket file. Never put in
+        // the listening state: a child another test forks at this moment holds
+        // a copy of the descriptor, and a listening copy still accepts.
+        let dead = tokio::net::UnixSocket::new_stream().unwrap();
+        dead.bind(&sock).unwrap();
+        drop(dead);
         assert!(sock.exists(), "dead socket file must exist");
         let listener = bind_runner_socket(&sock).expect("stale socket must be replaced");
         drop(listener);
@@ -749,7 +820,7 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
     }
 
-    /// `bind_runner_socket` forces 0600 even under a permissive caller
+    /// `bind_private` forces 0600 even under a permissive caller
     /// umask AND restores the caller's umask afterwards (it temporarily
     /// sets 077 for the atomic-safe create, then puts the caller's back).
     #[tokio::test]
@@ -757,8 +828,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("runner").join("runner.sock");
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        // Other tests bind sockets in this process: hold them off.
+        let held = umask_lock();
         let original = unsafe { libc::umask(0o027) };
-        let listener = bind_runner_socket(&sock).unwrap();
+        let listener = bind_private(&sock, &held).unwrap();
         drop(listener);
         let current = unsafe { libc::umask(0o027) };
         unsafe {

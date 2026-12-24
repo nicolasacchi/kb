@@ -6,7 +6,7 @@
 // session never supplies it, so no write is ever keyed on the guess.
 
 import { useSessionCard } from "../hooks/useSessionCard";
-import { useSessionDetail } from "../hooks/useSessions";
+import { useSessionHead } from "../hooks/useSessionHead";
 import type { SessionDetail } from "../api/sessions";
 import { cwdProject, projectFor } from "./binding";
 import { validProject } from "./prompts/promptsModel";
@@ -33,9 +33,11 @@ export function useTermProject(): TermProject {
   const { sid, presumed = false, cwd } = useTermRail();
   const { card, loading: cardLoading, error: cardError } = useSessionCard(sid ?? "");
   const pending = !!card?.capture_pending;
-  // The detail bundle only 404s for a live-only session: hold it off until the card has answered
-  // and did not say "pending" (a card that FAILED still lets the detail try on its own).
-  const { detail, loading: detailLoading } = useSessionDetail(sid && !cardLoading && !pending ? sid : null);
+  // The session's own row, never the ten-request detail bundle: the Board tab's badge keeps this
+  // hook mounted for as long as the rail is open. The read only 404s for a live-only session: hold
+  // it off until the card has answered and did not say "pending" (a card that FAILED still lets it
+  // try on its own).
+  const { detail, loading: detailLoading } = useSessionHead(sid && !cardLoading && !pending ? sid : null);
   const base = { presumed, detail, detailLoading };
   // Nothing verified names the project but the terminal's own cwd.
   const own = cwdProject(cwd);

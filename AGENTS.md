@@ -61,7 +61,8 @@ kb comments apply --path <artifact> --ops-json '[
 
 Ops mirror the fine-grained verbs: `add_comment`, `add_reply`,
 `edit_comment`, `edit_reply`, `set_anchor`, `resolve`, `unresolve`,
-`resolve_all`, `unresolve_all`, `delete_comment`, `delete_reply`. Ops
+`resolve_all`, `unresolve_all`, `delete_comment`, `delete_reply`,
+`set_meta`, `set_verdict`, `clear_verdict`. Ops
 reference existing ids only (a batch can't reply to a comment it also
 creates — the id is server-minted).
 
@@ -82,6 +83,9 @@ refuses to overwrite existing non-empty comments unless you pass `--force`.
 
 ## Other common tasks
 
+- **Rename or move an artifact**: `kb mv <target> <new-path>`. Comments and
+  history also follow a plain `mv`, but not one that is followed at once by an
+  edit of the file.
 - **Search**: `kb search "<query>" [--kb NAME] [--json]` (hybrid by default).
 - **Read an artifact**: `kb get <id-or-path> --kb NAME --format text` (plain
   text) / `kb cat <id-or-path>` (HTML) / `kb get <id-or-path> --kb NAME --format md` (metadata).

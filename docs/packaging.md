@@ -19,7 +19,9 @@ kb ships **two** binaries that must live in the **same directory**:
 resolves `$KB_EMBEDDER_BIN`, else `current_exe().parent()/kb-embedder`, else
 `kb-embedder` on `$PATH`. **Any installer or archive that ships `kb` without
 `kb-embedder` beside it degrades the install to keyword-only search.** Every
-distribution channel below ships both.
+distribution channel below ships both, and `install.sh` replaces both together
+or neither: it copies the new files beside the old ones, tries the new `kb`,
+then renames. A running kb can be upgraded that way; restart it afterwards.
 
 They must also be built in **separate cargo invocations** — a single
 `cargo build` over both feature-unifies `kb-core`'s `local-embedder`
@@ -27,7 +29,9 @@ feature and pulls ONNX Runtime into `kb` too (architecture invariant §26).
 
 ## Docker
 
-The [`Dockerfile`](../Dockerfile) is the canonical reproducible build:
+The [`Dockerfile`](../Dockerfile) is the canonical build. Its base images,
+crates and npm packages are pinned; Debian packages are not, so two builds of
+one commit are not identical to the byte:
 
 ```bash
 KB_GIT_SHA=$(git rev-parse --short=12 HEAD)
@@ -43,6 +47,10 @@ It builds both binaries (separate invocations), bakes in the SPA bundle
 (`KB_SPA_DIST`) and the default embedding model, runs as a non-root user
 (uid 1000), carries OCI image labels, and declares a `HEALTHCHECK` against
 [`/healthz`](self-host.md). See [self-host.md](self-host.md) for running it.
+Before it loads a model, `kb-embedder` compares the files with the sha256
+values in [`crates/kb-core/model-digests.toml`](../crates/kb-core/model-digests.toml)
+and refuses on a difference, so a changed download stops the build. A model
+without an entry there is used unverified, with a warning.
 
 The same Dockerfile also builds the **kb-code** image — the sibling
 read-first code-browsing daemon (`kb-code-server`) plus its `web-code` SPA
@@ -71,15 +79,15 @@ which builds and publishes **all three halves** from one workflow:
 
 | Half | Release assets (per target) | Image |
 |---|---|---|
-| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
-| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
+| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL`, `share/kb` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
+| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL`, `share/kb-code` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
 | **kb-term** | `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` + `.sha256` — `kb-termd`, `kb-term`, `kb-tap`, tmux 3.7c, `share/kb-term` | — (x86_64 only, no image) |
 
 `<triple>` is `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` —
 the aarch64 leg runs on a **native** `ubuntu-24.04-arm` GitHub-hosted
 runner, not a cross-compile, which sidesteps the usual cross-linking risk
-for `kb-embedder`'s statically-bundled ONNX Runtime. Neither image-backed
-tarball carries its web reader under `share/` (`share/kb/web/dist` +
+for `kb-embedder`'s statically-bundled ONNX Runtime. Both image-backed
+tarballs carry their web reader under `share/` (`share/kb/web/dist` +
 `share/kb/sample-corpus`, `share/kb-code/web-code/dist`), the layout the
 container images use. Both daemons resolve it relative to their own
 executable (`<prefix>/bin/kb` beside `<prefix>/share/kb/web/dist`) when
@@ -102,10 +110,15 @@ the same way as the others (see [Verifying a release](#verifying-a-release)).
 The workflow keeps building and publishing apart. The jobs that compile hold a
 read-only token and hand over their files with sha256 values; one `publish`
 job, which compiles nothing, checks those values, signs and uploads. Nothing in
-the workflow restores a cache, and the pinned tmux is always built from its
-checksum-verified source. The release stays a draft until every file is
-attached. `:latest` and the "latest release" move only when a tag push
-publishes the highest stable version.
+the workflow restores a cache, the pinned tmux is always built from its
+checksum-verified source, and the Bun that is compiled into `kb-tap` is
+compared with the sha256 in `scripts/ci/fetch-bun.sh`. The release stays a
+draft until every file is attached. `:latest` and the "latest release" move
+only when a tag push publishes the highest stable version.
+
+`just ci-selfcheck` holds every workflow that publishes something to these
+rules. It also lists, as `SELFCHECK PENDING`, each download that has no
+committed sha256 yet.
 
 [cargo-dist](https://opensource.axo.dev/cargo-dist/) was evaluated and
 **rejected** in favor of this hand-rolled workflow, for two reasons
@@ -121,8 +134,8 @@ publishes the highest stable version.
    40-char commit SHA; cargo-dist generates and owns its own release
    workflow with tag/floating action refs, which would drift on every
    `dist` upgrade. The hand-rolled file mirrors `ci.yml`'s pins and
-   otherwise uses the preinstalled `gh`/`docker` CLIs, so there are no
-   extra actions to pin at all.
+   otherwise uses the preinstalled `gh`/`docker` CLIs; every action it uses is
+   pinned to a commit SHA.
 
 ## Verifying a release
 
@@ -234,8 +247,10 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
   `[defaults] disable_embedder_fallback = false`. The smoke therefore replaces
   those keys in place (`set_toml_key`) instead of appending sections, and the
   selftest's stub `kb add` mirrors that shape (plus a minimal-config variant).
-- **Docker leg.** It probes `127.0.0.1:4000` with `--network host`, relying on
-  the image's own default address (the same one its CMD and HEALTHCHECK use).
+- **Docker leg.** It probes `127.0.0.1:4000` from inside the container (`docker exec`), with no
+  host networking and no published port, relying on the image's own default
+  address (the same one its CMD and HEALTHCHECK use), and checks that the
+  default image does not accept connections on its bridge address.
   The gating run is keyword-only (`disable_embedder_fallback = true`), like the
   tarball legs. A second, non-gating step then runs the image with the minimal
   config `kb add` documents (no `embedding_model`) and reports whether keyword
@@ -255,6 +270,21 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
 
 See [packaging/README.md](../packaging/README.md) for the full asset
 list and the release checklist.
+
+## Per-commit images
+
+Every `main` commit whose `ci` push run is green also gets images:
+`ghcr.io/nicolasacchi/kb:main-<sha12>` and
+`ghcr.io/nicolasacchi/kb-code:main-<sha12>`
+([`build-image.yml`](../.github/workflows/build-image.yml)). There is no moving
+`main-latest`. These images carry no provenance attestation; only `v*` images
+do. A running build is never cancelled; if several commits land while it runs,
+only the newest pending one is built next. `ghcr-gc` keeps the newest 10
+`main-*` versions per package, so pin a deploy to a `v*` tag or a recent sha.
+
+Here too the job that builds holds a read-only token. It hands the finished
+image and its sha256 to a second job, which compares the two and pushes. The
+SPA hotfix image is split the same way.
 
 ## From source
 

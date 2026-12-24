@@ -2420,7 +2420,7 @@ mod tests {
             "title": "Piano",
             "extracted_at": 1_754_500_000_i64,
             "never_scanned": false,
-            "code_rev": { "label": "acme-shop", "sha": "bcd13a1d3", "dirty": false },
+            "code_rev": { "label": "acme-shop", "sha": "abc12def3", "dirty": false },
             "ref_count": 1,
             "ungrouped_count": 1,
             "truncated": false,

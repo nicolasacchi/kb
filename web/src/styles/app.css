@@ -747,6 +747,26 @@ select:focus-visible,
   background: color-mix(in oklab, var(--ink) 8%, transparent);
 }
 
+/* "Continued at …": a small slip at the bottom of the pane. It floats, so
+   neither its coming nor its going moves the text being read. */
+.kb-resumed.kb-notice {
+  position: absolute;
+  bottom: calc(var(--pad-3) + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-popover);
+  max-width: calc(100% - 128px); /* clear of the full-screen button */
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+@media (pointer: coarse) {
+  .kb-resumed.kb-notice button {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
 /* W3.E/S3 — the session identity strip (SessionContextCard), between
    ContextBar and the iframe when the open artifact IS a session capture. One
    collapsed line by default (~34px); expands in place for the full outcome
@@ -1079,7 +1099,7 @@ select:focus-visible,
   transform: translateX(-50%);
   padding: var(--pad-2) var(--pad-3);
   background: var(--err);
-  color: white;
+  color: var(--bg);
   border-radius: var(--radius-sm);
   z-index: 11;
 }
@@ -1932,6 +1952,12 @@ select:focus-visible,
   position: absolute;
   bottom: var(--pad-3);
   left: var(--pad-3);
+  /* Anchored to the card's bottom-left, which lies over the canvas whenever
+     the card is shorter than its content (a bar open above the map). The tip
+     must never take the pointer from the dot it names: a tip under the
+     cursor ends the canvas hover that shows it, and a press lands on the tip
+     instead of the dot. */
+  pointer-events: none;
   background: var(--bg);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
@@ -2465,6 +2491,10 @@ select:focus-visible,
   color: var(--ink-mute);
   line-height: 1.45;
 }
+/* With no field between them, the text keeps its distance from the rule above the buttons. */
+.confirm__body + .confirm__actions {
+  margin-top: var(--pad-3);
+}
 .confirm__field {
   display: flex;
   flex-direction: column;
@@ -2519,9 +2549,11 @@ select:focus-visible,
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
+/* The one ink of a solid status fill (--err, --warn, --ok) is --bg: each of them
+ * is legible on --bg in every theme, so --bg is legible on each of them. */
 .confirm__go.is-danger {
   background: var(--err);
-  color: var(--accent-fill-fg);
+  color: var(--bg);
 }
 .confirm__go:disabled {
   opacity: 0.5;
@@ -2605,14 +2637,8 @@ select:focus-visible,
   font-size: var(--fs-xs);
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-  /* SH.B2 — raw white-on-`--err` measured 3.05:1 in dark (fails WCAG AA's
-   * 4.5:1; light was already 6.82:1). Same `--accent-fill` color-mix
-   * pattern (tokens.css) darkens the fill so white text clears AA in BOTH
-   * themes — computed via the WCAG relative-luminance formula, not
-   * eyeballed: 72% err / 28% #141414 → dark #d77a6a → ~4.99:1, light
-   * #954131 → ~9.40:1 with white. */
-  background: color-mix(in srgb, var(--err) 72%, #141414);
-  color: #fff;
+  background: var(--err);
+  color: var(--bg);
 }
 .dash__card-grid {
   display: grid;
@@ -2878,11 +2904,8 @@ select:focus-visible,
   color: var(--err);
 }
 .settings__btn--danger:hover:not(:disabled) {
-  /* SH.B2 — same `--accent-fill`-pattern fix as `.dash__card-err` above
-   * (see its comment for the computed contrast numbers: ~4.99:1 dark,
-   * ~9.40:1 light with white — both clear WCAG AA's 4.5:1). */
-  background: color-mix(in srgb, var(--err) 72%, #141414);
-  color: #fff;
+  background: var(--err);
+  color: var(--bg);
 }
 
 .dash__count {

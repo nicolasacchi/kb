@@ -25,8 +25,8 @@
 //! this fn a sixth error enum just to immediately discard every variant at
 //! its one call site would add a type with no reader.
 
-use crate::git::{EntryKind, GitRepo};
-use std::collections::HashMap;
+use crate::git::{user_git, EntryKind, GitRepo};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -118,11 +118,7 @@ fn walk_tree(repo: &GitRepo, rev: &str, prefix: &str, out: &mut Vec<PathBuf>) {
 /// `--name-only`) is the one addition, needed to separate `removed` from
 /// `changed` since the sink's contract keeps them as two lists.
 fn run_git_diff(root: &Path, old: &str, new: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["diff", "--name-status", "--no-renames", old, new])
-        .output();
+    let output = user_git(root, ["diff", "--name-status", "--no-renames", old, new]).output();
     let out = match output {
         Ok(o) => o,
         Err(e) => {
@@ -154,6 +150,45 @@ fn run_git_diff(root: &Path, old: &str, new: &str) -> (Vec<PathBuf>, Vec<PathBuf
     (changed, removed)
 }
 
+/// Every file the working tree has or should have: the tracked ones, staged
+/// or not, and the untracked ones git does not ignore. Without the files a
+/// sparse checkout leaves out and without other checkouts inside the repo.
+/// Empty when git fails, like [`run_git_diff`].
+pub fn working_tree_files(root: &Path) -> Vec<PathBuf> {
+    let args = [
+        "ls-files",
+        "-z",
+        "-t",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let stdout = match user_git(root, args).output() {
+        Ok(out) if out.status.success() => out.stdout,
+        Ok(out) => {
+            tracing::warn!(
+                root = %root.display(),
+                stderr = %String::from_utf8_lossy(&out.stderr),
+                "reconcile: git ls-files failed",
+            );
+            return Vec::new();
+        }
+        Err(e) => {
+            tracing::warn!(root = %root.display(), error = %e, "reconcile: git ls-files spawn failed");
+            return Vec::new();
+        }
+    };
+    let listed = String::from_utf8_lossy(&stdout);
+    listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once(' '))
+        // `S` marks a file left out by a sparse checkout. A nested checkout
+        // is listed as a directory, with a slash.
+        .filter(|(tag, path)| *tag != "S" && !path.ends_with('/'))
+        .map(|(_, path)| PathBuf::from(path))
+        .collect()
+}
+
 /// The uncommitted side of a reconcile: the racy-git stat-then-hash
 /// protocol over `held` (absolute paths, as delivered by `notify`,
 /// relative to `root`). Paths already present in `already_changed`/
@@ -174,6 +209,7 @@ pub fn dirty_check(
     already_changed: &[PathBuf],
     already_removed: &[PathBuf],
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let known: HashSet<&PathBuf> = already_changed.iter().chain(already_removed).collect();
     let mut changed = Vec::new();
     let mut removed = Vec::new();
     for abs in held {
@@ -181,7 +217,7 @@ pub fn dirty_check(
             continue;
         };
         let rel = rel.to_path_buf();
-        if already_changed.contains(&rel) || already_removed.contains(&rel) {
+        if known.contains(&rel) {
             continue;
         }
         match std::fs::metadata(abs) {
@@ -203,17 +239,21 @@ pub fn dirty_check(
                     changed.push(rel);
                 }
             }
-            Err(_) => {
+            Err(_) if super::is_gone(abs) => {
                 cache.entries.remove(&rel);
                 removed.push(rel);
             }
+            // Unreadable is not removed.
+            Err(_) => {}
         }
     }
     (changed, removed)
 }
 
 fn content_hash(path: &Path) -> Option<blake3::Hash> {
-    std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(std::fs::File::open(path).ok()?).ok()?;
+    Some(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -299,6 +339,25 @@ mod tests {
         let (changed, removed) = dirty_check(dir, &held, &mut cache, &[], &[]);
         assert!(changed.is_empty());
         assert_eq!(removed, vec![PathBuf::from("gone.txt")]);
+    }
+
+    /// For root, who can read it, the file is changed and not removed either.
+    #[cfg(unix)]
+    #[test]
+    fn dirty_check_does_not_report_an_unreadable_path_as_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("a.txt"), "v1").unwrap();
+        let held = vec![locked.join("a.txt")];
+        let mut cache = DirtyCache::new();
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (_, removed) = dirty_check(tmp.path(), &held, &mut cache, &[], &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(removed.is_empty());
     }
 
     #[test]

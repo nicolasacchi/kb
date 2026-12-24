@@ -492,6 +492,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms", get(routes::terms::list))
         .route("/terms", post(routes::terms::launch))
         .route("/terms/media/{sha256}", get(terminal::media::serve))
+        .route("/terms/{id}", patch(routes::terms::set_meta))
         .route("/terms/{id}/ticket", post(routes::terms::ticket))
         .route("/terms/{id}/paste", post(routes::terms::paste))
         .route("/terms/{id}/enter", post(routes::terms::enter))
@@ -508,6 +509,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // kbt2 CHGDIFF — the working-tree diff of one file against HEAD
         // (terminal tier; `gate_read` runs in the handler).
         .route("/terms/{id}/diff", get(terminal::files_diff::diff))
+        // EXEC — run one command line on the terminal's host (terminal
+        // tier; `gate` runs in the handler, then `[terminal] exec`).
+        .route("/terms/{id}/exec", post(terminal::exec::exec))
         .route(
             "/terms/{id}/conversation/tail",
             get(terminal::conv_tail::tail),
@@ -543,12 +547,20 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/term-prompts/{project}/{item}",
             delete(terminal::prompts::delete),
         )
+        // The saved launches (terminal tier; the gate runs in each handler).
+        .route("/term-launches", get(terminal::launches::list))
+        .route("/term-launches", post(terminal::launches::add))
+        .route("/term-launches/{id}", patch(terminal::launches::patch))
+        .route("/term-launches/{id}", delete(terminal::launches::delete))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
-        // runs in each handler). A static path: no bare `/terms/{id}` route
-        // exists, so `commands` is never read as a terminal id.
+        // runs in each handler). A static path wins over the bare
+        // `/terms/{id}`, so `commands` is never read as a terminal id.
         .route("/terms/commands", get(terminal::command_store::get))
         .route("/terms/commands", put(terminal::command_store::put))
         .route("/terms/commands", delete(terminal::command_store::delete))
+        // SEARCH — one text in every terminal, in the body (terminal tier;
+        // the gate runs in the handler; a static path like `commands`).
+        .route("/terms/search", post(terminal::search::search))
         .route("/sessions/beat", post(routes::sessions::beat))
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same
@@ -598,6 +610,27 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/slates/{slug}/close", post(routes::slates::close))
         .route("/slates/{slug}/reopen", post(routes::slates::reopen))
         .route("/slates/{slug}/rotate", post(routes::slates::rotate))
+        // GAPI1 — the operator's view of the guest tier. Each handler answers
+        // a bodiless 404 when `[guest]` is absent or off. `pause` narrows and
+        // rides plain `auth_bearer`; `resume` widens and is gated IN THE
+        // HANDLER (`routes::guest_gate`). GAPI2 adds the operator's decisions
+        // on drops under `/guest/drops`: `reject` narrows (plain bearer plus the
+        // Origin rule), `restore` and `promote` widen (gated in the handler).
+        .route("/guest", get(routes::guest_api::overview))
+        .route("/guest/drops", get(routes::guest_api::drops_list))
+        .route("/guest/drops/{id}", get(routes::guest_api::drop_get))
+        .route(
+            "/guest/drops/{id}/promote",
+            post(routes::guest_api::promote),
+        )
+        .route("/guest/drops/{id}/reject", post(routes::guest_api::reject))
+        .route(
+            "/guest/drops/{id}/restore",
+            post(routes::guest_api::restore),
+        )
+        .route("/guest/log", get(routes::guest_api::log))
+        .route("/guest/pause", post(routes::guest_api::pause))
+        .route("/guest/resume", post(routes::guest_api::resume))
         // kbt2 DISP12 (sessctl U1.2) — the READ surface of the dispatch
         // ledger. `auth_bearer` from this tree's layer; each handler
         // answers an empty 404 when `[dispatch] enabled` is false. Nothing
@@ -1230,6 +1263,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/kb/{kb}/history/reading",
             post(routes::history::post_reading),
+        )
+        // The read/unread mark of a document: the same person, the same store.
+        .route(
+            "/kb/{kb}/artifacts/{id}/mark",
+            put(routes::history::put_mark),
         )
         .layer(from_fn_with_state(history_limiter, rate_limit));
 

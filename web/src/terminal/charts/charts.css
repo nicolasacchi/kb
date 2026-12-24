@@ -1,0 +1,226 @@
+/* TERMUI - the chart kit. Tokens only. A tone (data-tone) or a run state
+   (data-run) reaches a shape through --chart-ink, and this file is the only
+   place either is mapped to a colour token. Colour is never the only signal:
+   every chart has a name and every segment a tooltip or a legend word. */
+.kb-chart {
+  --chart-ink: var(--accent);
+}
+
+.kb-chart[data-tone="accent"],
+.kb-chart [data-tone="accent"] {
+  --chart-ink: var(--accent);
+}
+.kb-chart[data-tone="ok"],
+.kb-chart [data-tone="ok"] {
+  --chart-ink: var(--ok);
+}
+.kb-chart[data-tone="warn"],
+.kb-chart [data-tone="warn"] {
+  --chart-ink: var(--warn);
+}
+.kb-chart[data-tone="err"],
+.kb-chart [data-tone="err"] {
+  --chart-ink: var(--err);
+}
+.kb-chart[data-tone="mute"],
+.kb-chart [data-tone="mute"] {
+  --chart-ink: var(--ink-mute);
+}
+
+.kb-chart [data-run="working"] {
+  --chart-ink: var(--ok);
+}
+.kb-chart [data-run="needs"],
+.kb-chart [data-run="stalled"] {
+  --chart-ink: var(--warn);
+}
+/* The quiet states step down the ink ramp, one token each: idle, then
+   starting, then ended. None of them is a rule token, so none can match the
+   track. */
+.kb-chart [data-run="idle"] {
+  --chart-ink: var(--ink-mute);
+}
+.kb-chart [data-run="starting"] {
+  --chart-ink: var(--ink-dim);
+}
+.kb-chart [data-run="ended"] {
+  --chart-ink: var(--ink-faint);
+}
+
+/* Shapes. The track is --rule-hi: --rule equals the card surface in some themes. */
+.kb-chart__track {
+  fill: var(--rule-hi);
+}
+.kb-chart__fill,
+.kb-chart__seg,
+.kb-chart__tick,
+.kb-chart__dot {
+  fill: var(--chart-ink);
+}
+/* Stalled shares the needs token, so it is drawn thinner in ink to differ without a second colour. */
+.kb-chart__seg[data-run="stalled"] {
+  fill-opacity: 0.45;
+}
+
+/* Stretching strips: viewBox units wide, the container's width on screen. */
+.kb-chart--meter,
+.kb-chart__bar,
+.kb-chart--ribbon {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+}
+.kb-chart--meter {
+  height: 4px;
+  border-radius: var(--radius-pill);
+}
+.kb-chart__bar {
+  height: 6px;
+  border-radius: var(--radius-pill);
+}
+.kb-chart--ribbon {
+  height: 8px;
+  border-radius: var(--radius-sm);
+}
+
+/* Ring: the SVG and the centred text share one grid cell. */
+.kb-chart--ring {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  line-height: 1;
+}
+.kb-chart--ring > * {
+  grid-area: 1 / 1;
+}
+.kb-chart--ring > svg {
+  display: block;
+}
+.kb-chart__ring-track {
+  fill: none;
+  stroke: var(--rule-hi);
+}
+.kb-chart__ring-arc {
+  fill: none;
+  stroke: var(--chart-ink);
+}
+.kb-chart__ring-in {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-mute);
+}
+
+/* Fixed-size inline marks. */
+.kb-chart--spark,
+.kb-chart--ticks {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+.kb-chart__line {
+  fill: none;
+  stroke: var(--chart-ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kb-chart__base {
+  stroke: var(--rule-hi);
+  stroke-width: 1;
+}
+
+/* Bar plus legend. */
+.kb-chart--stack,
+.kb-chart--tally {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+}
+.kb-chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-chart__entry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  white-space: nowrap;
+}
+.kb-chart__swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--chart-ink);
+}
+.kb-chart__mark {
+  display: inline-flex;
+  flex: none;
+}
+.kb-chart__count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* A legend entry that filters: a toggle button with the entry's look. */
+.kb-chart__pick {
+  min-height: 24px;
+  margin: 0;
+  padding: 0 var(--pad-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kb-chart__pick:hover {
+  border-color: var(--rule-hi);
+}
+.kb-chart__pick:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-chart__pick[aria-pressed="true"] {
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-chart__pick {
+    min-height: 44px;
+    padding: 0 var(--pad-2);
+  }
+}
+
+/* Forced colours: a segment and its swatch are matched by colour, so both keep theirs, edged in the system's
+   text colour against whatever ground it sets. Spans that touch on a ribbon get the ground between them,
+   painted under the fill so that the thinnest span is not covered. */
+@media (forced-colors: active) {
+  .kb-chart__bar,
+  .kb-chart--ribbon,
+  .kb-chart__swatch {
+    forced-color-adjust: none;
+  }
+  .kb-chart__bar,
+  .kb-chart--ribbon {
+    outline: 1px solid CanvasText;
+  }
+  .kb-chart__swatch {
+    border: 1px solid CanvasText;
+  }
+  .kb-chart--ribbon .kb-chart__seg {
+    stroke: Canvas;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+    paint-order: stroke;
+  }
+}

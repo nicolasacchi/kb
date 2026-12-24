@@ -21,11 +21,32 @@
 //!    file left by a crashed process;
 //! 4. the file's `cwd` equals the terminal's `@kb_cwd`.
 //!
+//! omp (OMPATTEST) is attested from the record it leaves per terminal device,
+//! `<agent dir>/terminal-sessions/pts-<N>`: the working directory, then the
+//! path of the session file. The record is rewritten when the user switches
+//! session in that terminal, but a file can outlive its process and a device
+//! number is reused, so a terminal is attested ONLY when every check holds:
+//!
+//! 1. the harness is `omp`, the pane is alive and has a pid and a cwd;
+//! 2. the controlling terminal of `/proc/<pane_pid>/stat` (field 7) is a pts
+//!    and names the record (`pts-<N>`; the name comes from nowhere else);
+//! 3. the record is a regular file (never a symlink), small, its first line is
+//!    the terminal's `@kb_cwd` and its second line is a path beneath
+//!    `<agent dir>/sessions/` (no `..`) of a regular file named
+//!    `<stamp>_<session id>.jsonl` with a plain id;
+//! 4. the record is not older than the process (its mtime is at or after the
+//!    process start, two seconds of slack), which rejects a record an earlier
+//!    process left on the same device number.
+//!
+//! Limit: a session switched by a means that does not rewrite the record is
+//! attested as the one written there; the session's next beat corrects it.
+//!
 //! Anything else is `session_id: null`, never an error: an old file layout,
 //! a missing file or a different harness just means "cannot attest".
 //! READ-ONLY; nothing is cached or written.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::runner::discovery::SessionEntry;
 use crate::runner::tail::valid_session_id;
@@ -33,6 +54,11 @@ use crate::wire::{Harness, TermSessionEntry};
 
 /// The per-process record is a few hundred bytes; anything larger is not one.
 const RECORD_MAX_BYTES: u64 = 64 * 1024;
+/// How much older than its process an omp record may look (rounding of the
+/// process start to whole seconds and of the file time).
+const START_SLACK: Duration = Duration::from_secs(2);
+/// Linux gives pseudo-terminal slaves the majors 136 to 143.
+const PTS_MAJORS: std::ops::RangeInclusive<u64> = 136..=143;
 
 /// The host's Claude `sessions` folder: `$CLAUDE_CONFIG_DIR/sessions`, else
 /// `$HOME/.claude/sessions` (the same base as the transcript `projects`
@@ -55,11 +81,23 @@ fn start_ticks(stat: &str) -> Option<&str> {
     rest.split_whitespace().nth(19)
 }
 
-/// Attest every entry. `sessions` is the Claude `sessions` folder (`None`
-/// attests nothing), `proc_root` is `/proc` (injected for tests).
+/// Attest every entry for Claude only (no omp agent folder). `sessions` is
+/// the Claude `sessions` folder (`None` attests nothing), `proc_root` is
+/// `/proc` (injected for tests).
 pub fn attest_all(
     entries: &[SessionEntry],
     sessions: Option<&Path>,
+    proc_root: &Path,
+) -> Vec<TermSessionEntry> {
+    attest_all_with(entries, sessions, None, proc_root)
+}
+
+/// Attest every entry, Claude and omp (OMPATTEST). `omp_agent` is omp's agent
+/// folder (`None` attests no omp terminal).
+pub fn attest_all_with(
+    entries: &[SessionEntry],
+    sessions: Option<&Path>,
+    omp_agent: Option<&Path>,
     proc_root: &Path,
 ) -> Vec<TermSessionEntry> {
     entries
@@ -69,9 +107,93 @@ pub fn attest_all(
             pane_pid: e.pane_pid,
             harness: e.harness.as_deref().and_then(Harness::parse),
             cwd: e.cwd.clone(),
-            session_id: sessions.and_then(|dir| attest_one(e, dir, proc_root)),
+            session_id: match e.harness.as_deref() {
+                Some("claude") => sessions.and_then(|dir| attest_one(e, dir, proc_root)),
+                Some("omp") => omp_agent.and_then(|dir| attest_omp(e, dir, proc_root)),
+                _ => None,
+            },
         })
         .collect()
+}
+
+/// Field 7 (`tty_nr`) of a `/proc/<pid>/stat` line, counted after the last
+/// `)` like [`start_ticks`] (field 3 is the first one there, so field 7 is the
+/// fifth).
+fn tty_nr(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(4)?.parse().ok()
+}
+
+/// The pts number of a `tty_nr`, `None` for no terminal (0) or a device that
+/// is not a pseudo-terminal slave. The kernel packs a device as
+/// `(minor & 0xff) | (major << 8) | ((minor & !0xff) << 12)`.
+fn pts_number(tty_nr: u64) -> Option<u64> {
+    let major = (tty_nr >> 8) & 0xfff;
+    let minor = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+    PTS_MAJORS.contains(&major).then_some(minor)
+}
+
+/// Clock ticks per second as `/proc` counts them.
+fn clock_ticks_per_sec() -> u64 {
+    // SAFETY: sysconf takes an integer name and touches no memory of ours.
+    let n = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(n).ok().filter(|n| *n > 0).unwrap_or(100)
+}
+
+/// When the process of a `stat` line started: the boot time of
+/// `<proc_root>/stat` (`btime`) plus field 22 over the tick rate.
+fn process_start(stat: &str, proc_root: &Path) -> Option<SystemTime> {
+    let ticks: u64 = start_ticks(stat)?.parse().ok()?;
+    let machine = std::fs::read_to_string(proc_root.join("stat")).ok()?;
+    let btime: u64 = machine
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(UNIX_EPOCH + Duration::from_secs(btime + ticks / clock_ticks_per_sec()))
+}
+
+/// OMPATTEST: the session an omp terminal hosts, from the record omp keeps
+/// for the terminal device (module doc). Every check or `None`.
+fn attest_omp(entry: &SessionEntry, agent: &Path, proc_root: &Path) -> Option<String> {
+    if entry.harness.as_deref() != Some("omp") || entry.stale || entry.pane_dead {
+        return None;
+    }
+    let pane_pid = entry.pane_pid.filter(|p| *p > 0)?;
+    let cwd = entry.cwd.as_deref().filter(|c| !c.is_empty())?;
+    // 2. The controlling terminal names the record.
+    let stat = std::fs::read_to_string(proc_root.join(pane_pid.to_string()).join("stat")).ok()?;
+    let pts = pts_number(tty_nr(&stat)?)?;
+    let record = agent.join("terminal-sessions").join(format!("pts-{pts}"));
+    // 3. A small regular file, never a symlink.
+    let meta = std::fs::symlink_metadata(&record).ok()?;
+    if !meta.file_type().is_file() || meta.len() > RECORD_MAX_BYTES {
+        return None;
+    }
+    // 4. Not older than the process that would own it.
+    let started = process_start(&stat, proc_root)?;
+    if meta.modified().ok()? + START_SLACK < started {
+        return None;
+    }
+    let text = std::fs::read_to_string(&record).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != cwd {
+        return None;
+    }
+    let file = Path::new(lines.next()?);
+    let rel = file.strip_prefix(agent.join("sessions")).ok()?;
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let stem = file.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    // `<file-safe timestamp>_<session id>`: the stamp holds no underscore.
+    let (_, sid) = stem.split_once('_')?;
+    if !valid_session_id(sid) {
+        return None;
+    }
+    let session_file = std::fs::symlink_metadata(file).ok()?;
+    session_file.file_type().is_file().then(|| sid.to_string())
 }
 
 fn attest_one(entry: &SessionEntry, sessions: &Path, proc_root: &Path) -> Option<String> {
@@ -148,6 +270,7 @@ mod tests {
             anchor_pid: None,
             stale: false,
             renderer: None,
+            meta: None,
         }
     }
 
@@ -290,5 +413,271 @@ mod tests {
         std::fs::rename(&link, &real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert_eq!(run(&h, &entry("claude", Some(PID), Some(CWD))), None);
+    }
+    // ---- OMPATTEST ----
+
+    const OSID: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    const BOOT: u64 = 1_700_000_000;
+    const PTS: u64 = 7;
+
+    /// The kernel's packing of a device number (see `pts_number`).
+    fn dev(major: u64, minor: u64) -> u64 {
+        (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12)
+    }
+
+    struct OmpHost {
+        _tmp: tempfile::TempDir,
+        agent: PathBuf,
+        proc: PathBuf,
+        session: PathBuf,
+    }
+
+    /// An omp host whose process started `start_secs` after boot, whose
+    /// controlling terminal is `tty_nr`, and whose record for `pts-PTS`
+    /// holds `record_lines` (the session file path is filled in with `{S}`).
+    fn omp_host(tty: u64, start_secs: u64, record_lines: &str) -> OmpHost {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = tmp.path().join("agent");
+        let proc = tmp.path().join("proc");
+        let bucket = agent.join("sessions").join("--work-proj--");
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::create_dir_all(agent.join("terminal-sessions")).unwrap();
+        std::fs::create_dir_all(proc.join(PID.to_string())).unwrap();
+        let session = bucket.join(format!("2026-12-24T10-00-00-000Z_{OSID}.jsonl"));
+        std::fs::write(&session, "{}\n").unwrap();
+        std::fs::write(proc.join("stat"), format!("cpu 1 2 3\nbtime {BOOT}\n")).unwrap();
+        let ticks = start_secs * clock_ticks_per_sec();
+        let zeros = vec!["0"; 14].join(" ");
+        std::fs::write(
+            proc.join(PID.to_string()).join("stat"),
+            format!("{PID} (omp (x) y) S 1 1 1 {tty} {zeros} {ticks} 0 0\n"),
+        )
+        .unwrap();
+        let rec = agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+        std::fs::write(&rec, record_lines.replace("{S}", session.to_str().unwrap())).unwrap();
+        // The record was written 100 s after boot, after the process started.
+        set_mtime(&rec, BOOT + 100);
+        OmpHost {
+            _tmp: tmp,
+            agent,
+            proc,
+            session,
+        }
+    }
+
+    fn set_mtime(p: &Path, unix: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(unix))
+            .unwrap();
+    }
+
+    fn good_record() -> String {
+        format!("{CWD}\n{{S}}\ncwdstat 1 2\n")
+    }
+
+    fn omp_run(h: &OmpHost) -> Option<String> {
+        attest_all_with(
+            &[entry("omp", Some(PID), Some(CWD))],
+            None,
+            Some(&h.agent),
+            &h.proc,
+        )
+        .remove(0)
+        .session_id
+    }
+
+    fn good_omp() -> OmpHost {
+        omp_host(dev(136, PTS), 50, &good_record())
+    }
+
+    #[test]
+    fn a_good_omp_record_attests_the_session() {
+        let h = good_omp();
+        assert_eq!(omp_run(&h).as_deref(), Some(OSID));
+        // The optional third line is not required.
+        let h = omp_host(dev(136, PTS), 50, &format!("{CWD}\n{{S}}\n"));
+        assert_eq!(omp_run(&h).as_deref(), Some(OSID));
+        // A higher pts major and a minor above 255 decode too.
+        let big = 300;
+        let h = omp_host(dev(143, big), 50, &good_record());
+        let rec = h.agent.join("terminal-sessions");
+        std::fs::rename(
+            rec.join(format!("pts-{PTS}")),
+            rec.join(format!("pts-{big}")),
+        )
+        .unwrap();
+        assert_eq!(omp_run(&h).as_deref(), Some(OSID), "major 143, minor 300");
+    }
+
+    #[test]
+    fn pts_number_decodes_the_kernel_packing() {
+        assert_eq!(pts_number(dev(136, 0)), Some(0));
+        assert_eq!(pts_number(dev(139, 5)), Some(5));
+        assert_eq!(pts_number(dev(143, 4000)), Some(4000));
+        assert_eq!(pts_number(0), None, "no controlling terminal");
+        assert_eq!(pts_number(dev(4, 1)), None, "a virtual console");
+        assert_eq!(pts_number(dev(135, 1)), None);
+        assert_eq!(pts_number(dev(144, 1)), None);
+        assert_eq!(tty_nr("1 (a b) c) S 1 2 3 777 9"), Some(777));
+    }
+
+    #[test]
+    fn an_omp_terminal_that_fails_any_check_attests_nothing() {
+        // another working directory in the record
+        let h = omp_host(dev(136, PTS), 50, "/else\n{S}\n");
+        assert_eq!(omp_run(&h), None, "cwd");
+        // no controlling terminal / not a pts
+        let h = omp_host(0, 50, &good_record());
+        assert_eq!(omp_run(&h), None, "tty_nr 0");
+        let h = omp_host(dev(4, PTS), 50, &good_record());
+        assert_eq!(omp_run(&h), None, "not a pts");
+        // the terminal's record is for another device number
+        let h = omp_host(dev(136, PTS + 1), 50, &good_record());
+        assert_eq!(omp_run(&h), None, "no record for this device");
+        // the session file is gone
+        let h = good_omp();
+        std::fs::remove_file(&h.session).unwrap();
+        assert_eq!(omp_run(&h), None, "session file missing");
+        // a path outside the sessions folder
+        let elsewhere = tempfile::tempdir().unwrap();
+        let out = elsewhere.path().join(format!("2026_{OSID}.jsonl"));
+        std::fs::write(&out, "{}").unwrap();
+        let h = omp_host(dev(136, PTS), 50, &format!("{CWD}\n{}\n", out.display()));
+        assert_eq!(omp_run(&h), None, "outside the sessions folder");
+        // a `..` that stays inside the folder textually
+        let h = good_omp();
+        let dotted = h
+            .agent
+            .join("sessions")
+            .join("--work-proj--")
+            .join("..")
+            .join("--work-proj--")
+            .join(format!("2026-12-24T10-00-00-000Z_{OSID}.jsonl"));
+        std::fs::write(
+            h.agent.join("terminal-sessions").join(format!("pts-{PTS}")),
+            format!("{CWD}\n{}\n", dotted.display()),
+        )
+        .unwrap();
+        set_mtime(
+            &h.agent.join("terminal-sessions").join(format!("pts-{PTS}")),
+            BOOT + 100,
+        );
+        assert_eq!(omp_run(&h), None, "dot-dot");
+        // a session id that is not a plain token
+        let h = good_omp();
+        let bad = h.session.with_file_name("2026_a.b.jsonl");
+        std::fs::write(&bad, "{}").unwrap();
+        let rec = h.agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+        std::fs::write(&rec, format!("{CWD}\n{}\n", bad.display())).unwrap();
+        set_mtime(&rec, BOOT + 100);
+        assert_eq!(omp_run(&h), None, "bad id");
+        // a name that is not `<stamp>_<id>.jsonl`
+        let h = good_omp();
+        let odd = h.session.with_file_name("nostamp.jsonl");
+        std::fs::write(&odd, "{}").unwrap();
+        let rec = h.agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+        std::fs::write(&rec, format!("{CWD}\n{}\n", odd.display())).unwrap();
+        set_mtime(&rec, BOOT + 100);
+        assert_eq!(omp_run(&h), None, "no stamp");
+        // a one-line record
+        let h = omp_host(dev(136, PTS), 50, &format!("{CWD}\n"));
+        assert_eq!(omp_run(&h), None, "no session line");
+        // an oversized record
+        let h = omp_host(
+            dev(136, PTS),
+            50,
+            &format!("{CWD}\n{{S}}\n{}", "x".repeat(70 * 1024)),
+        );
+        assert_eq!(omp_run(&h), None, "over 64 KiB");
+    }
+
+    /// Fails if the process-start check is dropped or the slack is widened: a
+    /// record left by an earlier process on the same device is rejected, one
+    /// written within the slack of the start is not.
+    #[test]
+    fn a_record_older_than_the_process_attests_nothing() {
+        let h = good_omp(); // process started at boot + 50, record at +100
+        let rec = h.agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+        set_mtime(&rec, BOOT + 40);
+        assert_eq!(omp_run(&h), None, "ten seconds before the process");
+        set_mtime(&rec, BOOT + 49);
+        assert_eq!(omp_run(&h).as_deref(), Some(OSID), "inside the slack");
+        set_mtime(&rec, BOOT + 47);
+        assert_eq!(omp_run(&h), None, "just outside the slack");
+        // No boot time to measure against: nothing is attested.
+        set_mtime(&rec, BOOT + 100);
+        std::fs::remove_file(h.proc.join("stat")).unwrap();
+        assert_eq!(omp_run(&h), None, "no btime");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_omp_record_or_session_file_is_never_followed() {
+        let h = good_omp();
+        let rec = h.agent.join("terminal-sessions").join(format!("pts-{PTS}"));
+        let real = h.agent.join("terminal-sessions").join("real");
+        std::fs::rename(&rec, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &rec).unwrap();
+        assert_eq!(omp_run(&h), None, "symlinked record");
+        let h = good_omp();
+        let moved = h.session.with_file_name("moved");
+        std::fs::rename(&h.session, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &h.session).unwrap();
+        assert_eq!(omp_run(&h), None, "symlinked session file");
+    }
+
+    #[test]
+    fn only_a_live_omp_terminal_with_a_pid_and_cwd_attests_and_claude_is_unchanged() {
+        let h = good_omp();
+        let run = |e: SessionEntry| {
+            attest_all_with(&[e], None, Some(&h.agent), &h.proc)
+                .remove(0)
+                .session_id
+        };
+        assert_eq!(run(entry("omp", None, Some(CWD))), None);
+        assert_eq!(run(entry("omp", Some(PID), None)), None);
+        let mut dead = entry("omp", Some(PID), Some(CWD));
+        dead.pane_dead = true;
+        assert_eq!(run(dead), None);
+        let mut stale = entry("omp", Some(PID), Some(CWD));
+        stale.stale = true;
+        assert_eq!(run(stale), None);
+        // No omp agent folder on the host.
+        assert_eq!(
+            attest_all_with(&[entry("omp", Some(PID), Some(CWD))], None, None, &h.proc)[0]
+                .session_id,
+            None
+        );
+        // Other harnesses are not attested from an omp record.
+        assert_eq!(run(entry("codex", Some(PID), Some(CWD))), None);
+        // Claude is attested as before, in the same call, beside omp.
+        let c = host(&record(PID, SID, CWD, "777", "interactive"), "777");
+        let out = attest_all_with(
+            &[
+                entry("claude", Some(PID), Some(CWD)),
+                entry("omp", Some(PID), Some(CWD)),
+            ],
+            Some(&c.sessions),
+            Some(&h.agent),
+            &h.proc,
+        );
+        // The claude entry reads <PID>.json under the claude folder only; its
+        // /proc start time is the omp host's, so it attests nothing here, and
+        // the omp entry still does.
+        assert_eq!(out[0].session_id, None);
+        assert_eq!(out[1].session_id.as_deref(), Some(OSID));
+        assert_eq!(
+            attest_all(
+                &[entry("claude", Some(PID), Some(CWD))],
+                Some(&c.sessions),
+                &c.proc
+            )[0]
+            .session_id
+            .as_deref(),
+            Some(SID)
+        );
     }
 }

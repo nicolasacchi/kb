@@ -169,9 +169,20 @@ fn recall_hook_shell_tests() {
         "test-recall-slate.sh",
         "test-recall-layout.sh",
         "test-recall-turn.sh",
+        "test-recall-context.sh",
+        "test-recall-cwd-scope.sh",
+        "test-recall-drift.sh",
+        "test-recall-flagged.sh",
+        "test-recall-warns.sh",
     ] {
         run(s);
     }
+}
+
+/// Apart from the list above because it is the slow one (about 10 s).
+#[test]
+fn recall_dedup_hook_shell_test() {
+    run("test-recall-dedup.sh");
 }
 
 /// OL IDEA4 - the live-beat hooks (kb-beat.sh, the PreToolUse tool-start gate,
@@ -299,6 +310,15 @@ fn a_refused_or_failed_capture_is_recorded_and_beaten_content_free() {
 #[test]
 fn the_mid_turn_capture_is_detached_single_flight_and_ordered_with_stop() {
     run("test-capture-detached.sh");
+}
+
+/// An attended Stop records an intent, hands the capture to the detached worker
+/// and returns at once; a headless one stays synchronous. No turn is lost when
+/// stops come close together, the worker is killed or the host goes down, and
+/// the intent never holds transcript text. Real processes, fake `kb`.
+#[test]
+fn an_attended_stop_hands_over_without_losing_a_turn() {
+    run("test-capture-stop-handover.sh");
 }
 
 /// FUDOCTOR - a spooled capture too large to land inside the Stop hook's own

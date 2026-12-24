@@ -382,10 +382,12 @@ impl TargetProbe for LiveProbe {
             match pane_pid.filter(|p| *p > 0) {
                 Some(pid) => {
                     self.0.terminals.term_dir.insert(term_id, pid);
-                    self.0.live_registry.reevaluate_claims(
-                        &self.0.terminals.term_dir,
-                        chrono::Utc::now().timestamp(),
-                    );
+                    let now = chrono::Utc::now().timestamp();
+                    let bound = self
+                        .0
+                        .live_registry
+                        .reevaluate_claims(&self.0.terminals.term_dir, now);
+                    crate::terminal::events::emit_bound(&self.0, &bound, now);
                 }
                 None => crate::terminal::dir_refresh::refresh_term_dir(&self.0).await,
             }
@@ -401,10 +403,15 @@ impl TargetProbe for LiveProbe {
             tracing::debug!(term = %term_id, "bind launched: no pane pid known yet");
             return false;
         };
-        self.0
+        let bound = self
+            .0
             .live_registry
             .bind_by_pane_pid(term_id, pid, harness, chrono::Utc::now().timestamp())
-            .is_some()
+            .is_some();
+        if bound {
+            crate::terminal::events::emit_row_changed(&self.0, term_id);
+        }
+        bound
     }
 
     fn gate(&self, term_id: &str) -> TargetFacts {
@@ -1233,6 +1240,25 @@ impl DeliveryService {
             .holds
             .get(&act_seq)
             .map(|h| h.raw_text.clone())
+    }
+
+    /// True when the text held for a pending act is not the `shown` one: the
+    /// ledger scrubbed something out of what a release would deliver. False
+    /// when nothing is held (there is nothing to release then).
+    pub fn pending_differs(&self, act_seq: u64, shown: &str) -> bool {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .is_some_and(|h| h.raw_text != shown)
+    }
+
+    /// The working directory held for a pending act (memory only), for the
+    /// operator's own read of a pending start.
+    pub fn pending_cwd(&self, act_seq: u64) -> Option<String> {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .and_then(|h| h.cwd.clone())
     }
 
     /// DISP31: whether a raw text is held for `act_seq` (never the text).
@@ -2074,11 +2100,12 @@ impl DeliveryService {
     /// DISPFIX3 dirty set is deliberately NOT consulted (the key is not
     /// text, and typing nothing into the line cannot append to it).
     ///
-    /// Order: spend the `(session, blocked_since)` slot (a second attempt
-    /// is [`KeySend::AlreadyAnswered`], even after a failed write), open the
-    /// viewer, run `recheck` (a SYNCHRONOUS re-read of the registry: `false`
-    /// = the dialog changed, nothing is sent), then the one `Keys` call with
-    /// no await in between.
+    /// The caller has opened the viewer ([`Self::open_viewer`]) before it read
+    /// the screen, so nothing slow lies between that read and the key. Order:
+    /// spend the `(session, blocked_since)` slot (a second attempt is
+    /// [`KeySend::AlreadyAnswered`], even after a failed write), run `recheck`
+    /// (a SYNCHRONOUS re-read of the registry: `false` = the dialog changed,
+    /// nothing is sent), then the one `Keys` call with no await in between.
     pub async fn send_answer_key(
         &self,
         term: &str,
@@ -2090,7 +2117,6 @@ impl DeliveryService {
         if !self.spend_key_slot(session, blocked_since) {
             return KeySend::AlreadyAnswered;
         }
-        self.open_viewer(term).await;
         if !recheck() {
             return KeySend::Stale;
         }
@@ -2134,7 +2160,7 @@ impl DeliveryService {
     }
 
     /// The hidden viewer, best effort and idempotent.
-    async fn open_viewer(&self, term: &str) {
+    pub async fn open_viewer(&self, term: &str) {
         let _ = self
             .runner
             .call(&RunnerRequest::ViewerOpen {
@@ -2592,6 +2618,40 @@ mod tests {
             term_id: "t1".into(),
             text: text.into(),
         }
+    }
+
+    /// The bind of a launched child by its pane pid is announced once, so an
+    /// open page shows the session of the new terminal.
+    #[tokio::test]
+    async fn a_bind_by_pane_pid_announces_the_terminal_once() {
+        use axum::extract::{Json, State};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(KbPaths::rooted_at(tmp.path(), "bindpid"));
+        let state = Arc::new(KbHandles::new("bindpid".into(), paths, chrono::Utc::now()));
+        let beat = serde_json::json!({
+            "session_id": "s1",
+            "harness": "claude",
+            "event": "start",
+            "at": chrono::Utc::now().to_rfc3339(),
+            "pid": 42,
+        });
+        let body = Json(serde_json::from_value(beat).unwrap());
+        crate::routes::sessions::beat(State(state.clone()), body).await;
+        let probe = LiveProbe(state.clone());
+        assert!(!probe.bind_launched("term0001", "claude", Some(43)));
+        assert!(probe.bind_launched("term0001", "claude", Some(42)));
+        assert!(!probe.bind_launched("term0001", "claude", Some(42)));
+        let told: Vec<_> = state
+            .bus
+            .snapshot_since(0)
+            .into_iter()
+            .filter(|e| e.type_ == "term.state")
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(
+            told,
+            [serde_json::json!({"id": "term0001", "state": "live"})]
+        );
     }
 
     #[tokio::test]
@@ -4763,14 +4823,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_key_opens_the_viewer_then_sends_exactly_one_key_once_per_block() {
+    async fn an_answer_key_is_exactly_one_key_once_per_block() {
         let r = rig();
         let out = r
             .svc
             .send_answer_key("t1", "s-1", 100, named("1"), || true)
             .await;
         assert_eq!(out, KeySend::Sent);
-        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        assert_eq!(r.runner.ops(), ["keys"]);
         assert_eq!(keys_calls(&r), [named("1")]);
         // The same block again, with the other key: nothing reaches the runner.
         let again = r
@@ -4778,7 +4838,7 @@ mod tests {
             .send_answer_key("t1", "s-1", 100, named("Esc"), || true)
             .await;
         assert_eq!(again, KeySend::AlreadyAnswered);
-        assert_eq!(r.runner.ops(), ["viewer_open", "keys"]);
+        assert_eq!(r.runner.ops(), ["keys"]);
         // A later block of the same session is a new slot.
         let next = r
             .svc

@@ -164,6 +164,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// Every `print!`-family call in this crate: a closed pipe is a normal end.
+#[macro_use(eprint, eprintln, print, println)]
+extern crate kb_core;
+
 mod author;
 mod bench;
 // Named `scip_map`, NOT `scip` — a local module named `scip` would collide
@@ -2754,11 +2758,15 @@ enum AnnotateCmd {
         #[arg(long)]
         json: bool,
     },
-    /// `kb-code annotate edit <ID> -m BODY` — `PATCH {body:BODY}`.
+    /// `kb-code annotate edit <ID> -m BODY` — `PATCH {body:BODY}`. The
+    /// editor's name travels along: a comment a person wrote becomes the
+    /// agent's when an agent rewrites it.
     Edit {
         id: String,
         #[arg(short = 'm', long = "message")]
         message: String,
+        #[command(flatten)]
+        who: AuthorArgs,
         #[arg(long, default_value = "http://127.0.0.1:4747")]
         daemon: String,
         #[arg(long)]
@@ -2771,6 +2779,8 @@ enum AnnotateCmd {
         id: String,
         /// note | question | todo | flag-for-agent | tour-stop.
         intent: String,
+        #[command(flatten)]
+        who: AuthorArgs,
         #[arg(long, default_value = "http://127.0.0.1:4747")]
         daemon: String,
         #[arg(long)]
@@ -2831,9 +2841,9 @@ enum AnnotateCmd {
         file: Option<PathBuf>,
         #[arg(long)]
         repo: String,
-        /// v0.44 F5 — author stamped on every `add_comment` op that names
-        /// none (an op's own `author` always wins). `add_reply` ops carry no
-        /// author on the wire (the daemon stamps them).
+        /// v0.44 F5 — author stamped on every `add_comment`, `add_reply`,
+        /// `edit_body` and `set_intent` op that names none (an op's own
+        /// `author` always wins).
         #[command(flatten)]
         who: AuthorArgs,
         #[arg(long, default_value = "http://127.0.0.1:4747")]
@@ -2893,7 +2903,10 @@ enum SuggestCmd {
         json: bool,
     },
     /// `POST /api/annotations/{id}/apply` — LOOPBACK-ONLY. Apply the
-    /// stored suggestion to the working tree. `--resolve` also marks
+    /// stored suggestion to the working tree. `ID@DIGEST` (as `suggest
+    /// list` prints it) applies exactly the suggestion you reviewed and
+    /// conflicts if it changed since; a bare ID prints the change it is
+    /// about to make and applies that. `--resolve` also marks
     /// the annotation resolved. A 409 is rendered as an expected/found
     /// line-by-line diff. `already_applied` prints a note and exits 0.
     Apply {
@@ -2915,7 +2928,8 @@ enum SuggestCmd {
         json: bool,
     },
     /// `POST /api/annotations/apply-batch` — LOOPBACK-ONLY (PRR-R10).
-    /// Apply MANY stored suggestions in one atomic, multi-file batch.
+    /// Apply MANY stored suggestions in one atomic, multi-file batch. Each
+    /// id may be `ID@DIGEST`, as for `apply`.
     /// Two-phase: every id is verified first (existence, not-applied,
     /// anchor re-resolve, byte-exact original, same-file overlap) — ANY
     /// failure aborts the whole batch (409, nothing written) and this
@@ -4488,8 +4502,8 @@ enum ReviewCmd {
     /// `kb-code review status <REF> [--fetch] [--json]` — RS-U10b: has the
     /// PR head moved past the LATEST patchset tip? base state, file-count
     /// drift against GitHub, verdict staleness, open findings (`GET
-    /// /api/reviews/{id}/status`). Read-only; `--fetch` (loopback-only)
-    /// fetches into the review store first.
+    /// /api/reviews/{id}/status`). Read-only; `--fetch` (loopback-only,
+    /// `POST …/status/fetch`) fetches into the review store first.
     Status(review_sync::StatusArgs),
     /// `kb-code review since <REF> [--from verdict|psN] [--to psN|latest]
     /// [--json]` — v0.44 F9: what the AUTHOR changed between two
@@ -4727,14 +4741,15 @@ fn set_author_if_absent(payload: &mut serde_json::Value, author: &str) {
     }
 }
 
-/// Stamp `author` on every `add_comment` / `add_reply` batch op that names
-/// none (the daemon's `add_reply` op accepts `author` since v0.44 X4).
+/// Stamp `author` on every batch op that writes text or an intent and names
+/// none: the speaker of a new comment or reply, the editor of an existing
+/// one.
 fn stamp_batch_authors(ops: &mut serde_json::Value, author: &str) {
     if let Some(arr) = ops.as_array_mut() {
         for op in arr {
             if matches!(
                 op.get("op").and_then(|v| v.as_str()),
-                Some("add_comment" | "add_reply")
+                Some("add_comment" | "add_reply" | "edit_body" | "set_intent")
             ) {
                 set_author_if_absent(op, author);
             }
@@ -5122,6 +5137,10 @@ enum ScipCmd {
     /// remember to run `scip ingest` after." A per-repo failure (indexer
     /// exits non-zero, times out, or the chained ingest fails) is reported
     /// and never aborts the rest of an `--all` batch.
+    ///
+    /// The command comes from the daemon, so it is printed and confirmed
+    /// before it runs (`--yes` to skip the question), and only a daemon on
+    /// this machine is accepted.
     Run {
         /// Run for exactly this configured repo NAME. Mutually exclusive
         /// with `--all`.
@@ -5140,6 +5159,11 @@ enum ScipCmd {
         /// Wall-clock cap on the configured indexer subprocess, per repo.
         #[arg(long = "timeout-secs", default_value_t = 600)]
         timeout_secs: u64,
+        /// Run without asking. The exact command and its working directory
+        /// are printed either way; without this flag a terminal is asked
+        /// and anything else (a timer, a pipe) is refused.
+        #[arg(long)]
+        yes: bool,
         #[arg(long, default_value = "http://127.0.0.1:4747")]
         daemon: String,
         #[arg(long)]
@@ -5667,15 +5691,17 @@ async fn run(cli: Cli) -> Result<()> {
             Some(AnnotateCmd::Edit {
                 id,
                 message,
+                who: edit_who,
                 daemon,
                 json,
-            }) => annotate_edit_cmd(&daemon, &id, &message, json).await,
+            }) => annotate_edit_cmd(&daemon, &id, &message, &edit_who.resolve()?, json).await,
             Some(AnnotateCmd::SetIntent {
                 id,
                 intent,
+                who: edit_who,
                 daemon,
                 json,
-            }) => annotate_set_intent_cmd(&daemon, &id, &intent, json).await,
+            }) => annotate_set_intent_cmd(&daemon, &id, &intent, &edit_who.resolve()?, json).await,
             Some(AnnotateCmd::Delete {
                 id,
                 yes,
@@ -7259,9 +7285,21 @@ async fn run(cli: Cli) -> Result<()> {
                 all,
                 dry_run,
                 timeout_secs,
+                yes,
                 daemon,
                 json,
-            } => scip_run_cmd(&daemon, repo.as_deref(), all, dry_run, timeout_secs, json).await,
+            } => {
+                scip_run_cmd(
+                    &daemon,
+                    repo.as_deref(),
+                    all,
+                    dry_run,
+                    timeout_secs,
+                    yes,
+                    json,
+                )
+                .await
+            }
         },
         Cmd::Stacks {
             repo,
@@ -7634,7 +7672,17 @@ async fn run(cli: Cli) -> Result<()> {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    if let Err(err) = run(cli).await {
+    let outcome = if follows_a_stream(&cli.cmd) {
+        // No end of its own: without a reader it would run forever.
+        tokio::select! {
+            biased;
+            r = run(cli) => r,
+            _ = kb_core::stdio::stdout_hangup() => Ok(()),
+        }
+    } else {
+        run(cli).await
+    };
+    if let Err(err) = outcome {
         eprintln!("Error: {err:?}");
         // v0.44 F5 — a LOOPBACK-ONLY route's bodiless 404 is ambiguous
         // (gate vs real not-found). Ask the daemon how it classifies THIS
@@ -7658,10 +7706,26 @@ async fn main() {
     }
 }
 
+/// The verbs that print until interrupted and write no state, so a closed
+/// stdout may cancel them anywhere.
+fn follows_a_stream(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Inbox { watch: true, .. } => true,
+        Cmd::Annotate {
+            cmd: Some(AnnotateCmd::Watch { .. }),
+            ..
+        } => true,
+        Cmd::Review {
+            cmd: ReviewCmd::Queue(a),
+        } => a.watch,
+        _ => false,
+    }
+}
+
 /// `GET {daemon}/api/identity` -> `caller_loopback`. Short timeout; every
 /// failure (unreachable, non-200, older daemon without the field) is `None`.
 async fn probe_caller_loopback(daemon: &str) -> Option<bool> {
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
@@ -7998,10 +8062,7 @@ fn cat(repo_path: &Path, path: &str, rev: &str) -> Result<()> {
     let bytes = repo
         .read_blob(rev, path, DEFAULT_BLOB_SIZE_CAP)
         .with_context(|| format!("cat {path:?} at {rev:?}"))?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 fn cat_at(repo_path: &Path, path: &str, at: i64) -> Result<()> {
@@ -8051,8 +8112,9 @@ fn print_tree_entries<'a>(entries: impl Iterator<Item = (&'a str, Option<u64>, &
 /// `reqwest::Client::builder()` directly, for the same reason.
 ///
 /// V70-A8 (D20 secret hygiene) — ALSO sets `Authorization: Bearer <token>`
-/// as a default header whenever [`token::resolve_bearer_token`] resolves
-/// one (env `KB_CODE_TOKEN` or the `token_file`, see that module's doc).
+/// as a default header whenever [`token::bearer_token_for`] resolves one for
+/// `daemon` (env `KB_CODE_TOKEN` or the `token_file`, and only for a loopback
+/// daemon or the configured one: see that module's doc).
 /// Absent a token (the ordinary loopback-daemon case), this is a byte-
 /// identical no-op — no header is added, matching every pre-V70-A8
 /// invocation. A resolved-but-header-invalid token (non-ASCII/control
@@ -8062,13 +8124,13 @@ fn print_tree_entries<'a>(entries: impl Iterator<Item = (&'a str, Option<u64>, &
 /// --agent`), whereas panicking a synchronous builder fn over a malformed
 /// secret would take down a caller that never even needed to reach a
 /// non-loopback daemon.
-pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn client_builder(daemon: &str) -> reqwest::ClientBuilder {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         "x-kbc-request",
         reqwest::header::HeaderValue::from_static("1"),
     );
-    if let Some(bearer) = token::resolve_bearer_token() {
+    if let Some(bearer) = token::bearer_token_for(daemon) {
         if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {bearer}")) {
             value.set_sensitive(true);
             headers.insert(reqwest::header::AUTHORIZATION, value);
@@ -8077,8 +8139,8 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().default_headers(headers)
 }
 
-fn http_client() -> Result<reqwest::Client> {
-    client_builder()
+fn http_client(daemon: &str) -> Result<reqwest::Client> {
+    client_builder(daemon)
         .timeout(Duration::from_secs(10))
         .build()
         .context("build http client")
@@ -8102,8 +8164,8 @@ fn http_client() -> Result<reqwest::Client> {
 /// this client only has to outlive the ADMISSION round trip — and, against a
 /// pre-job daemon that still answers inline, a backstop long enough for the
 /// work.
-fn capture_client() -> Result<reqwest::Client> {
-    client_builder()
+fn capture_client(daemon: &str) -> Result<reqwest::Client> {
+    client_builder(daemon)
         .timeout(review_agent::READ_TIMEOUT)
         .build()
         .context("build http client")
@@ -8164,6 +8226,41 @@ fn daemon_status_error(
     anyhow::Error::new(err).context(out)
 }
 
+/// The message of a request that ran out of the client's time, `None` for any
+/// other failure. It is not "the daemon is down": the usual cause is a read
+/// that takes longer than the client waits, and the daemon goes on with it.
+/// It does not claim the daemon was reached either, because the overall time
+/// limit also covers a connection nobody answered.
+fn timeout_message(method: &str, url: &str, daemon: &str, err: &reqwest::Error) -> Option<String> {
+    if !err.is_timeout() || err.is_connect() {
+        return None;
+    }
+    let mut out = format!(
+        "{method} {url} — no answer within the client's time limit; kb-code-server at {daemon} \
+         may be busy and still working on it"
+    );
+    if method != "GET" {
+        out.push_str(" (the change may still be applied: check before repeating it)");
+    }
+    Some(out)
+}
+
+/// The shared HTTP helpers' failed send. `err` stays the cause:
+/// [`envelope::exit_code_for`] reads the exit code (5, unreachable) off it.
+fn send_error(method: &str, url: &str, daemon: &str, err: reqwest::Error) -> anyhow::Error {
+    let msg = timeout_message(method, url, daemon, &err)
+        .unwrap_or_else(|| format!("{method} {url} — is kb-code-server running at {daemon}?"));
+    anyhow::Error::new(err).context(msg)
+}
+
+/// The shared HTTP helpers' unreadable body: the time limit covers the body
+/// too, and running out of it there is not a parse failure.
+fn body_error(method: &str, url: &str, daemon: &str, err: reqwest::Error) -> anyhow::Error {
+    let msg = timeout_message(method, url, daemon, &err)
+        .unwrap_or_else(|| format!("parse {url} response as JSON"));
+    anyhow::Error::new(err).context(msg)
+}
+
 async fn get_json(
     client: &reqwest::Client,
     daemon: &str,
@@ -8176,7 +8273,7 @@ async fn get_json(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("GET {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("GET", &url, daemon, e))?;
     // `error_for_status_ref` — not the consuming `error_for_status` it
     // replaces — hands the status error over WITHOUT taking the response,
     // so the body underneath it is still readable. The `.err()` is its own
@@ -8189,7 +8286,7 @@ async fn get_json(
     }
     resp.json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))
+        .map_err(|e| body_error("GET", &url, daemon, e))
 }
 
 /// V71-D1b — the unified search box's own client timeout. D1's bench
@@ -8256,18 +8353,18 @@ async fn post_json(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     if let Some(status_err) = resp.error_for_status_ref().err() {
         let text = resp.text().await.unwrap_or_default();
         return Err(daemon_status_error("POST", &url, status_err, &text));
     }
     resp.json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))
+        .map_err(|e| body_error("POST", &url, daemon, e))
 }
 
 async fn identity(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/identity", &[]).await?;
 
     if json {
@@ -8345,7 +8442,7 @@ async fn audit_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, String)> = Vec::new();
     if let Some(s) = since {
         q.push(("since", parse_since(s)?.to_string()));
@@ -8386,7 +8483,7 @@ async fn audit_cmd(
 }
 
 async fn tree_daemon(daemon: &str, repo: &str, path: &str, rev: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -8411,7 +8508,7 @@ async fn tree_daemon(daemon: &str, repo: &str, path: &str, rev: &str, json: bool
 }
 
 async fn cat_daemon(daemon: &str, repo: &str, path: &str, rev: &str) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -8420,22 +8517,16 @@ async fn cat_daemon(daemon: &str, repo: &str, path: &str, rev: &str) -> Result<(
     )
     .await?;
     let bytes = decode_file_content(&body)?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 async fn cat_at_daemon(daemon: &str, repo: &str, path: &str, at: i64) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let at_s = at.to_string();
     let (route, query) = file_at_request(repo, path, at_s.as_str());
     let body = get_json(&client, daemon, route, &as_query_pairs(&query)).await?;
     let bytes = decode_file_content(&body)?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 /// `GET /api/file`'s `{encoding, content}` pair, decoded to raw bytes.
@@ -8453,7 +8544,7 @@ fn decode_file_content(body: &serde_json::Value) -> Result<Vec<u8>> {
 }
 
 async fn repos_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/repos", &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -8625,7 +8716,7 @@ async fn reextract_cmd(
              itself through the ordinary ingest gates."
         );
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let repo = resolve_repo_arg(&client, daemon, repo).await?;
     let (path, query) = reextract_bill_request(&repo, sample);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
@@ -8754,7 +8845,7 @@ fn query_pairs<'a>(q: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a st
 }
 
 async fn lanes_list_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = lanes_request(repo);
     let body = get_json(&client, daemon, path, &query_pairs(&q)).await?;
     if json {
@@ -8816,7 +8907,7 @@ async fn lanes_facts_cmd(
     at_blob: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, q) = lane_facts_request(repo, path, lane, at_blob);
     let body = get_json(&client, daemon, route, &query_pairs(&q)).await?;
     if json {
@@ -8869,7 +8960,7 @@ async fn lanes_facts_cmd(
 }
 
 async fn lanes_summary_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, q) = lane_summary_request(repo);
     let body = get_json(&client, daemon, route, &query_pairs(&q)).await?;
     if json {
@@ -9028,7 +9119,7 @@ async fn lanes_ingest_cmd(
 
     let lane_id = ingest_lane_id(adapter, lane)?;
     let started_at = chrono::Utc::now().timestamp();
-    let client = http_client()?;
+    let client = http_client(daemon)?;
 
     let (run, argv) = if from_lip {
         if adapter != "rubocop" {
@@ -9256,7 +9347,7 @@ async fn highlight_cmd(
     if let Some(p) = infer_path {
         body["path"] = serde_json::Value::String(p);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, _) = highlight_request();
     let (status, resp) = post_json_raw(&client, daemon, route, &body).await?;
     if !status.is_success() {
@@ -9293,7 +9384,7 @@ async fn highlight_cmd(
 
 /// `kb-code syntax` — `GET /api/syntax`.
 async fn syntax_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = syntax_request();
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -9342,7 +9433,7 @@ async fn syntax_cmd(daemon: &str, json: bool) -> Result<()> {
 /// inline would make the grid unreadable, so identical reasons share a
 /// marker and the legend prints them once.
 async fn parity_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = parity_request();
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -9475,7 +9566,7 @@ async fn outline_cmd(
     rev: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = outline_request(repo, file, rev);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -9629,7 +9720,7 @@ async fn doctor_cmd(
     verify_fingerprints: Option<usize>,
     repo: Option<&str>,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let identity_result = get_json(&client, daemon, "/api/identity", &[]).await;
 
     let cli_protocol = kb_core::sibling::SIBLING_PROTOCOL;
@@ -9820,7 +9911,7 @@ async fn doctor_cmd(
 }
 
 async fn schema_list_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/schemas", &[]).await?;
     if json {
         envelope::print_ok("kbc-api-schemas/1", &body, Vec::new(), false, None);
@@ -9840,7 +9931,7 @@ async fn schema_show_cmd(
     example_only: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/schemas/{name}"), &[]).await?;
     if json {
         envelope::print_ok(&format!("schema/{name}"), &body, Vec::new(), false, None);
@@ -9872,7 +9963,7 @@ async fn diff_cmd(
     to: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path), ("from", from)];
     if let Some(t) = to {
         q.push(("to", t));
@@ -9887,7 +9978,7 @@ async fn diff_cmd(
 }
 
 async fn commit_cmd(daemon: &str, repo: &str, sha: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -9941,7 +10032,7 @@ async fn file_history_cmd(
     before: Option<i64>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, String)> = vec![("repo", repo.to_string()), ("path", path.to_string())];
     if let Some(n) = limit {
         q.push(("limit", n.to_string()));
@@ -10009,7 +10100,7 @@ async fn stops_cmd(
     before: Option<i64>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, query) = file_stops_request(repo, path, limit, before);
     let body = get_json(&client, daemon, route, &as_query_pairs(&query)).await?;
     if json {
@@ -10054,7 +10145,7 @@ async fn stops_cmd(
 }
 
 async fn range_diff_cmd(daemon: &str, repo: &str, old: &str, new: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -10078,7 +10169,7 @@ async fn range_diff_cmd(daemon: &str, repo: &str, old: &str, new: &str, json: bo
 }
 
 async fn scopes_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/scopes", &[]).await?;
     if json {
         envelope::print_ok("scopes/1", &body, Vec::new(), false, None);
@@ -10100,7 +10191,7 @@ async fn scopes_cmd(daemon: &str, json: bool) -> Result<()> {
 }
 
 async fn doc_refs_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -10365,7 +10456,7 @@ fn resolve_repo_or_bail(
 /// configured repo) are both existing reads; this filters/re-counts their
 /// responses client-side.
 async fn brief_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let identity = get_json(&client, daemon, "/api/identity", &[]).await?;
     let repos: Vec<(String, String)> = identity["repos"]
         .as_array()
@@ -10474,7 +10565,7 @@ async fn brief_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
 }
 
 async fn review_impact_cmd(daemon: &str, id: i64, path: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -10491,7 +10582,7 @@ async fn review_impact_cmd(daemon: &str, id: i64, path: &str, json: bool) -> Res
 }
 
 async fn review_findings_recurrence_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -10533,7 +10624,7 @@ async fn review_findings_recurrence_cmd(daemon: &str, id: i64, json: bool) -> Re
 }
 
 async fn pr_reviews_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -10584,7 +10675,7 @@ async fn symbols_cmd(
     query: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo)];
     match (path, query) {
         (Some(p), None) => {
@@ -10672,7 +10763,7 @@ async fn search_files_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("q", q)];
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -10706,7 +10797,7 @@ async fn search_symbols_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("q", q)];
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -10738,7 +10829,7 @@ async fn search_text_cmd(
     case: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let regex_s = regex.to_string();
     let case_s = case.to_string();
     let query = [
@@ -10795,7 +10886,7 @@ async fn search_semantic_cmd(
     limit: Option<u32>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("q", q)];
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -10907,7 +10998,7 @@ async fn search_unified_cmd(
     // `get_json_warming_aware` also swaps in an honest "still warming"
     // message for a timeout specifically, rather than the default
     // "is kb-code-server running?".
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(SEARCH_CLIENT_TIMEOUT)
         .build()
         .context("build http client")?;
@@ -11252,7 +11343,7 @@ async fn search_transcripts_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("q", q)];
     if let Some(s) = session {
         query.push(("session", s));
@@ -11299,7 +11390,7 @@ async fn search_transcripts_cmd(
 }
 
 async fn transcripts_status_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/transcripts/status", &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -11326,7 +11417,7 @@ async fn blame_cmd(
     line_range: Option<(u32, u32)>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     if let Some(r) = rev {
         q.push(("ref", r));
@@ -11381,7 +11472,7 @@ async fn timeline_cmd(
     max: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path), ("line", &line_s)];
     let max_s = max.map(|m| m.to_string());
@@ -11414,7 +11505,7 @@ async fn timeline_cmd(
 /// `kb_code_server::join::ladder::Attribution`'s doc), never a placeholder
 /// for one that's absent.
 async fn join_cmd(daemon: &str, repo: &str, sha: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -11448,7 +11539,7 @@ async fn join_cmd(daemon: &str, repo: &str, sha: &str, json: bool) -> Result<()>
 /// prints one block per lane and ALWAYS prints a lane's caption when
 /// present (a lane section never hides its own degrade reason).
 async fn session_card_cmd(daemon: &str, sid: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("sid", sid)];
     if let Some(repo) = repo {
         q.push(("repo", repo));
@@ -11559,7 +11650,7 @@ async fn why_cmd(
     line: Option<u32>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     let line_s = line.map(|l| l.to_string());
     if let Some(l) = &line_s {
@@ -11668,7 +11759,7 @@ async fn story_cmd(
     symbol: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     if let Some(s) = symbol {
         q.push(("symbol", s));
@@ -11746,7 +11837,7 @@ async fn provenance_report_cmd(
     max_count: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo)];
     let max_s = max_count.map(|m| m.to_string());
     if let Some(m) = &max_s {
@@ -11839,7 +11930,7 @@ async fn session_diff_cmd(
     repo: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("session", session)];
     if let Some(r) = repo {
         q.push(("repo", r));
@@ -11934,7 +12025,7 @@ async fn session_diff_cmd(
 /// is a `degraded: true` stat in an otherwise-successful response, never a
 /// failure (the trailer arm still resolves purely locally).
 async fn backfill_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let repos: Vec<String> = match repo {
         Some(r) => vec![r.to_string()],
         None => {
@@ -11980,7 +12071,7 @@ async fn hotspots_cmd(
     scope: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, String)> = vec![("repo", repo.to_string())];
     if let Some(n) = limit {
         q.push(("limit", n.to_string()));
@@ -12033,7 +12124,7 @@ async fn coupling_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, String)> = vec![("repo", repo.to_string()), ("path", path.to_string())];
     if let Some(n) = limit {
         q.push(("limit", n.to_string()));
@@ -12067,7 +12158,7 @@ async fn coupling_cmd(
 }
 
 async fn owners_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -12103,7 +12194,7 @@ async fn owners_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<
 
 async fn age_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<()> {
     // blame can be slow on large files
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(Duration::from_secs(120))
         .build()
         .context("build http client")?;
@@ -12137,7 +12228,7 @@ async fn age_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<()>
 }
 
 async fn recipes_catalog_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/recipes", &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -12260,8 +12351,8 @@ fn recipe_path(declared: &str, slug: &str) -> String {
 /// that in `git blame` alone, and the CLI gave up while the server kept
 /// working. `behavioral_backfill_cmd` had already set the precedent for
 /// a long-op client; recipes did not adopt it until now.
-fn recipe_client() -> Result<reqwest::Client> {
-    client_builder()
+fn recipe_client(daemon: &str) -> Result<reqwest::Client> {
+    client_builder(daemon)
         .timeout(Duration::from_secs(600))
         .build()
         .context("build recipe http client")
@@ -12310,7 +12401,7 @@ async fn recipe_get(
 }
 
 async fn recipe_list_cmd(daemon: &str, repo: &str, intent: Option<&str>, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let (path, q) = recipe_catalog_request(repo);
     let body = recipe_get(&client, daemon, path, &query_pairs(&q)).await?;
     if json {
@@ -12362,7 +12453,7 @@ async fn recipe_list_cmd(daemon: &str, repo: &str, intent: Option<&str>, json: b
 }
 
 async fn recipe_show_cmd(daemon: &str, slug: &str, repo: &str, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let (declared, q) = recipe_show_request(repo);
     let body = recipe_get(
         &client,
@@ -12427,7 +12518,7 @@ async fn recipe_show_cmd(daemon: &str, slug: &str, repo: &str, json: bool) -> Re
 }
 
 async fn recipe_lint_cmd(daemon: &str, slug: &str, repo: &str, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let (declared, q) = recipe_lint_request(repo);
     let body = recipe_get(
         &client,
@@ -12484,7 +12575,7 @@ fn kv_pairs(prefix: &str, raw: &[String]) -> Result<Vec<(String, String)>> {
 }
 
 async fn recipe_run_cmd(args: RecipeRunArgs<'_>) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(args.daemon)?;
     let mut dotted = kv_pairs("p", args.p)?;
     dotted.extend(kv_pairs("ctx", args.ctx)?);
     let (declared, q) = recipe_run_request(args.repo, &dotted, args.scope, args.limit, args.view);
@@ -12724,7 +12815,7 @@ async fn recipe_new_cmd(
     if let Some(r) = repo {
         payload["repo"] = serde_json::json!(r);
     }
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/recipe/new", &payload).await?;
     if !status.is_success() {
         return Err(recipe_api_error(status, &body));
@@ -12742,7 +12833,7 @@ async fn recipe_new_cmd(
 }
 
 async fn recipe_trust_cmd(daemon: &str, slug: &str, repo: &str, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let (status, body) = post_json_raw(
         &client,
         daemon,
@@ -12766,7 +12857,7 @@ async fn recipe_trust_cmd(daemon: &str, slug: &str, repo: &str, json: bool) -> R
 }
 
 async fn recipe_replay_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let body = recipe_get(&client, daemon, &format!("/api/recipe/runs/{id}"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -12777,7 +12868,7 @@ async fn recipe_replay_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
 }
 
 async fn recipe_delete_cmd(daemon: &str, slug: &str, json: bool) -> Result<()> {
-    let client = recipe_client()?;
+    let client = recipe_client(daemon)?;
     let url = format!(
         "{}{}",
         daemon.trim_end_matches('/'),
@@ -12802,7 +12893,7 @@ async fn recipe_delete_cmd(daemon: &str, slug: &str, json: bool) -> Result<()> {
 }
 
 async fn behavioral_backfill_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(Duration::from_secs(600))
         .build()
         .context("build http client")?;
@@ -12865,7 +12956,7 @@ async fn behavioral_timeseries_cmd(
     weeks: Option<u32>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, String)> = vec![("repo", repo.to_string())];
     if let Some(p) = path {
         q.push(("path", p.to_string()));
@@ -12911,7 +13002,7 @@ async fn behavioral_timeseries_cmd(
 
 /// V3.4-C1 — `GET /api/canvas?repo=` (list only; no create/edit verbs).
 async fn canvas_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/canvas", &[("repo", repo)]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -13032,7 +13123,7 @@ fn board_path(declared: &str, slug: &str) -> String {
 }
 
 async fn board_list_cmd(daemon: &str, repo: &str, status: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = boards_list_request(repo, status);
     let body = get_json(&client, daemon, path, &query_pairs(&q)).await?;
     if json {
@@ -13070,7 +13161,7 @@ async fn board_show_cmd(
     live: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = board_get_request(repo, ctx, live);
     let path = board_path(declared, slug);
     let body = get_json(&client, daemon, &path, &query_pairs(&q)).await?;
@@ -13136,7 +13227,7 @@ async fn board_apply_cmd(
     let payload: serde_json::Value =
         serde_json::from_str(&text).context("parse the board document as JSON")?;
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = Vec::new();
     if dry_run {
         q.push(("dry_run", "1"));
@@ -13211,7 +13302,7 @@ async fn board_status_cmd(
     verb: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("{}/{verb}", board_path("/api/boards/{slug}", slug));
     let (status, body) = post_json_query_raw(
         &client,
@@ -13243,7 +13334,7 @@ async fn board_status_cmd(
 }
 
 async fn board_rm_cmd(daemon: &str, slug: &str, repo: &str) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = board_path("/api/boards/{slug}", slug);
     let (status, body) = delete_json_raw(&client, daemon, &path, &[("repo", repo)]).await?;
     if !status.is_success() {
@@ -13271,7 +13362,7 @@ async fn board_export_cmd(
             kb_code_server::boards::export::FORMATS.join(", ")
         );
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = board_export_request(repo, format, base);
     let path = format!("{}/export", board_path("/api/boards/{slug}", slug));
     debug_assert!(declared.ends_with("/export"));
@@ -13436,7 +13527,7 @@ fn percent_encode_segment(v: &str) -> String {
 }
 
 async fn tour_list_cmd(daemon: &str, repo: &str, status: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = tours_list_request(repo, status);
     let body = get_json(&client, daemon, path, &query_pairs(&q)).await?;
     if json {
@@ -13466,7 +13557,7 @@ async fn tour_list_cmd(daemon: &str, repo: &str, status: Option<&str>, json: boo
 }
 
 async fn tour_show_cmd(daemon: &str, slug: &str, repo: &str, ctx: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = tour_get_request(repo, ctx);
     let path = tour_path(declared, slug);
     let body = get_json(&client, daemon, &path, &query_pairs(&q)).await?;
@@ -13524,7 +13615,7 @@ async fn tour_apply_cmd(
     let text = read_document(from_file, stdin, "tour document")?;
     let payload: serde_json::Value =
         serde_json::from_str(&text).context("parse the tour document as JSON")?;
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = Vec::new();
     if dry_run {
         q.push(("dry_run", "1"));
@@ -13598,7 +13689,7 @@ async fn tour_pack_cmd(
     budget: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = tour_pack_request(repo, budget);
     let path = tour_path(declared, slug);
     let body = get_json(&client, daemon, &path, &query_pairs(&q)).await?;
@@ -13645,7 +13736,7 @@ async fn tour_export_cmd(
             kb_code_server::tours::export::FORMATS.join(", ")
         );
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = tour_export_request(repo, format);
     debug_assert!(declared.ends_with("/export"));
     let path = tour_path(declared, slug);
@@ -13674,7 +13765,7 @@ async fn tour_export_cmd(
 }
 
 async fn tour_rm_cmd(daemon: &str, slug: &str, repo: &str) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = tour_path(kb_code_server::tours::TOUR_GET_ROUTE.path, slug);
     let (status, body) = delete_json_raw(&client, daemon, &path, &[("repo", repo)]).await?;
     if !status.is_success() {
@@ -13704,7 +13795,7 @@ fn print_trail_state(body: &serde_json::Value) {
 }
 
 async fn trail_state_cmd(daemon: &str, mode: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = match mode {
         None => {
             let (path, q) = trails_state_request();
@@ -13729,7 +13820,7 @@ async fn trail_state_cmd(daemon: &str, mode: Option<&str>, json: bool) -> Result
 }
 
 async fn trail_list_cmd(daemon: &str, repo: &str, limit: Option<usize>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = trails_list_request(repo, limit);
     let (status, body) = get_json_raw(&client, daemon, path, &query_pairs(&q)).await?;
     if !status.is_success() {
@@ -13777,7 +13868,7 @@ async fn trail_show_cmd(
     notes: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = trail_get_request(repo, from, notes);
     let path = trail_path(declared, id);
     let (status, body) = get_json_raw(&client, daemon, &path, &query_pairs(&q)).await?;
@@ -13839,7 +13930,7 @@ fn print_trail_notes(body: &serde_json::Value) {
 }
 
 async fn trail_notes_cmd(daemon: &str, id: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (declared, q) = trail_get_request(repo, None, true);
     let path = trail_path(declared, id);
     let (status, body) = get_json_raw(&client, daemon, &path, &query_pairs(&q)).await?;
@@ -13870,7 +13961,7 @@ async fn trail_aggregate_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = trails_aggregate_request(repo, since, until, limit);
     let body = get_json(&client, daemon, path, &query_pairs(&q)).await?;
     if json {
@@ -13925,7 +14016,7 @@ async fn trail_purge_cmd(
              window)"
         );
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut payload = serde_json::json!({ "repo": repo });
     if let Some(b) = before {
         payload["before"] = serde_json::json!(b);
@@ -13960,7 +14051,7 @@ async fn trail_fork_cmd(
     title: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("{}/fork", trail_path("/api/trails/{id}", id));
     let mut payload = serde_json::json!({ "repo": repo, "from_ordinal": from });
     if let Some(t) = title {
@@ -13996,7 +14087,7 @@ async fn trail_author_cmd(
     let text = read_document(from_file, stdin, "trail document")?;
     let payload: serde_json::Value =
         serde_json::from_str(&text).context("parse the trail document as JSON")?;
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/trails", &payload).await?;
     if !status.is_success() {
         return Err(loopback_or_api_error("trail author", daemon, status, &body));
@@ -14023,7 +14114,7 @@ async fn board_sweep_cmd(
     check: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = board_sweep_request(repo, slug);
     let body = get_json(&client, daemon, path, &query_pairs(&q)).await?;
     let drifted = body["drifted"].as_bool().unwrap_or(false);
@@ -14106,12 +14197,12 @@ async fn get_json_raw(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("GET {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("GET", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("GET", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -14129,7 +14220,7 @@ async fn put_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PUT {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PUT", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14198,7 +14289,7 @@ async fn doclens_show_cmd(
     state: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("kb", kb), ("doc", doc)];
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -14340,7 +14431,7 @@ async fn doclens_show_cmd(
 }
 
 async fn doclens_repos_cmd(daemon: &str, kb: &str, doc: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = get_json_raw(
         &client,
         daemon,
@@ -14404,7 +14495,7 @@ async fn doclens_repos_cmd(daemon: &str, kb: &str, doc: &str, json: bool) -> Res
 }
 
 async fn doclens_pin_cmd(daemon: &str, kb: &str, doc: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = put_json_raw(
         &client,
         daemon,
@@ -14445,7 +14536,7 @@ async fn delete_json_raw(
         .query(query)
         .send()
         .await
-        .with_context(|| format!("DELETE {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("DELETE", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let body = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
@@ -14464,7 +14555,7 @@ async fn delete_json_body_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("DELETE {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("DELETE", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14487,7 +14578,7 @@ async fn doclens_pins_list(
 }
 
 async fn doclens_pins_cmd(daemon: &str, kb: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = doclens_pins_list(&client, daemon, kb).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -14528,7 +14619,7 @@ async fn doclens_pins_cmd(daemon: &str, kb: Option<&str>, json: bool) -> Result<
 }
 
 async fn doclens_unpin_cmd(daemon: &str, kb: &str, doc: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     // Asked BEFORE the delete purely so the human output can be honest: the
     // route answers `204` either way (idempotent by design), so there is no
     // other way to distinguish "forgotten" from "there was nothing to
@@ -14607,7 +14698,7 @@ fn print_doclens_sync_stats(body: &serde_json::Value) -> String {
 }
 
 async fn doclens_sync_cmd(daemon: &str, force: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(
         &client,
         daemon,
@@ -14689,7 +14780,7 @@ async fn post_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14759,7 +14850,7 @@ async fn post_json_query_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("POST {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("POST", &url, daemon, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, json_body_or_null(&text)))
@@ -14781,12 +14872,12 @@ async fn patch_json_raw(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PATCH {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PATCH", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("PATCH", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -14876,7 +14967,7 @@ async fn annotations_cmd(
     all: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -14944,7 +15035,7 @@ async fn annotations_open_cmd(
     path_prefix: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("repo", repo)];
     if let Some(i) = intent {
         query.push(("intent", i));
@@ -15107,7 +15198,7 @@ async fn annotate_create_cmd(
         payload["side"] = serde_json::json!(s);
     }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/annotations", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15156,7 +15247,7 @@ async fn annotate_reply_cmd(
     if let Some(i) = intent {
         payload["intent"] = serde_json::json!(i);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/annotations", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15185,7 +15276,7 @@ async fn annotate_patch_cmd(
     what: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = patch_json_raw(&client, daemon, id, &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15229,11 +15320,17 @@ async fn annotate_reopen_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
 }
 
 /// `kb-code annotate edit <ID> -m BODY` — D3: `PATCH {body:BODY}`.
-async fn annotate_edit_cmd(daemon: &str, id: &str, message: &str, json: bool) -> Result<()> {
+async fn annotate_edit_cmd(
+    daemon: &str,
+    id: &str,
+    message: &str,
+    author: &str,
+    json: bool,
+) -> Result<()> {
     annotate_patch_cmd(
         daemon,
         id,
-        serde_json::json!({ "body": message }),
+        serde_json::json!({ "body": message, "author": author }),
         "edited",
         json,
     )
@@ -15242,12 +15339,18 @@ async fn annotate_edit_cmd(daemon: &str, id: &str, message: &str, json: bool) ->
 
 /// `kb-code annotate set-intent <ID> <INTENT>` — D3: `PATCH {intent:
 /// INTENT}`, `INTENT` vocab-gated client-side before the round trip.
-async fn annotate_set_intent_cmd(daemon: &str, id: &str, intent: &str, json: bool) -> Result<()> {
+async fn annotate_set_intent_cmd(
+    daemon: &str,
+    id: &str,
+    intent: &str,
+    author: &str,
+    json: bool,
+) -> Result<()> {
     require_valid_intent(intent)?;
     annotate_patch_cmd(
         daemon,
         id,
-        serde_json::json!({ "intent": intent }),
+        serde_json::json!({ "intent": intent, "author": author }),
         "set intent on",
         json,
     )
@@ -15271,7 +15374,7 @@ async fn annotate_delete_cmd(daemon: &str, id: &str, yes: bool, json: bool) -> R
         }
     }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let url = format!("{}/api/annotations/{id}", daemon.trim_end_matches('/'));
     let resp = client
         .delete(&url)
@@ -15321,7 +15424,7 @@ async fn annotate_bind_cmd(
     if let Some(s) = side {
         payload["side"] = serde_json::json!(s);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = put_json_raw(
         &client,
         daemon,
@@ -15354,7 +15457,7 @@ async fn annotate_bind_cmd(
 /// /api/annotations/{id}/review`. Idempotent — always 200s with the
 /// (possibly already-unscoped) view.
 async fn annotate_unbind_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = delete_json_raw(
         &client,
         daemon,
@@ -15388,7 +15491,7 @@ async fn annotate_unbind_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
 /// the structured path list the route actually returns IS the answer here,
 /// and a 409 has to be recognised as a 409 rather than flattened.
 async fn checkout_cmd(daemon: &str, repo: &str, target: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let url = format!("{}/api/checkout", daemon.trim_end_matches('/'));
     let resp = client
         .post(&url)
@@ -15447,7 +15550,7 @@ async fn map_cmd(
     budget: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", dir)];
     let budget_s = budget.map(|b| b.to_string());
     if let Some(b) = &budget_s {
@@ -15486,7 +15589,7 @@ async fn pack_cmd(
     budget: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let resolved_set: Option<String> = match set {
         Some(s) => Some(resolve_set_id(&client, daemon, repo, s).await?),
         None => None,
@@ -15646,7 +15749,7 @@ async fn review_start_cmd(
     if let Some(s) = session {
         payload["session_id"] = serde_json::json!(s);
     }
-    let client = capture_client()?;
+    let client = capture_client(daemon)?;
     let (status, body) = post_json_job(
         &client,
         daemon,
@@ -15679,7 +15782,7 @@ async fn review_start_cmd(
 }
 
 async fn review_list_cmd(daemon: &str, repo: &str, state: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q = vec![("repo", repo)];
     if let Some(s) = state {
         q.push(("state", s));
@@ -15712,7 +15815,7 @@ async fn review_list_cmd(daemon: &str, repo: &str, state: Option<&str>, json: bo
 }
 
 async fn review_map_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}/map"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15773,7 +15876,7 @@ async fn review_map_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
 }
 
 async fn review_order_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -15822,7 +15925,7 @@ async fn review_order_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
 }
 
 async fn review_risk_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}/risk"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15891,7 +15994,7 @@ async fn review_risk_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
 }
 
 async fn review_show_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -15927,7 +16030,7 @@ async fn review_snapshot_cmd(
     no_fetch: bool,
     json: bool,
 ) -> Result<()> {
-    let client = capture_client()?;
+    let client = capture_client(daemon)?;
     let mut payload = serde_json::json!({});
     if force {
         payload["force"] = serde_json::json!(true);
@@ -15988,7 +16091,7 @@ async fn review_snapshot_cmd(
 }
 
 async fn review_files_cmd(daemon: &str, id: i64, ps: Option<i64>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("/api/reviews/{id}/files");
     let body = match ps {
         Some(n) => {
@@ -16038,7 +16141,7 @@ async fn review_files_cmd(daemon: &str, id: i64, ps: Option<i64>, json: bool) ->
 }
 
 async fn review_interdiff_cmd(daemon: &str, id: i64, from: i64, to: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let from_s = from.to_string();
     let to_s = to.to_string();
     let body = get_json(
@@ -16091,7 +16194,7 @@ async fn review_viewed_cmd(
     blob_sha: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     if unset {
         let enc = urlencoding_path(path);
         let url = format!(
@@ -16165,7 +16268,7 @@ fn urlencoding_path(path: &str) -> String {
 }
 
 async fn review_close_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = patch_json_path(
         &client,
         daemon,
@@ -16192,7 +16295,7 @@ async fn review_close_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
 }
 
 async fn review_reopen_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = patch_json_path(
         &client,
         daemon,
@@ -16246,7 +16349,7 @@ async fn review_delete_cmd(
         }
         std::process::exit(envelope::EXIT_USAGE);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = Vec::new();
     if force {
         query.push(("force", "1"));
@@ -16299,7 +16402,7 @@ async fn review_delete_cmd(
 }
 
 async fn review_refs_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = review_refs_list_request(repo);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -16328,7 +16431,7 @@ async fn review_refs_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()
 }
 
 async fn review_refs_gc_cmd(daemon: &str, repo: &str, apply: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let dry = if apply { "0" } else { "1" };
     let (status, body) = post_json_query_raw(
         &client,
@@ -16396,7 +16499,7 @@ async fn review_refs_gc_cmd(daemon: &str, repo: &str, apply: bool, json: bool) -
 }
 
 async fn review_gc_cmd(daemon: &str, review: Option<i64>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut payload = serde_json::json!({});
     if let Some(id) = review {
         payload["review_id"] = serde_json::json!(id);
@@ -16424,7 +16527,7 @@ async fn branches_cmd(daemon: &str, repo: &str, sort: &str, json: bool) -> Resul
     if sort != "name" && sort != "suggested" {
         anyhow::bail!("--sort must be name or suggested, got {sort:?}");
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -16520,7 +16623,7 @@ fn branch_favourites_request(repo: &str) -> (&'static str, Vec<(&'static str, St
 }
 
 async fn branch_facts_cmd(daemon: &str, args: &BranchFactsArgs, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = branch_facts_request(args);
     let body = get_json(&client, daemon, path, &as_query_pairs(&q)).await?;
     if json {
@@ -16691,7 +16794,7 @@ async fn branch_conflicts_cmd(
     query: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, q) = branch_conflicts_request(repo, against, limit, query);
     let body = get_json(&client, daemon, path, &as_query_pairs(&q)).await?;
     if json {
@@ -16747,7 +16850,7 @@ async fn branch_fav_cmd(
     off: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let Some(ref_name) = ref_name else {
         if off {
             anyhow::bail!("--off needs a --ref to unstar");
@@ -16808,7 +16911,7 @@ async fn branch_review_cmd(
     title: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut payload = serde_json::json!({
         "repo": repo,
         "ref": ref_name,
@@ -16932,7 +17035,7 @@ async fn compare_cmd(
     three_dot: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let three = if three_dot { "true" } else { "false" };
     let body = get_json(
         &client,
@@ -17007,7 +17110,7 @@ async fn merge_check_cmd(
     to: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let from_owned;
     let from = match from {
         Some(f) => f,
@@ -17052,7 +17155,7 @@ async fn merge_check_cmd(
 }
 
 async fn repo_state_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/repo-state", &[("repo", repo)]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -17094,7 +17197,7 @@ async fn review_comments_cmd(
     all: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(p) = ps {
         query.push(("ps", p));
@@ -17260,7 +17363,7 @@ async fn review_verdict_cmd(
     if !clear && state.is_none() {
         anyhow::bail!("review verdict: pass approve|request-changes|comment, or --clear");
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("/api/reviews/{id}/verdict");
     let (status, body) = if clear {
         delete_json_raw(&client, daemon, &path, &[]).await?
@@ -17304,7 +17407,7 @@ async fn review_verdict_cmd(
 /// counts — never the full thread/suggestion bodies (`review comments`
 /// already owns that view).
 async fn review_distill_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}/distill"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -17403,6 +17506,12 @@ async fn review_start_pr_cmd(
     }
     let mut gh_token: Option<String> = None;
     if gh_token_from_cli {
+        if !token::is_loopback_daemon(daemon) {
+            anyhow::bail!(
+                "--gh-token-from-cli sends your GitHub token to the daemon, so it needs a daemon \
+                 on this machine; {daemon} is not one"
+            );
+        }
         let out = std::process::Command::new("gh")
             .args(["auth", "token"])
             .output()
@@ -17449,7 +17558,7 @@ async fn review_start_pr_cmd(
     // V76-R1a — 600 s for THIS verb (the daemon-side fetch outlives
     // `http_client`'s 10 s on a cold mirror); every other verb keeps its
     // own timeout. `recipe_client`'s precedent, second instance.
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(START_PR_CLIENT_TIMEOUT)
         .build()
         .context("build start-pr http client")?;
@@ -17784,7 +17893,7 @@ async fn review_report_cmd(
     kb: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("/api/reviews/{id}/report");
     if set {
         let Some(p) = from_file else {
@@ -18237,7 +18346,7 @@ fn html_escape(s: &str) -> String {
 /// `kb-code review artifact ID [--json]` — `GET /api/reviews/{id}/artifact`
 /// (design doc §2 row 7). Live, unpersisted.
 async fn review_artifact_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}/artifact"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -18274,7 +18383,7 @@ async fn review_set_artifact_cmd(
     doc_id: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let payload = serde_json::json!({
         "artifact_hint_kb": kb,
         "artifact_hint_id": doc_id,
@@ -18337,7 +18446,7 @@ async fn review_findings_import_cmd(
         payload["mode"] = serde_json::json!(m);
     }
     set_author_if_absent(&mut payload, author);
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("/api/reviews/{id}/findings/import");
     let (status, body) = post_json_raw(&client, daemon, &path, &payload).await?;
     if json {
@@ -18491,7 +18600,7 @@ async fn review_compose_cmd(args: ReviewComposeArgs) -> Result<()> {
     };
     let mut payload = payload;
     set_author_if_absent(&mut payload, &author);
-    let client0 = http_client()?;
+    let client0 = http_client(&daemon)?;
     if slugify {
         // RS-U10a — the doc form's sidecar rides under `findings_v2`; the
         // V0 body carries `findings.findings[]`.
@@ -18516,7 +18625,7 @@ async fn review_compose_cmd(args: ReviewComposeArgs) -> Result<()> {
         }
     }
 
-    let client = http_client()?;
+    let client = http_client(&daemon)?;
     let path = format!("/api/reviews/{id}/compose");
     let (status, body) = post_json_raw(&client, &daemon, &path, &payload).await?;
     if json {
@@ -18618,7 +18727,7 @@ async fn review_doc_cmd(
     resolve: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (template, query) = review_doc_request(ps, resolve);
     let path = fill_review_id(template, id);
     let body = get_json(&client, daemon, &path, &as_query_pairs(&query)).await?;
@@ -18705,7 +18814,7 @@ async fn review_lint_cmd(
     ps: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = match doc {
         Some(doc_path) => {
             let doc_md = std::fs::read_to_string(doc_path)
@@ -18774,7 +18883,7 @@ async fn review_render_cmd(
     ps: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = match template {
         Some(t) => {
             let text = std::fs::read_to_string(t)
@@ -18854,7 +18963,7 @@ async fn review_findings_list_cmd(
     all: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(p) = ps {
         query.push(("ps", p));
@@ -19061,7 +19170,7 @@ async fn review_findings_add_cmd(
         payload["evidence"] = ev;
     }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let route_path = format!("/api/reviews/{id}/findings");
     let (status, body) = post_json_raw(&client, daemon, &route_path, &payload).await?;
     if json {
@@ -19158,7 +19267,7 @@ async fn review_findings_reanchor_cmd(
     if let Some(n) = ps {
         payload["ps"] = serde_json::json!(n);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let route = format!("/api/reviews/{id}/findings/{slug}/reanchor");
     let (status, body) = post_json_raw(&client, daemon, &route, &payload).await?;
     if json {
@@ -19205,7 +19314,7 @@ async fn review_disposition_cmd(
     note: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = format!("/api/reviews/{id}/findings/{slug}/disposition");
     let (status, body) = if action == "clear" {
         delete_json_raw(&client, daemon, &path, &[]).await?
@@ -19249,7 +19358,7 @@ async fn review_disposition_cmd(
 /// (design doc §2 row 12). The LOCAL half always prints; the LIVE half
 /// prints `unavailable (<reason>)` when the daemon reports one.
 async fn review_pr_status_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -19306,7 +19415,7 @@ async fn review_inbox_cmd(
     if repo.is_some() == all_repos {
         anyhow::bail!("review inbox: pass exactly one of --repo NAME or --all-repos");
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -19399,7 +19508,7 @@ fn review_timeline_request(opts: &TimelineOpts) -> (&'static str, Vec<(&'static 
 /// `kb-code review timeline ID […]` — `GET /api/reviews/{id}/timeline`
 /// (`review-timeline/2`, V73-K3).
 async fn review_timeline_cmd(daemon: &str, id: i64, opts: &TimelineOpts, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = review_timeline_request(opts);
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let body = get_json(&client, daemon, &fill_review_id(path, id), &query).await?;
@@ -19457,7 +19566,7 @@ async fn review_pseudo_cmd(
     ps: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     // Through the contract's own builders, so the verb and
     // `cli_requests_send_every_param_their_route_requires` share ONE
     // spelling of each path and its params.
@@ -19521,7 +19630,7 @@ async fn review_turns_cmd(
     ps: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (template, query) = review_turns_request(ps);
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let path = fill_review_id(template, id).replace("{hunk}", hunk);
@@ -19768,7 +19877,7 @@ async fn claim_add_cmd(daemon: &str, args: ClaimAddArgs, json: bool) -> Result<(
         "blob_sha": args.blob_sha,
         "review_id": args.review,
     });
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/claims", &payload).await?;
     if !status.is_success() {
         return Err(loopback_or_api_error("claim add", daemon, status, &body));
@@ -19782,7 +19891,7 @@ async fn claim_add_cmd(daemon: &str, args: ClaimAddArgs, json: bool) -> Result<(
 }
 
 async fn claim_list_cmd(daemon: &str, args: &ClaimListArgs, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = claims_request(args);
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let body = get_json(&client, daemon, path, &query).await?;
@@ -19807,7 +19916,7 @@ async fn claim_list_cmd(daemon: &str, args: &ClaimListArgs, json: bool) -> Resul
 }
 
 async fn claim_show_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/claims/{id}"), &[]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -19890,7 +19999,7 @@ fn format_timeline_detail(e: &serde_json::Value) -> String {
 /// truth (nothing persisted); the human-output tail prints an `unavailable`
 /// line when the daemon reports one, same convention as `review pr-status`.
 async fn review_github_threads_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -19975,7 +20084,7 @@ async fn review_sweep_cmd(
     if let Some(r) = repo {
         payload["repo"] = serde_json::json!(r);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/reviews/sweep", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -20045,7 +20154,7 @@ async fn review_analytics_cmd(
     to: Option<i64>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(r) = repo {
         query.push(("repo", r));
@@ -20141,7 +20250,7 @@ async fn review_export_github_cmd(
     include_orphaned_as_general: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let finding_slugs = if finding.is_empty() {
         None
     } else {
@@ -20246,7 +20355,7 @@ async fn review_publish_cmd(
     review_id: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     if verdict {
         if slug.is_some() {
             anyhow::bail!("review publish: pass SLUG or --verdict, not both");
@@ -20302,7 +20411,7 @@ async fn review_publish_cmd(
 /// `kb-code pr list --repo R [--json]` — `GET /api/prs` (existing route;
 /// zero CLI coverage before PRR-R2).
 async fn pr_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/prs", &[("repo", repo)]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -20328,7 +20437,7 @@ async fn pr_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
 /// `kb-code pr show N --repo R [--json]` — `GET /api/prs/{n}` (PRR-R2,
 /// design doc §2 row 2).
 async fn pr_show_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -20378,7 +20487,7 @@ async fn pr_show_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Resul
 /// `kb-code pr checks N --repo R [--json]` — `GET /api/prs/{n}/checks`
 /// (PRR-R2, design doc §2 row 3).
 async fn pr_checks_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -20413,7 +20522,7 @@ async fn pr_checks_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Res
 /// `kb-code pr comments N --repo R [--json]` — `GET /api/prs/{n}/comments`
 /// (existing route; zero CLI coverage before PRR-R2).
 async fn pr_comments_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -20448,7 +20557,7 @@ async fn pr_comments_cmd(daemon: &str, repo: &str, number: u64, json: bool) -> R
 /// `kb-code pr fetch N --repo R [--json]` — `POST /api/prs/fetch` (existing
 /// route; zero CLI coverage before PRR-R2). LOOPBACK-ONLY.
 async fn pr_fetch_cmd(daemon: &str, repo: &str, number: u32, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(
         &client,
         daemon,
@@ -20485,7 +20594,7 @@ async fn suggest_put_cmd(
             .with_context(|| format!("read --from-file {}", p.display()))?,
         _ => anyhow::bail!("kb-code suggest: pass -m TEXT or --from-file F"),
     };
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = put_json_raw(
         &client,
         daemon,
@@ -20514,7 +20623,7 @@ async fn suggest_put_cmd(
 }
 
 async fn suggest_list_cmd(daemon: &str, review: i64, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -20544,8 +20653,9 @@ async fn suggest_list_cmd(daemon: &str, review: i64, json: bool) -> Result<()> {
             "pending"
         };
         println!(
-            "{}  {}:{}  {status}  {}",
+            "{}@{}  {}:{}  {status}  {}",
             s["id"].as_str().unwrap_or("?"),
+            s["digest"].as_str().unwrap_or("?"),
             s["path"].as_str().unwrap_or("?"),
             s["line"]
                 .as_u64()
@@ -20582,6 +20692,7 @@ fn suggestions_from_comments(body: &serde_json::Value) -> Vec<serde_json::Value>
                 "author": c["author"],
                 "intent": c["intent"],
                 "body": c["body"],
+                "digest": sug["digest"],
                 "replacement": sug["replacement"],
                 "original": sug["original"],
                 "applied": sug["applied"],
@@ -20592,13 +20703,60 @@ fn suggestions_from_comments(body: &serde_json::Value) -> Vec<serde_json::Value>
     out
 }
 
-async fn suggest_apply_cmd(daemon: &str, id: &str, resolve: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+/// How much of each side of a change `suggest apply <ID>` prints.
+const APPLY_PREVIEW_LINES: usize = 200;
+
+/// `ID@DIGEST` into its parts; a bare id has no digest.
+fn split_suggestion_ref(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('@') {
+        Some((id, digest)) if !digest.is_empty() => (id, Some(digest)),
+        Some((id, _)) => (id, None),
+        None => (arg, None),
+    }
+}
+
+/// The id and digest to apply for one argument. Without a digest the stored
+/// suggestion is read and printed on stderr first, so what is applied is
+/// always what this command (or its caller) showed.
+async fn reviewed_suggestion(
+    client: &reqwest::Client,
+    daemon: &str,
+    arg: &str,
+) -> Result<(String, String)> {
+    let (id, digest) = split_suggestion_ref(arg);
+    if let Some(digest) = digest {
+        return Ok((id.to_string(), digest.to_string()));
+    }
+    let path = format!("/api/annotations/{id}/suggestion");
+    let (status, body) = get_json_raw(client, daemon, &path, &[]).await?;
+    if !status.is_success() {
+        return Err(annotation_api_error(
+            &format!("read suggestion on {id:?}"),
+            status,
+            &body,
+        ));
+    }
+    let digest = body["digest"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("the daemon sent no digest for the suggestion on {id:?}"))?;
+    let side =
+        |key: &str| format_capped_lines(body[key].as_str().unwrap_or(""), APPLY_PREVIEW_LINES);
+    eprint!(
+        "{id}@{digest}\n--- replaces\n{}--- with\n{}",
+        side("original"),
+        side("replacement")
+    );
+    Ok((id.to_string(), digest.to_string()))
+}
+
+async fn suggest_apply_cmd(daemon: &str, arg: &str, resolve: bool, json: bool) -> Result<()> {
+    let client = http_client(daemon)?;
+    let (id, digest) = reviewed_suggestion(&client, daemon, arg).await?;
     let (status, body) = post_json_raw(
         &client,
         daemon,
         &format!("/api/annotations/{id}/apply"),
-        &serde_json::json!({ "resolve": resolve }),
+        &serde_json::json!({ "digest": digest, "resolve": resolve }),
     )
     .await?;
     if json {
@@ -20640,8 +20798,16 @@ async fn suggest_apply_cmd(daemon: &str, id: &str, resolve: bool, json: bool) ->
     Ok(())
 }
 
-/// 409 expected/found, line-by-line, ≤20 lines each side.
+/// 409 expected/found, line-by-line, ≤20 lines each side. A conflict that is
+/// not about the file's text (the suggestion changed since it was reviewed)
+/// carries no sides and is just its message.
 fn format_apply_drift(body: &serde_json::Value) -> String {
+    if body.get("expected").is_none() {
+        return format!(
+            "suggestion apply conflict: {}\n",
+            body["error"].as_str().unwrap_or("(no error message)")
+        );
+    }
     let expected = body["expected"].as_str().unwrap_or("");
     let found = body["found"].as_str().unwrap_or("");
     let line = body["resolved_line"].as_u64().unwrap_or(0);
@@ -20672,7 +20838,7 @@ fn format_capped_lines(text: &str, cap: usize) -> String {
 }
 
 async fn suggest_drop_cmd(daemon: &str, id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = delete_json_raw(
         &client,
         daemon,
@@ -20710,12 +20876,23 @@ async fn suggest_apply_batch_cmd(
     resolve: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
+    let mut annotation_ids = Vec::with_capacity(ids.len());
+    let mut digests = serde_json::Map::new();
+    for arg in ids {
+        let (id, digest) = reviewed_suggestion(&client, daemon, arg).await?;
+        digests.insert(id.clone(), serde_json::Value::String(digest));
+        annotation_ids.push(id);
+    }
     let (status, body) = post_json_raw(
         &client,
         daemon,
         "/api/annotations/apply-batch",
-        &serde_json::json!({ "annotation_ids": ids, "resolve_threads": resolve }),
+        &serde_json::json!({
+            "annotation_ids": annotation_ids,
+            "digests": digests,
+            "resolve_threads": resolve,
+        }),
     )
     .await?;
     if json {
@@ -20810,7 +20987,7 @@ async fn annotate_batch_cmd(
         anyhow::bail!("batch file must be a JSON array of ops or {{\"ops\": […]}}");
     };
     stamp_batch_authors(&mut ops, author);
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(
         &client,
         daemon,
@@ -20858,12 +21035,12 @@ async fn patch_json_path(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("PATCH {url} — is kb-code-server running at {daemon}?"))?;
+        .map_err(|e| send_error("PATCH", &url, daemon, e))?;
     let status = resp.status();
     let body = resp
         .json()
         .await
-        .with_context(|| format!("parse {url} response as JSON"))?;
+        .map_err(|e| body_error("PATCH", &url, daemon, e))?;
     Ok((status, body))
 }
 
@@ -20936,7 +21113,7 @@ async fn resolve_set_id(
 /// `--repo` is omitted, list every configured repo's bookmarks (one
 /// `GET /api/repos` then one bookmarks call per name).
 async fn bookmarks_list_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let repos: Vec<String> = match repo {
         Some(r) => vec![r.to_string()],
         None => {
@@ -21019,7 +21196,7 @@ async fn bookmark_create_cmd(
     if let Some(n) = note {
         payload["note"] = serde_json::json!(n);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/bookmarks", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -21045,7 +21222,7 @@ async fn bookmark_rm_cmd(
     id_or_mnemonic: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = if let Ok(n) = id_or_mnemonic.parse::<i64>() {
         n
     } else {
@@ -21102,7 +21279,7 @@ async fn todos_list_cmd(
     path_prefix: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let repos: Vec<String> = match repo {
         Some(r) => vec![r.to_string()],
         None => {
@@ -21235,7 +21412,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             daemon,
             json,
         } => {
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let (route, query) = comments_list_request(
                 &repo,
                 path.as_deref(),
@@ -21261,7 +21438,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             json,
         } => {
             let (path, line) = parse_comment_address(&target)?;
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let (route, query) = comments_file_request(&repo, &path);
             let body = get_json(&client, &daemon, route, &as_query_pairs(&query)).await?;
             let empty = Vec::new();
@@ -21311,7 +21488,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             daemon,
             json,
         } => {
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let (route, query) = comments_file_request(&repo, &path);
             let body = get_json(&client, &daemon, route, &as_query_pairs(&query)).await?;
             if json {
@@ -21327,7 +21504,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             Ok(())
         }
         CommentsCmd::Summary { repo, daemon, json } => {
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let (route, query) = comments_summary_request(&repo);
             let body = get_json(&client, &daemon, route, &as_query_pairs(&query)).await?;
             if json {
@@ -21360,7 +21537,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             daemon,
             json,
         } => {
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let mut lanes = Vec::new();
             // The lane list is the SERVER's own `ACTIONABLE_STATES`, not a
             // restatement of it — a state added there shows up here with no
@@ -21410,7 +21587,7 @@ async fn comments_cmd(cmd: CommentsCmd) -> Result<()> {
             Ok(())
         }
         CommentsCmd::Keywords { daemon, json } => {
-            let client = http_client()?;
+            let client = http_client(&daemon)?;
             let (route, query) = comments_keywords_request();
             let body = get_json(&client, &daemon, route, &as_query_pairs(&query)).await?;
             if json {
@@ -21569,7 +21746,7 @@ fn print_comment_basis(body: &serde_json::Value) {
 
 /// `kb-code set list --repo R` — `GET /api/sets?repo=`.
 async fn set_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/sets", &[("repo", repo)]).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -21623,7 +21800,7 @@ fn print_set_view(body: &serde_json::Value) {
 
 /// `kb-code set show <NAME-OR-ID> --repo R` — `GET /api/sets/{id}`.
 async fn set_show_cmd(daemon: &str, repo: &str, name_or_id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_set_id(&client, daemon, repo, name_or_id).await?;
     let body = get_json(&client, daemon, &format!("/api/sets/{id}"), &[]).await?;
     if json {
@@ -21655,7 +21832,7 @@ async fn set_create_cmd(
     if let Some(d) = description {
         payload["description"] = serde_json::json!(d);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/sets", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -21684,7 +21861,7 @@ async fn set_add_cmd(
     json: bool,
 ) -> Result<()> {
     let (path, start, end) = parse_span_arg(span);
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_set_id(&client, daemon, repo, name_or_id).await?;
     let payload = span_json(&path, start, end, git_ref, note);
     let (status, body) =
@@ -21713,7 +21890,7 @@ async fn set_rm_cmd(
     ordinal: usize,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_set_id(&client, daemon, repo, name_or_id).await?;
     let current = get_json(&client, daemon, &format!("/api/sets/{id}"), &[]).await?;
     let mut spans: Vec<serde_json::Value> =
@@ -21759,7 +21936,7 @@ async fn set_delete_cmd(
         }
     }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_set_id(&client, daemon, repo, name_or_id).await?;
     let url = format!("{}/api/sets/{id}", daemon.trim_end_matches('/'));
     let resp = client
@@ -21805,7 +21982,7 @@ async fn set_from_session_cmd(
     if let Some(n) = name {
         payload["name"] = serde_json::json!(n);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/sets/from-session", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -21844,7 +22021,7 @@ async fn set_from_doc_cmd(
     if let Some(n) = name {
         payload["name"] = serde_json::json!(n);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/sets/from-doc", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -21927,7 +22104,7 @@ async fn scip_ingest_core(
         }));
     }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut docs_received = 0u64;
     let mut docs_accepted = 0u64;
     let mut occurrences_written = 0u64;
@@ -22051,18 +22228,44 @@ fn run_indexer_blocking(
     }
 }
 
-/// `kb-code scip run [--repo NAME | --all] [--dry-run] [--timeout-secs N]`
+/// Ask before running a command the daemon named. The caller has already
+/// printed it. Refuses, rather than assuming yes, when nobody can answer.
+fn confirm_indexer_run(yes: bool) -> Result<bool> {
+    use std::io::IsTerminal;
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "kb-code scip run: the command above comes from the daemon; pass --yes to run it \
+             without a terminal to confirm on"
+        );
+    }
+    eprint!("run it? [y/N] ");
+    std::io::stderr().flush().ok();
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).ok();
+    Ok(input.trim().eq_ignore_ascii_case("y"))
+}
+
+/// `kb-code scip run [--repo NAME | --all] [--dry-run] [--timeout-secs N]
+/// [--yes]`
 /// — see `ScipCmd::Run`'s own doc for the full contract. Reads
 /// `GET /api/repos` ONCE for every target repo's `scip` config (command/
 /// output/path) — the CLI has no `kb-code.toml` of its own, so the daemon's
 /// echoed config (N1's `ScipStatus`) is the only source of truth for what
-/// to spawn.
+/// to spawn. That makes the daemon's answer a command line to run here, so
+/// it is believed only from a loopback daemon and only after the operator
+/// saw it ([`confirm_indexer_run`]). An allow-list of indexer names would
+/// not do: the argv is free-form configuration, and every indexer runs the
+/// project's own build steps in whatever directory the answer names.
 async fn scip_run_cmd(
     daemon: &str,
     repo: Option<&str>,
     all: bool,
     dry_run: bool,
     timeout_secs: u64,
+    yes: bool,
     json: bool,
 ) -> Result<()> {
     match (repo, all) {
@@ -22072,8 +22275,14 @@ async fn scip_run_cmd(
         }
         _ => {}
     }
+    if !dry_run && !token::is_loopback_daemon(daemon) {
+        anyhow::bail!(
+            "kb-code scip run: the daemon names the command to run, so it must be on this \
+             machine; {daemon} is not (use --dry-run to look)"
+        );
+    }
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(&client, daemon, "/api/repos", &[]).await?;
     let repos = body["repos"].as_array().cloned().unwrap_or_default();
 
@@ -22166,6 +22375,23 @@ async fn scip_run_cmd(
             continue;
         }
 
+        // stderr, so `--json` keeps stdout to itself. Debug form: it shows
+        // where each argument ends and escapes control characters.
+        let bearer = token::resolve_bearer_token();
+        eprintln!(
+            "{name}: runs {}   [cwd={repo_path:?}]",
+            redact::scrub(&format!("{command:?}"), bearer.as_deref())
+        );
+        if !confirm_indexer_run(yes)? {
+            let msg = format!("{name}: not confirmed, nothing was run");
+            if !json {
+                println!("✗ {msg}");
+            }
+            results.push(serde_json::json!({"repo": name, "ok": false, "error": msg}));
+            any_failed = true;
+            continue;
+        }
+
         let spawn_command = command.clone();
         let spawn_cwd = PathBuf::from(&repo_path);
         let run_result = tokio::task::spawn_blocking(move || {
@@ -22251,7 +22477,7 @@ async fn scip_run_cmd(
 
 /// `kb-code stacks --repo R [--all] [--json]` — `GET /api/stacks`.
 async fn stacks_list_cmd(daemon: &str, repo: &str, all: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("repo", repo)];
     if all {
         query.push(("all", "true"));
@@ -22313,7 +22539,7 @@ async fn stacks_list_cmd(daemon: &str, repo: &str, all: bool, json: bool) -> Res
 /// `kb-code stacks diff --branch B --repo R [--json]` —
 /// `GET /api/stacks/layer-diff`.
 async fn stacks_diff_cmd(daemon: &str, repo: &str, branch: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = get_json(
         &client,
         daemon,
@@ -22420,7 +22646,7 @@ async fn defs_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("symbol", symbol)];
     if let Some(r) = repo {
         q.push(("repo", r));
@@ -22470,7 +22696,7 @@ async fn xrefs_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("symbol", symbol)];
     let limit_s = limit.map(|l| l.to_string());
     if let Some(l) = &limit_s {
@@ -22518,7 +22744,7 @@ async fn similar_cmd(
     limit: Option<u32>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let start_s = start.to_string();
     let end_s = end.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -22561,7 +22787,7 @@ async fn impact_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     let limit_s = limit.map(|l| l.to_string());
     if let Some(l) = &limit_s {
@@ -22607,7 +22833,7 @@ async fn impact_analysis_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let col_s = col.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -22690,7 +22916,7 @@ async fn lenses_cmd(
     rev: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     if let Some(r) = rev {
         q.push(("ref", r));
@@ -22757,7 +22983,7 @@ async fn resolve_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let col_s = col.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -22858,7 +23084,7 @@ async fn usages_cmd(
     json: bool,
     v2: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, owned) = usages_request(repo, path, line, col, rev, limit, v2);
     let q: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let body = get_json(&client, daemon, route, &q).await?;
@@ -22994,7 +23220,7 @@ async fn hover_cmd(
     rev: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let col_s = col.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -23060,7 +23286,7 @@ async fn prose_resolve_cmd(
     } else {
         text_arg.to_string()
     };
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({ "repo": repo, "text": text });
     if let Some(id) = review {
         body["review"] = serde_json::json!(id);
@@ -23108,7 +23334,7 @@ async fn prose_resolve_cmd(
 /// the round trip failed) is rendered distinctly from an empty, clean
 /// result — never conflated (design-addendum-2.md §D).
 async fn diagnostics_cmd(daemon: &str, repo: &str, path: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     let body = get_json(&client, daemon, "/api/diagnostics", &q).await?;
     if json {
@@ -23160,7 +23386,7 @@ async fn code_actions_cmd(
     who: &AuthorArgs,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({
         "repo": repo,
         "path": path,
@@ -23329,7 +23555,7 @@ async fn framework_cmd(
     kind: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("path", path)];
     if let Some(k) = kind {
         q.push(("kind", k));
@@ -23368,7 +23594,7 @@ async fn framework_cmd(
 /// miss (the server's own contract — see `kb_code_server::symbol_addr`'s
 /// module doc) — prints a `found: false` line instead.
 async fn resolve_symbol_cmd(daemon: &str, repo: &str, sym: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let q: Vec<(&str, &str)> = vec![("repo", repo), ("sym", sym)];
     let body = get_json(&client, daemon, "/api/resolve-symbol", &q).await?;
     if json {
@@ -23399,7 +23625,7 @@ async fn callees_cmd(
     rev: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let col_s = col.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -23463,7 +23689,7 @@ async fn callers_cmd(
     rev: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let line_s = line.to_string();
     let col_s = col.to_string();
     let mut q: Vec<(&str, &str)> = vec![
@@ -23535,7 +23761,7 @@ async fn implementors_cmd(
     path: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut q: Vec<(&str, &str)> = vec![("repo", repo), ("name", name)];
     if let Some(p) = path {
         q.push(("path", p));
@@ -23703,7 +23929,7 @@ async fn hook_status(daemon: &str, json: bool) -> Result<()> {
     let annotations_wired_anywhere =
         annotations_global_wired == Some(true) || annotations_project_wired == Some(true);
 
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let daemon_reachable = get_json(&client, daemon, "/api/identity", &[])
         .await
         .is_ok();
@@ -23818,7 +24044,7 @@ async fn bench_search_cmd(
     // COLD daemon (that's the whole point of the "cold daemon" exit
     // criterion), so its FIRST query is exactly the request most likely to
     // hit the cold-cache cliff `SEARCH_CLIENT_TIMEOUT` exists for.
-    let client = client_builder()
+    let client = client_builder(daemon)
         .timeout(SEARCH_CLIENT_TIMEOUT)
         .build()
         .context("build http client")?;
@@ -24123,7 +24349,7 @@ async fn workspace_list_cmd(
     group: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut query: Vec<(&str, &str)> = vec![("repo", repo), ("kind", "workspace")];
     if let Some(g) = group {
         query.push(("group", g));
@@ -24160,7 +24386,7 @@ async fn workspace_list_cmd(
 
 /// `kb-code workspace show <NAME-OR-ID> --repo R` — `GET /api/sets/{id}`.
 async fn workspace_show_cmd(daemon: &str, repo: &str, name_or_id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_workspace_id(&client, daemon, repo, name_or_id).await?;
     let body = get_json(&client, daemon, &format!("/api/sets/{id}"), &[]).await?;
     if json {
@@ -24237,7 +24463,7 @@ async fn workspace_save_cmd(
     if let Some(dj) = &desk_json_value {
         payload["desk_json"] = serde_json::json!(dj);
     }
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (status, body) = post_json_raw(&client, daemon, "/api/sets", &payload).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -24262,7 +24488,7 @@ async fn workspace_save_cmd(
 /// serves the SPA itself at its own origin (`spa.rs`'s doc), so the printed
 /// URL is directly clickable. Never launches a browser.
 async fn workspace_open_cmd(daemon: &str, repo: &str, name_or_id: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_workspace_id(&client, daemon, repo, name_or_id).await?;
     let body = get_json(&client, daemon, &format!("/api/sets/{id}"), &[]).await?;
     let spans = body["spans"].as_array().cloned().unwrap_or_default();
@@ -24301,7 +24527,7 @@ async fn workspace_note_add_cmd(
     reply_to: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let set_id = resolve_workspace_id(&client, daemon, repo, name_or_id).await?;
     let mut payload = serde_json::json!({ "repo": repo, "body": body, "set_id": set_id });
     if let Some(parent) = reply_to {
@@ -24344,7 +24570,7 @@ async fn workspace_note_add_cmd(
 /// each group's own creation order, since `anns` arrives oldest-first from
 /// the server) — printed to stdout.
 async fn workspace_export_cmd(daemon: &str, repo: &str, name_or_id: &str) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let id = resolve_workspace_id(&client, daemon, repo, name_or_id).await?;
     let set = get_json(&client, daemon, &format!("/api/sets/{id}"), &[]).await?;
     let notes = get_json(
@@ -24618,7 +24844,7 @@ async fn entity_cmd(
     worktree: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = entity_request(repo, name, worktree);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -24682,7 +24908,7 @@ async fn entity_dossier_cmd(
     opts: &EntityDossierOpts<'_>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = entity_dossier_request(repo, name, opts);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -24942,7 +25168,7 @@ async fn seq_list_cmd(
     workspace: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = seq_request(repo, projection, workspace);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -25121,7 +25347,7 @@ async fn act_cmd(
     }
 
     let (path, line, col, end_line) = parse_act_target(target)?;
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, owned) = actions_request(repo, &path, line, col, end_line, rev, text, target_index);
     let q: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let body = get_json(&client, daemon, route, &q).await?;
@@ -25308,7 +25534,7 @@ fn tree_v2_request(o: &TreeV2Opts<'_>) -> (&'static str, Vec<(&'static str, Stri
 }
 
 async fn fetch_tree_v2(daemon: &str, o: &TreeV2Opts<'_>) -> Result<serde_json::Value> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = tree_v2_request(o);
     get_json(&client, daemon, path, &as_query_pairs(&query)).await
 }
@@ -25503,7 +25729,7 @@ async fn resolve_scope_count(
 
 /// `kb-code scope list --repo R`.
 async fn scope_list_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let cfg = get_json(&client, daemon, "/api/scopes", &[]).await?;
     let map = cfg["scopes"].as_object().cloned().unwrap_or_default();
     let mut out = Vec::new();
@@ -25694,7 +25920,7 @@ async fn scope_import_cmd(daemon: &str, repo: &str, source: &str, json: bool) ->
                 .collect()
         }
         "codeowners" => {
-            let client = http_client()?;
+            let client = http_client(daemon)?;
             let mut text = None;
             for rel in kb_code_server::tree::sources::CODEOWNERS_PATHS {
                 if let Ok(body) = get_json(
@@ -25854,7 +26080,7 @@ fn rails_list_request(
 
 /// `kb-code rails home --repo R` — the passport.
 async fn rails_home_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = rails_home_request(repo);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -25896,7 +26122,7 @@ async fn rails_home_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
 
 /// `kb-code rails <noun> --repo R [--q …]` — one page of one noun.
 async fn rails_list_cmd(noun: &str, args: &RailsListArgs) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(&args.daemon)?;
     let (path, query) =
         rails_list_request(noun, &args.repo, args.q.as_deref(), args.limit, args.offset);
     let body = get_json(&client, &args.daemon, path, &as_query_pairs(&query)).await?;
@@ -25957,7 +26183,7 @@ async fn rails_list_cmd(noun: &str, args: &RailsListArgs) -> Result<()> {
 
 /// `kb-code rails orphans --repo R` — the triage queue.
 async fn rails_orphans_cmd(daemon: &str, repo: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = rails_orphans_request(repo);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -26082,7 +26308,7 @@ async fn refs_typeahead_cmd(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = refs_typeahead_request(repo, q, limit);
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -26119,7 +26345,7 @@ async fn compare_file_cmd(
     b: &str,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (route, query) = compare_file_request(repo, path, a, b);
     let body = get_json(&client, daemon, route, &as_query_pairs(&query)).await?;
     if json {
@@ -26147,7 +26373,7 @@ async fn compare_file_cmd(
 }
 
 async fn workspaces_cmd(daemon: &str, id: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = match id {
         // The narrowed read is a PATH-param route, so it is composed here
         // rather than through a `RouteContract` (which describes a
@@ -26353,7 +26579,7 @@ async fn worktree_cmd(cmd: WorktreeCmd) -> Result<()> {
 }
 
 async fn worktree_list_cmd(daemon: &str, workspace: Option<&str>, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, _) = worktrees_list_request();
     let mut query: Vec<(&str, String)> = Vec::new();
     if let Some(ws) = workspace {
@@ -26427,7 +26653,7 @@ async fn worktree_create_cmd(
     new_branch: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({
         "workspace_id": workspace,
         "path": path,
@@ -26449,7 +26675,7 @@ async fn worktree_lock_cmd(
     reason: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({});
     if let Some(ws) = workspace {
         body["workspace_id"] = serde_json::json!(ws);
@@ -26468,7 +26694,7 @@ async fn worktree_unlock_cmd(
     workspace: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({});
     if let Some(ws) = workspace {
         body["workspace_id"] = serde_json::json!(ws);
@@ -26485,7 +26711,7 @@ async fn worktree_repair_cmd(
     new_path: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({});
     if let Some(ws) = workspace {
         body["workspace_id"] = serde_json::json!(ws);
@@ -26499,7 +26725,7 @@ async fn worktree_repair_cmd(
 }
 
 async fn worktree_prune_cmd(daemon: &str, apply: bool, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let dry = if apply { "0" } else { "1" };
     let (status, resp) = post_json_query_raw(
         &client,
@@ -26520,7 +26746,7 @@ async fn worktree_rm_cmd(
     preview_seen: bool,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let mut body = serde_json::json!({
         "confirm": confirm,
         "preview_seen": preview_seen,
@@ -26539,7 +26765,7 @@ async fn worktree_loss_preview_cmd(
     workspace: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = worktree_item_path(id, "/loss-preview");
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(ws) = workspace {
@@ -26574,7 +26800,7 @@ async fn worktree_readiness_cmd(
     workspace: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let path = worktree_item_path(id, "/readiness");
     let mut query: Vec<(&str, &str)> = Vec::new();
     if let Some(ws) = workspace {
@@ -26602,7 +26828,7 @@ async fn worktree_readiness_cmd(
 }
 
 async fn frames_cmd(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let (path, query) = frames_request();
     let body = get_json(&client, daemon, path, &as_query_pairs(&query)).await?;
     if json {
@@ -27436,12 +27662,19 @@ mod tests {
             {"op": "add_comment", "path": "a.rs", "line": 1, "body": "x"},
             {"op": "add_comment", "path": "a.rs", "line": 2, "body": "y", "author": "you"},
             {"op": "add_reply", "parent_id": "p", "body": "z"},
+            {"op": "edit_body", "id": "ann_1", "body": "w"},
+            {"op": "set_intent", "id": "ann_1", "intent": "todo"},
+            {"op": "resolve", "id": "ann_1"},
         ]);
         stamp_batch_authors(&mut ops, "omp");
         assert_eq!(ops[0]["author"], "omp");
         assert_eq!(ops[1]["author"], "you");
         // add_reply now rides the wire with the author too.
         assert_eq!(ops[2]["author"], "omp");
+        // An edit names its editor, so the daemon can re-attribute the row.
+        assert_eq!(ops[3]["author"], "omp");
+        assert_eq!(ops[4]["author"], "omp");
+        assert!(ops[5].get("author").is_none());
     }
 
     /// v0.44 F5 — `code-actions --suggest` ops carry the resolved author.
@@ -28350,6 +28583,18 @@ mod tests {
     }
 
     #[test]
+    fn a_suggestion_argument_may_pin_the_reviewed_digest() {
+        assert_eq!(split_suggestion_ref("ann_1"), ("ann_1", None));
+        assert_eq!(split_suggestion_ref("ann_1@ab12"), ("ann_1", Some("ab12")));
+        assert_eq!(split_suggestion_ref("ann_1@"), ("ann_1", None));
+        let changed = serde_json::json!({ "error": "the suggestion changed" });
+        assert_eq!(
+            format_apply_drift(&changed),
+            "suggestion apply conflict: the suggestion changed\n"
+        );
+    }
+
+    #[test]
     fn format_apply_drift_caps_each_side_at_20() {
         let expected: String = (1..=25).map(|i| format!("e{i}\n")).collect();
         let found: String = (1..=22).map(|i| format!("f{i}\n")).collect();
@@ -28998,11 +29243,13 @@ mod tests {
                         all,
                         dry_run,
                         timeout_secs,
+                        yes,
                         daemon,
                         json,
                     },
             } => {
                 assert_eq!(repo.as_deref(), Some("kb"));
+                assert!(!yes, "running the daemon's command is never the default");
                 assert!(!all);
                 assert!(!dry_run);
                 assert_eq!(timeout_secs, 600);
@@ -29069,7 +29316,7 @@ mod tests {
     /// no live daemon.
     #[tokio::test]
     async fn scip_run_requires_repo_or_all() {
-        let err = scip_run_cmd("http://127.0.0.1:0", None, false, false, 600, false)
+        let err = scip_run_cmd("http://127.0.0.1:0", None, false, false, 600, true, false)
             .await
             .unwrap_err();
         assert!(
@@ -29078,13 +29325,43 @@ mod tests {
         );
     }
 
+    /// A daemon elsewhere must not choose what runs here, not even with
+    /// `--yes`. Refused before any request (the address is a documentation
+    /// range nothing answers on).
+    #[tokio::test]
+    async fn scip_run_refuses_a_daemon_on_another_machine() {
+        let err = scip_run_cmd(
+            "http://203.0.113.9:4747",
+            None,
+            true,
+            false,
+            600,
+            true,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("must be on this machine"),
+            "got: {err}"
+        );
+    }
+
     /// Both `--repo` and `--all` — same "fires before any network call"
     /// guarantee as the test above.
     #[tokio::test]
     async fn scip_run_rejects_repo_and_all_together() {
-        let err = scip_run_cmd("http://127.0.0.1:0", Some("kb"), true, false, 600, false)
-            .await
-            .unwrap_err();
+        let err = scip_run_cmd(
+            "http://127.0.0.1:0",
+            Some("kb"),
+            true,
+            false,
+            600,
+            true,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("mutually exclusive"), "got: {err}");
     }
 
@@ -31079,7 +31356,7 @@ mod tests {
             review_agent::review_log_request(Some(1)),
             review_agent::review_cat_request("src/lib.rs", Some(1), "old"),
             // RS-U10b — `review status`.
-            review_sync::review_status_request(true),
+            review_sync::review_status_request(),
             // v0.44 F9 — `review since`.
             review_since::review_since_request("verdict", "latest"),
             review_queue::agent_queue_request(Some("repo"), "open"),
@@ -32114,5 +32391,72 @@ mod tests {
             }
             other => panic!("expected Cmd::Search, got {other:?}"),
         }
+    }
+
+    // --- a timeout is not a daemon that is down ------------------------------
+
+    /// A listener that reads a request, answers `head` and then says nothing
+    /// more, and a client that waits 200 ms for it.
+    async fn stalled_daemon(head: &'static str) -> (String, reqwest::Client) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let daemon = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut sock, _)) = listener.accept().await {
+                // An answer sent before the request is a protocol error.
+                let _request = sock.read(&mut [0u8; 4096]).await;
+                sock.write_all(head.as_bytes()).await.ok();
+                held.push(sock);
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        (daemon, client)
+    }
+
+    #[tokio::test]
+    async fn a_timeout_is_told_from_a_daemon_that_is_not_running() {
+        const HALF_A_BODY: &str =
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 99\r\n\r\n{";
+        for head in ["", HALF_A_BODY] {
+            let (daemon, client) = stalled_daemon(head).await;
+            let get = get_json(&client, &daemon, "/api/reviews", &[]).await;
+            let raw = get_json_raw(&client, &daemon, "/api/reviews", &[]).await;
+            for err in [get.unwrap_err(), raw.unwrap_err()] {
+                let msg = err.to_string();
+                assert!(msg.contains("within the client's time limit"), "{msg}");
+                assert!(!msg.contains("is kb-code-server running"), "{msg}");
+                assert!(!msg.contains("may still be applied"), "{msg}");
+                assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
+            }
+        }
+
+        let (daemon, client) = stalled_daemon("").await;
+        let body = serde_json::json!({});
+        let err = post_json_raw(&client, &daemon, "/api/annotations", &body)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("may still be applied"), "{err}");
+        assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_still_asks_whether_the_daemon_is_running() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let daemon = "http://127.0.0.1:1";
+        let err = get_json(&client, daemon, "/api/reviews", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "GET http://127.0.0.1:1/api/reviews — is kb-code-server running at http://127.0.0.1:1?"
+        );
+        assert_eq!(envelope::exit_code_for(&err), envelope::EXIT_UNREACHABLE);
     }
 }

@@ -29,12 +29,16 @@ pub mod revspec;
 /// RS-U4 — `StoreRoot`/`WorkTreeRoot`/`GitCtx`: the review-store type
 /// split every review git read goes through. See that module's doc.
 pub mod roots;
+/// SEC-K2 — the shared spawner for every git call on a configured
+/// repository. See that module's doc.
+mod spawn;
 mod tree;
 
 pub use blob::DEFAULT_BLOB_SIZE_CAP;
 pub use commit::CommitInfo;
 pub use refs::{default_branch, KbcRef, RefInfo, RefKind};
 pub use revspec::{RefRange, Revspec, RevspecError};
+pub(crate) use spawn::user_git;
 pub use tree::{EntryKind, TreeEntry};
 
 use std::path::{Path, PathBuf};
@@ -167,7 +171,9 @@ impl GitRepo {
     /// i.e. history is truncated at some boundary and ancestor walks past
     /// it will fail.
     pub fn is_shallow(&self) -> bool {
-        self.repo.is_shallow()
+        // gix fails only when the configured name of the shallow file is not
+        // a path on this system; there is no such file to find then.
+        self.repo.is_shallow().unwrap_or(false)
     }
 
     /// Describe HEAD: detached vs. symbolic, born vs. unborn, branch name,
@@ -204,7 +210,7 @@ impl GitRepo {
             .map(Into::into)
             .map_err(|e| {
                 let mut message = e.to_string();
-                if self.repo.is_shallow() {
+                if self.is_shallow() {
                     message.push_str(
                         " (repository is a shallow clone — the revision may be missing \
                      because it is behind the shallow boundary)",
@@ -267,7 +273,13 @@ impl GitRepo {
         tree::list_tree(self, rev, path)
     }
 
-    /// Read the raw bytes of the blob at `path` within `rev`, refusing to
+    /// Is `path` a directory at `rev`? A path that is not there is not one.
+    pub fn is_dir(&self, rev: &str, path: &str) -> Result<bool> {
+        tree::is_dir(self, rev, path)
+    }
+
+    /// Read the raw bytes of the blob at `path` within the commit `rev`
+    /// names (a tree id is refused, see `blob::commit_tree`), refusing to
     /// load more than `max_bytes` (use `DEFAULT_BLOB_SIZE_CAP` for the
     /// library default of 10 MB). The size check is a cheap ODB header
     /// lookup, so an oversized blob's content is never actually loaded.

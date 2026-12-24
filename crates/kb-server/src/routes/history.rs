@@ -15,9 +15,15 @@
 //!   last_section }` carrying CUMULATIVE per-visit dwell/enters; the server
 //!   max-merges so resent beacons / remount-restores can't double-count.
 //!   204 on success, 404 for a stale visit, a no-op 204 when the kb has
-//!   `reading_progress = false`. No SSE (like scroll). `POST …/history/open`
-//!   echoes the prior reading state (seed-on-open) so the runtime resumes
-//!   its counters within the 30-minute visit window.
+//!   `reading_progress = false`. No SSE (like scroll). It also moves the
+//!   person's place (`reading_places`), which the reader surface shares.
+//!   `POST …/history/open` echoes the prior reading state (seed-on-open) so
+//!   the runtime resumes its counters within the 30-minute visit window, and
+//!   the place, so the page can continue there after it.
+//!
+//! `PUT /api/kb/{kb}/artifacts/{id}/mark` — mark a document read or unread by
+//!   hand, or clear the mark. Body: `{ mark: "read" | "unread" | null }`.
+//!   Answers the place and emits `history.recorded`.
 //!
 //! `POST /api/kb/{kb}/history/search` — record a search query with
 //!   5-second dedup. Body: `{ query }`. The SPA calls this on Enter or
@@ -32,13 +38,14 @@
 //!   gallery's activity calendar. One bounded `GROUP BY` over `history`;
 //!   `from`/`to` default to a trailing 365-day window, capped at ~400 days.
 //!
-//! New SSE event `history.recorded` fires on actual inserts (not bumps,
-//! not scroll updates). Payload carries `{ kb, kind, id, artifact_id?,
-//! query?, comment_id? }`. The SPA gallery's history view subscribes to
+//! SSE event `history.recorded` fires when a row was inserted (not on bumps,
+//! scroll updates or beacons), with `{ kb, kind, id, artifact_id?, query?,
+//! comment_id?, user }`, and without an `id` when what a person has read was
+//! changed by hand ([`tell_read`]). The SPA gallery's history view subscribes to
 //! refetch on it (same cooldown pattern as `artifact.indexed`).
 
 use crate::middleware::error_to_problem_json;
-use crate::state::KbHandles;
+use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{Extension, Path, Query, State},
@@ -46,6 +53,8 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::lists::ReadState;
+use kb_core::reading::{doc_state, ReadMark, ReadingPlace};
 use kb_core::storage::sqlite::SectionDwell;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -90,6 +99,57 @@ pub struct OpenResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub reading: Option<ReadingResumeState>,
+    /// Where the person is in this document, from any earlier visit on the
+    /// website or the reader surface. Absent when nothing is known yet or
+    /// reading capture is disabled for this kb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub place: Option<ReadingPlaceOut>,
+    /// The place was moved on the reader surface, or the document was marked
+    /// unread, since the caller's previous website visit began (however long
+    /// ago): a scroll offset kept from before is out of date. Omitted when
+    /// false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub place_moved: bool,
+}
+
+/// A person's place in a document. Percentages count words.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize)]
+pub struct ReadingPlaceOut {
+    /// Live heading id of the section the person is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub section_id: Option<String>,
+    pub pct: u8,
+    /// The furthest point.
+    pub max_pct: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub mark: Option<ReadMark>,
+    /// The state every list shows for this document.
+    pub state: ReadState,
+}
+
+/// Project a place for the wire, with the state the lists show: a document
+/// opened but not read into counts as begun, and a reading list may mark it.
+async fn place_out(ctx: &KbContext, id: &str, user: &str, place: ReadingPlace) -> ReadingPlaceOut {
+    let rollup = ctx
+        .storage
+        .reading_rollup_for_ids(vec![id.to_string()], user.to_string())
+        .await
+        .unwrap_or_default();
+    let state = rollup
+        .get(id)
+        .map_or_else(|| doc_state(Some(&place), None, None).state, |r| r.state);
+    ReadingPlaceOut {
+        section_id: place.section_id,
+        pct: place.pct,
+        max_pct: place.max_pct,
+        mark: place.mark,
+        state,
+    }
 }
 
 /// Resume baseline echoed by `POST …/history/open` (RP-track). The runtime
@@ -151,8 +211,8 @@ pub async fn post_open(
                 "kb": kb_name.as_str(),
                 "kind": "open",
                 "id": result.id,
-                "artifact_id": body.artifact_id,
-                "user": user,
+                "artifact_id": &body.artifact_id,
+                "user": &user,
             }),
         );
     }
@@ -183,10 +243,25 @@ pub async fn post_open(
     } else {
         None
     };
+    // Best-effort like the seed: without it the page starts at the top.
+    let mut place = None;
+    if ctx.reading_progress {
+        match ctx.storage.reading_place(&body.artifact_id, &user).await {
+            Ok(Some(p)) if p.started() || p.mark.is_some() => {
+                place = Some(place_out(ctx, &body.artifact_id, &user, p).await);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "reading_place failed; the page starts at the top");
+            }
+        }
+    }
     Json(OpenResponse {
         visit_id: result.id,
         scroll_y: result.scroll_y,
         reading,
+        place,
+        place_moved: result.place_moved,
     })
     .into_response()
 }
@@ -275,6 +350,11 @@ pub struct ReadingBody {
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_section: Option<String>,
+    /// The end of the document has been in view during this visit; once true
+    /// it stays true. The furthest point is then 100 %.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub reached_end: bool,
 }
 
 pub async fn post_reading(
@@ -366,7 +446,84 @@ pub async fn post_reading(
             return error_to_problem_json(&e);
         }
     }
-    StatusCode::NO_CONTENT.into_response()
+    match ctx
+        .storage
+        .reading_place_from_visit(body.visit_id, body.reached_end, now_unix)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error_to_problem_json(&e),
+    }
+}
+
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Deserialize)]
+pub struct ReadingMarkBody {
+    /// `null` clears the mark. Required: a body that forgets it must not clear
+    /// one by accident.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub mark: Option<ReadMark>,
+}
+
+/// Tell the listeners (every open list) that what `user` has read moved: a mark
+/// here, a mark or a page turn on the reader surface. No history row was
+/// inserted, so the event carries no `id`.
+pub(crate) fn tell_read(ctx: &KbContext, artifact_id: &str, user: &str) {
+    ctx.bus.emit(
+        "history.recorded",
+        json!({
+            "kb": ctx.kb_name.as_str(),
+            "kind": "open",
+            "artifact_id": artifact_id,
+            "user": user,
+        }),
+    );
+}
+
+/// `PUT /api/kb/{kb}/artifacts/{id}/mark` — the requester marks the whole
+/// document read or unread, or clears the mark. Unread takes the place back to
+/// the start; clearing it brings the earlier place back. Answers the place.
+pub async fn put_mark(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<crate::middleware::Identity>,
+    Path((kb, id)): Path<(String, String)>,
+    Json(body): Json<ReadingMarkBody>,
+) -> Response<Body> {
+    let (kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if !is_safe_id(&id) {
+        return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "artifact_id {id:?} contains illegal characters"
+        )));
+    }
+    if !ctx.reading_progress {
+        return error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "`{kb_name}` records no reading (`reading_progress = false`)"
+        )));
+    }
+    match ctx.storage.get_by_id(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return error_to_problem_json(&kb_core::Error::NotFound(format!(
+                "artifact {id} in kb {kb_name}"
+            )))
+        }
+        Err(e) => return error_to_problem_json(&e),
+    }
+    let now_unix = chrono::Utc::now().timestamp();
+    match ctx
+        .storage
+        .reading_mark(&id, &identity.user, body.mark, now_unix)
+        .await
+    {
+        Ok(place) => {
+            tell_read(ctx, &id, &identity.user);
+            Json(place_out(ctx, &id, &identity.user, place).await).into_response()
+        }
+        Err(e) => error_to_problem_json(&e),
+    }
 }
 
 #[cfg_attr(
@@ -476,8 +633,8 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub source_relative: Option<String>,
-    /// GC-B5 — who opened this row (`open` kind only): `"web"`, `"cli"`, or
-    /// `None` for rows written before the distinction existed / non-open
+    /// GC-B5 — who opened this row (`open` kind only): `"web"`, `"reader"`
+    /// (the reader surface), `"cli"`, or `None` for rows written before the distinction existed / non-open
     /// kinds. Not to be confused with `source_relative` (a path) above.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
@@ -488,6 +645,15 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub user: Option<String>,
+    /// How far the requester got in this document over all visits, and its
+    /// state: what every other list shows. `open` rows of the requester only;
+    /// another person's row never carries them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub read_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub read_state: Option<ReadState>,
 }
 
 #[cfg_attr(
@@ -502,6 +668,7 @@ pub struct ListResponse {
 
 pub async fn get_list(
     State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<crate::middleware::Identity>,
     Path(kb): Path<String>,
     Query(params): Query<ListParams>,
 ) -> Response<Body> {
@@ -560,9 +727,28 @@ pub async fn get_list(
         })
         .collect();
 
+    // The requester's own state of the documents they opened; best effort
+    // like the titles.
+    let mut opened: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind == "open" && r.user == identity.user)
+        .filter_map(|r| r.artifact_id.clone())
+        .collect();
+    opened.sort_unstable();
+    opened.dedup();
+    let progress = ctx
+        .storage
+        .reading_rollup_for_ids(opened, identity.user.clone())
+        .await
+        .unwrap_or_default();
+
     let entries = rows
         .into_iter()
         .map(|r| {
+            let own = (r.kind == "open" && r.user == identity.user)
+                .then(|| r.artifact_id.as_ref().and_then(|id| progress.get(id)))
+                .flatten();
+            let (read_pct, read_state) = (own.map(|p| p.completion_pct), own.map(|p| p.state));
             let row = r.artifact_id.as_ref().and_then(|id| enriched.get(id));
             let title = row.map(|(t, _)| t.clone());
             let source_relative = row.map(|(_, rel)| rel.clone());
@@ -589,6 +775,8 @@ pub async fn get_list(
                         Some(u.to_string())
                     }
                 },
+                read_pct,
+                read_state,
             }
         })
         .collect();
@@ -623,6 +811,10 @@ pub async fn get_reading(
         )));
     }
     // v0.34 Y1 — per-user summary for the requester.
+    let place = match ctx.storage.reading_place(&id, &identity.user).await {
+        Ok(p) => p,
+        Err(e) => return error_to_problem_json(&e),
+    };
     let (sections, visits) = match ctx
         .storage
         .reading_inputs_for_artifact(id, Some(identity.user.clone()))
@@ -631,7 +823,7 @@ pub async fn get_reading(
         Ok(v) => v,
         Err(e) => return error_to_problem_json(&e),
     };
-    let summary = kb_core::reading::summarize(&sections, &visits, q.lite);
+    let summary = kb_core::reading::summarize(&sections, &visits, place.as_ref(), q.lite);
     Json(summary).into_response()
 }
 

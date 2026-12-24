@@ -24,7 +24,7 @@
 //! is what actually keeps "the same code, chunked slightly differently"
 //! out of the results.
 
-use crate::routes::{find_repo, safe_rel_path, ApiError};
+use crate::routes::{check_readable, find_repo, safe_rel_path, ApiError};
 use crate::semantic;
 use crate::state::SharedState;
 use axum::extract::{Query, State};
@@ -82,6 +82,7 @@ pub async fn similar_route(
         ));
     };
 
+    check_readable(&state, repo, &path, None)?;
     let bytes = super::read_working_tree_file(repo, &path)?;
     let text = String::from_utf8(bytes)
         .map_err(|_| ApiError::bad_request(format!("{path}: not valid UTF-8")))?;
@@ -102,9 +103,10 @@ pub async fn similar_route(
     let hits: Vec<_> = hits
         .into_iter()
         .filter(|h| {
-            !(h.repo == params.repo
-                && h.path == path
-                && ranges_overlap(h.span_start, h.span_end, params.start, params.end))
+            state.secret_policy.matched(&h.path).is_none()
+                && !(h.repo == params.repo
+                    && h.path == path
+                    && ranges_overlap(h.span_start, h.span_end, params.start, params.end))
         })
         .take(limit as usize)
         .collect();

@@ -1,16 +1,31 @@
-# Repo hygiene: (1) the public-repo leak gate over the WHOLE tracked tree, and
-# (2) the review-store gate driver's rail self-test (python only, no cargo).
+# Repo hygiene. One job, because no check compiles anything and every job waits
+# for a runner of its own:
+#   1. every commit of the pull request carries a DCO sign-off (CLA.md,
+#      CONTRIBUTING.md), and the self-test of that check;
+#   2. the public-repo leak gate over the WHOLE tracked tree, the file names and
+#      the messages of the new commits;
+#   3. the review-store gate driver's rail self-test (python only, no cargo).
+#
+# Each check step runs even when an earlier one failed, so one failure does not
+# hide another; the job is red if any step is.
 #
 # The gate's pattern list is private and lives in the repository secret
 # PUBLIC_GATE_PATTERNS (an extended regex). It is never printed: the script
-# emits file:line only. On a fork / Dependabot PR the secret is unavailable and
-# the gate skips with a notice; on push to main an empty secret FAILS.
+# emits file:line on a pull request and only a count on main. On a fork /
+# Dependabot PR the secret is unavailable and the gate skips with a notice; on
+# push to main an empty secret FAILS. The
+# secret is in the environment of its own step only, and the job uses no
+# third-party action: keep both.
 name: Repo hygiene
 
 on:
   push:
     branches: [main]
+  # Every base branch, not only main: a stacked pull request is checked too.
+  # `edited`: a new base branch changes the range of commits the DCO check reads.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
+# No `concurrency:`: a superseded push must still report, because a leak in it is already public.
 
 # Least privilege: nothing by default; every job below declares its own grants
 # (v0.44 F1, review A12.f7).
@@ -25,25 +40,43 @@ defaults:
     shell: bash
 
 jobs:
-  public-gate:
+  hygiene:
     permissions:
       contents: read
-    name: Public gate (whole tree)
+    name: DCO sign-off, public gate, review-store self-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Grep the tracked tree for the private pattern list
+        with:
+          # Full history so every commit in the PR range is reachable. The other
+          # checks read the checked-out tree only, which the depth does not change.
+          fetch-depth: 0
+
+      - name: DCO sign-off on every commit of the pull request
+        # A push to main has no pull request range to check. The SHAs go through
+        # `env:`, never into the script text, so there is no injection surface.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/dco-check.sh
+
+      - name: DCO check self-test (scratch repos)
+        if: ${{ !cancelled() }}
+        run: scripts/ci/dco-selftest.sh
+
+      - name: Public gate (whole tree)
+        if: ${{ !cancelled() }}
         env:
           PUBLIC_GATE_PATTERNS: ${{ secrets.PUBLIC_GATE_PATTERNS }}
           PUBLIC_GATE_REQUIRED: ${{ github.event_name == 'push' && '1' || '0' }}
+          # Where the new commits start; for a pull request also where the
+          # exclusion list comes from.
+          PUBLIC_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: scripts/ci/public-gate.sh
 
-  review-store-selftest:
-    permissions:
-      contents: read
-    name: Review-store driver self-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Prove the safety rails (path-independent, touches nothing; runner python3 >= 3.11)
+      - name: Review-store driver self-test
+        # Path-independent and touches nothing; needs python3 >= 3.11, which the
+        # runner image has.
+        if: ${{ !cancelled() }}
         run: python3 scripts/review-store/run_gates.py --self-test

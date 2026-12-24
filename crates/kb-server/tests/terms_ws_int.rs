@@ -1,21 +1,22 @@
 //! The real-tap WebSocket roundtrip (T12 spec 8): a REAL runner,
 //! tmux holder and tap driven by `fake_harness.py`, with the real
-//! kb-server router on top. Gated on the term-int lane like
-//! `kb-term`'s own integration tests: outside the lane (`KB_TMUX_BIN`
+//! kb-server router on top. Gated on the terminal env like
+//! `kb-term`'s own integration tests: without it (`KB_TMUX_BIN`
 //! unset) it prints `SKIP` and returns; with `KB_REQUIRE_TMUX=1`
 //! (or `KB_REQUIRE_TERM_INT=1`) a missing tmux/runner/tap binary is
-//! a FAILURE, never a skip. Every socket read has a hard deadline.
+//! a FAILURE, never a skip. CI runs it in workspace-test leg `lib`,
+//! after the nextest sweep, with `KB_REQUIRE_TERM_INT=1`, the pinned
+//! tmux and the compiled tap. Every socket read has a hard deadline.
 //!
 //! What it pins, end to end:
-//! (a) the first binary frame's offset is 0 — or the seed offset the
-//!     tap announced (a fresh join sees the buffer from its start);
-//! (b) 4 forced WS drops with `?from=<last offset>` reconnects. The
-//!     runner always sends the tap an empty-epoch resume, so the tap
-//!     answers each reconnect with a FULL join (a true resume is a
-//!     follow-up that needs the client's epoch); what is pinned is
-//!     that coverage persists across those re-joins — the offsets
-//!     seen never fall behind the last covered end and the deduped
-//!     byte stream is contiguous end to end;
+//! (a) a fresh join gets a whole seed whose binary frames all carry the
+//!     seed offset, then live bytes from exactly that offset;
+//! (b) 4 forced WS drops, with output written while the socket is down (a
+//!     second viewer that never drops sees it arrive). Each reconnect names
+//!     the offset, epoch and marker it reached and must get the missed
+//!     bytes from exactly there: no seed, no gap, no byte or marker twice.
+//!     Both viewers end with the same bytes, down to the last line, and a
+//!     fresh join is then seeded at the end with that line on its screen;
 //! (c) `POST /api/shutdown` sends the live socket Close 1012 and the
 //!     tmux holder is still alive afterwards (kb-server and the
 //!     holder are separate processes; a kb-server drain kills
@@ -37,9 +38,8 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-const WS_DEADLINE: Duration = Duration::from_millis(2000);
-
-/// The pinned tmux, or `None` outside the term-int lane. With either
+/// The pinned tmux, or `None` outside workspace-test leg `lib`
+/// (the one place CI exports `KB_TMUX_BIN` for this file). With either
 /// require flag set, a missing tmux (or runner/tap wiring) is a
 /// failure — never a silent skip.
 fn require_tmux() -> Option<String> {
@@ -47,9 +47,12 @@ fn require_tmux() -> Option<String> {
         Ok(bin) if !bin.is_empty() => Some(bin),
         _ => {
             if required() {
-                panic!("term-int lane: KB_TMUX_BIN is unset but a require flag is set");
+                panic!(
+                    "workspace-test leg `lib` (KB_REQUIRE_TERM_INT=1): \
+                     KB_TMUX_BIN is unset but a require flag is set"
+                );
             }
-            println!("SKIP: KB_TMUX_BIN unset (term-int lane only)");
+            println!("SKIP: KB_TMUX_BIN unset (workspace-test leg `lib` only)");
             None
         }
     }
@@ -65,9 +68,12 @@ fn require_tap() -> Option<PathBuf> {
         Ok(bin) if !bin.is_empty() => Some(PathBuf::from(bin)),
         _ => {
             if required() {
-                panic!("term-int lane: KB_TAP_BIN is unset but a require flag is set");
+                panic!(
+                    "workspace-test leg `lib` (KB_REQUIRE_TERM_INT=1): \
+                     KB_TAP_BIN is unset but a require flag is set"
+                );
             }
-            println!("SKIP: KB_TAP_BIN unset (term-int lane only)");
+            println!("SKIP: KB_TAP_BIN unset (workspace-test leg `lib` only)");
             None
         }
     }
@@ -83,8 +89,8 @@ fn conf_path() -> PathBuf {
     kb_term_dir().join("share").join("kb-term.conf")
 }
 
-fn fixture(name: &str) -> PathBuf {
-    kb_term_dir().join("fixtures").join(name)
+fn fixtures_dir() -> PathBuf {
+    kb_term_dir().join("fixtures")
 }
 
 fn python3_bin() -> PathBuf {
@@ -188,11 +194,14 @@ async fn ws_connect(
     addr: std::net::SocketAddr,
     id: &str,
     ticket: &str,
-    from: Option<u64>,
+    resume: Option<&Resume>,
 ) -> WsConnect {
     let mut url = format!("ws://{addr}/api/terms/{id}/ws?ticket={ticket}");
-    if let Some(f) = from {
-        url.push_str(&format!("&from={f}"));
+    if let Some(r) = resume {
+        url.push_str(&format!(
+            "&from={}&epoch={}&mseq={}",
+            r.from, r.epoch, r.mseq
+        ));
     }
     // The URL string's `IntoClientRequest` supplies Host / Connection /
     // Upgrade / key / version (a bare `http::Request` lacks them and
@@ -324,6 +333,62 @@ fn producer_ps_lines_keeps_only_harness_and_tmux() {
     assert!(!got.contains("bash"));
 }
 
+/// Runs `fake_harness.py`'s stream in parts. Part `i` is written once the file
+/// `<go>.i` exists, so the test decides which bytes come before a join and
+/// which while a viewer is down. Each part ends with a line of its own (see
+/// [`part_marker`]), after a line end of the stream, so a join between two
+/// parts never falls inside a sequence. The process stays alive afterwards:
+/// tmux drops output its control client has not taken when a pane closes. If
+/// the test fails, this Python process ends by itself within 20 minutes; the
+/// tmux holder and the tap stay.
+const STAGED_HARNESS: &str = r#"
+import os, sys, time
+sys.dont_write_bytecode = True
+fixtures, go, parts = sys.argv[1], sys.argv[2], int(sys.argv[3])
+sys.path.insert(0, fixtures)
+import fake_harness
+data = fake_harness.generate(120, 40, 1, 64)
+give_up = time.monotonic() + 600
+at = 0
+for i in range(parts):
+    while not os.path.exists(f"{go}.{i}"):
+        if time.monotonic() > give_up:
+            sys.exit(1)
+        time.sleep(0.01)
+    if i == parts - 1:
+        chunk = data[at:]
+    else:
+        end = data.index(b"\r\n", len(data) * (i + 1) // parts) + 2
+        chunk = data[at:end] + f"STAGE-{i}-END\r\n".encode()
+        at = end
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.buffer.flush()
+time.sleep(600)
+"#;
+
+/// Parts of the staged stream: one for the first connection and one for each
+/// of the 4 forced drops.
+const PARTS: usize = 5;
+
+/// The last line of the whole stream, written by `fake_harness.py`.
+const END_MARKER: &str = "FAKE-HARNESS-END";
+
+/// The text of the last line of `part`.
+fn part_marker(part: usize) -> String {
+    if part == PARTS - 1 {
+        END_MARKER.to_string()
+    } else {
+        format!("STAGE-{part}-END")
+    }
+}
+
+/// Where a viewer stopped, as the browser names it on a reconnect.
+struct Resume {
+    from: u64,
+    epoch: String,
+    mseq: u64,
+}
+
 /// Connect with a fresh ticket, retrying transient upstream-open
 /// failures (the tap/pane startup race) until `deadline`; on
 /// exhaustion panics with the last handshake outcome so a failed
@@ -331,14 +396,14 @@ fn producer_ps_lines_keeps_only_harness_and_tmux() {
 async fn ws_connect_retry(
     addr: std::net::SocketAddr,
     id: &str,
-    from: Option<u64>,
+    resume: Option<&Resume>,
     deadline: Duration,
 ) -> WsStream {
     let start = std::time::Instant::now();
     let mut last: String;
     loop {
         let ticket = mint_ticket(addr, id).await;
-        match ws_connect(addr, id, &ticket, from).await {
+        match ws_connect(addr, id, &ticket, resume).await {
             WsConnect::Ok(ws) => return *ws,
             WsConnect::Other(e) => last = e,
         }
@@ -366,63 +431,146 @@ async fn mint_ticket(addr: std::net::SocketAddr, id: &str) -> String {
     v["ticket"].as_str().unwrap().to_string()
 }
 
-/// One round's outcome: binary intervals `(offset, len)` in arrival
-/// order and the seed offset (if a seed frame was seen).
+/// The seed of a full join: `len` bytes that paint the screen as of `offset`.
+/// They are not stream bytes and cover no offsets.
+#[derive(Clone, Copy, Debug)]
+struct Seed {
+    offset: u64,
+    len: usize,
+    got: usize,
+}
+
+/// What one connection delivered: binary intervals `(offset, len)` in arrival
+/// order, split into the seed and the live stream.
 #[derive(Default, Debug)]
 struct Round {
     /// Every frame seen, summarised (`text:<t>`, `binary@<offset>`, ...),
     /// so a round that saw no data names what it did see.
     seen: Vec<String>,
     binary: Vec<(u64, usize)>,
-    seed_offset: Option<u64>,
+    /// The stream frames among `binary`.
+    live: Vec<(u64, usize)>,
+    /// The payload of the `live` frames, in arrival order.
+    output: Vec<u8>,
+    seed: Option<Seed>,
+    /// The payload of the seed frames.
+    screen: Vec<u8>,
+    /// The stream epoch, from `hello`.
+    epoch: Option<String>,
+    /// The `seq` of every marker frame, in arrival order.
+    seqs: Vec<u64>,
+    /// The newest marker sequence seen, or named by the seed as covered.
+    mseq: u64,
     closed: bool,
     /// A text `error` frame the relay surfaced before any binary (the busy
     /// budget spent, an upstream failure): terminal, the round stops there.
     surfaced_error: Option<String>,
 }
 
-/// Ceiling on the silence before the first frame of ANY kind. The relay's
+impl Round {
+    /// A text frame that is not an error.
+    fn take_text(&mut self, v: &serde_json::Value) {
+        self.seqs.extend(v["seq"].as_u64());
+        for key in ["seq", "mseq"] {
+            self.mseq = self.mseq.max(v[key].as_u64().unwrap_or(0));
+        }
+        match v["t"].as_str() {
+            Some("hello") => self.epoch = v["epoch"].as_str().map(str::to_string),
+            Some("seed") => {
+                assert!(self.seed.is_none(), "a second seed: {:?}", self.seen);
+                self.seed = Some(Seed {
+                    offset: v["offset"].as_u64().expect("seed offset"),
+                    len: v["len"].as_u64().expect("seed len") as usize,
+                    got: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// A binary frame: seed payload until the announced length is complete
+    /// (every such frame carries the seed's offset), stream bytes after that.
+    fn take_binary(&mut self, offset: u64, payload: &[u8]) {
+        let len = payload.len();
+        self.binary.push((offset, len));
+        match &mut self.seed {
+            Some(s) if s.got < s.len => {
+                assert_eq!(offset, s.offset, "a seed frame carries the seed offset");
+                s.got += len;
+                assert!(s.got <= s.len, "the seed runs past its length: {s:?}");
+                self.screen.extend_from_slice(payload);
+            }
+            _ => {
+                self.live.push((offset, len));
+                self.output.extend_from_slice(payload);
+            }
+        }
+    }
+
+    /// Whether the live output holds `marker` and its line is complete. Only
+    /// the newline is matched: the pty adds carriage returns.
+    fn has_line(&self, marker: &str) -> bool {
+        self.output.ends_with(b"\n") && contains(&self.output, marker)
+    }
+
+    /// The seed, once all of it has arrived.
+    fn whole_seed(&self) -> Option<Seed> {
+        self.seed.filter(|s| s.got == s.len)
+    }
+
+    /// Walk the live frames in arrival order from `start` (the seed's offset
+    /// on a full join, the requested one on a resume) and return where they
+    /// end. Each must begin exactly where the one before it ended, so a gap
+    /// and a byte sent twice both fail.
+    fn live_end(&self, start: u64) -> u64 {
+        let mut cursor = start;
+        for &(offset, len) in &self.live {
+            assert_eq!(
+                offset, cursor,
+                "gap or resend: a live frame starts at {offset}, the stream is at {cursor}"
+            );
+            cursor += len as u64;
+        }
+        cursor
+    }
+}
+
+fn contains(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// Ceiling on one round: from its start until what it waits for is there. The
+/// longest legitimate wait is the silence before a join's first frame. The relay's
 /// designed join-retry budget is 4 opens x the tap's 3 s join wait + 150 +
 /// 300 + 600 ms of backoff = 13.05 s, but each re-open also pays a runner
 /// round trip (itself allowed seconds on a starved host), so the designed
 /// budget has no hard upper bound a fixed margin can cover. The wait is a
-/// CONDITION (the first frame, or a surfaced terminal `error` / close, both
-/// of which end the wait at once) with a deadline of that budget plus 30 s:
-/// a healthy join never waits for it, a relay stuck far past its budget still
+/// CONDITION (the wanted data, or a surfaced terminal `error` / close, both
+/// of which end the round at once) with a deadline of that budget plus 30 s:
+/// a healthy round never waits for it, a relay stuck far past its budget still
 /// fails, naming what it saw.
-const FIRST_FRAME_WAIT: Duration = Duration::from_secs(13 + 30);
+const ROUND_WAIT: Duration = Duration::from_secs(13 + 30);
 
-/// How long the next read may wait. Until a DATA frame (text or binary) has
-/// arrived the wait is what is left of the first-frame budget, so a control
-/// frame (the relay's keep-alive Ping fires every 25 s) never downgrades the
-/// wait for the first data frame to the 2 s end-of-data signal; once data is
-/// flowing it is the short `WS_DEADLINE`.
-fn next_wait(saw_data: bool, first_budget_left: Duration) -> Duration {
-    if saw_data {
-        WS_DEADLINE
-    } else {
-        first_budget_left.max(Duration::from_millis(1))
-    }
-}
-
-async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
-    let mut round = Round::default();
+/// Read into `round` until `want` holds, for at most [`ROUND_WAIT`]. Returns
+/// early on a close, a socket error or a surfaced `error`; the caller checks
+/// what it got.
+async fn read_round(ws: &mut WsStream, round: &mut Round, want: impl Fn(&Round) -> bool) {
     let started = std::time::Instant::now();
-    let mut saw_data = false;
-    for _ in 0..(max_binary * 3 + 10) {
+    while !want(round) {
         // The tap holds a join until its twin is quiescent (up to its
         // 3 s join wait) and answers `error{busy}` when the twin still
         // lags; the relay swallows that and re-opens (FXBUSY: 4 opens,
         // 150/300/600 ms backoff), so a slow twin on a loaded runner is
         // silent toward the browser for up to 4 x 3 s + 1.05 s = 13.05 s
-        // BEFORE the first frame of any kind. The first-frame deadline
-        // must outlast that designed budget, else the test gives up on a
-        // join the relay is still legitimately retrying (it did: a round
-        // that saw only `timeout after 10s`, then `after 16s` on a loaded
-        // runner). Later frames are flowing already, and the short
-        // deadline there IS the end-of-data signal for a round that wants
-        // more frames than the harness produced, so it stays 2 s.
-        let wait = next_wait(saw_data, FIRST_FRAME_WAIT.saturating_sub(started.elapsed()));
+        // BEFORE the first frame of any kind. The deadline must outlast
+        // that designed budget, else the test gives up on a join the relay
+        // is still legitimately retrying. A control frame (the relay's
+        // keep-alive Ping fires every 25 s) does not change it.
+        let wait = ROUND_WAIT.saturating_sub(started.elapsed());
+        if wait.is_zero() {
+            round.seen.push(format!("gave up after {ROUND_WAIT:?}"));
+            break;
+        }
         let msg = match tokio::time::timeout(wait, ws.next()).await {
             Err(_) => {
                 round.seen.push(format!("timeout after {wait:?}"));
@@ -440,17 +588,14 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
         };
         match msg {
             Message::Binary(b) => {
-                saw_data = true;
                 round.seen.push(format!("binary len {}", b.len()));
                 if b.len() >= 8 {
                     let mut hdr = [0u8; 8];
                     hdr.copy_from_slice(&b[..8]);
-                    let offset = u64::from_be_bytes(hdr);
-                    round.binary.push((offset, b.len() - 8));
+                    round.take_binary(u64::from_be_bytes(hdr), &b[8..]);
                 }
             }
             Message::Text(t) => {
-                saw_data = true;
                 round.seen.push(format!(
                     "text {}",
                     t.as_str().chars().take(80).collect::<String>()
@@ -462,12 +607,7 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
                         round.surfaced_error = Some(t.as_str().to_string());
                         break;
                     }
-                    if v.get("t").and_then(|x| x.as_str()) == Some("seed") {
-                        round.seed_offset = v
-                            .get("offset")
-                            .and_then(|x| x.as_u64())
-                            .or(round.seed_offset);
-                    }
+                    round.take_text(&v);
                 }
             }
             Message::Close(c) => {
@@ -482,11 +622,29 @@ async fn read_round(ws: &mut WsStream, max_binary: usize) -> Round {
                 round.seen.push(text.chars().take(60).collect());
             }
         }
-        if round.binary.len() >= max_binary {
-            break;
-        }
     }
-    round
+}
+
+/// Read `round`, whose live bytes begin at `start`, until the last line of
+/// `part` is there. Returns the offset after it.
+async fn read_part(
+    who: &str,
+    ws: &mut WsStream,
+    round: &mut Round,
+    start: u64,
+    part: usize,
+) -> u64 {
+    let marker = part_marker(part);
+    read_round(ws, round, |r| r.has_line(&marker)).await;
+    let end = round.live_end(start);
+    assert!(
+        round.has_line(&marker),
+        "{who}: part {part} did not arrive up to its line {marker:?}; \
+         the live bytes stop at {end}, the round saw {:?}\n{}",
+        round.seen,
+        tap_stderr_tail()
+    );
+    end
 }
 
 /// Extra first-join attempts after a surfaced `error{busy}`. The tap answers
@@ -509,7 +667,7 @@ enum FirstRound {
     Fatal,
 }
 
-/// Pure decision for [`first_join_with_busy_retry`]; `retries_left` is the
+/// Pure decision for [`full_join_with_busy_retry`]; `retries_left` is the
 /// number of reconnects still allowed. Matches the exact `code == "busy"`
 /// by parsing the frame, never by substring.
 fn classify_first_round(round: &Round, retries_left: usize) -> FirstRound {
@@ -528,17 +686,31 @@ fn classify_first_round(round: &Round, retries_left: usize) -> FirstRound {
     }
 }
 
-/// The first join to a fresh tap: connect with a fresh ticket, read a round,
-/// and reconnect (bounded by [`FIRST_JOIN_BUSY_RETRIES`]) only on a surfaced
-/// `error{busy}`. Every other surfaced error still panics, naming every
-/// attempt's frames and the tap's stderr.
-async fn first_join_with_busy_retry(addr: std::net::SocketAddr, id: &str) -> (WsStream, Round) {
+/// A full join: connect with a fresh ticket, read the whole seed, and reconnect
+/// (bounded by [`FIRST_JOIN_BUSY_RETRIES`]) only on a surfaced `error{busy}`.
+/// Every other surfaced error, and a join that never brings its seed, panics,
+/// naming the frames seen and the tap's stderr.
+async fn full_join_with_busy_retry(
+    addr: std::net::SocketAddr,
+    id: &str,
+) -> (WsStream, Round, Seed) {
     let mut history: Vec<Vec<String>> = Vec::new();
     for attempt in 0..=FIRST_JOIN_BUSY_RETRIES {
         let mut ws = ws_connect_retry(addr, id, None, Duration::from_secs(10)).await;
-        let round = read_round(&mut ws, 40).await;
+        let mut round = Round::default();
+        read_round(&mut ws, &mut round, |r| r.whole_seed().is_some()).await;
         match classify_first_round(&round, FIRST_JOIN_BUSY_RETRIES - attempt) {
-            FirstRound::Done => return (ws, round),
+            FirstRound::Done => match round.whole_seed() {
+                Some(seed) => return (ws, round, seed),
+                None => {
+                    let producer = diagnose_producer().await;
+                    panic!(
+                        "a full join must bring its whole seed; the round saw {:?}\n{}\n{producer}",
+                        round.seen,
+                        tap_stderr_tail()
+                    );
+                }
+            },
             FirstRound::Retry => {
                 history.push(round.seen);
                 drop(ws);
@@ -556,30 +728,6 @@ async fn first_join_with_busy_retry(addr: std::net::SocketAddr, id: &str) -> (Ws
         }
     }
     unreachable!("the last attempt classifies Fatal or Done")
-}
-
-/// Deduped contiguity: walk the intervals sorted by offset; a prefix
-/// already covered by the cursor must be fully contained (a duplicate
-/// resume replay — deduped bytes are not re-counted); otherwise the
-/// interval must start EXACTLY at the cursor (no gap). Returns the
-/// covered end. Unlike a permissive cover (offset <= cursor), this
-/// rejects a tap that resends everything twice.
-fn contiguous_after_dedupe(intervals: &[(u64, usize)], start: u64) -> u64 {
-    let mut sorted: Vec<(u64, usize)> = intervals.to_vec();
-    sorted.sort_by_key(|(o, _)| *o);
-    let mut cursor = start;
-    for (offset, len) in sorted {
-        let end = offset + len as u64;
-        if end <= cursor {
-            continue; // a duplicate replay already covered
-        }
-        assert_eq!(
-            offset, cursor,
-            "gap: frame starts at {offset} but coverage cur is {cursor}"
-        );
-        cursor = end;
-    }
-    cursor
 }
 
 #[tokio::test]
@@ -637,6 +785,12 @@ async fn ws_real_tap_roundtrip() {
     ));
 
     let _ = DIAG_PATHS.set((sock_path.clone(), run_dir.clone()));
+    let staged = run_dir.join("staged_fake_harness.py");
+    std::fs::write(&staged, STAGED_HARNESS).unwrap();
+    let go = run_dir.join("go");
+    let release = |part: usize| {
+        std::fs::write(run_dir.join(format!("go.{part}")), b"").unwrap();
+    };
 
     // --- launch via the runner's own dispatch (kb-server REST sends
     // harness-shaped launches without argv; the wire argv validation
@@ -645,15 +799,10 @@ async fn ws_real_tap_roundtrip() {
         harness: Harness::Omp,
         argv: Some(vec![
             python3_bin().to_string_lossy().into_owned(),
-            fixture("fake_harness.py").to_string_lossy().into_owned(),
-            "--seed".into(),
-            "1".into(),
-            "--length".into(),
-            "64".into(),
-            "--cols".into(),
-            "120".into(),
-            "--rows".into(),
-            "40".into(),
+            staged.to_string_lossy().into_owned(),
+            fixtures_dir().to_string_lossy().into_owned(),
+            go.to_string_lossy().into_owned(),
+            PARTS.to_string(),
         ]),
         resume_sid: None,
         handoff_from: None,
@@ -687,73 +836,113 @@ async fn ws_real_tap_roundtrip() {
     )
     .await;
 
-    // (a) First join: the first binary frame starts at 0 (or at the
-    // seed the tap announces for the fresh buffer).
-    let (ws, first) = first_join_with_busy_retry(addr, &id).await;
-    let first_off = match first.binary.first() {
-        Some((o, _)) => *o,
-        None => panic!(
-            "the harness must emit binary frames; the round saw {:?}\n{}",
-            first.seen,
-            tap_stderr_tail()
-        ),
-    };
-    match first.seed_offset {
-        Some(seed) => assert_eq!(first_off, seed, "(a) first binary = seed offset"),
-        None => assert_eq!(first_off, 0, "(a) first binary offset is 0"),
-    }
-    let mut all: Vec<(u64, usize)> = first.binary.clone();
-    let mut last_end = first
-        .binary
-        .iter()
-        .map(|(o, l)| *o + *l as u64)
-        .max()
-        .unwrap_or(0);
-    let mut seed_opt = first.seed_offset;
+    // (a) Two joins before the harness has written anything: each gets the
+    // whole seed, then the live stream from exactly the seed's offset. The
+    // watcher stays connected; it is read in every round, so the relay never
+    // sees it as a slow consumer.
+    let (mut watch_ws, mut watch, watch_seed) = full_join_with_busy_retry(addr, &id).await;
+    let (mut ws, mut first, seed) = full_join_with_busy_retry(addr, &id).await;
+    assert!(seed.len > 0, "(a) the seed paints a screen: {seed:?}");
+    assert_eq!(
+        watch_seed.offset, seed.offset,
+        "(a) nothing was written between the two joins"
+    );
+    release(0);
+    let held = read_part("(a) watcher", &mut watch_ws, &mut watch, seed.offset, 0).await;
+    let end = read_part("(a) first viewer", &mut ws, &mut first, seed.offset, 0).await;
     drop(ws);
+    assert_eq!(end, held, "(a) both viewers end part 0 at the same offset");
+    assert!(
+        first.mseq > 0,
+        "(a) part 0 draws a picture, so it brings a marker: {:?}",
+        first.seen
+    );
+    let mut at = Resume {
+        from: end,
+        epoch: first.epoch.expect("hello names the stream epoch"),
+        mseq: first.mseq,
+    };
+    let mut resumed = first.output;
 
-    // (b) Four forced drops, each resuming at the last covered end.
-    // The harness output is deterministic and complete in the ring
-    // by the first round, so resumes replay (dedupe-contained)
-    // bytes: only coverage persistence can be pinned from drops.
-    for round in 0..4 {
-        let mut ws = ws_connect_retry(addr, &id, Some(last_end), Duration::from_secs(10)).await;
-        let got = read_round(&mut ws, 40).await;
-        let advanced = got
-            .binary
-            .iter()
-            .map(|(o, l)| *o + *l as u64)
-            .max()
-            .unwrap_or(last_end);
-        assert!(
-            advanced >= last_end,
-            "(b) resume {round} must keep coverage: {advanced} < {last_end}"
-        );
-        last_end = advanced;
-        seed_opt = seed_opt.or(got.seed_offset);
-        all.extend(got.binary);
+    // (b) Four forced drops. The next part is written while the viewer is
+    // down: the reconnect starts only once the watcher has all of it.
+    for part in 1..PARTS {
+        // Once, a third viewer joins between two parts: its seed is at an
+        // offset above 0 and live bytes must follow from there.
+        let mid = if part == 3 {
+            let (ws, round, seed) = full_join_with_busy_retry(addr, &id).await;
+            assert_eq!(
+                seed.offset, at.from,
+                "(b) a join before part {part} is seeded at the end of the stream"
+            );
+            Some((ws, round))
+        } else {
+            None
+        };
+        release(part);
+        let held = read_part(
+            "(b) watcher",
+            &mut watch_ws,
+            &mut watch,
+            watch_seed.offset,
+            part,
+        )
+        .await;
+        if let Some((mut ws, mut round)) = mid {
+            let end = read_part("(b) mid-stream join", &mut ws, &mut round, at.from, part).await;
+            assert_eq!(end, held, "(b) the mid-stream join ends part {part} there");
+        }
+        let mut ws = ws_connect_retry(addr, &id, Some(&at), Duration::from_secs(10)).await;
+        let mut got = Round::default();
+        let end = read_part("(b) resume", &mut ws, &mut got, at.from, part).await;
         drop(ws);
+        assert_eq!(end, held, "(b) resume {part} ends where the watcher does");
+        assert_eq!(
+            got.epoch.as_deref(),
+            Some(at.epoch.as_str()),
+            "(b) resume {part} must answer hello in the same epoch: {:?}",
+            got.seen
+        );
+        assert!(
+            got.seed.is_none(),
+            "(b) resume {part} is inside the ring and must not re-seed: {:?}",
+            got.seen
+        );
+        assert!(
+            got.seqs.iter().all(|seq| *seq > at.mseq),
+            "(b) resume {part} named marker {} as applied and got {:?}",
+            at.mseq,
+            got.seqs
+        );
+        at.from = end;
+        at.mseq = at.mseq.max(got.mseq);
+        resumed.extend(got.output);
     }
-    // Drain whatever remains until the harness exits.
-    let mut ws = ws_connect_retry(addr, &id, Some(last_end), Duration::from_secs(10)).await;
-    let got = read_round(&mut ws, 1000).await;
-    all.extend(got.binary);
+    drop(watch_ws);
+    assert!(
+        resumed == watch.output,
+        "(b) the resumed stream ({} bytes) differs from the watcher's ({} bytes) at byte {:?}",
+        resumed.len(),
+        watch.output.len(),
+        resumed.iter().zip(&watch.output).position(|(a, b)| a != b)
+    );
+    // A viewer that joins now is seeded at the end, with the last line of the
+    // harness on its screen. That line is written in one go with the default
+    // pen, so no escape splits it in the seed.
+    let (ws, late_round, late) = full_join_with_busy_retry(addr, &id).await;
     drop(ws);
-    // No-gap + no-duplicate-after-dedupe: the intervals, deduped by
-    // offset, cover [start..end) contiguously with no duplicate
-    // counted twice. The harness is deterministic, so a gap here is
-    // a real byte loss.
-    let start = match seed_opt {
-        Some(s) => s,
-        None => all.first().map(|(o, _)| *o).unwrap_or(0),
-    };
-    let end = contiguous_after_dedupe(&all, start);
-    assert!(end > start, "(b) the tap must have delivered bytes");
+    assert_eq!(late.offset, at.from, "(b) a late seed is at the end");
+    assert!(
+        contains(&late_round.screen, END_MARKER),
+        "(b) the late seed ({} bytes) does not show {END_MARKER}",
+        late_round.screen.len()
+    );
 
     // (c) Shutdown sends Close 1012 on the still-open socket and
     // the tmux holder survives it.
-    let mut ws = ws_connect_retry(addr, &id, Some(end), Duration::from_secs(10)).await;
-    let _ = read_round(&mut ws, 1).await;
+    let mut ws = ws_connect_retry(addr, &id, Some(&at), Duration::from_secs(10)).await;
+    let mut idle = Round::default();
+    read_round(&mut ws, &mut idle, |r| r.epoch.is_some()).await;
     let resp = reqwest::Client::new()
         .post(format!("{}/api/shutdown", base_url(addr)))
         .header("Origin", format!("http://{addr}"))
@@ -824,8 +1013,8 @@ async fn ws_real_tap_roundtrip() {
     drop(rundir);
 }
 
-// The classifier is pure and env-free, so these run outside the term-int
-// lane (the race itself cannot be forced in CI).
+// The classifier is pure and env-free, so these run without the terminal
+// env, in any leg (the race itself cannot be forced in CI).
 #[test]
 fn busy_only_round_retries_while_attempts_remain() {
     let busy = r#"{"t":"error","code":"busy","msg":"join deferred: frame in progress"}"#;
@@ -877,14 +1066,35 @@ fn a_round_with_no_surfaced_error_is_done() {
     assert_eq!(classify_first_round(&Round::default(), 3), FirstRound::Done);
 }
 
-// A keep-alive Ping that arrives before any data frame must not shrink the
-// wait for the first data frame to the 2 s end-of-data signal (the failure
-// that saw only `timeout after 2s` after a 25 s silent join).
+fn hello_and_seed(offset: u64, len: usize) -> Round {
+    let mut round = Round::default();
+    round.take_text(&serde_json::json!({"t": "hello", "epoch": "e1"}));
+    round.take_text(&serde_json::json!({"t": "seed", "offset": offset, "len": len}));
+    round
+}
+
+// A join before the first output byte is seeded at 0 with a blank screen, and
+// the stream then starts at 0 too: the seed's length covers no offsets.
 #[test]
-fn a_control_frame_does_not_shorten_the_first_data_wait() {
-    let left = Duration::from_secs(18);
-    assert_eq!(next_wait(false, left), left);
-    assert_eq!(next_wait(true, left), WS_DEADLINE);
-    // An exhausted budget still yields a positive timeout, never zero.
-    assert_eq!(next_wait(false, Duration::ZERO), Duration::from_millis(1));
+fn seed_bytes_do_not_count_as_stream_bytes() {
+    let mut round = hello_and_seed(0, 118);
+    round.take_binary(0, &[b's'; 100]);
+    assert!(round.whole_seed().is_none(), "18 seed bytes are missing");
+    round.take_binary(0, &[b's'; 18]);
+    assert_eq!(round.whole_seed().unwrap().offset, 0);
+    round.take_binary(0, &[b'l'; 4000]);
+    round.take_binary(4000, &[b'l'; 96]);
+    assert_eq!(round.live_end(0), 4096);
+    assert_eq!(round.screen, [b's'; 118]);
+    assert_eq!(round.output, [b'l'; 4096]);
+}
+
+#[test]
+#[should_panic(expected = "gap or resend")]
+fn a_stream_sent_twice_is_refused() {
+    let mut round = hello_and_seed(0, 1);
+    for (offset, len) in [(0, 1), (0, 50), (50, 50), (0, 50), (50, 50)] {
+        round.take_binary(offset, &vec![b'x'; len]);
+    }
+    round.live_end(0);
 }

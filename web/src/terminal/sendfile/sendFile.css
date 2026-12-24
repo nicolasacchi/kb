@@ -98,7 +98,9 @@
   color: var(--ink);
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
+  font-family: inherit;
+  /* iOS zooms the page when a control under 16px takes the focus. */
+  font-size: var(--fs-input);
 }
 .kb-sendfile__btn,
 .kb-sendfile-entry__btn {
@@ -112,6 +114,7 @@
   color: var(--ink);
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
+  font-family: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
   text-decoration: none;
@@ -140,6 +143,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--pad-1);
+}
+.kb-sendfile code {
+  font-family: var(--font-mono);
 }
 .kb-sendfile-entry {
   display: flex;

@@ -45,6 +45,7 @@
 
 use super::{HistoryError, Result};
 use crate::git::roots::GitRoot;
+use crate::git::user_git;
 use std::path::{Path, PathBuf};
 
 /// The state-dir subdirectory every scratch ODB lives under.
@@ -120,10 +121,7 @@ impl Drop for ScratchOdb {
 /// `git rev-parse --git-path objects`, absolutised against `repo_root` —
 /// see the module doc for why this is not `<root>/.git/objects`.
 fn real_objects_dir(repo_root: &dyn GitRoot) -> Result<PathBuf> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["rev-parse", "--git-path", "objects"])
+    let out = user_git(repo_root.git_path(), ["rev-parse", "--git-path", "objects"])
         .output()
         .map_err(HistoryError::Spawn)?;
     if !out.status.success() {

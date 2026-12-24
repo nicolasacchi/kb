@@ -158,42 +158,63 @@ fn cache_dir() -> Option<std::path::PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
 }
 
-/// Production entry: reads the real env, the repo-keyed marker for `cwd`
-/// (slug = the git toplevel's path, exactly `kb_slugify` in the hooks) and
-/// the legacy marker.
+/// [`resolve`], reading the two marker files (repo-keyed, legacy) only when
+/// the flag and the environment name no session: finding the first one costs a
+/// git process.
+fn resolve_with(
+    named: Inputs<'_>,
+    read_markers: impl FnOnce() -> (Option<String>, Option<String>),
+) -> Identity {
+    let id = resolve(&named);
+    if id.source != Source::None {
+        return id;
+    }
+    let (repo_marker, legacy_marker) = read_markers();
+    resolve(&Inputs {
+        repo_marker: repo_marker.as_deref(),
+        legacy_marker: legacy_marker.as_deref(),
+        ..named
+    })
+}
+
+/// Production entry: reads the real env and, when that names no session, the
+/// repo-keyed marker for `cwd` (slug = the git toplevel's path, exactly
+/// `kb_slugify` in the hooks) and the legacy marker.
 pub fn resolve_process(
     flag_session: Option<&str>,
     flag_harness: Option<&str>,
     cwd: &Path,
 ) -> Identity {
-    let cache = cache_dir();
-    let repo_marker = cache.as_ref().and_then(|c| {
-        let top = std::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| cwd.to_string_lossy().to_string());
-        let slug = crate::commands::doctor::slugify_repo_path(&top);
-        if slug.is_empty() {
-            return None;
-        }
-        std::fs::read_to_string(c.join("kb").join(format!("current-session-repo-{slug}"))).ok()
-    });
-    let legacy = cache
-        .as_deref()
-        .and_then(crate::session_marker::read_session_marker_at);
-    resolve(&Inputs {
+    let named = Inputs {
         flag_session,
         flag_harness,
         env: &|k| std::env::var(k).ok(),
-        repo_marker: repo_marker.as_deref(),
-        legacy_marker: legacy.as_deref(),
+        repo_marker: None,
+        legacy_marker: None,
         now: chrono::Utc::now().timestamp(),
+    };
+    resolve_with(named, || {
+        let cache = cache_dir();
+        let repo_marker = cache.as_ref().and_then(|c| {
+            let top = kb_core::vcs::git_command(cwd, "rev-parse")
+                .arg("--show-toplevel")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cwd.to_string_lossy().to_string());
+            let slug = crate::commands::doctor::slugify_repo_path(&top);
+            if slug.is_empty() {
+                return None;
+            }
+            let marker = format!("current-session-repo-{slug}");
+            std::fs::read_to_string(c.join("kb").join(marker)).ok()
+        });
+        let legacy = cache
+            .as_deref()
+            .and_then(crate::session_marker::read_session_marker_at);
+        (repo_marker, legacy)
     })
 }
 
@@ -356,6 +377,48 @@ mod tests {
             None,
         );
         assert_eq!(id.source, Source::None);
+    }
+
+    #[test]
+    fn markers_are_read_only_when_nothing_else_names_the_session() {
+        let named = |flag, env: &[(&str, &str)]| {
+            let get = |k: &str| {
+                env.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            };
+            let mut read = false;
+            let id = resolve_with(
+                Inputs {
+                    flag_session: flag,
+                    flag_harness: None,
+                    env: &get,
+                    repo_marker: None,
+                    legacy_marker: None,
+                    now: NOW,
+                },
+                || {
+                    read = true;
+                    (Some(fresh()), Some("legacy".into()))
+                },
+            );
+            (id.source, id.harness, read)
+        };
+        let guess = || "claude".to_string();
+        assert_eq!(named(Some("f"), &[]), (Source::Flag, guess(), false));
+        assert_eq!(
+            named(None, &[("KB_SESSION_ID", "kb")]),
+            (Source::KbSessionId, guess(), false)
+        );
+        assert_eq!(
+            named(None, &[("GROK_SESSION_ID", "gk")]),
+            (Source::GrokEnv, "grok".to_string(), false)
+        );
+        // Blank values name nothing.
+        assert_eq!(
+            named(Some(" "), &[("KB_SESSION_ID", "")]),
+            (Source::RepoMarker, guess(), true)
+        );
     }
 
     #[test]

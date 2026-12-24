@@ -2054,7 +2054,7 @@ export interface ReviewAnnotationsOut {
 // --- RS-U11 — the review store card (kbc-store/1) -------------------------
 //
 // A9.f1 (v0.44): generated from the daemon's own `review_store/routes.rs`
-// types (`just gen-ts-code`, drift-gated by `code-drift`) — the hand-written
+// types (`just gen-ts-code`, drift-gated by CI's `code-test`) — the hand-written
 // mirrors that used to live here had already dropped `runtime.git_fallbacks`.
 // Re-exported under the names the SPA already uses.
 export type { ReviewStoreCard } from "./generated/ReviewStoreCard";
@@ -2127,6 +2127,9 @@ export interface ReviewCommentResolution {
 }
 
 export interface ReviewCommentSuggestion {
+  /// Names this exact change; an apply sends it back so a suggestion
+  /// rewritten after it was shown is refused.
+  digest: string;
   replacement: string;
   original: string;
   applied: boolean;
@@ -2136,6 +2139,7 @@ export interface ReviewCommentSuggestion {
 /// `PUT /api/annotations/{id}/suggestion` success body.
 export interface AnnotationSuggestionOut {
   annotation_id: string;
+  digest: string;
   replacement: string;
   original: string;
   base_blob_sha: string;

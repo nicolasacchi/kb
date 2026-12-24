@@ -6,7 +6,32 @@ use crate::slate::SlateSlug;
 use crate::types::KbName;
 use crate::{Error, Result};
 use directories::ProjectDirs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Names the daemon uses directly under `<state>/` that a [`KbName`] could
+/// also spell. A kb's own state lives at `<state>/<kb>/`, so a kb with one of
+/// these names would share a directory with daemon data, and resetting or
+/// restoring that kb would delete it. Names holding a `.` are left out:
+/// [`KbName`] refuses them.
+pub const RESERVED_KB_NAMES: &[&str] = &[
+    "dispatch",
+    "exports",
+    "guest",
+    "guest-access",
+    "guest-tokens",
+    "log",
+    "quarantine",
+    "reader-tokens",
+    "runs",
+    "slates",
+    "state-instance",
+    "term-prompts",
+];
+
+/// True when `kb` is one of [`RESERVED_KB_NAMES`].
+pub fn is_reserved_kb_name(kb: &KbName) -> bool {
+    RESERVED_KB_NAMES.contains(&kb.as_str())
+}
 
 /// Daemon-scoped paths. `<daemon>` is interpolated by `KbPaths::new`.
 #[derive(Debug, Clone)]
@@ -127,6 +152,13 @@ impl KbPaths {
     /// kb's source folder if someone points one at the state dir.
     pub fn kb_review_dir(&self, kb: &KbName) -> PathBuf {
         self.kb_state(kb).join(".review")
+    }
+
+    /// `<state>/<kb>/.deletes-held` — exists while reconcile holds back the
+    /// deletes of files that went missing in bulk. Empty; only its presence
+    /// counts.
+    pub fn kb_deletes_held_file(&self, kb: &KbName) -> PathBuf {
+        self.kb_state(kb).join(DELETES_HELD_FILE)
     }
 
     /// `<state>/<kb>/.review/<id>.json` — review file for a single artifact.
@@ -254,6 +286,13 @@ impl KbPaths {
     /// touch it.
     pub fn term_commands_file(&self) -> PathBuf {
         self.state.join("term-commands.json")
+    }
+
+    /// `<state>/term-launches.json` — the operator's saved terminal launches
+    /// (`kb-term-launches/1`): ONE daemon-wide file beside the command overlay,
+    /// for the same reasons.
+    pub fn term_launches_file(&self) -> PathBuf {
+        self.state.join("term-launches.json")
     }
 
     /// `<state>/dispatch/` — the `kb-dispatch/1` ledger directory (kbt2
@@ -467,6 +506,14 @@ impl KbPaths {
                 PerKb,
                 Persistent(Copy),
             ),
+            // Not packed: `kb restore` always sets it, and the first reconcile
+            // pass that misses no file clears it.
+            member(
+                DELETES_HELD_FILE,
+                self.kb_deletes_held_file(kb),
+                PerKb,
+                Regenerable,
+            ),
             member(
                 "slates",
                 self.state.join("slates"),
@@ -482,6 +529,12 @@ impl KbPaths {
             member(
                 "term-commands.json",
                 self.term_commands_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "term-launches.json",
+                self.term_launches_file(),
                 Daemon,
                 Persistent(Copy),
             ),
@@ -532,6 +585,9 @@ impl KbPaths {
 
     /// Create every directory listed (state, log, runs, quarantine, exports,
     /// config, cache). Idempotent. Called by the daemon at startup.
+    ///
+    /// The state tree holds comments, transcripts text and backups, so what
+    /// this creates of it is `0700`; a directory that exists keeps its mode.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [
             &self.state,
@@ -539,9 +595,10 @@ impl KbPaths {
             &self.runs,
             &self.quarantine,
             &self.exports,
-            &self.config,
-            &self.cache,
         ] {
+            crate::fsx::create_private_dir_all(dir)?;
+        }
+        for dir in [&self.config, &self.cache] {
             std::fs::create_dir_all(dir)?;
         }
         Ok(())
@@ -632,6 +689,62 @@ pub fn canonical_abs(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The canonical form of an EXISTING `path`, when it lies inside
+/// `source_root` once every symbolic link is followed. `Ok(None)` means the
+/// path exists but leads out of the corpus; `Err` means it does not resolve
+/// (deleted, unreadable).
+pub fn canonical_in_root(path: &Path, source_root: &Path) -> std::io::Result<Option<PathBuf>> {
+    let canon = path.canonicalize()?;
+    Ok(match cached_canonical_root(source_root) {
+        Some(root) if canon.starts_with(&root) => Some(canon),
+        _ => None,
+    })
+}
+
+/// Where `path` really lands, for a file about to be created, replaced or
+/// removed: the deepest component that exists is canonicalised, the missing
+/// rest is appended, and the result must lie inside `source_root`. The target
+/// itself need not exist.
+///
+/// Refuses (`BadRequest`) a `..` component, a path that leads out of the
+/// corpus, and a dangling link (nothing can say where a write through it
+/// would land). A corpus folder that does not exist yet holds no links, so a
+/// path under it is returned as given.
+pub fn resolve_in_root(source_root: &Path, path: &Path) -> Result<PathBuf> {
+    let escapes = || {
+        let shown = path.strip_prefix(source_root).unwrap_or(path);
+        Error::BadRequest(format!(
+            "path does not resolve inside the corpus folder: {}",
+            shown.display()
+        ))
+    };
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(escapes());
+    }
+    let root = match source_root.canonicalize() {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.starts_with(source_root) => {
+            return Ok(path.to_path_buf());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut existing = path;
+    let mut missing = Vec::new();
+    while existing.symlink_metadata().is_err() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            return Err(escapes());
+        };
+        missing.push(name);
+        existing = parent;
+    }
+    let mut resolved = existing.canonicalize().map_err(|_| escapes())?;
+    if !resolved.starts_with(&root) {
+        return Err(escapes());
+    }
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved)
+}
+
 /// Derive a doc's folder (its parent directory relative to the kb's
 /// source root) from the absolute path stored on the row.
 ///
@@ -648,6 +761,9 @@ pub fn doc_folder(absolute_path: &str, source_root: &Path) -> String {
         None => String::new(),
     }
 }
+
+/// File name of [`KbPaths::kb_deletes_held_file`].
+pub const DELETES_HELD_FILE: &str = ".deletes-held";
 
 /// Whose state a [`StateMember`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -702,6 +818,112 @@ impl StateMember {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reserved list is hand-written, so pin it to what [`KbPaths`]
+    /// really puts under `<state>/`: a new daemon-wide directory whose name a
+    /// kb could take must be added to it.
+    #[test]
+    fn reserved_kb_names_cover_every_daemon_entry_a_kb_could_be_named_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let mut entries = vec![
+            paths.log.clone(),
+            paths.runs.clone(),
+            paths.quarantine.clone(),
+            paths.exports.clone(),
+            paths.guest_tokens_dir(),
+        ];
+        entries.extend(
+            paths
+                .state_members(&KbName::new("k").unwrap())
+                .into_iter()
+                .filter(|m| m.scope == StateScope::Daemon)
+                .map(|m| m.path),
+        );
+        for entry in entries {
+            assert_eq!(entry.parent(), Some(paths.state.as_path()), "{entry:?}");
+            let name = entry.file_name().unwrap().to_str().unwrap();
+            if let Ok(kb) = KbName::new(name) {
+                assert!(is_reserved_kb_name(&kb), "{name} is not reserved");
+            }
+        }
+        for name in RESERVED_KB_NAMES {
+            assert!(KbName::new(*name).is_ok(), "{name} needs no reservation");
+        }
+        assert!(!is_reserved_kb_name(&KbName::new("notes").unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_in_root_tells_inside_outside_and_missing_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("in.md"), "x").unwrap();
+        let outside = tmp.path().join("out.md");
+        std::fs::write(&outside, "y").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.md")).unwrap();
+
+        assert_eq!(
+            canonical_in_root(&root.join("in.md"), &root).unwrap(),
+            Some(root.canonicalize().unwrap().join("in.md"))
+        );
+        assert_eq!(canonical_in_root(&outside, &root).unwrap(), None);
+        assert_eq!(
+            canonical_in_root(&root.join("link.md"), &root).unwrap(),
+            None
+        );
+        assert!(canonical_in_root(&root.join("gone.md"), &root).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_in_root_follows_links_and_refuses_what_leaves_the_corpus() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("out")).unwrap();
+        symlink(root.join("real"), root.join("alias")).unwrap();
+        symlink(tmp.path().join("nowhere"), root.join("dangling")).unwrap();
+        let canon = root.canonicalize().unwrap();
+
+        // Missing parents are fine; an in-corpus link resolves to its target.
+        assert_eq!(
+            resolve_in_root(&root, &root.join("new/deep/a.md")).unwrap(),
+            canon.join("new/deep/a.md")
+        );
+        assert_eq!(
+            resolve_in_root(&root, &root.join("alias/a.md")).unwrap(),
+            canon.join("real/a.md")
+        );
+        for bad in [
+            "out/a.md",
+            "out",
+            "dangling/a.md",
+            "../a.md",
+            "new/../../a.md",
+        ] {
+            assert!(
+                matches!(
+                    resolve_in_root(&root, &root.join(bad)),
+                    Err(Error::BadRequest(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(resolve_in_root(&root, &outside.join("a.md")).is_err());
+
+        // A corpus folder that is not there yet.
+        let absent = tmp.path().join("absent");
+        assert_eq!(
+            resolve_in_root(&absent, &absent.join("capture/a.md")).unwrap(),
+            absent.join("capture/a.md")
+        );
+        assert!(resolve_in_root(&absent, &outside.join("a.md")).is_err());
+    }
 
     /// The instance marker is minted once, is 32 lowercase hex, survives
     /// re-reads, differs between two state dirs and is never trusted when
@@ -876,6 +1098,28 @@ mod tests {
             .starts_with(tmp.path().join("corpus")));
     }
 
+    /// The saved launches are ONE daemon-wide file in the state dir,
+    /// registered like the command overlay, outside every kb dir.
+    #[test]
+    fn term_launches_member_is_daemon_persistent_and_outside_every_kb_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("canon").unwrap();
+        assert_eq!(
+            paths.term_launches_file(),
+            tmp.path().join("state/smoke/term-launches.json")
+        );
+        let members = paths.state_members(&kb);
+        let m = members
+            .iter()
+            .find(|m| m.name == "term-launches.json")
+            .expect("term-launches.json must be registered");
+        assert_eq!(m.scope, StateScope::Daemon);
+        assert!(m.is_persistent());
+        assert_eq!(m.path, paths.term_launches_file());
+        assert!(!paths.term_launches_file().starts_with(paths.kb_state(&kb)));
+    }
+
     /// GCONF — `guest` is a persistent daemon member; `guest-access` is a
     /// TOP-LEVEL daemon member that is not persistent (never packed, never a
     /// probe input); the token directory is, like the reader's, unregistered.
@@ -944,6 +1188,11 @@ mod tests {
         assert!(paths.cache.is_dir());
         // Idempotent.
         paths.ensure_dirs().unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        for dir in [&paths.state, &paths.exports] {
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+        }
     }
 
     #[test]

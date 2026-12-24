@@ -1,12 +1,13 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { pressTermMoreRow } from "./fixtures/term-more";
+import { BAR_CONVERSATION, termScroll, wheelOverTerm } from "./fixtures/reader";
 
-// CVMIN - the three CVVIEW minors, over the real xterm and the fake tap: a cold terminal opens the
-// Conversation view from ONE scroll gesture (no priming notch), a manual open that cannot open says
-// why, and a stalled agent is not shown as live. The `/view` read is mocked with SYNTHETIC turns.
-// CHROMIUM desktop only.
+// CVMIN - the CVVIEW minors, over the real xterm and the fake tap: a cold terminal opens the reader
+// from ONE press of its icon while the read is still on its way, a wheel on a cold terminal is only
+// the terminal's own scroll-back (no read is started by it), and a stalled agent is not shown as live.
+// The `/view` read is mocked with SYNTHETIC turns. CHROMIUM desktop only.
 
 const VIEW = "[data-kb-convview]";
 const HOST = "[data-kb-term]";
@@ -38,12 +39,14 @@ function makeTurns(n: number): unknown[] {
   return out;
 }
 
-/** The mocked read answers after `delayMs`, like a cold eligibility read. */
-async function openTerm(page: Page, delayMs: number): Promise<void> {
+/** The mocked read answers after `delayMs`, like a cold read. Returns the list of `/view` requests seen so far. */
+async function openTerm(page: Page, delayMs: number): Promise<string[]> {
   const turns = makeTurns(24);
   const gen = `${Math.floor(Date.now() / 1000) - 30}-${turns.length}`;
+  const views: string[] = [];
   await installFakeTerminal(page, { total: 300, seedLines: 300, harness: "claude", tailText: BOX });
   await page.route(`**/api/sessions/${SID}/view*`, async (route) => {
+    views.push(new URL(route.request().url()).search);
     await new Promise((r) => setTimeout(r, delayMs));
     const u = new URL(route.request().url());
     const fields = (u.searchParams.get("fields") ?? "").split(",");
@@ -76,6 +79,7 @@ async function openTerm(page: Page, delayMs: number): Promise<void> {
       body: JSON.stringify({ session_id: SID, kb: "mem", source_relative: "sessions/synthetic-convview.html" }),
     }),
   );
+  return views;
 }
 
 async function gotoTerm(page: Page): Promise<void> {
@@ -98,43 +102,52 @@ async function gotoTerm(page: Page): Promise<void> {
     .toContain("mode line");
 }
 
-async function wheelOverTerm(page: Page, deltaY: number, rep = 1): Promise<void> {
-  const screen = (await page.locator(".xterm-screen").boundingBox())!;
-  await page.mouse.move(screen.x + screen.width / 2, screen.y + 40);
-  for (let i = 0; i < rep; i += 1) {
-    await page.mouse.wheel(0, deltaY);
-    await page.waitForTimeout(40);
-  }
-}
-
 test.describe("CVMIN desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
-  test("a cold terminal opens from ONE long wheel-up, with no priming notch and no second gesture", async ({ page }) => {
-    await openTerm(page, 300);
+  test("a cold terminal opens from ONE press of the icon while the read is still on its way, with no second press", async ({ page }) => {
+    await openTerm(page, 1500);
     await gotoTerm(page);
-    await wheelOverTerm(page, -300, 4);
+    await page.locator(BAR_CONVERSATION).click();
     await expect(page.locator(VIEW)).toBeVisible({ timeout: 10_000 });
-    // Nothing more was needed: the xterm is pinned back at the bottom underneath.
+    // Nothing more was needed, and the xterm stays pinned at the bottom underneath.
     await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const b = (document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { buffer: { active: { viewportY: number; baseY: number } } } }).__kbTerm
-            .buffer.active;
-          return b.viewportY === b.baseY;
-        }),
-      )
+      .poll(async () => {
+        const s = await termScroll(page);
+        return s.y === s.base;
+      })
       .toBe(true);
   });
 
-  test("a key typed before the eligibility answer lands cancels the open", async ({ page }) => {
-    await openTerm(page, 1500);
+  test("a long wheel up on a cold terminal is the terminal's own scroll-back: it opens nothing, and a key typed after it reaches a closed reader", async ({ page }) => {
+    const views = await openTerm(page, 300);
     await gotoTerm(page);
+    // The page reads the conversation by itself when the terminal opens: wait until those reads are over
+    // (none new for 1.5 s; on a busy machine they land late), so a read counted after this is the wheel's.
+    let before = -1;
+    await expect
+      .poll(
+        () => {
+          const same = views.length === before;
+          before = views.length;
+          return same;
+        },
+        { message: "the page is still reading the conversation", intervals: [1500], timeout: 20_000 },
+      )
+      .toBe(true);
     await wheelOverTerm(page, -300, 4);
+    await expect
+      .poll(async () => {
+        const s = await termScroll(page);
+        return s.y < s.base;
+      })
+      .toBe(true);
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.press("a");
+    // Longer than the read takes: a wheel that still asked for the conversation would have opened it by now.
     await page.waitForTimeout(1800);
     await expect(page.locator(VIEW)).toHaveCount(0);
+    expect(views.length, "the wheel starts no conversation read").toBe(before);
   });
 
   test("a stalled agent is not shown as live: no banner, the stalled wording", async ({ page }) => {

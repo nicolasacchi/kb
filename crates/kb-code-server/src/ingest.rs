@@ -24,6 +24,14 @@
 //! Because `git ls-tree` only ever lists tracked paths, gitignored files
 //! are inherently excluded — no separate gitignore evaluation needed.
 //!
+//! ## What never reaches ingest
+//!
+//! A path the secret policy denies and a symbolic link are not files as far
+//! as the index goes: neither gets a `files` row, so no lane that walks the
+//! table can meet one. Both walks below apply that to git's own tree
+//! ([`TreeFiles`]); the live mirror applies the same rule to the disk
+//! through `security::paths::ReadGate::indexable` (`sink.rs`).
+//!
 //! ## Content caps (checked in this order)
 //! 1. **>5 MiB** ([`MAX_PARSE_BYTES`]) → `files` row only, `lang =
 //!    "too-large"`.
@@ -50,6 +58,7 @@ use crate::extract;
 use crate::git::{EntryKind, GitError, GitRepo};
 use crate::highlight;
 use crate::lang::{self, LangError};
+use crate::security::secrets::{builtin_policy, SecretPolicy};
 use crate::store::{NewComment, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +95,24 @@ pub fn git_blob_hash(bytes: &[u8]) -> String {
     hasher.update(b"\0");
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+/// [`git_blob_hash`] of the first `len` bytes of the file at `path`, without
+/// holding them in memory.
+pub fn git_blob_hash_of_file(path: &std::path::Path, len: u64) -> std::io::Result<String> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?.take(len);
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {len}\0"));
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&chunk[..read]);
+    }
 }
 
 /// `meta`'s modification time as unix seconds, for `files.mtime`
@@ -333,6 +360,9 @@ fn index_file_inner(
         });
     };
 
+    // Every pass below that parses this file gets the same tree.
+    let _shared_tree = lang::share_tree(lang_info.id, bytes);
+
     // The `files` pointer row is written unconditionally, even on a cache
     // hit: a DIFFERENT path sharing this blob_hash still needs its own
     // (repo_id, path) row pointing at the shared derived data.
@@ -386,11 +416,9 @@ fn index_file_inner(
     // V77-P4b — HAML is the ONE language whose outline and highlights each
     // run their own from-scratch parse (`haml::parser::parse_str`; HAML has
     // no tree-sitter grammar at all — this crate's CLAUDE.md invariant
-    // 18(d)). Every other language shares nothing here because there is
-    // nothing TO share: a symbols cache hit still calls
-    // `highlight::extract_highlights` on its own and vice versa, and
-    // `lang::parse`'s tree is never threaded between the two calls today —
-    // the `if let Some(..) = &haml_shared_doc { .. } else { <original call>
+    // 18(d)). Every other language shares its tree through
+    // `lang::share_tree` above and needs nothing here: the
+    // `if let Some(..) = &haml_shared_doc { .. } else { <original call>
     // }` arms below fall to the ORIGINAL, independent call for every
     // non-HAML language unconditionally, so that path stays byte-identical.
     // HAML differs only on the ONE shape where a from-scratch parse
@@ -693,11 +721,9 @@ fn index_file_inner(
 /// fans out across `[indexer] walk_workers` bounded blocking tasks (see
 /// that module's doc for the per-chunk claim/dedup scheme that guarantees
 /// no two concurrent callers this fn ever see the SAME blob_hash within one
-/// chunk), and what [`index_one_tree_file`] itself now calls too
-/// (immediately followed by [`apply_precomputed_file`], on the same
-/// thread) — ONE implementation of "how a blob becomes files/symbols/
-/// highlights rows" regardless of whether the caller is the sequential walk
-/// or the boot job's parallel fan-out.
+/// chunk). The rows are written by `index_file_inner` whether the caller is
+/// this fan-out or the sequential [`index_one_tree_file`], which has no
+/// second thread to hand work to and calls [`index_file`] directly.
 ///
 /// Store access here is READ-ONLY (`Store::is_derived`) — `Store`'s single
 /// connection mutex serializes concurrent readers safely; every WRITE for
@@ -773,6 +799,10 @@ pub(crate) fn extract_pure(
     let highlight_is_derived =
         store.is_derived(oid, lang::SaltFamily::Highlight, lang_info.highlight_salt)?;
 
+    // The tree is dropped here, not handed to `index_file_inner` with the
+    // results: a boot-walk chunk would then hold the trees of all its files.
+    let shared_tree = lang::share_tree(lang_info.id, &bytes);
+
     // HAML shared-parse (V77-P4b) — same gate `index_file_inner` uses, so a
     // HAML blob that needs BOTH families still pays exactly one parse here
     // rather than two.
@@ -811,6 +841,7 @@ pub(crate) fn extract_pure(
         None
     };
 
+    drop(shared_tree);
     Ok(PureExtraction::Read {
         bytes,
         precomputed: Precomputed {
@@ -1158,21 +1189,31 @@ pub(crate) fn index_one_tree_file(
             return Ok(false);
         }
     }
-    // V77-P3 — the same two-phase split the boot job's parallel fan-out
-    // uses (`extract_pure` then `apply_precomputed_file`), just run
-    // back-to-back on this one thread: ONE implementation of "how a blob
-    // becomes files/symbols/highlights rows" regardless of caller.
-    let extraction = extract_pure(store, repo, rev, path, oid)?;
-    let outcome = apply_precomputed_file(
-        store,
-        repo_id,
-        path,
-        oid,
-        extraction,
-        occurrences_enabled,
-        is_rails,
-        comment_keywords,
-    )?;
+    // Not `extract_pure`: it drops the tree before the rows are written, and
+    // the file would be parsed a second time on this same thread.
+    let outcome = match repo.read_blob(rev, path, MAX_PARSE_BYTES) {
+        Ok(bytes) => index_file(
+            store,
+            repo_id,
+            path,
+            &bytes,
+            oid,
+            occurrences_enabled,
+            is_rails,
+            comment_keywords,
+        )?,
+        Err(GitError::TooLarge { size, .. }) => apply_precomputed_file(
+            store,
+            repo_id,
+            path,
+            oid,
+            PureExtraction::TooLargeAtGit { size },
+            occurrences_enabled,
+            is_rails,
+            comment_keywords,
+        )?,
+        Err(e) => return Err(e.into()),
+    };
     stats.files += 1;
     stats.symbols += outcome.symbol_count;
     stats.record_highlight(outcome.highlight_cache);
@@ -1186,10 +1227,21 @@ pub(crate) fn index_one_tree_file(
     Ok(true)
 }
 
-/// Recursively enumerate every regular-file entry under `dir_path` (`""` =
-/// repo root) in `rev` as `(path, oid)` pairs — tree-object reads only, no
-/// blob content (the same cheap read [`walk_dir`] always did before ever
-/// deciding whether to read a blob). V77-P2: separates "which files exist"
+/// One revision's tree, split by what the index does with each entry.
+#[derive(Debug, Default)]
+pub(crate) struct TreeFiles {
+    /// `(path, oid)` of every regular file the policy allows.
+    pub(crate) files: Vec<(String, String)>,
+    /// Symbolic links: never indexed, listed so that a row an earlier
+    /// version stored under one can be dropped.
+    pub(crate) symlinks: Vec<String>,
+}
+
+/// Recursively enumerate every entry under `dir_path` (`""` = repo root) in
+/// `rev` ([`TreeFiles`]), leaving out whatever `policy` denies —
+/// tree-object reads only, no blob content (the same cheap read
+/// [`walk_dir`] always did before ever deciding whether to read a blob).
+/// V77-P2: separates "which files exist"
 /// from "index them", so the sink worker's boot-walk job (`sink::worker`)
 /// can hold the result as resumable state and process it a bounded chunk
 /// at a time between live-edit fast-lane drains, instead of one unbroken
@@ -1198,9 +1250,10 @@ pub(crate) fn list_tree_files(
     repo: &GitRepo,
     rev: &str,
     dir_path: &str,
-) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
-    list_tree_files_into(repo, rev, dir_path, &mut out)?;
+    policy: &SecretPolicy,
+) -> Result<TreeFiles> {
+    let mut out = TreeFiles::default();
+    list_tree_files_into(repo, rev, dir_path, policy, &mut out)?;
     Ok(out)
 }
 
@@ -1208,7 +1261,8 @@ fn list_tree_files_into(
     repo: &GitRepo,
     rev: &str,
     dir_path: &str,
-    out: &mut Vec<(String, String)>,
+    policy: &SecretPolicy,
+    out: &mut TreeFiles,
 ) -> Result<()> {
     for entry in repo.list_tree(rev, dir_path)? {
         let full_path = if dir_path.is_empty() {
@@ -1217,9 +1271,11 @@ fn list_tree_files_into(
             format!("{dir_path}/{}", entry.name)
         };
         match entry.kind {
-            EntryKind::Dir => list_tree_files_into(repo, rev, &full_path, out)?,
-            EntryKind::File => out.push((full_path, entry.oid)),
-            EntryKind::Symlink | EntryKind::Submodule => {}
+            EntryKind::Dir => list_tree_files_into(repo, rev, &full_path, policy, out)?,
+            EntryKind::File if policy.matched(&full_path).is_some() => {}
+            EntryKind::File => out.files.push((full_path, entry.oid)),
+            EntryKind::Symlink => out.symlinks.push(full_path),
+            EntryKind::Submodule => {}
         }
     }
     Ok(())
@@ -1259,6 +1315,9 @@ fn walk_dir(
                 fingerprints,
                 derived_preload,
             )?,
+            // The built-in floor: this walk has no configuration in hand,
+            // and the daemon's own boot walk (`list_tree_files`) does.
+            EntryKind::File if builtin_policy().matched(&full_path).is_some() => {}
             EntryKind::File => {
                 index_one_tree_file(
                     store,
@@ -1336,6 +1395,19 @@ mod tests {
             assert_eq!(got.len(), 40);
             assert!(got.chars().all(|c| c.is_ascii_hexdigit()));
         }
+    }
+
+    #[test]
+    fn git_blob_hash_of_file_matches_the_hash_of_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big");
+        // More than one read, and not a multiple of its size.
+        let bytes: Vec<u8> = (0..200_001u32).map(|i| i as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            git_blob_hash_of_file(&path, bytes.len() as u64).unwrap(),
+            git_blob_hash(&bytes)
+        );
     }
 
     #[test]
@@ -1443,6 +1515,27 @@ mod tests {
             "identical (blob_hash, salt) must be a cache hit"
         );
         assert_eq!(second.symbol_count, first.symbol_count);
+    }
+
+    /// An extractor that is handed a copy of the bytes still returns the
+    /// right rows, so only the count shows that the file is parsed again.
+    #[test]
+    fn index_file_parses_a_fresh_rust_blob_exactly_once() {
+        let (_tmp, store) = open_store();
+        let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
+        lang::test_reset_parse_count();
+        index_file(
+            &store,
+            repo_id,
+            "src/lib.rs",
+            RUST_SRC,
+            "hashA",
+            true,
+            false,
+            &kw(),
+        )
+        .unwrap();
+        assert_eq!(lang::test_parse_count(), 1);
     }
 
     // --- B2: occurrences wiring ---------------------------------------------
@@ -2353,8 +2446,11 @@ mod tests {
             .upsert_repo("fixture", tmp.path().to_str().unwrap())
             .unwrap();
 
+        lang::test_reset_parse_count();
         let stats =
             index_repo_working_tree(&store, &repo, repo_id, "HEAD", true, false, &kw()).unwrap();
+        // One tree each for lib.rs and app.py.
+        assert_eq!(lang::test_parse_count(), 2);
 
         // .gitignore excludes ignored.rs — `git ls-tree` never lists it, so
         // it must never reach the store.
@@ -2407,6 +2503,39 @@ mod tests {
         assert_eq!(stats2.skipped_unchanged, 5);
         // Readiness stays honest either way (task 4): identical counts.
         assert_eq!(store.file_count(repo_id).unwrap(), 5);
+    }
+
+    #[test]
+    fn a_denied_path_is_left_out_of_both_walks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+        std::fs::create_dir_all(dir.join("config/credentials")).unwrap();
+        std::fs::write(dir.join("lib.rs"), RUST_SRC).unwrap();
+        std::fs::write(dir.join(".env"), b"TOKEN=x\n").unwrap();
+        std::fs::write(dir.join("config/credentials/prod.yml"), b"k: v\n").unwrap();
+        std::fs::write(dir.join("prod.enc"), b"ciphertext\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "c1"]);
+        let repo = GitRepo::open(dir).unwrap();
+
+        let (_state, store) = open_store();
+        let repo_id = store.upsert_repo("r", dir.to_str().unwrap()).unwrap();
+        index_repo_working_tree(&store, &repo, repo_id, "HEAD", true, false, &kw()).unwrap();
+        let stored: Vec<String> = store
+            .list_files(repo_id)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(stored, vec!["lib.rs", "prod.enc"]);
+
+        let policy = SecretPolicy::new(&["*.enc".to_string()]);
+        let listed = list_tree_files(&repo, "HEAD", "", &policy).unwrap();
+        let listed: Vec<&str> = listed.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(listed, vec!["lib.rs"]);
     }
 
     /// V77-P1 (task 6) — unchanged oid + both derived families present ⇒

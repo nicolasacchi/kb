@@ -441,6 +441,34 @@ fn forbid_if_not_owner(
     Some(resp)
 }
 
+/// The id a write that names `id` belongs to: `id` itself, or the document's new
+/// id if it was renamed since the page or agent that writes loaded it. Under
+/// the old id the write would succeed and nobody would see it.
+///
+/// A rename takes the comment file along. One that is there belongs to another
+/// document that had this path later, for example one that is excluded by now.
+///
+/// Call it with the `review_lock` held. A rename holds that lock too, so the
+/// answer stays right until the write is done.
+pub(crate) async fn current_id(state: &KbHandles, kb_name: &KbName, id: &str) -> String {
+    let same = || id.to_string();
+    let Some(ctx) = state.kbs.get(kb_name) else {
+        return same();
+    };
+    if !matches!(ctx.storage.get_by_id(same()).await, Ok(None))
+        || state.paths.kb_review_file(kb_name, id).exists()
+    {
+        return same();
+    }
+    let Ok(Some((new_id, _))) = kb_core::relocate::moves_lookup(&ctx.storage, id).await else {
+        return same();
+    };
+    match ctx.storage.get_by_id(new_id.clone()).await {
+        Ok(Some(_)) => new_id,
+        _ => same(),
+    }
+}
+
 /// Load → mutate → save → emit, all under `review_lock`, for a mutation
 /// that requires an existing review file (everything except `add`). The
 /// closure returns the JSON success body; a missing file or missing
@@ -462,9 +490,10 @@ where
     // `if changed { emit }` convention lists/corkboard/notes/history use.
     F: FnOnce(&mut ReviewFile) -> kb_core::Result<(serde_json::Value, bool)>,
 {
-    let path = state.paths.kb_review_file(kb_name, id);
     let lock = state.review_lock_for(kb_name);
     let guard = lock.lock().await;
+    let id = &current_id(state, kb_name, id).await;
+    let path = state.paths.kb_review_file(kb_name, id);
     let mut file = match review::load(&path) {
         Ok(Some(f)) => f,
         Ok(None) => {
@@ -549,17 +578,6 @@ pub async fn add_comment(
         return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
     };
 
-    // Title for a freshly-created skeleton comes from storage (the review
-    // file's own title is otherwise empty for a CLI-authored first comment).
-    let title = ctx
-        .storage
-        .get_by_id(id.clone())
-        .await
-        .ok()
-        .flatten()
-        .map(|d| d.title)
-        .unwrap_or_default();
-
     let user = identity.user.clone();
     // v0.40 TN1 — normalise BEFORE the lock, through the same function
     // `BatchOp::AddComment::apply_to` runs, so the HTTP route and the batch
@@ -587,12 +605,23 @@ pub async fn add_comment(
     // Attachment limits (read before the lock; only used when adopting).
     let (_, max_per, grace_hours) = crate::routes::attachments::attachment_limits(&state).await;
 
-    let path = state.paths.kb_review_file(&kb_name, &id);
     let lock = state.review_lock_for(&kb_name);
     let guard = lock.lock().await;
+    let asked = id;
+    let id = current_id(&state, &kb_name, &asked).await;
+    if spec.file == asked {
+        spec.file = id.clone();
+    }
+    let path = state.paths.kb_review_file(&kb_name, &id);
     let mut file = match review::load(&path) {
         Ok(Some(f)) => f,
-        Ok(None) => ReviewFile::empty_skeleton(&kb_name, &id, &title),
+        Ok(None) => {
+            // The title of a freshly-created skeleton comes from storage (it
+            // would otherwise be empty for a CLI-authored first comment).
+            let doc = ctx.storage.get_by_id(id.clone()).await.ok().flatten();
+            let title = doc.map(|d| d.title).unwrap_or_default();
+            ReviewFile::empty_skeleton(&kb_name, &id, &title)
+        }
         Err(e) => return error_to_problem_json(&e),
     };
     let pre = public_fingerprint(&file);
@@ -1657,6 +1686,36 @@ pub struct ImportQuery {
     pub force: bool,
 }
 
+/// Every id in an imported document must have the shape the fine-grained
+/// routes take. An attachment id later becomes a file path (blob read, export
+/// bundle member), so the document may not carry one those routes would refuse.
+#[allow(clippy::result_large_err)]
+fn check_import_ids(file: &ReviewFile) -> Result<(), Response<Body>> {
+    for c in &file.comments {
+        check_subid(&c.id, "comment id")?;
+        check_import_attachment_ids(&c.attachments)?;
+        for r in &c.replies {
+            check_subid(&r.id, "reply id")?;
+            check_import_attachment_ids(&r.attachments)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn check_import_attachment_ids(atts: &[review::Attachment]) -> Result<(), Response<Body>> {
+    match atts
+        .iter()
+        .find(|a| !kb_core::attachments::is_attachment_id(&a.id))
+    {
+        Some(a) => Err(error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "attachment id {:?} is not `a_` followed by hex digits",
+            a.id
+        )))),
+        None => Ok(()),
+    }
+}
+
 /// `POST …/review/{id}/import?force=` — write a whole `kb-comments/1`
 /// document to the sidecar, preserving ids / statuses / replies / timestamps
 /// (the inverse of `kb comments export --embed`). Refuses to overwrite
@@ -1666,7 +1725,8 @@ pub struct ImportQuery {
 /// distinct from the R8-retired interactive whole-doc POST (which was dropped
 /// for concurrent-edit races, not for restore). The body's `artifact` ref is
 /// re-pinned to the import target so an artifact's comments can move to a
-/// new id/kb.
+/// new id/kb. A document with a malformed comment, reply or attachment id is
+/// refused whole (400) and nothing is written.
 ///
 /// Import NEVER removes a note, `force` or not (`force` replaces PUBLIC
 /// comments only); the route that deletes one is `DELETE …/comments/{cid}`,
@@ -1692,6 +1752,9 @@ pub async fn import(
             review::SCHEMA,
             review::SCHEMA_V2
         )));
+    }
+    if let Err(resp) = check_import_ids(&incoming) {
+        return resp;
     }
     incoming.artifact.id = id.clone();
     incoming.artifact.kb = kb_name.as_str().to_string();
@@ -1975,6 +2038,8 @@ pub async fn set_comment_meta(
     // v0.44 P2 (A2.f4) — where `keep_memory` records the memory it derived
     // from this comment, if it ever did.
     let keep_path = keep_record_path(&state.paths.kb_review_dir(&kb_name), &cid);
+    // The history row to delete below is under the document's current id too.
+    let id = current_id(&state, &kb_name, &id).await;
     let resp = with_review_mut(&state, &kb_name, &id, StatusCode::OK, intent, move |file| {
         // Same ownership rule as `forbid_if_not_owner`: a row with no
         // stamped `user` belongs to the operator. A MISSING comment falls
@@ -2094,8 +2159,8 @@ pub async fn set_comment_meta(
     // invent an event that never happened rather than restore one.
     //
     // Ordering: the delete runs AFTER `with_review_mut` has saved and
-    // released the review lock, so the review lock is never held across an
-    // actor round-trip. A failed delete does NOT fail the PATCH: the sidecar
+    // released the review lock, so it does not keep other comment writes
+    // waiting. A failed delete does NOT fail the PATCH: the sidecar
     // file is the source of truth and it now says `private: true`, so a 500
     // would report a mutation as failed when it in fact landed, and the
     // client's retry would find no transition left to act on — turning a
@@ -2531,6 +2596,10 @@ async fn apply_status_tag_shortcut(
         tags.push(t.to_string());
     }
     if tags == doc.tags {
+        return;
+    }
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        tracing::warn!(kb = %kb_name, id, error = %e, "verdict status-tag shortcut: source is not in the corpus");
         return;
     }
     let src = match std::fs::read_to_string(&doc.path) {

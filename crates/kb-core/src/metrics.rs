@@ -114,7 +114,7 @@ pub fn percentile_ms(buckets: &[u64], p: f32) -> u32 {
 }
 
 /// Coarse classification of a [`StorageMsg`] for per-class timing. Kept
-/// deliberately coarse (8 classes) so the snapshot table stays legible and
+/// deliberately coarse (9 classes) so the snapshot table stays legible and
 /// the classifier stays maintainable across the actor's ~80 message variants
 /// — mirrors `kb_server::state::RouteKind`. Indexed by `kind as usize`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,14 +133,17 @@ pub enum StorageKind {
     /// Post-upsert enrichment writes (edges, sessions, snapshots, memory
     /// links, run/error bookkeeping).
     Enrich = 5,
-    /// Index maintenance + operator/meta mutations (fts/vector index,
-    /// compaction, atlas, shares, lists, corkboard, pins).
+    /// Operator/meta mutations (atlas, shares, lists, corkboard, pins) and the
+    /// checks that an index exists.
     Admin = 6,
+    /// The passes that run beside the queue: search index updates and
+    /// compaction. Slow ones delay document writes, not reads.
+    Maintenance = 7,
     /// Shutdown + anything unclassified.
-    Other = 7,
+    Other = 8,
 }
 
-pub const STORAGE_KIND_COUNT: usize = 8;
+pub const STORAGE_KIND_COUNT: usize = 9;
 
 impl StorageKind {
     pub const ALL: &'static [StorageKind] = &[
@@ -151,6 +154,7 @@ impl StorageKind {
         StorageKind::History,
         StorageKind::Enrich,
         StorageKind::Admin,
+        StorageKind::Maintenance,
         StorageKind::Other,
     ];
 
@@ -163,6 +167,7 @@ impl StorageKind {
             StorageKind::History => "history",
             StorageKind::Enrich => "enrich",
             StorageKind::Admin => "admin",
+            StorageKind::Maintenance => "maintenance",
             StorageKind::Other => "other",
         }
     }
@@ -202,12 +207,23 @@ impl StorageKind {
             | StorageMsg::HistoryOpensInWindow { .. }
             | StorageMsg::ReadingUpsertSections { .. }
             | StorageMsg::ReadingSetActive { .. }
+            | StorageMsg::ReadingTurn { .. }
+            | StorageMsg::ReadingPlaceFromVisit { .. }
+            | StorageMsg::ReadingMark { .. }
+            | StorageMsg::ReadingOpen { .. }
+            | StorageMsg::ReadingAnswersSeen { .. }
             | StorageMsg::ReadingStateForVisit { .. }
             | StorageMsg::ReadingInputsForArtifact { .. }
             | StorageMsg::ReadingLatestForArtifact { .. } => StorageKind::History,
 
             StorageMsg::BeginRun { .. }
             | StorageMsg::FinishRun { .. }
+            | StorageMsg::FinishIndexedRun { .. }
+            | StorageMsg::FollowUpsOpen { .. }
+            | StorageMsg::FollowUpRetry { .. }
+            | StorageMsg::FollowUpDefer { .. }
+            | StorageMsg::FollowUpForget { .. }
+            | StorageMsg::FollowUpsAddUnfinished { .. }
             | StorageMsg::RecordError { .. }
             | StorageMsg::ClearErrorsForPathHash { .. }
             | StorageMsg::ClearErrorsForPath { .. }
@@ -236,8 +252,6 @@ impl StorageKind {
             | StorageMsg::DismissError { .. }
             | StorageMsg::EnsureFtsIndex { .. }
             | StorageMsg::EnsureVectorIndex { .. }
-            | StorageMsg::CompactAll { .. }
-            | StorageMsg::CompactAllWithRetention { .. }
             | StorageMsg::UpdateAtlas { .. }
             | StorageMsg::ClearEmbeddings { .. }
             | StorageMsg::SharesInsert { .. }
@@ -255,7 +269,13 @@ impl StorageKind {
             | StorageMsg::ListEntryRemove { .. }
             | StorageMsg::ListImportEntries { .. }
             | StorageMsg::IdentityBackfill { .. }
+            | StorageMsg::SetRecordsReading { .. }
             | StorageMsg::ListEntrySetUserOverride { .. } => StorageKind::Admin,
+
+            // An index update is no message; the actor records it itself.
+            StorageMsg::CompactAll { .. } | StorageMsg::CompactAllWithRetention { .. } => {
+                StorageKind::Maintenance
+            }
 
             StorageMsg::Shutdown => StorageKind::Other,
 
@@ -538,7 +558,17 @@ mod tests {
         let labels: Vec<&str> = s.storage.iter().map(|v| v.kind).collect();
         assert_eq!(
             labels,
-            vec!["query", "upsert", "delete", "read", "history", "enrich", "admin", "other"]
+            vec![
+                "query",
+                "upsert",
+                "delete",
+                "read",
+                "history",
+                "enrich",
+                "admin",
+                "maintenance",
+                "other"
+            ]
         );
     }
 
@@ -561,6 +591,7 @@ mod tests {
                 q: "x".into(),
                 limit: 5,
                 typo_tolerance: false,
+                rows: crate::storage::lance::RowFilter::All,
                 reply
             }),
             StorageKind::Query
@@ -604,7 +635,15 @@ mod tests {
             StorageKind::Admin
         );
         assert_eq!(
-            kind_of!(|reply| StorageMsg::ListDocs { limit: 1, reply }),
+            kind_of!(|reply| StorageMsg::CompactAll { reply }),
+            StorageKind::Maintenance
+        );
+        assert_eq!(
+            kind_of!(|reply| StorageMsg::ListDocs {
+                limit: 1,
+                rows: crate::storage::lance::RowFilter::All,
+                reply
+            }),
             StorageKind::Read
         );
         assert_eq!(

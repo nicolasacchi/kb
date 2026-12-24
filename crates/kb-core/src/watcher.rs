@@ -7,32 +7,41 @@
 //!
 //! Watches:
 //! - the configured source folders (recursive)
-//! - the `kb.toml` config file itself (non-recursive) — so `kb add <path>`
-//!   writing the file triggers an automatic source-arm without needing a
-//!   SIGHUP. Per topic 02 §Decisions.
+//! - optionally the `kb.toml` config file itself (non-recursive), when a
+//!   caller passes it to `with_config_file`. The daemon does not, so a
+//!   `kb add` takes effect after a restart.
 //!
 //! Initial walk on startup: traverses each source with `walkdir`, emits a
 //! synthetic `watch.create` for every existing `*.html` file. The indexer
 //! treats those as bootstrap-or-resume — if the artifact id matches what's
 //! already in lance, no-op; otherwise, index.
+//!
+//! A directory that is created or moved in while watching is walked once
+//! (`send_new_dirs`): its watch starts after it appeared, so the files it
+//! already held have no event.
 
-use crate::indexer::{IngestSink, WatchKind};
+use crate::follow::Rename;
+use crate::indexer::{fs_id, IngestSink, RootDevice, WatchKind};
 use crate::types::KbName;
 use crate::Result;
-use notify::event::{EventKind, ModifyKind, RenameMode};
+use notify::event::{CreateKind, EventKind, ModifyKind, RenameMode};
 use notify::RecursiveMode;
 use notify_debouncer_full::{
-    new_debouncer, new_debouncer_opt, DebounceEventResult, RecommendedCache,
+    new_debouncer, new_debouncer_opt, DebounceEventResult, DebouncedEvent, RecommendedCache,
 };
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_DEBOUNCE_MS: u64 = 400;
 /// Poll interval for `watch_mode = "poll"`. Polling re-stats the tree, so
 /// keep it coarse; the reconcile pass is the heavier backstop.
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 2000;
+
+/// Pause after a catch-up rescan. It opens the whole corpus, and the backend
+/// reports opens too, so it can overflow the queue itself.
+const RESCAN_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// Filesystem-watch backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -450,12 +459,16 @@ pub fn path_matches_skip_pattern(rel: &str, basename: &str, pattern: &str) -> bo
 
 fn drain_loop(
     rx: std::sync::mpsc::Receiver<DebounceEventResult>,
-    sink: IngestSink,
+    mut sink: IngestSink,
     sources: Vec<PathBuf>,
     skip_patterns: Vec<String>,
     known_mtimes: HashMap<PathBuf, i64>,
 ) {
     let kb_name = sink.kb().clone();
+    let mut roots: Vec<RootDevice> = sources.iter().map(|s| RootDevice::of(s)).collect();
+    if let [root] = &roots[..] {
+        sink = sink.seeing(root.clone());
+    }
 
     // Initial walk — synthetic watch.create per existing indexable file,
     // minus skip_patterns, minus already-indexed-and-unchanged files (the
@@ -471,74 +484,47 @@ fn drain_loop(
     // The snapshot served the walk; free it before the long-lived recv loop.
     drop(known_mtimes);
 
+    // The rescan covers the whole corpus, so it has its own thread and live
+    // events keep flowing. The thread ends when `rescan` drops with this loop.
+    let (rescan, rescan_requests) = std::sync::mpsc::sync_channel::<()>(1);
+    {
+        let sink = sink.clone();
+        let sources = sources.clone();
+        let skip_patterns = skip_patterns.clone();
+        std::thread::spawn(move || {
+            rescan_loop(&rescan_requests, RESCAN_PAUSE, || {
+                for source in &sources {
+                    // No mtime map: a missed change must not be skipped, and
+                    // the indexer's content-hash gate keeps unchanged files
+                    // cheap.
+                    let sink = sink.clone().seeing(RootDevice::of(source));
+                    crate::indexer::walk_send_work(&sink, source, &skip_patterns, false, None);
+                }
+            });
+        });
+    }
+
     while let Ok(result) = rx.recv() {
         match result {
-            Ok(events) => {
-                for event in events {
-                    dispatch_event(&sink, &event.event, &sources, &skip_patterns);
+            Ok(mut events) => {
+                drop_unmounted_removals(&kb_name, &mut roots, &mut events);
+                // Once per flush: a full queue can block a send until after an
+                // unmount, and a root read then would hide it.
+                if let [root] = &roots[..] {
+                    sink = sink.seeing(root.clone());
+                }
+                dispatch_flush(&sink, &events, &sources, &skip_patterns);
+                // Backends report dropped events as a flagged event, never as
+                // an error.
+                if events.iter().any(|e| e.need_rescan()) {
+                    report_overflow(&sink);
+                    // A full channel already holds the request for the next walk.
+                    let _ = rescan.try_send(());
                 }
             }
             Err(errors) => {
                 for e in errors {
                     tracing::warn!(kb = %kb_name, error = %e, "watcher error");
-                    // R1 — inotify queue overflow means the watcher
-                    // silently dropped events. The reconciler will
-                    // eventually catch up,
-                    // but operators want to know the daemon noticed AND
-                    // self-recovered. Match on the error string because
-                    // notify-debouncer-full doesn't expose a typed
-                    // overflow variant uniformly across platforms.
-                    let s = e.to_string().to_lowercase();
-                    if s.contains("overflow") || s.contains("lagged") {
-                        tracing::warn!(
-                            kb = %kb_name,
-                            reason = %e,
-                            "watcher queue overflow detected — triggering catch-up rescan",
-                        );
-                        // `watcher.lagged` is observability-only (not ingest),
-                        // so it goes straight to the bus, not the sink channel.
-                        sink.bus().emit(
-                            "watcher.lagged",
-                            json!({
-                                "kb": kb_name.as_str(),
-                                "reason": e.to_string(),
-                                "ts": std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs() as i64)
-                                    .unwrap_or(0),
-                            }),
-                        );
-                        // Spawn the rescan off this thread so we don't block
-                        // subsequent debounce results. Re-walk pushes
-                        // `watch.modify` (force=false) through the sink — the
-                        // indexer's dedup gate keeps byte-identical files cheap,
-                        // and the bounded channel back-pressures the rescan.
-                        let sink_for_rescan = sink.clone();
-                        let sources_for_rescan = sources.clone();
-                        let skips_for_rescan = skip_patterns.clone();
-                        std::thread::spawn(move || {
-                            for src in &sources_for_rescan {
-                                // Overflow recovery re-asserts every file (no
-                                // mtime map — on an inotify-overflow we'd rather
-                                // re-emit all than risk skipping a missed change;
-                                // the content-hash pre-gate keeps it cheap).
-                                // "Cheap" is only true since SC1 made the
-                                // pre-gate's mtime heal conditional on disk !=
-                                // stored — before that, every re-asserted
-                                // unchanged file fired a full-table-scan
-                                // `touch_mtime` UPDATE commit (the v0.24
-                                // restart/backlog storm), and this rescan was
-                                // one of the three duplicate-emission feeders.
-                                crate::indexer::walk_send_work(
-                                    &sink_for_rescan,
-                                    src,
-                                    &skips_for_rescan,
-                                    false,
-                                    None,
-                                );
-                            }
-                        });
-                    }
                 }
             }
         }
@@ -552,6 +538,259 @@ fn drain_loop(
         kb = %kb_name,
         "watcher drain thread exiting (notify mpsc disconnected); reconciler is now the sole source of fs events",
     );
+}
+
+/// Drop the removals under a source root that is another directory than when
+/// its files were last seen.
+///
+/// The polling backend compares two scans, so an unmount reads as the removal
+/// of every file. inotify sends nothing for one. What was really deleted goes
+/// with the next reconcile pass.
+fn drop_unmounted_removals(
+    kb_name: &KbName,
+    roots: &mut [RootDevice],
+    events: &mut Vec<DebouncedEvent>,
+) {
+    for root in roots {
+        let id = fs_id(&root.path);
+        if id == root.id {
+            continue;
+        }
+        let before = events.len();
+        events.retain(|e| {
+            !(matches!(e.kind, EventKind::Remove(_))
+                && e.paths.iter().any(|p| p.starts_with(&root.path)))
+        });
+        let dropped = before - events.len();
+        if dropped > 0 {
+            tracing::info!(
+                kb = %kb_name,
+                root = %root.path.display(),
+                dropped,
+                "watcher: the source root was replaced; its removals are left to reconcile",
+            );
+        } else if id.is_some_and(|(device, _)| {
+            events.iter().flat_map(|e| e.paths.iter()).any(|p| {
+                *p != root.path
+                    && p.starts_with(&root.path)
+                    && fs_id(p).is_some_and(|(d, _)| d == device)
+            })
+        }) {
+            // Files arrive in the new directory: from now on it is the corpus.
+            // They have to exist there. An event from just before the unmount
+            // names a file that went away with the disk, and it comes a flush
+            // ahead of the removals.
+            root.id = id;
+        }
+    }
+}
+
+/// Walk once per request, at least `pause` apart. Requests that come during a
+/// walk or its pause share the next one. Ends with the sender.
+fn rescan_loop(requests: &std::sync::mpsc::Receiver<()>, pause: Duration, mut walk: impl FnMut()) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut wanted = requests.recv().is_ok();
+    while wanted {
+        walk();
+        wanted = false;
+        let end = Instant::now() + pause;
+        loop {
+            match requests.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(()) => wanted = true,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        wanted = wanted || requests.recv().is_ok();
+    }
+}
+
+/// Tell the operator and the bus that the backend dropped events.
+fn report_overflow(sink: &IngestSink) {
+    tracing::warn!(
+        kb = %sink.kb(),
+        "watcher queue overflow detected — triggering catch-up rescan",
+    );
+    // `watcher.lagged` is observability-only (not ingest), so it goes straight
+    // to the bus, not the sink channel.
+    sink.bus().emit(
+        "watcher.lagged",
+        json!({
+            "kb": sink.kb().as_str(),
+            "reason": "event queue overflow",
+            "ts": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        }),
+    );
+}
+
+/// Dispatch one debounced flush: its renames, each event, then the directories
+/// that appeared in it.
+fn dispatch_flush(
+    sink: &IngestSink,
+    events: &[DebouncedEvent],
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) {
+    send_renames(sink, events, sources, skip_patterns);
+    for event in events {
+        dispatch_event(sink, event, sources, skip_patterns);
+    }
+    send_new_dirs(sink, events, sources, skip_patterns);
+}
+
+/// Send every rename of which the backend saw both ends, so the indexer can
+/// carry the documents over before it sees their new paths.
+///
+/// They go out together, so that `mv b c; mv a b` is taken in the right order. A
+/// target that is not indexed is included, because the file is still there then.
+///
+/// The paths count in the order given. Comments follow this pair, so it is no
+/// place to guess the ends as [`rename_ends`] does. A target that is gone was
+/// renamed again or deleted. The event for that is still to come, and the
+/// indexer needs this pair to tell which document it is about. No event comes
+/// for a target that is not indexed, so there the old path is sent as a delete.
+fn send_renames(
+    sink: &IngestSink,
+    events: &[DebouncedEvent],
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) {
+    let mut renames = Vec::new();
+    let mut gone = Vec::new();
+    for event in events {
+        let (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) =
+            (&event.kind, event.paths.as_slice())
+        else {
+            continue;
+        };
+        let watched = if is_real_dir(to) {
+            !sink.gate().paused()
+        } else {
+            is_live_document(sink, from, sources, skip_patterns)
+        };
+        if from == to || !watched {
+            continue;
+        }
+        if to.exists() || sink.extensions().is_indexable(to) {
+            renames.push(Rename::seen(from.clone(), to.clone()));
+        } else {
+            gone.push(from);
+        }
+    }
+    sink.blocking_send_renames(renames);
+    for from in gone {
+        sink.blocking_send(WatchKind::Deleted, from.clone(), false);
+    }
+}
+
+/// Send the files of every directory that was created or renamed into place.
+///
+/// A new directory is watched only after it appeared, so a file it held by
+/// then has no event of its own. A write after that does have one, so a file
+/// caught half-written here is sent again.
+///
+/// The documents of a directory renamed inside the corpus have moved along by
+/// then ([`send_renames`]). What did not is left to the next reconcile pass.
+///
+/// Runs on the drain thread and waits for the indexer, as the events of a
+/// copied tree do. One thread per flush would pile up while an archive is
+/// unpacked.
+fn send_new_dirs(
+    sink: &IngestSink,
+    events: &[DebouncedEvent],
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) {
+    let mut dirs: Vec<&Path> = Vec::new();
+    for event in events {
+        match &event.kind {
+            EventKind::Create(CreateKind::File) => {}
+            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+                dirs.extend(
+                    event
+                        .paths
+                        .iter()
+                        .map(PathBuf::as_path)
+                        .filter(|p| is_real_dir(p)),
+                );
+            }
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+                if let Some((_, to)) = rename_ends(&event.paths) {
+                    if is_real_dir(to) {
+                        dirs.push(to);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+    // A parent sorts right before everything below it, so dropping what is
+    // below the last kept entry leaves each tree to be walked once.
+    dirs.sort_unstable();
+    dirs.dedup_by(|dir, kept| dir.starts_with(*kept));
+    // A file with an event of its own in this flush has just been sent.
+    let sent: HashSet<&Path> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Create(_)
+            | EventKind::Modify(
+                ModifyKind::Data(_)
+                | ModifyKind::Metadata(_)
+                | ModifyKind::Any
+                | ModifyKind::Other
+                | ModifyKind::Name(RenameMode::To),
+            ) => e.paths.first(),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+                rename_ends(&e.paths).map(|(_, to)| to)
+            }
+            _ => None,
+        })
+        .map(PathBuf::as_path)
+        .collect();
+    for entry in dirs
+        .iter()
+        .flat_map(walkdir::WalkDir::new)
+        .filter_map(|e| e.ok())
+    {
+        if entry.file_type().is_file()
+            && sink.extensions().is_indexable(entry.path())
+            && !sent.contains(entry.path())
+        {
+            emit_for_paths(
+                sink,
+                WatchKind::Created,
+                &[entry.into_path()],
+                sources,
+                skip_patterns,
+            );
+        }
+    }
+}
+
+/// True for a directory itself. A link to one is not followed, as in the walks.
+fn is_real_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// `(from, to)` of a two-path rename, `None` for any other path count.
+///
+/// `notify` does not promise the order on every backend: the path that exists
+/// is the destination. If both or neither exist, the order given counts.
+fn rename_ends(paths: &[PathBuf]) -> Option<(&PathBuf, &PathBuf)> {
+    let [a, b] = paths else {
+        return None;
+    };
+    if a.exists() && !b.exists() {
+        Some((b, a))
+    } else {
+        Some((a, b))
+    }
 }
 
 fn dispatch_event(
@@ -595,42 +834,25 @@ fn dispatch_event(
                 skip_patterns,
             );
         }
-        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if event.paths.len() != 2 => {
-            // LOW (deep-review): some `notify` backends deliver a Both
-            // rename with 1 path or 3+ paths (rare). On Linux/inotify
-            // it's always 2, but we don't want to silently swallow the
-            // off-path case — the reconciler will eventually catch up,
-            // but the operator should know it happened.
-            tracing::warn!(
-                kb = %sink.kb(),
-                paths = ?event.paths,
-                "watcher: dropping RenameMode::Both with non-2 path count (unhandled by linux/inotify path)"
-            );
-        }
-        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if event.paths.len() == 2 => {
-            // v0.7.1 P2 — `notify` does NOT guarantee paths[0] is the
-            // rename source and paths[1] the destination; the ordering
-            // is backend-dependent. Stat both: the path that now exists
-            // is the destination (→ watch.create), the one that's gone
-            // is the source (→ watch.delete). If both or neither exist
-            // (a same-path event, or a race), fall back to positional.
-            let (a, b) = (&event.paths[0], &event.paths[1]);
-            let (delete, create) = match (a.exists(), b.exists()) {
-                (true, false) => (b, a),
-                (false, true) => (a, b),
-                _ => (a, b),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            // `send_renames` has sent the old path.
+            let Some((_, to)) = rename_ends(&event.paths) else {
+                // LOW (deep-review): some `notify` backends deliver a Both
+                // rename with 1 path or 3+ paths (rare). On Linux/inotify
+                // it's always 2, but we don't want to silently swallow the
+                // off-path case — the reconciler will eventually catch up,
+                // but the operator should know it happened.
+                tracing::warn!(
+                    kb = %sink.kb(),
+                    paths = ?event.paths,
+                    "watcher: dropping RenameMode::Both with non-2 path count (unhandled by linux/inotify path)"
+                );
+                return;
             };
             emit_for_paths(
                 sink,
-                WatchKind::Deleted,
-                std::slice::from_ref(delete),
-                sources,
-                skip_patterns,
-            );
-            emit_for_paths(
-                sink,
                 WatchKind::Created,
-                std::slice::from_ref(create),
+                std::slice::from_ref(to),
                 sources,
                 skip_patterns,
             );
@@ -684,22 +906,38 @@ fn emit_for_paths(
         // they're not artifacts and the daemon needs to react to their
         // changes regardless of any path filter or pause.
         if indexable {
-            if path_skipped_under_any_source(path, sources, skip_patterns) {
+            if !is_live_document(sink, path, sources, skip_patterns) {
                 continue;
             }
-            // X2/D6 — a paused source's live events (deletes included) are
-            // dropped wholesale: paused freezes the kb's pipeline; resume +
-            // the next reconcile tick heal anything that changed meanwhile.
-            if sink.gate().paused() {
-                continue;
-            }
-            // X2 — events for operator-excluded files are ignored.
-            if sink.gate().is_excluded_under_any(path, sources) {
+            // The walks take regular files only and never follow a link; a
+            // live event must not let in what they leave out. A path that
+            // cannot be statted passes: it was deleted, and the indexer
+            // handles that.
+            if kind != WatchKind::Deleted && path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
                 continue;
             }
         }
         sink.blocking_send(kind, path.to_path_buf(), false);
     }
+}
+
+/// Do live events of `path` count? It has to be a name this kb indexes that no
+/// skip pattern covers.
+///
+/// X2/D6 — a paused source's live events (deletes included) are dropped
+/// wholesale: paused freezes the kb's pipeline; resume + the next reconcile tick
+/// heal anything that changed meanwhile. X2 — events for operator-excluded files
+/// are ignored.
+fn is_live_document(
+    sink: &IngestSink,
+    path: &Path,
+    sources: &[PathBuf],
+    skip_patterns: &[String],
+) -> bool {
+    sink.extensions().is_indexable(path)
+        && !path_skipped_under_any_source(path, sources, skip_patterns)
+        && !sink.gate().paused()
+        && !sink.gate().is_excluded_under_any(path, sources)
 }
 
 /// True if `path` matches `skip_patterns` relative to ANY source root.
@@ -730,7 +968,6 @@ mod tests {
     use crate::events::EventBus;
     use std::fs;
     use std::sync::Arc;
-    use std::time::Instant;
     use tokio::time::timeout;
 
     fn kb() -> KbName {
@@ -1031,6 +1268,491 @@ mod tests {
                 .ends_with("drop.html")),
             "the excluded file's live event must be dropped"
         );
+    }
+
+    /// A link created in a watched corpus is treated the way the walks treat
+    /// it: skipped, wherever it points. A regular file still emits.
+    #[cfg(unix)]
+    #[test]
+    fn live_event_for_a_link_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        fs::create_dir_all(root.join("dir.html")).unwrap();
+        let outside = tmp.path().join("outside.html");
+        fs::write(&outside, "<html></html>").unwrap();
+        fs::write(root.join("real.html"), "<html></html>").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("out.html")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.html"), root.join("alias.html")).unwrap();
+
+        let bus = Arc::new(EventBus::default());
+        let sink = test_sink(&bus);
+        let sources = vec![root.clone()];
+        let paths: Vec<PathBuf> = ["out.html", "alias.html", "dir.html", "real.html"]
+            .iter()
+            .map(|n| root.join(n))
+            .collect();
+        for kind in [WatchKind::Created, WatchKind::Modified] {
+            emit_for_paths(&sink, kind, &paths, &sources, &[]);
+        }
+        let emitted: Vec<String> = bus
+            .snapshot_since(0)
+            .iter()
+            .map(|e| e.payload["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(emitted.len(), 2, "{emitted:?}");
+        assert!(emitted.iter().all(|p| p.ends_with("real.html")));
+
+        // Deletes are not filtered: the path is gone or replaced either way.
+        emit_for_paths(&sink, WatchKind::Deleted, &paths[..1], &sources, &[]);
+        assert!(bus
+            .snapshot_since(0)
+            .iter()
+            .any(|e| e.type_ == "watch.delete"));
+    }
+
+    /// Source-relative paths of every `type_` event so far, sorted.
+    fn emitted(bus: &EventBus, root: &Path, type_: &str) -> Vec<String> {
+        let mut paths: Vec<String> = bus
+            .snapshot_since(0)
+            .iter()
+            .filter(|e| e.type_ == type_)
+            .map(|e| {
+                Path::new(e.payload["path"].as_str().unwrap())
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// Wait until the paths of the `type_` events are exactly `expected`.
+    /// Repeats are allowed: a real backend may report a path twice.
+    fn wait_for_paths(bus: &EventBus, root: &Path, type_: &str, expected: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut paths = emitted(bus, root, type_);
+            paths.dedup();
+            if paths == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{type_}: got {paths:?}, expected {expected:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Write `rel` under `root`, with its parent directories.
+    fn seed(root: &Path, rel: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "<html></html>").unwrap();
+    }
+
+    /// A debounced event as the backend would deliver it, without waiting for
+    /// one: the files under a new directory get none here, which is the race.
+    fn debounced(kind: EventKind, paths: &[PathBuf]) -> DebouncedEvent {
+        let event = paths
+            .iter()
+            .fold(notify::Event::new(kind), |e, p| e.add_path(p.clone()));
+        DebouncedEvent::new(event, Instant::now())
+    }
+
+    const NEW_DIR: EventKind = EventKind::Create(CreateKind::Folder);
+    const RENAMED: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+    const MOVED_IN: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+
+    /// A directory moved in from outside is reported by one event for the
+    /// directory. Its files must be sent all the same.
+    #[test]
+    fn a_filled_directory_moved_in_sends_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        seed(&root, "first.html");
+        seed(tmp.path(), "outside/a.html");
+        seed(tmp.path(), "outside/sub/b.md");
+
+        let bus = Arc::new(EventBus::default());
+        let _w = Watcher::start(
+            WatcherConfig::new(kb(), vec![root.clone()]).with_debounce(Duration::from_millis(50)),
+            test_sink(&bus),
+        )
+        .unwrap();
+        // The initial walk must be over, or it could be what finds the files.
+        wait_for_paths(&bus, &root, "watch.create", &["first.html"]);
+        fs::rename(tmp.path().join("outside"), root.join("batch")).unwrap();
+
+        wait_for_paths(
+            &bus,
+            &root,
+            "watch.create",
+            &["batch/a.html", "batch/sub/b.md", "first.html"],
+        );
+    }
+
+    /// A directory renamed inside the corpus sends the new path of each file.
+    #[test]
+    fn a_directory_renamed_inside_the_corpus_sends_its_new_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        seed(&root, "old/a.html");
+        seed(&root, "old/sub/b.md");
+
+        let bus = Arc::new(EventBus::default());
+        let _w = Watcher::start(
+            WatcherConfig::new(kb(), vec![root.clone()]).with_debounce(Duration::from_millis(50)),
+            test_sink(&bus),
+        )
+        .unwrap();
+        // The initial walk must be over, or it could be what finds the new paths.
+        let old = ["old/a.html", "old/sub/b.md"];
+        wait_for_paths(&bus, &root, "watch.create", &old);
+        fs::rename(root.join("old"), root.join("new")).unwrap();
+
+        wait_for_paths(
+            &bus,
+            &root,
+            "watch.create",
+            &["new/a.html", "new/sub/b.md", "old/a.html", "old/sub/b.md"],
+        );
+    }
+
+    /// One flush can report a directory, one inside it and files in there that
+    /// were written, renamed or moved in. Each indexable file is sent once, and
+    /// nothing else is.
+    #[test]
+    fn a_new_directory_sends_each_indexable_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for rel in [
+            "a/top.html",
+            "a/arrived.html",
+            "a/b/missed.md",
+            "a/b/renamed.html",
+            "a/b/seen.html",
+            "a/notes.txt",
+            "a/kb.toml",
+        ] {
+            seed(&root, rel);
+        }
+
+        let bus = Arc::new(EventBus::default());
+        let events = [
+            debounced(NEW_DIR, &[root.join("a/b")]),
+            debounced(NEW_DIR, &[root.join("a")]),
+            debounced(
+                EventKind::Create(CreateKind::File),
+                &[root.join("a/b/seen.html")],
+            ),
+            debounced(
+                RENAMED,
+                &[root.join("old.html"), root.join("a/b/renamed.html")],
+            ),
+            debounced(MOVED_IN, &[root.join("a/arrived.html")]),
+        ];
+        dispatch_flush(&test_sink(&bus), &events, std::slice::from_ref(&root), &[]);
+
+        assert_eq!(
+            emitted(&bus, &root, "watch.create"),
+            [
+                "a/arrived.html",
+                "a/b/missed.md",
+                "a/b/renamed.html",
+                "a/b/seen.html",
+                "a/top.html"
+            ]
+        );
+    }
+
+    /// Comments follow a rename, so its ends are never guessed. A target that
+    /// is not there makes it a delete, which the indexer checks again. Only a
+    /// target whose own events are sent goes out as a rename, in the order
+    /// reported: they will tell where the file went.
+    #[test]
+    fn a_rename_without_its_target_is_not_guessed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        seed(&root, "a.html");
+        let a = root.join("a.html");
+        let sent = |target: &str| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let sink = IngestSink::new(tx, Arc::new(EventBus::default()), kb());
+            let events = [debounced(RENAMED, &[a.clone(), root.join(target)])];
+            dispatch_flush(&sink, &events, std::slice::from_ref(&root), &[]);
+            drop(sink);
+            std::iter::from_fn(|| rx.blocking_recv()).collect::<Vec<_>>()
+        };
+
+        let unindexed = sent("gone.tmp");
+        assert_eq!(unindexed[0].kind, WatchKind::Deleted);
+        assert_eq!(unindexed[0].path, a);
+        assert!(unindexed.iter().all(|w| w.kind != WatchKind::Moved));
+
+        let indexed = sent("gone.html");
+        assert_eq!(indexed[0].kind, WatchKind::Moved);
+        let [rename] = indexed[0].renames.as_slice() else {
+            panic!("one rename: {:?}", indexed[0].renames);
+        };
+        assert_eq!(rename.from, a);
+        assert_eq!(rename.to, root.join("gone.html"));
+        assert!(indexed.iter().all(|w| w.kind != WatchKind::Deleted));
+    }
+
+    /// Skip patterns and exclusions are relative to the source root, not to the
+    /// new directory, and a paused source sends nothing.
+    #[test]
+    fn a_new_directory_goes_through_the_live_event_gates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for rel in [
+            "templates/new/skipped.html",
+            "notes/excluded.html",
+            "notes/kept.html",
+        ] {
+            seed(&root, rel);
+        }
+        let events = [
+            debounced(NEW_DIR, &[root.join("templates/new")]),
+            debounced(NEW_DIR, &[root.join("notes")]),
+        ];
+        let sources = [root.clone()];
+        let skips = ["templates/**".to_string()];
+        let gate = crate::exclusions::IngestGate::default();
+        gate.add_excluded("notes/excluded.html");
+        let bus = Arc::new(EventBus::default());
+        let sink = test_sink(&bus).with_gate(gate.clone());
+
+        gate.set_paused(true);
+        dispatch_flush(&sink, &events, &sources, &skips);
+        assert!(emitted(&bus, &root, "watch.create").is_empty());
+
+        gate.set_paused(false);
+        dispatch_flush(&sink, &events, &sources, &skips);
+        assert_eq!(emitted(&bus, &root, "watch.create"), ["notes/kept.html"]);
+    }
+
+    /// The scan follows no link: not when the new entry is one, and not when a
+    /// new directory holds one.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_directory_scan_follows_no_link() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        seed(tmp.path(), "outside/secret.html");
+        seed(&root, "real/page.html");
+        let outside = tmp.path().join("outside");
+        symlink(&outside, root.join("linked")).unwrap();
+        symlink(&outside, root.join("real/linked")).unwrap();
+        symlink(outside.join("secret.html"), root.join("real/alias.html")).unwrap();
+
+        let bus = Arc::new(EventBus::default());
+        let events = [
+            debounced(MOVED_IN, &[root.join("linked")]),
+            debounced(MOVED_IN, &[root.join("real")]),
+        ];
+        dispatch_flush(&test_sink(&bus), &events, std::slice::from_ref(&root), &[]);
+
+        assert_eq!(emitted(&bus, &root, "watch.create"), ["real/page.html"]);
+    }
+
+    fn overflow() -> DebouncedEvent {
+        DebouncedEvent::new(
+            notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+            Instant::now(),
+        )
+    }
+
+    /// notify reports dropped events as a flagged event. It must reach
+    /// subscribers and start a walk, once per flush.
+    #[test]
+    fn a_flagged_event_reports_the_overflow_and_rescans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        seed(&root, "missed.html");
+
+        let bus = Arc::new(EventBus::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(vec![overflow(), overflow()])).unwrap();
+        // With the sender gone the loop ends after this flush.
+        drop(tx);
+        drain_loop(
+            rx,
+            test_sink(&bus),
+            vec![root.clone()],
+            Vec::new(),
+            HashMap::new(),
+        );
+
+        let lagged = bus
+            .snapshot_since(0)
+            .iter()
+            .filter(|e| e.type_ == "watcher.lagged")
+            .count();
+        assert_eq!(lagged, 1);
+        // The initial walk sends creates; only the rescan sends a modify.
+        wait_for_paths(&bus, &root, "watch.modify", &["missed.html"]);
+    }
+
+    /// Overflows during a rescan neither get lost nor start a walk each: one
+    /// more walk follows for all of them.
+    #[test]
+    fn overflows_during_a_rescan_share_one_more_walk() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.try_send(()).unwrap();
+        let mut tx = Some(tx);
+        let mut walks = 0;
+        rescan_loop(&rx, Duration::ZERO, || {
+            walks += 1;
+            if walks == 1 {
+                let tx = tx.as_ref().unwrap();
+                assert!(tx.try_send(()).is_ok());
+                assert!(tx.try_send(()).is_err(), "one request is enough");
+            } else {
+                // Without a sender the loop ends.
+                tx = None;
+            }
+        });
+        assert_eq!(walks, 2);
+    }
+
+    /// A rescan can overflow the queue itself. The walk this asks for waits out
+    /// the pause, and the loop ends in that pause when the sender goes.
+    #[test]
+    fn a_rescan_requested_by_a_rescan_waits_for_the_pause() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.try_send(()).unwrap();
+        let mut tx = Some(tx);
+        let mut walks = 0;
+        rescan_loop(&rx, RESCAN_PAUSE, || {
+            walks += 1;
+            if let Some(tx) = tx.take() {
+                tx.try_send(()).unwrap();
+            }
+        });
+        assert_eq!(walks, 1);
+    }
+
+    /// Two overflows, then the watcher stops: one walk runs, and the rescan
+    /// thread lets go of the ingest channel instead of sitting out its pause.
+    #[test]
+    fn the_rescan_thread_ends_with_the_watcher() {
+        let tmp = tempfile::tempdir().unwrap();
+        seed(tmp.path(), "a.html");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let sink = IngestSink::new(tx, Arc::new(EventBus::default()), kb());
+        let (flushes, flushed) = std::sync::mpsc::channel();
+        flushes.send(Ok(vec![overflow()])).unwrap();
+        flushes.send(Ok(vec![overflow()])).unwrap();
+        drop(flushes);
+        drain_loop(
+            flushed,
+            sink,
+            vec![tmp.path().to_path_buf()],
+            Vec::new(),
+            HashMap::new(),
+        );
+
+        // The channel closes once the thread has dropped its sender. The
+        // initial walk sends a create, a rescan a modify.
+        let mut kinds = Vec::new();
+        while let Some(work) = rx.blocking_recv() {
+            kinds.push(work.kind);
+        }
+        assert_eq!(kinds, [WatchKind::Created, WatchKind::Modified]);
+    }
+
+    /// An unmount seen by the polling backend: the removals must not reach the
+    /// indexer, over any number of flushes, until files arrive again.
+    #[cfg(unix)]
+    #[test]
+    fn removals_after_an_unmount_are_dropped() {
+        use notify::event::{CreateKind, MetadataKind, RemoveKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let file = root.join("a.html");
+        // How many events of a one-event flush are left.
+        let left = |roots: &mut [RootDevice], kind: EventKind, path: &Path| {
+            let mut events = one_event(kind, path);
+            drop_unmounted_removals(&kb(), roots, &mut events);
+            events.len()
+        };
+        let removed = EventKind::Remove(RemoveKind::Any);
+        let touched = EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime));
+        let created = EventKind::Create(CreateKind::Any);
+
+        let here = RootDevice::of(&root);
+        let mut roots = [here.clone()];
+        assert_eq!(left(&mut roots, removed, &file), 1, "an ordinary delete");
+
+        // As if the root had been a mounted disk, or a bind mount of the same
+        // disk, when the watch started.
+        let (dev, ino) = here.id.unwrap();
+        for before in [(dev.wrapping_add(1), ino), (dev, ino.wrapping_add(1))] {
+            roots[0].id = Some(before);
+            assert_eq!(left(&mut roots, removed, &file), 0, "after the unmount");
+            // Neither the root itself nor a file written just before the
+            // unmount shows that files are back.
+            assert_eq!(left(&mut roots, touched, &root), 1);
+            assert_eq!(left(&mut roots, touched, &file), 1);
+            assert_eq!(left(&mut roots, removed, &file), 0, "a later flush");
+
+            fs::write(&file, "<html></html>").unwrap();
+            assert_eq!(left(&mut roots, created, &file), 1, "arrivals pass");
+            fs::remove_file(&file).unwrap();
+            assert_eq!(left(&mut roots, removed, &file), 1, "deletes count again");
+        }
+    }
+
+    #[cfg(unix)]
+    fn one_event(kind: EventKind, path: &Path) -> Vec<DebouncedEvent> {
+        vec![DebouncedEvent::new(
+            notify::Event::new(kind).add_path(path.to_path_buf()),
+            Instant::now(),
+        )]
+    }
+
+    /// The event loop itself drops such removals, and marks a delete it does
+    /// send with the root it was seen on.
+    #[cfg(unix)]
+    #[test]
+    fn the_event_loop_distrusts_deletes_under_a_replaced_root() {
+        use notify::event::RemoveKind;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("src");
+        fs::create_dir(&root).unwrap();
+        let file = root.join("a.html");
+        fs::write(&file, "<html></html>").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let sink = IngestSink::new(tx, Arc::new(EventBus::default()), kb());
+        let (flushes, flushed) = std::sync::mpsc::channel();
+        let sources = vec![root.clone()];
+        let event_loop = std::thread::spawn(move || {
+            drain_loop(flushed, sink, sources, Vec::new(), HashMap::new())
+        });
+        // Sent by the initial walk, so the loop knows the root by now.
+        assert_eq!(rx.blocking_recv().unwrap().kind, WatchKind::Created);
+
+        // An empty mount point where the disk was.
+        fs::rename(&root, tmp.path().join("away")).unwrap();
+        fs::create_dir(&root).unwrap();
+        let removed = EventKind::Remove(RemoveKind::Any);
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::From));
+        flushes.send(Ok(one_event(removed, &file))).unwrap();
+        flushes.send(Ok(one_event(renamed, &file))).unwrap();
+        drop(flushes);
+        event_loop.join().unwrap();
+
+        let sent = rx.blocking_recv().expect("the rename is sent");
+        assert_eq!(sent.kind, WatchKind::Deleted);
+        assert!(sent.seen_on.unwrap().moved());
+        assert!(rx.blocking_recv().is_none(), "the removal is not");
     }
 
     #[tokio::test]

@@ -12,8 +12,9 @@
 
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::sessions::{
-    check_out, continued_in, find_session, locate_capture, session_chain_parts,
-    touched_files_for_commit, widen_session_ids, SessionOut,
+    capture_of, check_out, continued_in, lookup_session, newest_opens, resolve_readings,
+    session_chain_parts, touched_files_for_commit, widen_session_ids, Opens, ReadingRow,
+    SessionOut,
 };
 use crate::state::KbHandles;
 use axum::{
@@ -24,6 +25,8 @@ use axum::{
 };
 use kb_core::sessions::card::*;
 use kb_core::slate::SlateSlug;
+use kb_core::storage::sqlite::SegmentPart;
+use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -115,8 +118,8 @@ async fn children_total(
     pred: &ChildrenPredicate,
 ) -> Result<u64, kb_core::Error> {
     let sources: Vec<(String, kb_core::storage::StorageHandle)> = state
-        .kbs
-        .iter()
+        .session_kbs()
+        .into_iter()
         .map(|(name, ctx)| (name.as_str().to_string(), ctx.storage.clone()))
         .collect();
     children_total_from(&sources, state.fanout_cap, pred).await
@@ -183,7 +186,7 @@ async fn children_page(
     let (root_of, parent_of) = pred.args();
     let fetch_limit = limit.saturating_add(1);
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let root_of = root_of.clone();
         let parent_of = parent_of.clone();
         let after: Option<(i64, String)> = after.map(|(a, s)| (a, s.to_string()));
@@ -295,7 +298,7 @@ pub async fn children(
             Err(e) => return error_to_problem_json(&e),
         }
     }
-    let Some(target) = find_session(&state, &session_id).await else {
+    let Some(target) = lookup_session(&state, &session_id).await else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")));
     };
     let pred = children_predicate(&target);
@@ -505,7 +508,7 @@ async fn research_lane(state: &Arc<KbHandles>, session_id: &str) -> ResearchLane
             Result<Vec<kb_core::storage::sqlite::SessionResearchRow>, kb_core::Error>,
         >,
     > = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let session_id = session_id.clone();
         futs.push(Box::pin(async move {
             match ctx
@@ -562,14 +565,14 @@ async fn research_lane(state: &Arc<KbHandles>, session_id: &str) -> ResearchLane
 /// artifacts this session touched, plus what the session raised during
 /// its window — the handler's two projections. The touched set mirrors
 /// the handler's scope exactly: `session_files_for_session` fans out
-/// across ALL kbs (a session may be captured across corpora), not just
-/// the session's own kb; a per-kb failure folds to no rows with a warn.
+/// across every session kb (a session may be captured across corpora), not
+/// just the session's own; a per-kb failure folds to no rows with a warn.
 async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> CommentsLane {
     let sid = session.session_id.clone();
     let mut file_futs: Vec<
         super::CorpusFut<'_, Result<Vec<kb_core::storage::sqlite::SessionFileRow>, kb_core::Error>>,
     > = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let sid = sid.clone();
         file_futs.push(Box::pin(async move {
             match ctx
@@ -779,9 +782,8 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
 async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> ReadingsLane {
     let (from, to) = (session.started_at, session.ended_at);
     let operator = state.operator_user().to_string();
-    let mut futs: Vec<super::CorpusFut<'_, Result<Vec<ReadingItem>, kb_core::Error>>> = Vec::new();
+    let mut futs: Vec<super::CorpusFut<'_, Result<Opens, kb_core::Error>>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
-        let operator = operator.clone();
         futs.push(Box::pin(async move {
             let opens = match ctx
                 .storage
@@ -794,46 +796,7 @@ async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Readings
                     return Err(kb_core::Error::Storage(format!("{kb_name}: {e}")));
                 }
             };
-            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut rows: Vec<ReadingItem> = Vec::new();
-            for row in opens {
-                let Some(artifact_id) = row.artifact_id else {
-                    continue;
-                };
-                if !seen.insert(artifact_id.clone()) {
-                    continue;
-                }
-                let (title, source_relative) = match ctx.storage.get_by_id(artifact_id.clone()).await
-                {
-                    Ok(Some(d)) => (
-                        Some(d.title),
-                        Some(kb_core::paths::doc_rel_path(&d.path, &ctx.source_path)),
-                    ),
-                    _ => (None, None),
-                };
-                let (read_pct, last_section) = if ctx.reading_progress {
-                    match ctx
-                        .storage
-                        .reading_latest_for_artifact(artifact_id.clone(), operator.clone())
-                        .await
-                    {
-                        Ok(Some((pct, last, _))) => (Some(f64::from(pct)), last),
-                        _ => (None, None),
-                    }
-                } else {
-                    (None, None)
-                };
-                rows.push(ReadingItem {
-                    kb: kb_name.as_str().to_string(),
-                    artifact_id,
-                    title,
-                    source_relative,
-                    opened_at: row.started_at_unix,
-                    read_pct,
-                    last_section,
-                });
-            }
-            Ok(rows)
+            Ok(newest_opens(opens))
         }));
     }
     let joined = super::buffered_join(futs, state.fanout_cap).await;
@@ -841,20 +804,53 @@ async fn readings_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Readings
     if reader_family_dark(failures, joined.len()) {
         return ReadingsLane::unavailable("readings unreadable");
     }
-    let mut rows: Vec<ReadingItem> = joined.into_iter().flatten().flatten().collect();
-    // Explicit total order (opened_at desc, artifact_id, kb): same-second
-    // opens resolve without depending on storage walk order.
-    rows.sort_by(|a, b| {
-        b.opened_at
-            .cmp(&a.opened_at)
-            .then_with(|| a.artifact_id.cmp(&b.artifact_id))
-            .then_with(|| a.kb.cmp(&b.kb))
+    // Sort and cut first: only the readings shown are looked up. The order is
+    // total (newest open, then artifact id, then kb), so same-second opens do
+    // not depend on storage walk order. `joined` is in `kbs` order.
+    let mut opens: Vec<(&KbName, String, i64)> = Vec::new();
+    for (kb_name, found) in state.kbs.keys().zip(joined) {
+        for (artifact_id, opened_at) in found.into_iter().flatten() {
+            opens.push((kb_name, artifact_id, opened_at));
+        }
+    }
+    opens.sort_by(|a, b| (b.2, &a.1, a.0).cmp(&(a.2, &b.1, b.0)));
+    let total = opens.len() as u32;
+    opens.truncate(CARD_READINGS_CAP);
+    let mut shown: std::collections::BTreeMap<&KbName, Opens> = std::collections::BTreeMap::new();
+    for (kb_name, artifact_id, opened_at) in opens {
+        shown
+            .entry(kb_name)
+            .or_default()
+            .push((artifact_id, opened_at));
+    }
+    let mut lookups: Vec<super::CorpusFut<'_, Vec<ReadingRow>>> = Vec::new();
+    for (kb_name, ctx) in state.kbs.iter() {
+        let Some(opens) = shown.remove(kb_name) else {
+            continue;
+        };
+        lookups.push(Box::pin(resolve_readings(ctx, kb_name, opens, &operator)));
+    }
+    let mut items: Vec<ReadingItem> = super::buffered_join(lookups, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+        .map(|r| ReadingItem {
+            kb: r.kb,
+            artifact_id: r.artifact_id,
+            title: r.title,
+            source_relative: r.source_relative,
+            opened_at: r.opened_at,
+            read_pct: r.read_pct.map(f64::from),
+            last_section: r.last_section,
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        (b.opened_at, &a.artifact_id, &a.kb).cmp(&(a.opened_at, &b.artifact_id, &b.kb))
     });
-    let total = rows.len() as u32;
     ReadingsLane {
         available: true,
         reason: None,
-        items: rows.into_iter().take(CARD_READINGS_CAP).collect(),
+        items,
         total,
     }
 }
@@ -1057,13 +1053,14 @@ fn summary_from(
     }
 }
 
+/// `chain_parts` is the session's chain as `session_chain_parts` returned it.
 pub(super) async fn summary_lane(
     state: &Arc<KbHandles>,
     session: &SessionOut,
     session_id: &str,
+    chain_parts: &[SegmentPart],
 ) -> SummaryLane {
     let total = children_total(state, &children_predicate(session)).await;
-    let chain_parts = session_chain_parts(state, session_id).await;
     let segment_chain = if chain_parts.len() >= 2 {
         chain_parts.iter().map(|p| p.session_id.clone()).collect()
     } else {
@@ -1076,23 +1073,21 @@ pub(super) async fn summary_lane(
     lane
 }
 
-async fn children_lane(state: &Arc<KbHandles>, session: &SessionOut) -> ChildrenLane {
-    let pred = children_predicate(session);
-    let (total, page) = tokio::join!(
-        children_total(state, &pred),
-        children_page(state, &pred, None, CARD_CHILDREN_CAP)
-    );
+/// The children lane over `page`, a `CARD_CHILDREN_CAP` over-fetch. `total` is
+/// the summary lane's own count, so the two lanes cannot disagree.
+fn children_lane(summary: &SummaryLane, page: Vec<SessionOut>) -> ChildrenLane {
     // The total is the lane's headline number; when every kb's children
     // reader failed it cannot be invented — degrade rather than report 0
-    // beside a page drained from the same dead readers.
-    let Ok(total) = total else {
+    // beside a page drained from the same dead readers. That failure is the
+    // only thing that makes the summary lane unavailable.
+    if !summary.available {
         return ChildrenLane::unavailable("children unreadable");
-    };
+    }
     let (items, next_after) = page_overfetch_into(page, CARD_CHILDREN_CAP);
     ChildrenLane {
         available: true,
         reason: None,
-        total,
+        total: summary.child_total,
         items: items.iter().map(child_row).collect(),
         next_after,
     }
@@ -1183,7 +1178,8 @@ pub(super) fn live_lane(state: &Arc<KbHandles>, session_id: &str) -> LiveLane {
 }
 
 /// DISPREBIND — the least time between two failed rebind attempts for the
-/// same session from a card read (a card of a finished session must not ask
+/// same session from a card read, and how old a runner answer that names no
+/// terminal for a session may be (cards of finished sessions must not wait for
 /// the runner on every view).
 const CARD_REBIND_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -1371,8 +1367,13 @@ fn stats_memo() -> &'static std::sync::Mutex<
 /// computed per request (memoised per capture, never persisted). A capture
 /// that cannot be read or has no transcript degrades THIS lane only.
 /// SURFACED, NEVER SCORED (invariant #11).
-async fn stats_lane(state: &Arc<KbHandles>, session: &SessionOut, session_id: &str) -> StatsLane {
-    let Some((kb, artifact_id, abs, mtime_unix)) = locate_capture(state, session_id).await else {
+async fn stats_lane(
+    state: &Arc<KbHandles>,
+    session: &SessionOut,
+    session_id: &str,
+    chain_parts: &[SegmentPart],
+) -> StatsLane {
+    let Some((kb, artifact_id, abs, mtime_unix)) = capture_of(state, session) else {
         return StatsLane::unavailable("capture not found");
     };
     let (len, nanos) = match tokio::fs::metadata(&abs).await {
@@ -1387,7 +1388,7 @@ async fn stats_lane(state: &Arc<KbHandles>, session: &SessionOut, session_id: &s
         Err(_) => (0, 0),
     };
     // CAPSEG: a segmented session's stats cover the whole chain, not one slice.
-    let chain = super::sessions_chain_view::members(state, session_id).await;
+    let chain = super::sessions_chain_view::members(state, chain_parts).await;
     let key: StatsKey = match &chain {
         Some(c) => (c.kb.clone(), c.key.clone(), c.mtime_unix, 0, 0),
         None => (kb, artifact_id, mtime_unix, len, nanos),
@@ -1597,7 +1598,7 @@ const LIVE_ONLY_TITLE_MAX_CHARS: usize = kb_core::sessions::OUTCOME_WIRE_MAX_CHA
 /// [`CAPTURE_PENDING_REASON`].
 ///
 /// The capture row always wins: [`card`] calls this only when
-/// `find_session` found no capture, so the moment a capture row exists the
+/// `lookup_session` found no capture, so the moment a capture row exists the
 /// same sid answers the full card. The converse is bounded, not prevented:
 /// a registry row that outlives its capture (a deleted capture) keeps
 /// answering `capture_pending` until the registry sweeps it, at most
@@ -1699,7 +1700,7 @@ pub async fn card(
     headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> Response {
-    let Some(session) = find_session(&state, &session_id).await else {
+    let Some(session) = lookup_session(&state, &session_id).await else {
         // FUWEBOPEN — no capture row: a session the live registry knows from
         // a hook beat still gets a (live-only) card; a sid known to neither
         // stays a 404.
@@ -1719,8 +1720,9 @@ pub async fn card(
     };
     let session_id = session.session_id.clone();
     // The widened memory read-id set (`get`'s rule).
-    let read_ids_parts = session_chain_parts(&state, &session_id).await;
-    let read_ids = widen_session_ids(&session_id, &read_ids_parts);
+    let chain_parts = session_chain_parts(&state, &session_id).await;
+    let read_ids = widen_session_ids(&session_id, &chain_parts);
+    let children_pred = children_predicate(&session);
     let peer_ip = peer.ip();
 
     let (
@@ -1738,7 +1740,7 @@ pub async fn card(
         stats,
         control,
     ) = tokio::join!(
-        summary_lane(&state, &session, &session_id),
+        summary_lane(&state, &session, &session_id, &chain_parts),
         files_lane(&state, &session, &session_id),
         decisions_lane(&state, &session, &session_id),
         commits_lane(&state, &session, &session_id),
@@ -1748,10 +1750,11 @@ pub async fn card(
         memory_lane(&state, &session, &read_ids),
         async { live_lane(&state, &session_id) },
         slate_lane(&state, &session, Some(peer), &headers, &session_id),
-        children_lane(&state, &session),
-        stats_lane(&state, &session, &session_id),
+        children_page(&state, &children_pred, None, CARD_CHILDREN_CAP),
+        stats_lane(&state, &session, &session_id, &chain_parts),
         control_lane(&state, &session_id)
     );
+    let children = children_lane(&summary, children);
 
     let outcome = outcome_lane(
         &session,

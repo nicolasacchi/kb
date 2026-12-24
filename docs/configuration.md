@@ -23,6 +23,50 @@ embedding_model = "bge-small-en-v1.5"
 Everything else has defaults; a single `[kb.<name>]` with a `path` is a
 working config.
 
+## Who may change a key over HTTP
+
+`PUT /api/config` (the web settings editor) writes this file. Most keys
+decide who is trusted, what is readable, where data goes or what the daemon
+runs, so they are **locked**: only a caller the terminal tier admits by
+identity may change them. That is a caller on the daemon's own machine
+without a token, or one a trusted proxy names in the `[identity]` header. A
+caller that signs in with a token is refused while
+`[terminal] refuse_token_callers` is `true` (the default), whether or not the
+terminal itself is on.
+
+Every caller may change these **open** keys:
+
+| key | why it is open |
+|---|---|
+| `[ui]`, `[kb.<name>.ui]` | looks only |
+| `[memory]`, `[kb.<name>] decay_policy` | recall ranking weights |
+| `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
+| `[retention]` | how long visit history is kept; the API can already purge it |
+| `[server.rate_limit]` | request budgets for callers that are already admitted |
+| `[indexer] debounce_ms`, `reconcile_secs`, `indexer_nice`, `[kb.<name>] reconcile_secs` | when files are looked at, never which ones |
+| `[kb.<name>.atlas]`, `[kb.<name>.slo]` | map layout and report targets |
+
+Every other key is locked, and so is any key added later, until it is listed
+here. Adding or removing a `[kb.<name>]` table is a locked change too.
+
+- **A refused change** is a 403 that names the first locked key that differs.
+  The problem type is `urn:kb:errors:terminal-config-locked` for a
+  `[terminal]` key and `urn:kb:errors:config-locked` for any other. Nothing
+  is written and the daemon does not restart. To make the change, edit
+  `kb.toml` on the host and restart the daemon.
+- **`[backup] remote_cmd` is a program the daemon runs**, so no caller may
+  change it over HTTP. Edit the file and restart the daemon.
+- **Secret values are hidden** from the callers that may not change locked
+  keys. `GET /api/config` shows them `(hidden by kb)` in place of
+  `[webhooks] url`, `[backup] remote_cmd` and `remote_dest`, and the
+  `pattern` of each `[kb.<name>.outbound]` redaction. Sending that text back
+  is not a change: the daemon keeps the real value.
+
+If a reverse proxy adds the shared token to every request and sends no
+identity header, every browser behind it is a token caller. Send the header
+(see [`[identity]`](#identity-v034)), or set `refuse_token_callers = false` in
+the file, which also opens the terminal tier to those callers.
+
 ## `[daemon]`
 
 | key | type | default | meaning |
@@ -37,9 +81,9 @@ working config.
 | `mdns` | bool | `false` | Opt-in: advertise `_kb._tcp.local.` so other daemons / fleet tooling on the LAN can auto-discover. |
 | `artifact_host_suffix` | string | `.artifacts.localhost` | Subdomain root for sandboxed artifact iframes. In production set `.artifacts.<your-domain>` (needs wildcard DNS + cert). |
 | `parent_origin` | string | `http://localhost:4000` | Origin the SPA is served from; used for the CSP + postMessage target. Set to `https://kb.<your-domain>` in production. Left at the default, artifact responses still send `frame-ancestors http://localhost:* http://127.0.0.1:*;`. |
-| `trusted_proxies` | [string] | `[]` | Reverse-proxy IPs whose `X-Forwarded-For` the daemon trusts. Loopback always counts; a dockerised proxy reaching the host over a bridge must be listed here or the auth/rate-limit bypass never engages for it. An entry may also be a DNS name (e.g. a compose service name, `["traefik"]`): it is resolved at boot and re-resolved every 30 s, a failed lookup keeps the last good addresses (never widens), and every change is logged at info. Entries that are neither an IP nor a DNS name are dropped with a warn at boot (and are a hard validation error via the config API). |
+| `trusted_proxies` | [string] | `[]` | Reverse-proxy IPs the daemon trusts to name the client (`X-Forwarded-For`, used for the per-client budgets) and the user (the `[identity]` header). Loopback always counts; a proxy in a container or on another host must be listed. **Listing a proxy does not let its requests skip the token.** The token-less loopback bypass needs a TCP peer that is itself loopback and an `X-Forwarded-For` chain that is absent or all loopback; a chain the daemon cannot read counts as remote. A proxy on any other address must send a token, see [self-host.md](self-host.md#trusted_proxies-v071). IPv4-mapped addresses (`::ffff:172.17.0.1`) match their IPv4 form. An entry may also be a DNS name (e.g. a compose service name, `["traefik"]`): it is resolved at boot and re-resolved every 30 s, a failed lookup keeps the last good addresses (never widens), and every change is logged at info. Entries that are neither an IP nor a DNS name are dropped with a warn at boot (and are a hard validation error via the config API). |
 | `hostnames` | [string] | `[]` | **Host-header allowlist.** A request's `Host` must be a loopback label (`localhost`, `127.0.0.0/8` literals, `[::1]`, any port, a trailing root dot tolerated), the host of `parent_origin` (always admitted), an entry here, or the host literal of `addr` (wildcards excluded). Entries are lower-cased and any port is stripped, so `"KB.Example.com:8443"` matches `Host: kb.example.com`. An entry containing a scheme or `/`, a `*` wildcard, or a non-ASCII name (write the `xn--` punycode form) is a **hard** validation error at boot, because it could never match a browser's `Host` and, with the list non-empty, would turn the guard ON for every peer and 403 the name you thought you had listed. A browser always sends `Host`, so this is the surface a **DNS-rebinding** page controls: without a check, a page at `http://evil.example:4000` whose DNS is flipped to `127.0.0.1` arrives from a loopback peer with a `Host` it chose, and kb's loopback bypass hands it operator authority with no credential. Enforcement is decided on the **raw TCP peer** (never `X-Forwarded-For`): a **loopback peer or a peer listed in `trusted_proxies` is always checked** (no config needed), so a reverse proxy you list is Host-checked and the name you publish must be admitted - it is, automatically, when it is the host of `parent_origin`; any additional name (a LAN name, the compose service name `kb` that a sibling `kb-code` uses to reach it through a trusted hop) needs an entry here. Any other peer (an unlisted proxy, a LAN client) is checked **only once this list is non-empty**, so an upgrade cannot 403 a deploy that never listed its proxy, at the cost of leaving that shape open until you set the key. Artifact-iframe hosts (`<id>.artifacts.<suffix>`) are refused on `/api`, `/capture` and `/metrics` unconditionally. A boot warning fires when the list is empty and the bind is non-loopback, `trusted_proxies` is set, or `KB_ALLOW_NO_AUTH=1`. Browsing a loopback daemon by LAN name (`http://my-laptop:4000`) needs `["my-laptop"]` - the 403 body names this key. |
-| `metrics` | bool | `false` | Opt-in detailed metrics. The coarse per-route latency histograms + `metrics.tick` SSE are always on (cheap atomics); this adds the richer layer to `GET /api/metrics`: per-search-stage (embed/bm25/vector/hybrid) + per-kb request timing, and ingest-pipeline timing (indexer throughput, index-side embed latency, storage-actor queue-wait + handler-time). Read once at boot; a config edit restarts in-process to apply. View with `kb metrics` or the SPA Settings → Traffic tab. |
+| `metrics` | bool | `false` | Opt-in detailed metrics. The coarse per-route latency histograms + `metrics.tick` SSE are always on (cheap atomics); this adds the richer layer to `GET /api/metrics`: per-search-stage (embed/bm25/vector/hybrid) + per-kb + per-route request timing, and ingest-pipeline timing (indexer throughput, index-side embed latency, storage-actor queue-wait + handler-time). Read once at boot; a config edit restarts in-process to apply. View with `kb metrics` or the SPA Settings → Traffic tab. |
 | `log_retention_days` | u32 | `14` | v0.24 (L2) — retention window for the daemon's ndjson log files under `<state>/log/` (see [Daemon logging](#daemon-logging-v024) below). Files older than the window are deleted at boot + daily. Always on (logs are the daemon's own diagnostics; an unbounded daily-rolled log dir is a disk-fill risk); must be ≥ 1 — `0` is a hard validation error. |
 | `fanout_cap` | usize | `8` | PF-R1 — concurrency cap for federated (`scope=all`) read handlers' per-corpus fan-out (`search`, `memory` recall, `sessions`, `lists`, `notes`, `anchors`, `/inbox`, `/desk`, `/queries/zero-hit`, `/stats`, `/kbs`, …; invariant #28's `routes::buffered_join`). Bounds how many corpora are queried concurrently for one such request — caps `spawn_blocking` pool + embedder IPC pressure. Raising it lowers fan-out latency on many-kb fleets at the cost of more parallel storage-actor pressure per request; lowering it trades latency for a gentler per-request load. Read once at boot; a config edit restarts in-process to apply (invariant #13). Never changes fan-out order — corpora are still queried in the same deterministic (`BTreeMap`) submission order regardless of this value. |
 
@@ -130,7 +174,7 @@ default_kb = "notes"
 Who gets credit for reads, comments, and API calls. **Attribution only** —
 kb never authenticates (the edge does) and every identity carries the same
 full authority; see [README → Non-goals](../README.md#non-goals) and
-invariant #2. Absent section = single-operator behaviour, unchanged.
+invariant #4. Absent section = single-operator behaviour, unchanged.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -191,7 +235,7 @@ file).
 | key | type | default | env override | meaning |
 |---|---|---|---|---|
 | `debounce_ms` | u64 | 400 | `KB_DEBOUNCE_MS` | notify debounce window — how long to coalesce a burst of filesystem events before reindexing. |
-| `reconcile_secs` | u64 | 60 | `KB_RECONCILE_SECS` | Periodic full re-walk interval. `0` disables it (the explicit `POST /api/kb/{kb}/reindex` and `kb reindex` still work). Its job is to catch what notify missed (inotify overflow, NFS/FUSE mounts, dropped events). The walk skips emitting `watch.modify` for files whose on-disk mtime matches the last index (producer-side dedup), and the indexer's content-hash pre-gate drops any that slip through, so a no-op pass is near-free and puts ~zero events on the bus. PF-I1: a per-kb `reconcile_secs` overrides this for one kb — see `[kb.<name>]` below. The periodic auto-compact ticker follows the same resolved value (per-kb when overridden). |
+| `reconcile_secs` | u64 | 60 | `KB_RECONCILE_SECS` | Periodic full re-walk interval. `0` disables it (the explicit `POST /api/kb/{kb}/reindex` and `kb reindex` still work). Its job is to catch what notify missed (inotify overflow, NFS/FUSE mounts, dropped events). The walk skips emitting `watch.modify` for files whose on-disk mtime matches the last index (producer-side dedup), and the indexer's content-hash pre-gate drops any that slip through, so a no-op pass is near-free and puts ~zero events on the bus. While the source folder is missing or holds no document, or more files are gone at once than are left (more than 10, or at least 3 if no indexed document has its file left), a pass deletes nothing: the documents stay in the index until every file is back or you run `kb reindex --kb NAME --accept-deletes` (`kb status` shows the state). A single file deleted while the daemon watches is not held. PF-I1: a per-kb `reconcile_secs` overrides this for one kb — see `[kb.<name>]` below. The periodic auto-compact ticker follows the same resolved value (per-kb when overridden). |
 | `indexer_nice` | i32 | 20 | `KB_INDEXER_NICE` | `nice` value for the `kb-embedder` subprocess (0–19; clamped). 20→lowest priority so embedding yields to interactive work; `0` disables de-prioritisation. Applied at fork so ONNX worker threads inherit it from birth. |
 | `watch_mode` | string | `auto` | `KB_WATCH_MODE` | Filesystem-watch backend: `auto` (native inotify, with a WSL `/mnt/*` heads-up logged at startup), `native`, or `poll`. Use `poll` for filesystems where native events don't fire — WSL2 `/mnt/*` (DrvFs/9p), SMB/NFS. An unrecognised value logs a warning and falls back to `auto`. The `reconcile_secs` pass is the correctness backstop regardless; lowering it is an alternative to `poll`. |
 | _(poll interval)_ | — | `2000` ms | `KB_POLL_INTERVAL_MS` | Re-stat interval for `watch_mode = "poll"` (env-only). Coarse by design — polling re-stats the whole tree; raise it on a large SMB/NFS mount. Ignored under native backends. |
@@ -236,7 +280,7 @@ htm  = "html"
 ## `[storage]`
 
 Daemon-wide lance storage tuning — per-connection heap-cache caps and a
-throttle on search-triggered index retrains. Host-level resource guards,
+minimum interval between index updates. Host-level resource guards,
 not per-corpus policy. Every key is optional; an absent `[storage]` section
 resolves to the capped shipped defaults below. Each key shares one opt-out
 convention: an explicit `0` restores the pre-knob lance behavior.
@@ -245,7 +289,7 @@ convention: an explicit `0` restores the pre-knob lance behavior.
 |---|---|---|---|
 | `lance_index_cache_mb` | u64 | 256 | Cap for lance's per-connection index cache (MiB). Lance's own default is **6 GiB per kb connection** (byte-weighted, held for the table's lifetime) — the cap is what keeps a multi-kb daemon's heap bounded. `0` → lance's default. |
 | `lance_metadata_cache_mb` | u64 | 64 | Cap for lance's per-connection metadata cache (MiB; lance default 1 GiB). `0` → lance's default. |
-| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between search-triggered FTS rebuilds, and independently between vector (IVF-PQ) rebuilds. Every upsert/delete still dirties the indexes; this only rate-limits the expensive `replace=true` full retrains. The first build after open is always immediate, and search freshness is preserved while throttled — lance scans fragments newer than the index (flat BM25 for FTS, brute-force for vector), so no rows are missed. `0` → rebuild on every dirty flag (pre-throttle behavior). |
+| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. A full-text update removes the rows that are gone and reads the text of new and changed rows only; ranking is the same as after a full rebuild. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. `0` → update after every pause in writes. |
 
 ```toml
 [storage]
@@ -255,7 +299,7 @@ index_rebuild_min_secs = 300
 ```
 
 Related maintenance behavior (not knobs): after every successful index
-retrain and inside `compact_all`, kb garbage-collects orphaned
+update and after `compact_all`, kb garbage-collects orphaned
 `<table>.lance/_indices/<uuid>` dirs — superseded index builds lance's own
 cleanup never reaps. Only uuid-shaped dirs not referenced by the current
 manifest and older than a 60-minute grace window are removed; reclamations
@@ -295,7 +339,10 @@ to the history append-only invariant (#8) — never an edit path.
 
 Only these two tables are prunable by age. `edges` has no timestamp
 column and cannot be time-pruned — dangling edges are swept by the
-delete cascade + reconcile orphan pass instead.
+delete cascade + reconcile orphan pass instead. `reading_places` (one row per
+person and document: the place, the furthest point and the read/unread mark)
+is kept on purpose: where somebody is in a document does not age, so the
+percentage and the state in the lists outlive the pruned visits.
 
 ```toml
 [retention]
@@ -370,7 +417,13 @@ copy of the file instead.
 | `refuse_token_callers` | bool | `true` | Refuse `Token`/`Legacy` identity callers on terminal routes (see Security posture below). |
 | `files` | table | absent | The `[terminal.files]` sub-table (below): which kb receives uploaded files. Absent = off. |
 | `max_terms` | u64 | `8` | The most live terminals a launch may leave running. A launch that would exceed it is refused with `429` and problem type `urn:kb:errors:terminal-cap`. The count is the runner's own `list`, excluding terminals whose pane has ended; the check and the spawn run under one daemon-side lock, so concurrent launches cannot both pass. `0` refuses every launch (it is not "unlimited"); a runner error fails the launch closed. Read per request, so an edit applies to the next launch. Each launch attempt writes one audit log line (harness, last cwd component, resume sid, identity, outcome; never prompt text or the full path). |
-| `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. |
+| `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
+| `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
+
+The `[terminal]` section, `[terminal.files]` included, is locked against the
+callers it keeps out: a `PUT /api/config` from such a caller that changes any
+key of it gets 403 `urn:kb:errors:terminal-config-locked` with nothing
+written. See [Who may change a key over HTTP](#who-may-change-a-key-over-http).
 
 ```toml
 [terminal]
@@ -380,17 +433,18 @@ enabled = true
 # refuse_token_callers = true
 # runner_timeout_secs = 5  # default; 1..=60
 # max_terms = 8            # default; 0 refuses every launch
+# exec = false             # default; true lets the operator run commands on the host
 ```
 
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
 interval before `enter` presses Enter, 400 ms by default, and its 5 s
 give-up; the default grid; the cell pixel size) are `kb-termd` flags with
-built-in defaults, and these are fixed constants: the 16-socket cap, the
+built-in defaults, and these are fixed constants: the 48-socket cap, the
 32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
 per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
 (the sum of stored originals; over it the kb copy is skipped with reason
-`quota`), the 4 KiB Keep request body,
+`quota`), the 4 KiB Keep request body, the 8 KiB exec request body,
 the 16 KiB prompt-queue body (100 items per project, 64 projects) and the
 64 KiB command-catalogue body.
 
@@ -473,7 +527,8 @@ matching key.
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
 | `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
-| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` for Claude's Stop hook, `60` for the omp capture hook | CAPFIX: how long a Stop that captures synchronously waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_CAPTURE_STOP_DETACH` | unset | Whether the end of a turn returns before its capture has landed. Unset: only when a person is at the session (Claude Code sets `CLAUDE_CODE_SESSION_ATTENDED=1`; omp has a UI); a headless run waits. `0` always waits, `1` never does. omp waits 15 s at most. |
 | `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
 | `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
 | `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
@@ -507,7 +562,11 @@ Authelia `Remote-User` request to `header` only when that header is
 present on the request. Before enabling, verify once on the real
 deployment via `GET /api/identity` (`identity_source`); `refuse_token_callers
 = false` is the escape hatch when the SPA resolves to a token source
-anyway. This is a convention gate for light security, not a hard
+anyway. With `KB_ALLOW_NO_AUTH=1` and no token, a caller that is not on
+loopback can use the terminal only when a trusted proxy (loopback, or listed
+in `[server] trusted_proxies`) sends the identity header. Without that header
+every terminal route answers 403, whatever `refuse_token_callers` says.
+This is a convention gate for light security, not a hard
 boundary: a local non-browser client can forge both the `Origin` and
 the intent header.
 
@@ -536,6 +595,7 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+| `token_agents_free` | bool | `false` | Whether an agent that reaches the daemon from another address with a token may act without the operator's tap. Off: its `start`, `send`, `reply` and `resume` always wait in Needs you, whatever session it names, because kb cannot tie that session to the caller. On: the same rules apply as for an agent on the daemon's own host, so the session must still hold a terminal the runner vouched for. See below. |
 | `ask_hook` | bool | `false` | Answer a Claude `AskUserQuestion` from outside the terminal: the `kb-ask.sh` PreToolUse hook (kb-memory plugin) records the question, waits a short bounded time for an answer from the Dispatch board or `kb dispatch answer`, and otherwise leaves the native dialog in charge. Needs `enabled`; both off = the routes answer a bodiless 404 and the hook prints nothing. |
 | `ask_wait_secs` | int | `20` | The longest the hook waits for an answer, in seconds (clamped to 1..=120). The wait happens BEFORE the native dialog can appear, so every second here is a second the person at the terminal waits when nobody answers elsewhere: keep it short. The hook's own `KB_ASK_WAIT_SECS` can only lower it. |
 | `permission_hook` | bool | `false` | Whether the Claude permission hook (`kb-perm.sh`) may queue permission requests in Needs you. Needs `enabled` too. Off: the hook routes answer a bodiless 404 and the hook prints nothing, so the native dialog is the only path. The operator's standing permission rules (`POST /api/dispatch/rules`, at most 24 hours each, exact or prefix, never glob) ride the same switch: with it off the rule routes answer a bodiless 404 too. The omp extension honours the same key through the daemon's answer (nothing is posted unless the daemon says it is on) plus two env off-switches, `KB_PERM=0` (shared with the Claude hook) and `KB_PERM_OMP=0`; `KB_PERM_WAIT_SECS` bounds its wait as for Claude. `KB_PERM_POLL_SECS` (1..5, default 1) is a test-only knob for the extension's poll interval. |
@@ -545,12 +605,25 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 ```toml
 [dispatch]
 enabled = false
+token_agents_free = false
 ask_hook = false
 ask_wait_secs = 20
 permission_hook = false
 keys_fallback = false
 draft_guard = "clear"
 ```
+
+An agent acts without a tap only inside its own chain, and only from a session
+that holds a kb-term terminal the runner vouched for. A session in any other
+terminal can still ask: the act waits for the operator.
+
+A daemon in a container needs one more decision. The agents on its own host
+reach it through the container bridge, so they look like token callers from
+another address and every act of theirs waits. Set `token_agents_free = true`
+to give them the ordinary rules back. The daemon then trusts every holder of
+the token to name its own session honestly, so turn it on only when the token
+stays on that host. The runner socket must be mounted into the container as
+well: without it no session can be verified, and every act waits.
 
 The ledger directory is part of the daemon-wide state that `kb backup`
 carries and `kb restore` returns (with the slates and the terminal prompt
@@ -563,21 +636,24 @@ capped at 256 bytes, refused rather than truncated; raw text is never written.
 
 Reader links: a **second trust boundary** beside the operator tier, for a
 browser that cannot run the SPA (an e-ink reader) and for sharing a view
-without handing out the operator bearer. It is read-only, with ONE opt-in
-exception: a token granted comments may add comments (see "Comments" below). **Off by default**; with no
+without handing out the operator bearer. It is read-only, with TWO opt-in
+exceptions: a token granted comments may comment and reply (see "Comments"
+below), and a token that reads as a user shows and changes that user's reading
+state (see "Reading state" below). **Off by default**; with no
 `[reader]` section, or `enabled = false`, nothing is mounted and the reader
 Host is just an unknown Host.
 
 When enabled, ONE dedicated Host serves hand-rendered, sanitised
-pages (a home page, a corpus list with paging, a single-corpus keyword
-search, a reading view) to anyone holding an unguessable link token in the
+pages (a home page, corpus lists, keyword search, documents in pages, their
+contents and comments) to anyone holding an unguessable link token in the
 URL path, `https://reader.example.com/r/<token>/`. A token names corpora and
-nothing else: it grants no identity, never reaches `/api`, and no header
-(`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The
+its grants: it is no identity, never reaches `/api`, and no header
+(`Authorization`, `X-Kb-Token`, `Remote-User`) is read on that Host. The user a
+token may read as is only a key into that user's reading state. The
 reader Host is refused on `/api`, `/capture` and `/metrics`, and is never the
 SPA shell. The only header read for identity is none; `Cookie` is read for
 display preferences only, and `Origin`/`Sec-Fetch-Site` only to refuse a
-foreign comment post. This is a deliberate, narrow amendment to the
+foreign form post. This is a deliberate, narrow amendment to the
 one-trust-tier rule (README Non-goals, invariant #4), not an ACL inside the
 operator tier.
 
@@ -586,15 +662,17 @@ operator tier.
 | `enabled` | bool | `false` | Master switch. |
 | `hostname` | string | `""` | The Host the reader answers on, a bare label such as `reader.example.com` (no scheme, port or path). Required when enabled. It must not appear in `[server] hostnames`, equal the `parent_origin` host, sit under `artifact_host_suffix`, or be a loopback name: the operator surface and the reader surface never share a Host. |
 | `corpora` | list of kb names | `[]` | The CEILING: the only corpora any token can ever read. An explicit allowlist, never a deny list; empty = nothing. Each token's own list is intersected with it. |
-| `tokens_dir` | path | `""` | Directory holding one small JSON record per token (`<id>.json`: id, label, SHA-256 of the token, corpora, created, expires, revoked). Empty = `<state>/reader-tokens/`. `kb reader` writes it (tmp + fsync + atomic rename); the daemon re-lists it at most every 5 seconds and re-reads on a changed inode/mtime/size, so a revocation takes effect within about 5 seconds. A missing directory is an empty store; an unreadable directory, or ANY record that cannot be read or parsed, makes the daemon DENY EVERY TOKEN until it is repaired (fail closed). Records are world-readable on purpose (a hash of a 256-bit value plus a label) so a daemon running as another uid, in a container, can read them. When the CLI and the daemon are on different hosts or containers, share a DIRECTORY by bind mount: a single bind-mounted file keeps pointing at the old inode after a rename and a revocation would silently not apply. |
+| `tokens_dir` | path | `""` | Directory holding one small JSON record per token (`<id>.json`: id, label, SHA-256 of the token, corpora, created, expires, revoked, and the comments and `reads_as` grants when set). Empty = `<state>/reader-tokens/`. `kb reader` writes it (tmp + fsync + atomic rename); the daemon re-lists it at most every 5 seconds and re-reads on a changed inode/mtime/size, so a revocation takes effect within about 5 seconds. A missing directory is an empty store; an unreadable directory, or ANY record that cannot be read or parsed, makes the daemon DENY EVERY TOKEN until it is repaired (fail closed). Records are world-readable on purpose (a hash of a 256-bit value plus a label) so a daemon running as another uid, in a container, can read them. When the CLI and the daemon are on different hosts or containers, share a DIRECTORY by bind mount: a single bind-mounted file keeps pointing at the old inode after a rename and a revocation would silently not apply. |
 | `page_size` | int | `30` | Titles per page on the corpus list (1..=200). |
 | `max_doc_bytes` | int | `400000` | A document larger than this (checked on the raw file, before parsing) shows a "too large for this reader" stub instead of being rendered (1..=5000000). |
-| `rate_per_minute` | int | `60` | Requests per minute per token before 429. |
+| `rate_per_minute` | int | `60` | Requests per minute per token before 429. A page turn with a reading grant costs two (the form and the redirect), and so does opening a document at its place. |
 | `fail_per_minute` | int | `10` | Failed token presentations (a well-shaped token that is wrong, expired or revoked) per minute per client address before another failed one is answered 429. Stray requests on the Host (`/favicon.ico`, scanners, wrong methods) cost nothing, and a token that validates is never refused by this budget. The client address is the TCP peer, or the real client from `X-Forwarded-For` only when the peer is a `[server] trusted_proxies` entry; loopback gets no bypass. |
 | `default_expiry_days` | int | `90` | Lifetime `kb reader issue` applies without `--expires`. |
 | `max_expiry_days` | int | `365` | Longest lifetime `kb reader issue` accepts. Hard maximum 365 whatever is configured. |
-| `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read and add comments. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
-| `comments_per_hour` | int | `20` | Comments one token may add per hour (1..=600). |
+| `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read public comments, add comments and replies, and resolve or reopen its own. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
+| `comments_per_hour` | int | `20` | Comments and replies, counted together, that one token may add per hour (1..=600). |
+| `reading_users` | list of usernames | `[]` | Usernames a link may read as (`kb reader issue --reads-as USER`). Such a link shows and changes what that user has read, in every corpus it names that has `reading_progress` on. Write the name as `kb whoami` prints it for that person: lower case, and never one that ends in `@reader` or `@guest`. Empty = no link shows or records anything about reading. See "Reading state" below. |
+| `frame_ancestors` | list of origins | `[]` | Origins whose pages may show the reader in an `<iframe>`, such as an e-reader's own page (e.g. `http://reader.local:8765`). At most 4 exact origins, `http://host[:port]` or `https://host[:port]`: lower case, no path, no trailing slash, no wildcard. Empty = no page may frame the reader. See "Inside another page" below. |
 | `unsafe_allow_personal_corpora` | bool | `false` | Waive the NAME, default-category, terminal-files and `/capture` refusals below. It does NOT waive the floor: a corpus with `memory_scope` set, and any row in a `memory*` category, is never served, whatever this says. Leave it off. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination (`[server.capture] default_kb`, or the first configured kb when unset) AND that you knowingly expose. A capture target receives whatever a phone shares, so it is refused unless named here. |
 
@@ -610,8 +688,10 @@ corpora = ["docs", "notes"]
 validation (which gates a reload), the daemon re-runs the `[reader]` checks at
 boot: any hard problem other than a single refused corpus (a bad or shared
 hostname, an out-of-range number, an empty `corpora`, a `comment_corpora`
-entry that is not also in `corpora`) means the reader is not
-mounted and the Host behaves as an unknown one; a refused corpus is just left
+entry that is not also in `corpora`, a `reading_users` entry that is not a
+valid username, a `frame_ancestors` entry that is not an
+exact origin) means the reader is not mounted
+and the Host behaves as an unknown one; a refused corpus is just left
 out of the ceiling. Both are logged at WARN.
 
 **Corpora that are always refused** (at config validation AND again when the
@@ -624,12 +704,15 @@ never listed, searched or shown inside an otherwise allowed corpus.
 **Tokens.** `kb reader issue --label ereader --kb docs,notes [--expires 90d]`
 prints the link once (`kbr_` + 32 random bytes, base64url); only its hash is
 stored. `kb reader list` shows id, label, state, expiry, whether the token may
-comment (`COMMENTS`) and corpora and never a secret; `kb reader revoke <id>`
+comment (`COMMENTS`), the user it reads as (`READS AS`) and corpora and never a
+secret; `kb reader revoke <id>`
 ends one. `kb reader issue ... --comments` mints a token that may also read and
-add comments, and `kb reader set <id> --comments on|off` switches that for an
-already-issued token without re-issuing it (the daemon applies it within about
-5 seconds); both refuse when none of the token's corpora is in
-`comment_corpora`. There is no HTTP endpoint that
+add comments, and `--reads-as USER` one that keeps that user's reading state.
+`kb reader set <id> --comments on|off` and `--reads-as USER|off` switch either
+for an already-issued token without re-issuing it (the daemon applies it within
+about 5 seconds). A grant that could have no effect is refused: none of the
+token's corpora is in `comment_corpora`, the user is not in `reading_users`, or
+none of the token's corpora records reading. There is no HTTP endpoint that
 mints or revokes a token. Use one token per device, with a short expiry: a
 lost device holds a working bookmark until it expires or is revoked.
 The daemon records each token's last use (at most one write a minute) in
@@ -641,27 +724,96 @@ was once issued is presented after it died. A record whose `expires` is more
 than 365 days after its `created` is refused by the daemon (and denies the
 whole directory, like any corrupt record), not only by the CLI.
 
-**What the reader serves.** `GET /r/<token>/` (allowed corpora with counts and
-the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
-`/r/<token>/k/<kb>/search?q=` (keyword mode, one corpus, 20 hits, `q` capped at
-200 characters; see "Search" below) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
-is also served without its trailing slash, and every link on a page is
-relative and computed from the depth it was served at, so one bookmark keeps
-working. GET and HEAD, plus ONE POST route,
-`POST /r/<token>/k/<kb>/d/<id>/comment` (below). Query parameters: `fs=1..5`
-(text size), `am=0|1` (article view), `at=end` (return to the view controls
-after the text), `sent=<comment id>` (the notice after a saved comment).
+**What the reader serves.** Every route is listed in
+[http-api.md](http-api.md). With no grant beyond its corpora a link gets:
+
+- Home: the allowed corpora with counts and the 20 most recent documents.
+- The list of a corpus, newest first, in pages of `page_size`. The 12 most used
+  tags stand above it, and one tag at a time cuts the list (`?tag=`). A tag the
+  corpus `[outbound]` rules would rewrite is neither offered nor accepted, and
+  neither is one that is also the name of a folder above its document: the
+  indexer takes such names as tags when a document declares none.
+- Keyword search in one corpus (20 hits) or in all of the link's (10 hits per
+  corpus, each corpus under its own heading, because the scores of two indexes
+  cannot be compared). `q` is capped at 200 characters; see "Search" below.
+- A document in pages ("Pages" below) and its contents, the headings with the
+  page each is on.
+
+The comments grant and the reading grant add to these pages and bring the only
+routes that accept a POST. Every page is also served without its trailing
+slash, and every link on a page is relative and computed from the depth it was
+served at, so one bookmark keeps working.
+
 Every refusal (bad, expired or revoked token,
 wrong method, unknown path, a corpus outside the grant, a missing document, a
-token that grants nothing right now, `/healthz` on this Host, and any comment
-request not granted) is ONE
-byte-identical empty 404. The other statuses are 303 (a preference change or a
-saved comment), 429 and a bare 500 when a corpus listing fails, and, ONLY to a
-token that holds the comments grant, a bare empty 408 (a body that did not
-arrive in time; no page) and 409, 413, 422 and 429/500 pages of the comment
-form. A slash-less `/r/<token>` page links relatively and so
+token that grants nothing right now, `/healthz` on this Host, a request
+whose grant is missing, somebody else's comment) is ONE
+byte-identical empty 404. The other statuses are 303 (a preference change, a
+document opened at its place or at the heading a link names, and every form
+that worked), 429, and a bare 500 when a corpus listing or a store fails; and,
+ONLY to a token that holds the grant of the form, a bare empty 408 (a body that
+did not arrive in time; no page) and the 409, 413, 422 and 429/500 pages of the
+comment forms. A slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
+
+**Pages.** A document is shown in pages of about 700 words, cut on the server.
+The cuts depend only on the document, not on the text size or the article view,
+so page 4 is the same page on every device. A new page starts at a chapter or
+section heading once there is enough on the page, and otherwise before the
+block that would pass 700 words. Paragraphs, and table rows joined by a
+`rowspan`, are never cut. A list goes on with the next number, a table repeats
+a short header, and code is cut every 60 lines. A heading is not left alone at
+the foot of a page. What cannot be cut makes a longer page; no text is dropped.
+A link to a heading leads to the page that heading is on, also from another
+document.
+
+**Reading state.** Off by default, and three things must agree before a link
+shows or records anything about reading: the username in `[reader]
+reading_users`, the token's own `reads_as` (`kb reader issue --reads-as`, `kb
+reader set`), and the corpus's `reading_progress`. Where one is missing,
+documents still come in pages, but Next is a plain link and nothing about
+reading is recorded or shown.
+
+```toml
+[reader]
+reading_users = ["alice"]
+```
+
+A link that reads as `alice` shares one state with her web app, in both
+directions: what is read on the e-reader is read in the Library, and a document
+opens on either where she stopped on the other. (Within 30 minutes of a visit
+the web app restores its exact scroll position, unless she has read on in the
+document on the e-reader since that visit began; then it opens at her place.)
+
+- Home shows what to go on with (the page and the minutes left), new answers to
+  her comments when the link may comment too, the documents that came in since
+  her last visit and are not opened yet, and the number of unread documents per
+  corpus. "Last visit" is her newest visit, in the web app or on the reader,
+  that ended more than four hours ago.
+- Lists show Unread, the percentage or Read, and can be cut to unread, started,
+  read or changed (`?show=`). Changed means that the file is newer than the last
+  time she opened it.
+- **Next** and **Finished** mark the page she leaves as read and move her place;
+  Finished, on the last page, makes it 100%.
+  Previous, the contents and links do neither. Going back is therefore free;
+  Next from an earlier page moves the place there, and the furthest page stays
+  one tap away.
+- **Mark as read** and **Mark as unread** set the state by hand. Unread also
+  takes the place back to the start; the next page turn clears it. Turning
+  pages in a document marked read does not un-read it.
+- Opening a document records a visit, as the web app does, and moves neither
+  the place nor the percentage. A document that was only opened counts as
+  started, at 0%.
+- When a document changes, the place is found again by its heading, or by its
+  percentage when that heading is gone. A change never un-reads a document; its
+  page says "Changed since you read it". A page turn sent from an older version
+  marks nothing and shows the place in the new one.
+
+The percentages count words, up to the furthest point. The time a page was open
+is stored too, at most 15 minutes per page. The username is never on a page, but
+anyone who holds the link sees and changes this state, so give `--reads-as` to a
+link only its user carries.
 
 **Search.** A reader search answers only from text the link may read. A
 document is listed only when EVERY word of the query is in its title or body
@@ -711,8 +863,10 @@ back to the clean URL (so the Back button never re-sets an old size), with
 SameSite=Lax`. Host-only (no `Domain`), scoped to `/r/` and not to the token
 path so the token is never written into a header and the choice survives a
 re-issued link; no `Secure`, on purpose, because it is a display preference
-with no authority. It is read for those two values only and never takes part
-in the gate: a forged cookie changes a font size. An invalid value is ignored.
+with no authority (with `frame_ancestors` set it is `Secure; SameSite=None`
+instead, see "Inside another page" below). It is read for those two values only
+and never takes part in the gate: a forged cookie changes a font size. An
+invalid value is ignored.
 The slash-less home `/r/<token>` ignores the parameters (its relative root is
 the token itself). Everything works with no JavaScript and with cookies off
 (the choice then simply does not stick).
@@ -720,27 +874,57 @@ the token itself). Everything works with no JavaScript and with cookies off
 **Comments.** Off by default, and three independent switches must all be on:
 the token's own grant (`kb reader issue --comments`, `kb reader set`), the
 corpus in `[reader] comment_corpora` (a subset of `corpora`), and the
-corpus in the token's own list. A token with the grant sees the document's
-public comments (never private notes; resolved ones folded away; passed through
+corpus in the token's own list. A token with the grant sees the
+public comments of a document on a page of their own (never private notes;
+resolved ones folded away; passed through
 the corpus's `[outbound]` redaction rules, which is NOT the same guarantee as
-the "no filesystem path" one for documents) and a plain form (the comment, and
-an optional quoted passage). A token without it sees nothing about comments
-and its POST is the uniform 404. Authors are shown by role only: "You" (this
-link), "Claude" (an agent), "Reviewer" (the operator tier) and "Another reader"
-(any other link); a stored user name of anybody else is never shown. A comment lands in the SAME review sidecar
-the SPA and `kb comments` use, under the same lock and with the same events,
-as a document-level comment by role `you`, attributed to
-`<label-slug>.<token-id>@reader` and tagged `reader-link`, so it is never mistaken for
+the "no filesystem path" one for documents). In the text, a line after each
+section says how many open comments it has and leads to a form for that
+section (article view leaves these lines out). "My comments" lists the threads
+the link takes part in, in all of its corpora. A token without the grant sees
+nothing about comments
+and its requests are the uniform 404. Authors are shown by role only: "You"
+(this link, and the user it reads as), "Claude" (an agent), "Reviewer" (the
+operator tier) and "Another reader"
+(any other link); a stored user name of anybody else is never shown.
+
+What the grant allows:
+
+- **A comment** on the whole document or on one section, with an optional quoted
+  passage. It is attributed to `<label-slug>.<token-id>@reader`, by role `you`,
+  and tagged `reader-link`. A comment on a section is stored as the web app
+  stores one on a heading.
+- **A reply** to any public comment, attributed in the same way. Replies have no
+  tags; the `@reader` name is what tells them apart.
+- **Resolve and reopen**, only for a comment written through this link or, where
+  the link has a reading grant, by the user it reads as. An agent that works
+  under that user's name does not count as the user.
+
+Nothing can be edited or deleted through a link. With a reading grant as well,
+answers that came after the last look are marked NEW and counted on Home. The
+last look is the last time the document's comments were open on the reader or
+the document in the web app, or a press on "Mark all as seen".
+
+Everything lands in the SAME review sidecar
+the SPA and `kb comments` use, under the same lock and with the same events, so
+it is never mistaken for
 the operator's own; `@reader` is a reserved suffix, and the operator may
 resolve, reply to, retag, edit and delete such a comment. The quoted passage
 is stored as a leading Markdown blockquote. The text is stored as plain text
 (never interpreted as HTML; `![` is neutralised so a remote image cannot be
-fetched by the SPA). Gate order: grant, `Origin`/`Sec-Fetch-Site` (absent,
+fetched by the SPA).
+
+Gate order of a comment or a reply: grant, `Origin`/`Sec-Fetch-Site` (absent,
 `null` or the reader host accepted), form content type, the document resolves
 as for a GET, a body of at most 64 KiB read within 20 seconds, then 4000
-characters of text and 500 of quote, a per-token budget of `comments_per_hour`
-and at most 100 open link comments per document; a repeat of a comment posted
-in the last 10 minutes is not stored twice. The `Origin` check is a second line
+characters of text and 500 of quote, at most 100 open link comments per
+document and 30 link replies per comment, and a per-token budget of
+`comments_per_hour` for both together; a repeat of a text sent
+in the last 10 minutes is not stored twice. The form names a section by its
+number in one version of the file: when the document changed in the meantime,
+the answer is a 409 that keeps the text and offers the whole document instead.
+The forms without text (page turns, marks, resolve, reopen, seen) check the
+grant, the origin and the content type in the same way. The `Origin` check is a second line
 behind the unguessable path, not a CSRF token. Agents read comments: a
 comments grant is in effect permission to leave instructions for the operator's
 agents, so grant it only to links you would trust with that (see
@@ -753,8 +937,10 @@ the document), the corpus's `[outbound]` redaction rules are applied to the
 source and again to the sanitised output, which is then sanitised once more
 (a rule that spans a quote or `>` cannot leave live markup behind), links are rewritten (relative links that
 resolve inside the same corpus become reader links, unresolved ones plain
-text, external ones non-clickable text with the URL printed, `#fragment` kept
-under an `r-` prefix), `data:` images are capped at 256 KiB and limited to
+text, external ones non-clickable text with the URL printed; a `#fragment`
+leads to the page of its heading, and one with no target becomes plain text.
+Headings carry a number as their id, never the document's own id, which could
+hold a value the rules withhold), `data:` images are capped at 256 KiB and limited to
 png/jpeg/gif, inline SVG and MathML become a "[figure omitted]" marker, and an
 allowlist (headings, paragraphs, lists, tables, `pre`/`code`, `blockquote`,
 `figure`, links, images) removes everything else, whole subtrees for
@@ -769,12 +955,50 @@ header, is the control), `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`,
 `Cache-Control: private, no-store`. A `Set-Cookie` (the view preference only)
 and a `Location` (relative, never containing the token) appear only on a 303.
+`frame_ancestors` changes two of them, as follows.
+
+**Inside another page.** By default no page can show the reader in an
+`<iframe>`. An e-reader's own page may want to, for example to keep a way out
+above the reader when the browser's bars are hidden. List that page's origin:
+
+```toml
+[reader]
+frame_ancestors = ["http://reader.local:8765"]
+```
+
+Three things then change, for every visitor of the reader Host and not only
+inside the frame:
+
+- Every reader response, refusals included, says `frame-ancestors
+  http://reader.local:8765` (all entries, separated by a space) instead of
+  `frame-ancestors 'none'`. The rest of the policy stays.
+- No reader response carries `X-Frame-Options`: it cannot name an origin, so it
+  would still forbid the frame in a browser that honours it. A browser too old
+  for `frame-ancestors` then lets any page frame the reader.
+- The view cookie ends in `HttpOnly; Secure; SameSite=None` instead of
+  `HttpOnly; SameSite=Lax`, because a browser neither keeps nor sends a `Lax`
+  cookie in a frame on another site. It is therefore kept over https only. A
+  browser that blocks third-party cookies does not keep it either: text size
+  and article view then do not stick, and everything else works.
+
+A script in a listed page cannot read the reader. But the page holds the link
+token in the frame's address, so it can do whatever the link can, including
+posting a comment from a browser that sends no `Sec-Fetch-Site`. Serve that page
+over https or from the device itself. It also decides what surrounds the reader
+and could cover a button with its own, so list only a page you control. If the
+frame has a `sandbox`
+attribute, it needs `allow-forms` (search, page turns and comments) and
+`allow-same-origin` (without it the browser treats the reader's own pages as
+foreign to each other: a browser that sends `Sec-Fetch-Site` has its page turns
+and comments refused, and an old WebKit can block the search form). Do not let the proxy add
+its own `X-Frame-Options` to the reader Host.
 
 **Deployment notes (the daemon cannot do these for you).** Give the reader
 Host its own router at the edge that does NOT attach SSO and does NOT inject
 the operator bearer, strips `Authorization`/`X-Kb-Token`/`Remote-User`, sets a
 tight rate limit and in-flight cap keyed on the client address, forwards `POST`
-with a body of up to 64 KiB on that Host when comments are enabled, and sends
+on that Host when a link may comment or read as a user (a comment has a body of
+up to 64 KiB, and Next is a form), and sends
 `Referrer-Policy: no-referrer`. The token is in the URL path, so: serve it
 over https only (a request typed without `https://` sends the token in
 cleartext before any redirect, and a plain-http hit on the reader Host is
@@ -793,14 +1017,32 @@ and files notes for review). **Off by default**: with no `[guest]` section, or
 guest name is just an unknown Host.
 
 When enabled, ONE dedicated Host (`https://guest.example.com`) is reserved for
-the guest surface. In this release the guest Host answers one uniform empty
-`404` (`Cache-Control: no-store`, no body, no `Content-Type`) on every path,
-mounted or not, whatever headers the request carries; the `/g/v1` calls arrive
-in a later release. The guest Host never reaches `/api`, `/capture`,
-`/metrics`, `/healthz`, the SPA shell or an artifact, and the operator Host
-never honours a guest token. A guest token (`kbg_` + 43 base64url characters)
-names corpora and nothing else: it is a bearer capability, never an identity,
-and no header other than `Authorization` is read on that Host.
+the guest surface. One outermost layer diverts that Host before routing, so no
+operator route can be reached on it, and it serves only the `/g/v1` calls to
+an agent holding a `kbg_` token: identity (`GET /g/v1/`), `search`, `docs`
+(list) and `docs/{kb}/{id}` (read), plus, for a grant that may drop,
+`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`, and, for a grant that
+may follow sessions, `GET /g/v1/sessions` and `GET /g/v1/sessions/{id}`. The
+calls are in
+[http-api.md → Guest surface](http-api.md#guest-surface-gv1). Before a token
+validates there are exactly two answers. Every path outside `/g/v1` (and every
+path at all while the surface is unmounted: section absent, off, or refused at
+boot) is one uniform empty `404` (`Cache-Control: no-store`, no body, no
+`Content-Type`). Under `/g/v1` any missing, malformed, unknown, expired or
+revoked credential, any method and any sub-path is one empty `401` with
+`WWW-Authenticate: Bearer`. Only a well-shaped token that matches nothing live
+spends `fail_per_minute` and is then answered `429` with `Retry-After`. After a
+token validates, every refusal is `application/problem+json`. The guest Host
+never reaches `/api`, `/capture`, `/metrics`, `/healthz`, the SPA shell or an
+artifact, and the operator Host never honours a guest token. A guest token
+(`kbg_` + 43 base64url characters) names corpora and nothing else: it is a
+bearer capability, never an identity. The credential is the `Authorization:
+Bearer` header. The only other request headers read are `Content-Type` and
+`Content-Length` (drop submit), `If-None-Match` (drop list), and
+`X-Forwarded-For` for the client address when the peer is a `[server]
+trusted_proxies` entry. A `[guest] hostname` that is itself invalid (also in
+`[server] hostnames`, or the `parent_origin` or reader Host) is not diverted:
+the name keeps its previous owner and the daemon says why at boot.
 
 **What a grant can reach.** Only corpora inside the `corpora` ceiling, narrowed
 further by each token. **What leaves the machine.** Whatever a guest reads has
@@ -833,6 +1075,7 @@ There is no `unsafe_allow_personal_corpora` for guests; writing that key under
 | `max_pending_drops` | int | `20` | Pending drops one grant may have at once (1..=200). |
 | `drops_per_day` | int | `50` | Drops one grant may submit per rolling day (1..=1000). |
 | `poll_min_seconds` | int | `300` | Shortest poll interval the self-description advises, in seconds (30..=86400). |
+| `session_roots` | list of absolute directories | `[]` | A key issued with `--sessions` may read the conversation of sessions IN PROGRESS whose working directory is one of these or below it. Empty = no key can, whatever it was issued with. Absolute paths, no `.` or `..`, not `/`; the last component is the project name the guest sees, so two entries may not share it. Read [Following your sessions](guest-agents.md#following-your-sessions) before you set it. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination AND that you knowingly expose to guests. Each must be a configured kb. |
 
 ```toml
@@ -911,9 +1154,9 @@ own.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. |
+| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. Changed in the file only: `PUT /api/config` refuses it from every caller. |
 | `remote_dest` | string | none | Base destination, e.g. `remote:bucket/path` (rclone) or `user@host:/path/` (scp/rsync). See "How `{dest}` is built". |
-| `schedule_hours` | integer | unset | Daemon backup period in hours. Absent or `0` = unset (no scheduled backups). A positive value arms an **in-process** task: it runs once at boot and then every period. It does not run the `kb` CLI. |
+| `schedule_hours` | integer | unset | Daemon backup period in hours. Absent or `0` = unset (no scheduled backups). A positive value arms an **in-process** task that runs every period. Its first run is at boot only when a backup is owed: a kb changed and its newest scheduled tarball is missing or a period old, or an off-host copy never arrived. Otherwise it waits until the next tarball is a period old, so a restart or a config save does not export everything again. It does not run the `kb` CLI. |
 | `remote_timeout_secs` | integer | `7200` | Wall-clock deadline for ONE off-host copy. The uploader runs in its own process group and the whole group is killed at the deadline; the copy is then reported as failed (and retried, see below). `0` means the default. |
 | `keep_exports` | integer | `7` | Scheduled tarballs kept **per kb** under `<state>/exports/`; older ones are deleted after a successful scheduled write. `0` disables pruning. Any `<kb>-YYYYMMDD-HHMMSS.tar.gz` in that directory counts, including ones made by hand with `kb backup`; to keep a tarball long-term, use `kb backup --out <path>` or set `keep_exports = 0`. |
 
@@ -943,8 +1186,9 @@ unusual.
 * **Skips unchanged kbs.** A kb is exported only when something its
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
-  daemon-wide state (`slates/`, `saved-queries.json`, `memory-policy.json`,
-  `tombstone-era.json`) is packed into **one** kb's tarball — the first
+  daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
+  `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`
@@ -961,7 +1205,10 @@ unusual.
 
 Not backed up, on purpose: `<state>/query-embed-cache.json` (a
 regenerable perf cache), `<state>/kb-daemon.pid`, the `exports/` dir
-itself, and `<state>/quarantine/`.
+itself, `<state>/quarantine/`, `<state>/guest-access/` (the guest access
+log), `<state>/state-instance`, and the token directories (`reader-tokens/`,
+`guest-tokens/`). After a restore onto a new host, reader links and guest keys
+must be issued again.
 
 The record of which embedding model produced each stored vector lives in
 the kb's sqlite database (`doc_embedding_model`, v0.44) and so IS part of
@@ -1097,6 +1344,16 @@ owner = "<github-user-or-org>"
 One table per knowledge base. `<name>` is the kb's identifier used in
 URLs (`/api/kb/<name>/…`) and `--kb`.
 
+A kb keeps its state in a folder of the same name, beside the daemon's own
+state folders. These names are taken, and `kb add` and config validation refuse
+them: `dispatch`, `exports`, `guest`, `guest-access`, `guest-tokens`, `log`,
+`quarantine`, `reader-tokens`, `runs`, `slates`, `state-instance`,
+`term-prompts`.
+
+Only files inside `path` belong to the kb. `path` itself may be a link, but a
+link below it is not followed out of the folder: a file it leads to outside
+`path` is never indexed, and kb does not write through it.
+
 | key | type | default | meaning |
 |---|---|---|---|
 | `path` | path | **required** | Source folder watched + indexed for this kb. |
@@ -1109,15 +1366,16 @@ URLs (`/api/kb/<name>/…`) and `--kb`.
 | `project_slugs` | array of strings | empty | ux-01 — git main-checkout basenames that resolve to THIS corpus instead of a derived `memory-<basename>`, on both the recall read ladder and the memory write ladder (`kb remember`, `kb recall`, `kb turn`, `kb context`; `kb doctor --hooks` checks it). The daemon does not interpret it; the CLI does. Exposed on `GET /api/kbs` (always an array, empty when unset), so a machine with no local `kb.toml` resolves the same aliases the daemon was started with; the local config remains the fallback for an older or unreachable daemon. |
 | `decay_policy` | string | none | v0.13 — recall decay curve for a memory corpus: `"strict"`, `"balanced"`, or `"loose"`. Only meaningful when `memory_scope` is set; unknown value warns and falls back to the daemon-wide policy cell. |
 | `default_search_category` | string | none | R0 — per-kb default for the `?category` filter on a `scope=one` search when the request omits it (e.g. `"memory-session"` on a sessions corpus). Never applies to `scope=all` (federated search builds its filters from the request alone). |
-| `reading_progress` | bool | `true` | RP-track — per-kb reading-progress capture toggle. `false` makes `POST …/history/reading` a no-op (`204`) for this kb. |
+| `reading_progress` | bool | `true` | RP-track — per-kb reading-progress capture toggle. `false` makes `POST …/history/reading` a no-op (`204`) for this kb, answers `PUT …/artifacts/{id}/mark` with `400`, keeps the web app from continuing at a stored place, makes every list leave out the places and marks stored before (they return when it is on again), and keeps every reader link from showing or recording what has been read here. |
 | `versions` | string | `auto` | Source for the artifact **Versions/Diff** timeline (`kb versions` / `kb diff`, the SPA Versions panel): `auto` (git history when the file is tracked, else kb index snapshots — per-file hybrid), `git`, `index`, `both` (union), or `off`. Index snapshots are captured on each changed-content re-index and pruned to the newest 25 per artifact (memory-session transcripts excluded); a `git`/`off` kb stores none. The deployed container ships `git` but usually sees no `.git` for a bind-mounted subdirectory corpus, so `git`/`auto` degrade cleanly to snapshots / an empty timeline unless you bind the repo with `git_dir` (below). |
 | `git_dir` | path | none | GITX — a directory that CONTAINS the repo's `.git`, used for this kb's git history instead of the ancestor walk. For a bind-mounted **subdirectory** corpus, mount the repo's `.git` read-only at `<git_dir>/.git`, outside every corpus path; see [self-host.md](self-host.md#git-history-for-a-bind-mounted-subdirectory). Stored paths, artifact ids and source slugs do not change. A `git_dir` with no `.git` inside disables git for the kb (logged at boot, and `kb config validate` warns); it never falls back to the walk. Absent = the ancestor walk, exactly as before. |
 | `git_prefix` | string | `""` | GITX — where the corpus directory sits inside the `git_dir` repo, e.g. `docs/research`; a file `<corpus>/a/b.html` is looked up in git as `<git_prefix>/a/b.html`. Relative, `/`-separated, no `..`/`.` segments, no leading `/`; anything else (or a `git_prefix` without `git_dir`) is a hard validation error. Omit when the corpus is the repo root. |
 | `indexable_extensions` | table | inherit | v0.24 (X1) — per-kb override of `[indexer] indexable_extensions` (same shape + validation rules; see that entry). Absent → inherit the daemon-wide map, else the built-in set. |
 | `reconcile_secs` | u64 | inherit | PF-I1 — per-kb override of `[indexer] reconcile_secs` (same semantics — `0` disables the background walk, just for this kb; the explicit `POST /api/kb/{kb}/reindex` still works). Absent → inherit the daemon-wide `[indexer] reconcile_secs`, else 60. Resolution order is `KB_RECONCILE_SECS` env (still trumps everything, including this) → this kb's `reconcile_secs` → daemon-wide `[indexer] reconcile_secs` → 60. The periodic auto-compact ticker, which is already spawned per kb, follows this same resolved value. |
-| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. |
+| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. It must lie inside `path` once links are followed; otherwise a capture is refused with a 400. |
 | `code_url` | string | none | v1 (DCB) — kb-code SPA base URL this kb's Code section resolves references against (e.g. `https://kbc.example.com`, or `http://127.0.0.1:4747` for a colocated local dev daemon). Absent → the Links tab's Code section renders ONE honest "not linked to a code repo" note and nothing else — the raw extracted rows are deliberately NOT shown (an unresolved ref with no href and no repo context reads as noise). Follows `ProjectSection.code_url`'s field shape (`config.rs`) but lives on `[kb.<name>]` directly — `code_repo` (singular checkout pin) is deliberately NOT carried over: DCB's checkout selection is a per-read-time human pick (the scorecard). The one sanctioned pin is the operator-declared `code_repos` table below. |
 | `code_repos` | table | empty | CONVREADER — operator-declared map from an ABSOLUTE repo root, as it appears in captured session paths, to the kb-code repo name: `code_repos = { "/work/example" = "example" }`. Used only by the SPA's Conversation view (with this kb's `code_url`) to open a file chip at its line and a commit chip at its commit page in the kb-code reader; a path under no declared root stays a copy chip, a worktree root misses unless declared, and the longest root wins on a `/` boundary. A declared CLAIM, never a trust class: kb makes no call to kb-code and persists nothing, and kb-code validates the path when the reader opens. Keys must be normalised absolute paths (no trailing slash, no `//`, no `.`/`..` segment, not `/`); names match `[A-Za-z0-9][A-Za-z0-9._-]*`; a bad entry is a hard config error. Exposed on `GET /api/kbs` (omitted when empty) beside `path`, to the same callers. |
+| `id_patterns` | [string] | `[]` | Dated-slug regexes for the lookup ticket arm (`GET /api/kb/{kb}/lookup`). Empty: that arm does not run and lookup is unchanged. A non-empty list also enables bare-digit and `#<digit>` tokens. Each entry is compiled once; an invalid regex is ignored with a validation warning, never a route 500. |
 
 ### `[kb.<name>.ui]`
 
@@ -1177,7 +1435,7 @@ read_halflife_days = 20.0
 
 ### `[kb.<name>.slo]`
 
-CT-F5 — per-kb **corpus-health SLO targets**. Four indicators computed from
+CT-F5 — per-kb **corpus-health SLO targets**. Five indicators computed from
 tables kb already keeps, read via `GET /api/kb/<name>/slo`, `kb slo status`,
 and the SPA's Settings → **SLOs** tab.
 
@@ -1188,7 +1446,7 @@ never lands on a CI gate's critical path and becomes a number people tune to
 stay green. If you want an alert, build it from `kb slo status --json`.
 
 **Every key is optional and so is the whole table.** A kb with no `[slo]`
-section still gets a full four-indicator report — every indicator *measured*,
+section still gets a full five-indicator report — every indicator *measured*,
 every status `unknown` for want of something to judge it against. Configuring
 a target adds a verdict; it never adds an indicator.
 
@@ -1418,7 +1676,9 @@ PRR-N12 (N1)'s per-repo SCIP-indexer config — array-of-tables, one
 `[[scip.repos]]` entry per repo `kb-code scip run` knows how to index. The
 daemon only ever **parses** this table; it never spawns the configured
 `command` itself — `kb-code scip run` (kb-code-cli) is the only thing that
-executes it. A repo with no `[[scip.repos]]` entry simply reports
+executes it, after it printed the command and you confirmed it (`--yes` skips
+the question), and only for a daemon on the same machine. A repo with no
+`[[scip.repos]]` entry simply reports
 `ScipStatus::configured = false` on `GET /api/repos` — this section carries
 no implicit per-repo default.
 
@@ -1682,7 +1942,9 @@ PRR-L2's lip/1 provider registry (`crate::lip`) — the live-LSP overlay
 (`precision: "lsp-live"`) that sits ahead of the deterministic SCIP/
 resolve-ladder tiers for a configured `(repo, lang)` pair. Array-of-tables,
 mirroring `[scip]`'s per-repo shape; empty by default (no repo carries a
-live-LSP overlay until explicitly configured). `[semantic]`-style allowlist
+live-LSP overlay until explicitly configured). The language server behind a
+provider runs code from the repository it opens, so only list repositories you
+trust; [`providers/README.md`](../providers/README.md) says which code. `[semantic]`-style allowlist
 semantics: a provider only applies when **both** its `langs` and `repos`
 lists name the pair — an empty `repos` opts in **zero** repos, never "every
 repo."
@@ -1783,7 +2045,18 @@ and every other content-returning read: `.env`, `.env.*`, `*.key`,
 `config/credentials/*`, `*.sqlite3`, `*.keystore`. A match is a typed
 `403` (`urn:kb:errors:redacted-by-policy`) naming the matched **pattern**,
 never the bytes. A pattern containing `/` matches the repo-relative path;
-every other pattern matches the basename; `*` never crosses a `/`.
+every other pattern matches the basename; `*` never crosses a `/`. Case is
+ignored, and so are extra slashes and `.` segments. The pattern is checked
+against the path as asked for and against the file it leads to, so a symbolic
+link cannot give a secret another name. Anything under a `.git` directory is
+refused the same way.
+
+A file that matches is also left out of the index. It does not appear in the
+files, symbols or text search, nor in the reader's file tree. The plain
+directory listing (`GET /api/tree`) still shows its name. Note that `.env.*`
+covers `.env.example` too. After you add a pattern, restart the daemon: the
+boot walk removes the rows stored earlier. Symbolic links are not indexed
+either.
 
 Separately, served text is content-sniffed for private-key headers,
 AWS-shaped access keys and line-leading `password=`/`secret=` assignments;

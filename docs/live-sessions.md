@@ -15,8 +15,10 @@ the operator sets `[terminal] enabled = true`, the SPA (and only the
 SPA: never `kb`, never an agent) may launch, attach to, type into and
 kill a session through the terminal tier (see the KT amendment in
 architecture-invariants #11; the terminal tier, kb-term, is in
-progress and off unless enabled). Even then the state shown here still
-comes only from beats; the terminal feeds nothing into `derive_state`.
+progress and off unless enabled). Even then the state shown here comes
+from beats; the one thing a terminal adds is its end. When the terminal a
+session is verified-bound to has ended, the row is ended with it, because
+a harness that was killed or crashed sends no beat of its own.
 
 ## The model, in one paragraph
 
@@ -44,7 +46,7 @@ part of the wire value.
 | `stalled` (shown `stalled?`) | agent | Silent > 45 min but still agent-held — could be a long tool call, could be dead. Never reclassified as `waiting`: the transcript says the agent has the turn, and silence isn't evidence to the contrary. |
 | `waiting` | human | The agent handed control back; you are the bottleneck. May carry `background`: counts by bucket of work the harness reported still running at the turn end; a hint, never a state. |
 | `cold` | human | Waiting > 8h — still resumable, sorted below `waiting`, out of the notification path. |
-| `finished` | none | An explicit end signal fired (`SessionEnd` or equivalent). A **fact**. |
+| `finished` | none | An explicit end signal fired (`SessionEnd` or equivalent), or the kb terminal the session is bound to ended. A **fact**. |
 | `presumed_ended` (shown `presumed_ended?`) | none | Agent-held, silent > 8h, and no end signal ever landed — a dead process that never wrote a close. An **inference**, never rendered as the same claim as `finished`. |
 
 Every row also carries `source` and `confidence` — read these before
@@ -142,7 +144,10 @@ chip. `cold` rows never resume.
 - Only agents earn "resumes on its own". A shell-only (or other-only) row stays
   in WAITING, captioned `1 background shell`, because a shell may never wake
   the session.
-- `detail.background` stays Claude only. omp sends its end-of-turn event (`session_stop`) only
+- `detail.background` comes from Claude and, since BPH-S4, from omp, whose extension reports
+  the number of its own still-running subagents as `background.agent` (`detail.background_known: true` marks a trustworthy count, a known zero included; nothing
+  when the count cannot be trusted, which the pause policy reads as unknown, not zero; shell and other buckets stay Claude only). The pause
+  policy reads it as a veto ([terminal-pause.md](terminal-pause.md)). omp also sends its end-of-turn event (`session_stop`) only
   after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
   or in-flight job delivery defers the event to the later, fully idle settle,
   and a job whose delivery was acknowledged or is being waited on does not
@@ -322,13 +327,13 @@ POST itself is fire-and-forget: a detached background subshell with
 | `KB_BEAT_HEARTBEAT` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables **only** the `PostToolUse` mid-turn heartbeat (`kb-beat-throttle.sh`); lifecycle beats (`start`/`prompt`/`turn_end`/`end`/`blocked`, and the `unblocked` that resolves a block) keep firing. |
 | `KB_BEAT_TOOLS` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables only the tool-start beat (`kb-beat-pretool.sh`: Claude's `PreToolUse`, omp's `tool_call`). `KB_BEAT_HEARTBEAT=0` also silences it, since it is a mid-turn beat. |
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | `180` | Min seconds between tool-start beats while the SAME tool name repeats; a change of name always sends. |
-| `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on a per-session marker file's mtime, since there's no capture artifact to stat here). |
-| `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. |
-| `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. |
-| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. |
+| `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on the time stored in a per-session marker file, since there's no capture artifact to stat here). |
+| `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. A daemon on another machine also needs the one-line `daemon-url` file (below), or the beat goes out without the token. |
+| `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. A value that does not start with `/` is ignored. |
+| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
-| `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` from write-tool beats (see [File presence](#file-presence)). |
-| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
+| `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` / `detail.worktree` from write-tool beats (see [File presence](#file-presence)). |
+| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, or omp's in-flight subagent count, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
 | `KB_BEAT_LEASE_SECS` | `900` | `lease_secs` sent with every beat. |
 | `KB_TERM_ID` | unset | Set by the kb-term launcher, not by you. Echoed as the beat's top-level `term` (lowercase letters and digits, at most 32). |
 | `KB_BEAT_DRYRUN` | unset | `1` prints the JSON body to stdout instead of POSTing — no backgrounding, no curl. Used by `tests/test-beat.sh`; also a handy manual sanity check: `echo '{"session_id":"x","cwd":"/tmp"}' | KB_SESSIONS_DIR=/tmp KB_BEAT_DRYRUN=1 plugins/kb-memory/hooks/kb-beat.sh claude start`. |
@@ -337,6 +342,23 @@ The beat auth token (when present) is read from
 `${XDG_CONFIG_HOME:-$HOME/.config}/kb/token` — the same file `kb token
 generate`/`kb token rotate` writes (`kb token path` prints the resolved
 path), and the same one every other `kb` CLI daemon call reads.
+
+The token is sent only when `KB_DAEMON_URL` is a loopback address
+(`localhost`, `127.x.x.x` or `[::1]`), or is the URL you stored in the file
+`daemon-url` in that same directory. An environment variable alone is not
+enough, because a repository can set one. To use a daemon on another machine,
+store its URL once:
+
+```bash
+echo 'https://kb.example.com' > "${XDG_CONFIG_HOME:-$HOME/.config}/kb/daemon-url"
+```
+
+The first line must equal `KB_DAEMON_URL` (a trailing `/` does not matter).
+With any other URL the beat still goes out, without the token, and one line
+is written to `${XDG_CACHE_HOME:-$HOME/.cache}/kb/token-withheld.log`. The
+same rule covers the recall and session-start hooks. The hooks that carry an
+answer back (`kb-perm.sh`, `kb-ask.sh` and omp's permission relay) do not
+contact such a URL at all: its answer would stand in for yours.
 
 ### Registering the beat for harnesses whose config lives outside this repo
 
@@ -412,7 +434,7 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 | Harness | How a block is raised and cleared |
 |---|---|
 | Claude Code | `Notification` (table above); cleared by the inferred `unblocked`, a prompt, or turn end. |
-| omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved`; the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat. No plan text or form input is ever read. |
+| omp | Explicit events for three kinds of block: `tool_approval_requested` / `tool_approval_resolved`; the `ask` form (`detail.tool: "ask"`, cleared by that call's `tool_result`; `KB_BEAT_ASK=0` turns this one off); and plan review (`detail.tool: "plan_review"`, cleared by `plan_review_resolved`). They share one open-block set per session, and `unblocked` goes out when the last one closes; a subagent never touches it, and a session stop or shutdown drops it without a beat, except that a session stop keeps an open plan review: the session stays blocked until the review is answered, even if a turn starts and ends meanwhile. No plan text or form input is ever read. The operator can answer a plan review from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon. If omp refuses the choice (the option is disabled or not offered for that plan), nothing happens in omp and the review stays open at the terminal, although the card is gone. |
 | opencode | Only if its README plugin snippet is applied. |
 | codex | `PermissionRequest` hook raises it; cleared by the inferred `unblocked` (the next `PostToolUse`), a prompt, or turn end. Needs the hook entries in `~/.codex/hooks.json` (README). |
 | Grok | A `permission_prompt` Notification raises it; cleared like Claude. Needs a hook file the operator adds (README); grok has no grant event. |
@@ -436,7 +458,15 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 - A daemon restart loses the flag until the next prompt (the registry is in
   memory; Tier-0 rows are never blocked).
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
-  and leaves the lane.
+  and leaves the lane. In a kb terminal it does not take that long: the row
+  becomes `finished` as soon as the daemon learns that the terminal the
+  session is bound to has ended. A kill or the terminal's `exit` frame says so
+  at once. A program that exits or crashes leaves its pane behind and sends
+  nothing, so the daemon sees it in the next list of terminals; while a page
+  shows a turn that has been quiet for five minutes, it asks for one at most
+  every five minutes. A session resumed meanwhile in another terminal or
+  outside kb is not touched, and a later beat makes the row live again. A
+  session outside a kb terminal still waits out the eight hours.
 - A second prompt while a missed unblock still holds the flag is not
   re-announced (`session.state` fires on a change of `(state, blocked)` or of the pending request).
 
@@ -463,8 +493,8 @@ is its own event even though the state stays `working`. It also fires when
 only the pending request changes on an already-blocked row, so a second
 `blocked` frame can follow the first: a webhook or ntfy consumer should
 de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires
-only when a beat arrives, its `state` is only ever `working`, `waiting` or
-`finished` (see the note under Path B).
+only when a beat arrives or the session's kb terminal ends, its `state` is only
+ever `working`, `waiting` or `finished` (see the note under Path B).
 
 This example assumes you already run delivery infrastructure such as ntfy
 (`https://ntfy.example.com`, default access `deny-all` — publishing needs a
@@ -564,10 +594,10 @@ real token, it doesn't need ntfy's deny-all loosened at all, and it can
 filter to exactly the transitions worth a buzz (`waiting`, or a blocked
 prompt, as the script above does).
 
-**This stream cannot tell you that a session silently died.**
-`session.state` fires only when a beat arrives, and its `state` is
-derived from that beat, so it is only ever `working`, `waiting` or
-`finished`. Silence escalation (`stalled` after 45 min, `cold` and
+**This stream cannot tell you that a session outside a kb terminal silently
+died.** `session.state` fires only when a beat arrives, or with `finished` when
+the kb terminal the session is bound to ends, so its `state` is only ever
+`working`, `waiting` or `finished`. Silence escalation (`stalled` after 45 min, `cold` and
 `presumed_ended` after 8h) is computed when you read
 `GET /api/sessions/live-status` or run `kb sessions status`, and no event
 is emitted when it happens, so a filter on `.payload.state == "presumed_ended"`

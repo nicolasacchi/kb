@@ -26,6 +26,10 @@ bad() { FAIL=$((FAIL + 1)); printf 'not ok  - %s\n' "$1"; }
 UUID="0b7e5a1c-3f4d-4e8a-9c21-5d6f7a8b9c0d"
 [ "$(hook_sid_key "$UUID")" = "$UUID" ] && ok "a plain id keeps its own name" || bad "a plain id keeps its own name"
 
+# The key is computed on every tool call: a plain id must not start a program.
+[ "$(PATH="$TMPROOT/nothing-here"; hook_sid_key "$UUID"; hook_sid_key_lossy "$UUID")" = "$UUID$UUID" ] \
+  && ok "both keys of a plain id need no program" || bad "a plain id's key starts a program"
+
 [ "$(hook_sid_key 'a_b')" != "$(hook_sid_key 'a-b')" ] && ok "a_b and a-b get distinct keys" || bad "a_b and a-b get distinct keys"
 
 P80="$(printf 'x%.0s' $(seq 1 80))"
@@ -64,7 +68,8 @@ mkdir -p "$TMPROOT/bin"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMPROOT/bin/kb"
 chmod +x "$TMPROOT/bin/kb"
 for id in 'a_b' 'a-b'; do
-  printf '{"session_id":"%s"}' "$id" | PATH="$TMPROOT/bin:$PATH" bash "$HOOKS_DIR/kb-beat-throttle.sh" claude >/dev/null 2>&1
+  printf '{"session_id":"%s"}' "$id" | PATH="$TMPROOT/bin:$PATH" KB_DAEMON_URL="http://127.0.0.1:9" \
+    bash "$HOOKS_DIR/kb-beat-throttle.sh" claude >/dev/null 2>&1
 done
 n="$(find "$XDG_CACHE_HOME/kb" -name 'beat-heartbeat-*' 2>/dev/null | wc -l | tr -d ' ')"
 [ "$n" = 2 ] && ok "two distinct ids leave two distinct heartbeat markers" || bad "two distinct ids leave two distinct heartbeat markers (found $n)"
@@ -98,7 +103,8 @@ mkdir -p "$LB/hooks"; cp "$HOOKS_DIR/kb-beat-throttle.sh" "$HOOKS_DIR/kb-hook-li
 cp "$LB/fake-beat.sh" "$LB/hooks/kb-beat.sh"
 : >"$LB/cache/kb/beat-heartbeat-$(hook_sid_key_lossy 'ses_old.1')"
 : >"$LB/log"
-printf '{"session_id":"ses_old.1"}' | BEAT_LOG="$LB/log" XDG_CACHE_HOME="$LB/cache" KB_SESSIONS_DIR="$TMPROOT/sessions" \
+# A dry run keeps the beat in the foreground, so a wrong one is in the log by now.
+printf '{"session_id":"ses_old.1"}' | BEAT_LOG="$LB/log" XDG_CACHE_HOME="$LB/cache" KB_SESSIONS_DIR="$TMPROOT/sessions" KB_BEAT_DRYRUN=1 \
   KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS=3600 bash "$LB/hooks/kb-beat-throttle.sh" claude >/dev/null 2>&1
 [ ! -s "$LB/log" ] && ok "legacy-named heartbeat marker throttles the first post-upgrade tool call" || bad "legacy heartbeat marker ignored (beat fired)"
 
@@ -173,6 +179,24 @@ if grep -q '^session_id=ses_nocwd$' "$KB_CAPTURE_SPOOL/$nk.meta" \
 else
   bad "meta carries id/stamp/harness and no cwd line"
 fi
+
+echo "== the .meta records the corpus on its last line, whatever the values hold =="
+meta_of() { # <KB_SESSIONS_DIR> [cwd] -> the item's .meta
+  rm -f "$KB_CAPTURE_SPOOL/$nk.meta"
+  (cd "$TMPROOT" && KB_SESSIONS_DIR="$1" hook_spool_put "$TMPROOT/nocwd.jsonl" ses_nocwd "${2:-}")
+  cat "$KB_CAPTURE_SPOOL/$nk.meta"
+}
+last_is() { # <desc> <want> <meta>
+  [ "${3##*$'\n'}" = "$2" ] && ok "$1" || bad "$1 (got '${3##*$'\n'}')"
+}
+m="$(meta_of "/p/a b=c")"
+last_is "a path with a space and an equals sign" "sessions_dir=/p/a b=c" "$m"
+[ "${m%%$'\n'*}" = "session_id=ses_nocwd" ] && ok "session_id stays the first line" || bad "session_id stays the first line"
+last_is "a tilde is left to kb" "sessions_dir=~/s" "$(meta_of '~/s')"
+last_is "a relative path is made absolute" "sessions_dir=$TMPROOT/rel/s" "$(meta_of rel/s)"
+last_is "a path with a newline is not recorded" "sessions_dir=" "$(meta_of $'/p/a\nb')"
+last_is "nor is an unset one" "sessions_dir=" "$(meta_of '')"
+last_is "a newline in the cwd does not forge a corpus" "sessions_dir=/p/own" "$(meta_of /p/own $'/x\nsessions_dir=/forged')"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

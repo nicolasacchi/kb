@@ -40,8 +40,12 @@
 #
 # Nothing here restores a cache: an Actions cache is written by ordinary CI
 # jobs, and a restored binary would be signed without having been built here.
+# What is downloaded ready-made and ends up inside an archive (the Bun runtime
+# in kb-tap) or decides what gets built (the tmux source) is compared with a
+# sha256 committed in the script that fetches it.
 #
-# scripts/ci/selfcheck.py asserts both rules.
+# scripts/ci/selfcheck.py asserts these rules, the first two for every workflow
+# that publishes something (image.yml, spa-hotfix.yml).
 #
 # ── What a `v*` tag ships: ALL THREE halves ──────────────────────────────────
 # One tag, three shipping surfaces, from this one file:
@@ -137,7 +141,7 @@ jobs:
   # ── 0. Refuse to release a commit whose ci run was not green ───────────────
   # A12-3: a v* tag on a red, cancelled or never-run commit used to publish a
   # Release and :latest images anyway. v0.44 F2 (C1): the run that satisfies
-  # the gate must be a `push` run on branch `main` for that exact sha — a green
+  # the gate must be a `push` run on branch `main` (BPH-A3: or `release/*`) for that exact sha — a green
   # `pull_request` run on an unmerged branch sha used to count, so a tag cut on
   # a feature-branch commit could ship. build-image.yml gates its main-<sha>
   # tags on the same rule.
@@ -149,21 +153,27 @@ jobs:
       actions: read
       contents: read
     steps:
-      - name: Require a successful ci.yml push run on main for the commit
+      - name: Require a successful ci.yml push run on main or release/* for the commit
+        # BPH-A3: a point release may be cut from a `release/*` branch (a fix
+        # on top of the last tag while main has moved on), so the green push
+        # run may have been on main OR on a `release/*` branch. Still refused:
+        # pull_request runs, feature branches, hotfix/** and dispatch runs
+        # (--event push + the headBranch filter below).
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ inputs.sha || github.sha }}
         run: |
           n="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" \
-                 --branch main --event push \
-                 --status success --json databaseId --jq 'length')"
+                 --event push --status success --limit 50 \
+                 --json databaseId,headBranch \
+                 --jq '[.[] | select(.headBranch == "main" or (.headBranch | startswith("release/")))] | length')"
           if [ "${n:-0}" -lt 1 ]; then
-            echo "no successful ci.yml push run on main found for $SHA — refusing to release." >&2
-            echo "Tag a commit on main whose push ci run is green." >&2
+            echo "no successful ci.yml push run on main or release/* found for $SHA — refusing to release." >&2
+            echo "Tag a commit on main or a release/* branch whose push ci run is green." >&2
             exit 1
           fi
-          echo "ci.yml has $n successful push run(s) on main for $SHA"
+          echo "ci.yml has $n successful push run(s) on main or release/* for $SHA"
 
   # ── 1. What may this run publish? ──────────────────────────────────────────
   plan:
@@ -210,6 +220,12 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}
         run: scripts/ci/release-plan.sh state
+
+      - name: Refuse to start without a sha256 for the Bun download
+        # The build job would refuse too, after the image job has run for an
+        # hour beside it.
+        if: steps.plan.outputs.publish == 'true'
+        run: scripts/ci/fetch-bun.sh --check-pin
 
   # ── 2. Per-target release archives (build only, no grants) ─────────────────
   binaries:
@@ -501,12 +517,12 @@ jobs:
       # term-int jobs in ci.yml; scripts/package-kb-term.sh does the actual
       # packaging (the same script term-int in ci.yml runs every PR, so a
       # packaging bug shows up before release day).
-      - name: Setup Bun (kb-term tap)
+      - name: Fetch the pinned Bun (kb-term tap)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-          no-cache: true
+        # `bun build --compile` copies the running Bun into kb-tap, so this
+        # download ships. The script compares it with a committed sha256 before
+        # it unpacks anything; setup-bun would only pin the version.
+        run: scripts/ci/fetch-bun.sh
 
       - name: Build kb-term (runner + client)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -520,11 +536,11 @@ jobs:
           KB_BUILD_VERSION: ${{ github.ref_name }}
         run: cargo build --release --locked -p kb-term --bins
 
-      - name: Install tap dependencies (bun, exact pins)
+      - name: Install tap dependencies (bun, from bun.lock)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
 
       - name: Build the kb-tap binary
         if: matrix.target == 'x86_64-unknown-linux-gnu'

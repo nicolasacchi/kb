@@ -8,7 +8,9 @@
 # The properties: the hook prints NOTHING (and exits 0) on every path that is
 # not a real allow or deny answer; the allow and deny outputs are byte-equal to
 # the JSON the spike observed; a hostile argument lands only inside the JSON
-# body; the wait has its own hard deadline; an orphan exits.
+# body; the wait has its own hard deadline; an orphan exits; the token never
+# reaches a command line, and a daemon URL that is neither loopback nor the one
+# stored beside the token is never contacted.
 #
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-perm.sh
 set -u
@@ -48,6 +50,13 @@ hasbody=0
 args=("$@")
 i=0
 while [ "$i" -lt "${#args[@]}" ]; do
+  # Like curl: `-H @file` reads header lines from the file (here a pipe).
+  if [ "${args[$i]}" = -H ]; then
+    case "${args[$((i + 1))]}" in
+      @*) cat "${args[$((i + 1))]#@}" ;;
+      *) printf '%s\n' "${args[$((i + 1))]}" ;;
+    esac >>"$d/headers.$n"
+  fi
   case "${args[$i]}" in
     -X) method="${args[$((i + 1))]}"; i=$((i + 1)) ;;
     --data-binary) hasbody=1; i=$((i + 1)) ;;
@@ -149,12 +158,31 @@ if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm' "$D/argv.1" \
   && grep -qx 'http://127.0.0.1:4999/api/dispatch/perm/d-7?session_id=sess-perm-1' "$D/argv.2"; then
   ok "POST /api/dispatch/perm then GET .../perm/<id>?session_id=<sid>"
 else bad "urls (argv1: $(tr '\n' ' ' <"$D/argv.1"))"; fi
-if ! grep -q '^Authorization: Bearer' "$D"/argv.1; then ok "no token file: no Authorization header"; else bad "unexpected Authorization header"; fi
+if ! grep -q '^Authorization: Bearer' "$D"/headers.1; then ok "no token file: no Authorization header"; else bad "unexpected Authorization header"; fi
 mkdir -p "$XDG_CONFIG_HOME/kb"
 printf 'tok-synthetic-123\n' >"$XDG_CONFIG_HOME/kb/token"
-run "$GOOD" FAKE_POLL_SEQ="allow"
-if grep -qx 'Authorization: Bearer tok-synthetic-123' "$D/argv.1"; then ok "the token file rides as a bearer header"; else bad "bearer header"; fi
-rm -f "$XDG_CONFIG_HOME/kb/token"
+run "$GOOD" FAKE_POLL_SEQ="pending allow"
+if [ "$(grep -lx 'Authorization: Bearer tok-synthetic-123' "$D"/headers.* 2>/dev/null | wc -l | tr -d ' ')" = 3 ] && [ "$OUT" = "$ALLOW" ]; then ok "the token file rides as a bearer header on every call"; else bad "bearer header (calls=$(calls))"; fi
+if grep -q 'tok-synthetic-123' "$D"/argv.*; then bad "the token is on a curl command line"; else ok "the token never reaches a curl command line"; fi
+
+# --- which daemon may be asked at all --------------------------------------------
+for u in "https://other.example" "http://127.0.0.1:4000@other.example" "http://127.0.0.1.other.example:4000" "http://localhost.other.example"; do
+  run "$GOOD" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="$u" XDG_CACHE_HOME="$TMPROOT/cache-url"
+  quiet "KB_DAEMON_URL=$u: an allow from there is never used"
+  [ "$(calls)" = 0 ] && ok "KB_DAEMON_URL=$u: not contacted, so it gets no token" || bad "$u was contacted"
+done
+mkdir -p "$TMPROOT/cache-url/kb"
+run "$GOOD" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="https://other.example" XDG_CACHE_HOME="$TMPROOT/cache-url"
+if [ "$(wc -l <"$TMPROOT/cache-url/kb/token-withheld.log" 2>/dev/null | tr -d ' ')" = 1 ] && [ ! -s "$D/stderr" ]; then
+  ok "the refusal logs one line to a file and keeps stderr silent"
+else bad "refusal log ($(cat "$TMPROOT/cache-url/kb/token-withheld.log" 2>/dev/null))"; fi
+printf 'https://other.example/\n' >"$XDG_CONFIG_HOME/kb/daemon-url"
+run "$GOOD" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="https://other.example"
+if [ "$OUT" = "$ALLOW" ] && grep -qx 'https://other.example/api/dispatch/perm' "$D/argv.1" \
+  && grep -qx 'Authorization: Bearer tok-synthetic-123' "$D/headers.1"; then
+  ok "the URL stored beside the token is asked, with the token"
+else bad "stored URL (rc=$RC out=$OUT)"; fi
+rm -f "$XDG_CONFIG_HOME/kb/token" "$XDG_CONFIG_HOME/kb/daemon-url"
 
 # --- every other path prints NOTHING -----------------------------------------------
 run "$GOOD" FAKE_CONNECT_FAIL=1
@@ -211,6 +239,29 @@ run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_CODE=500 FAK
 quiet "a failing giveup prints nothing"
 run "$GOOD" FAKE_POLL_SEQ="pending" KB_PERM_WAIT_SECS=5 FAKE_GIVEUP_BODY='{"state":"gone"}'
 quiet "a giveup answered gone prints nothing"
+
+# How often it asks. A fake clock: `sleep` only moves the time `date` reports, and
+# without EPOCHSECONDS (unset loses its meaning) the hook asks `date`.
+cp -R "$FAKE/path" "$FAKE/clockpath"
+rm -f "$FAKE/clockpath/date" "$FAKE/clockpath/sleep"
+printf '#!/usr/bin/env bash\ncat "$FAKE_CLOCK"\n' >"$FAKE/clockpath/date"
+printf '#!/usr/bin/env bash\necho $(( $(cat "$FAKE_CLOCK") + $1 )) >"$FAKE_CLOCK"\n' >"$FAKE/clockpath/sleep"
+chmod +x "$FAKE/clockpath/date" "$FAKE/clockpath/sleep"
+printf 'unset EPOCHSECONDS\n' >"$TMPROOT/noepoch.sh"
+polls_over() { # <wait secs> [env...]: sets N to the number of polls of one unanswered wait
+  local w="$1"
+  shift
+  echo 1000000 >"$TMPROOT/clock"
+  run "$GOOD" PATH="$FAKE/clockpath" FAKE_CLOCK="$TMPROOT/clock" BASH_ENV="$TMPROOT/noepoch.sh" \
+    FAKE_POLL_SEQ=pending KB_PERM_WAIT_SECS="$w" "$@"
+  N="$(cat "$D/p" 2>/dev/null || echo 0)"
+}
+# 0..14 every second, then 15, 18, ... 117; the give-up is a call of its own.
+polls_over 120
+[ "$N" = 50 ] && ok "a 120 s wait polls every second for 15 s, then every 3 s (50 polls)" || bad "polls over 120 s: $N (want 50)"
+[ "$(calls)" = 52 ] && ok "and still ends with one give-up" || bad "calls over 120 s: $(calls) (want 52)"
+polls_over 40 KB_PERM_POLL_SECS=5
+[ "$N" = 8 ] && ok "a longer KB_PERM_POLL_SECS is kept after the first 15 s" || bad "polls over 40 s at 5 s: $N (want 8)"
 
 # Any other way of leaving without an answer reports it too.
 run "$GOOD" FAKE_POLL_SEQ="http500"

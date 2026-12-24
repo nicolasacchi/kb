@@ -21,10 +21,18 @@
 //  * %pause: `refresh-client -A '%P:continue'` is written immediately (pane
 //    argument QUOTED -- the unquoted form fails with a %error parse) BEFORE
 //    the onPause callback runs, so a reseed triggered by onPause always
-//    writes its A/B commands after the continue.
+//    writes its A/B commands after the continue;
+//  * program end: `remain-on-exit on` keeps a dead pane and its session, so
+//    tmux sends no `%exit` when the program ends. A session subscription
+//    (`refresh-client -B`, PANES_SUBSCRIPTION) reports every pane's dead
+//    flag and exit status, and `onProgram` hears each report;
+//  * lost client: a control process that ends, or closes its pipe, without a
+//    `%exit` (a SIGKILL) reaches `onExit` with the reason CLIENT_GONE,
+//    unless `stop` ended it.
 //
-// The tap-process wiring (reseeding on %exit too far behind / restart / new
-// client) lives in T7; this module only exposes the events.
+// The tap-process wiring (what a dead program, a gone session and a lost
+// client mean to the viewers) lives in main.ts; this module only exposes
+// the events.
 // Security boundary: the tmux control socket is an unauthenticated
 // local-trust pipe -- any local process that can reach the socket path can
 // run tmux commands through this client. Permissions/ownership of the
@@ -86,6 +94,40 @@ export function pauseCommand(pane: string): string {
   return `refresh-client -A '${pane}:pause'`;
 }
 
+/** Name of the pane-state subscription, echoed in each of its reports. */
+const PANES_SUB = 'kb-panes';
+
+/** The pane-state subscription. Its target is empty (the attached session):
+ * tmux skips a dead pane in a pane subscription, so `%N` as the target never
+ * reports a death. The format walks every pane of every window and gives one
+ * `<pane> <dead> <status>;` entry each. tmux compares the value about once a
+ * second and sends it only when it changed, plus once after the subscribe. */
+export const PANES_SUBSCRIPTION = `refresh-client -B '${PANES_SUB}::#{W:#{P:#{pane_id} #{pane_dead} #{pane_dead_status};}}'`;
+
+/** The `onExit` reason for a control process that ended without `%exit`. */
+export const CLIENT_GONE = 'control process ended without %exit';
+
+/** Whether the terminal's program runs. `code` is null when tmux knows no
+ * exit status: a signal ended the program. `pane` is the dead pane, or null
+ * when the session has several. */
+export type ProgramState = { dead: false } | { dead: true; code: number | null; pane: string | null };
+
+/** The program state in a PANES_SUBSCRIPTION report, or null for any other
+ * line or a malformed one. One live pane keeps the terminal alive. When all
+ * are dead the code is that of the lowest pane id, the pane the terminal was
+ * launched with. */
+export function parseProgramState(line: string): ProgramState | null {
+  if (!line.startsWith(`%subscription-changed ${PANES_SUB} `)) return null;
+  const sep = line.indexOf(' : ');
+  if (sep < 0) return null;
+  const entries = [...line.slice(sep + 3).matchAll(/%(\d{1,9}) ([01]) (\d{0,3});/g)];
+  // Every byte of the value must belong to an entry.
+  if (entries.length === 0 || entries.reduce((n, e) => n + e[0].length, sep + 3) !== line.length) return null;
+  if (entries.some((e) => e[2] === '0')) return { dead: false };
+  const first = entries.reduce((a, b) => (Number(b[1]) < Number(a[1]) ? b : a));
+  return { dead: true, code: first[3] === '' ? null : Number(first[3]), pane: entries.length === 1 ? `%${first[1]}` : null };
+}
+
 /** Exact argv for the control attach. Production never influences size. */
 export function attachArgv(tmuxBin: string, socketPath: string, sessionName: string): string[] {
   // argv is an array (no shell), so injection is structural, not textual;
@@ -137,6 +179,7 @@ export interface GridSize {
   rows: number;
 }
 export type LayoutHandler = (grid: GridSize) => void;
+export type ProgramHandler = (state: ProgramState) => void;
 
 /** Largest grid dimension the tap accepts (the same bound as its own
  * `--cols`/`--rows` arguments). */
@@ -170,18 +213,22 @@ export function parseGridReply(line: string): GridSize | null {
   return gridFrom(Number(m[1]), Number(m[2]));
 }
 
-/** The pane tmux reports as current and whether it is on the alternate
- * screen (`#{pane_id} #{alternate_on}`). */
+/** The pane tmux reports as current, whether it is on the alternate screen,
+ * and whether it is `blank`: on the main screen with no text and no history,
+ * as a pane is before its program printed. */
 export interface PaneState {
   pane: string;
   alt: boolean;
+  blank: boolean;
 }
 
-/** Parse `%3 1` into a PaneState; null for anything else. */
-export function parsePaneStateReply(line: string): PaneState | null {
-  const m = /^(%\d{1,9}) ([01])$/.exec(line.trim());
+/** Parse `%3 1 40` (`#{pane_id} #{alternate_on} #{history_size}`) and the
+ * lines of the screen into a PaneState; null for any other first line. */
+export function parsePaneStateReply(line: string, screen: string[]): PaneState | null {
+  const m = /^(%\d{1,9}) ([01]) (\d{1,9})$/.exec(line.trim());
   if (m === null) return null;
-  return { pane: m[1], alt: m[2] === '1' };
+  const alt = m[2] === '1';
+  return { pane: m[1], alt, blank: !alt && Number(m[3]) === 0 && screen.every((l) => l.trim() === '') };
 }
 
 interface Pending {
@@ -224,7 +271,10 @@ export class Control {
   private readonly continueHandlers: PaneHandler[] = [];
   private readonly exitHandlers: ExitHandler[] = [];
   private readonly layoutHandlers: LayoutHandler[] = [];
+  private readonly programHandlers: ProgramHandler[] = [];
   private started = false;
+  /** A `%exit` was dispatched: the end of the process is explained. */
+  private exitSeen = false;
   private held = false;
   private resumeWait: (() => void) | null = null;
   /** Most recent read/dispatch failure. Recorded and surfaced here instead
@@ -254,6 +304,11 @@ export class Control {
   onLayout(cb: LayoutHandler): void {
     this.layoutHandlers.push(cb);
   }
+  /** Called with every report of the pane-state subscription: the state at
+   * attach, then each change. The same state can be reported twice. */
+  onProgram(cb: ProgramHandler): void {
+    this.programHandlers.push(cb);
+  }
 
   /** Ask tmux for the current window size (one `display-message`; no
    * client string reaches the command line). Null when the reply is not a
@@ -263,12 +318,11 @@ export class Control {
     return parseGridReply(lines[0] ?? '');
   }
 
-  /** Ask tmux which pane is current and whether it is on the alternate
-   * screen (one `display-message`; no client string reaches the command
-   * line). Null when the reply is not that shape. */
+  /** Ask tmux for the current pane's PaneState (no client string reaches the
+   * command line). Null when the reply is not that shape. */
   async queryPaneState(): Promise<PaneState | null> {
-    const lines = await this.cmd("display-message -p '#{pane_id} #{alternate_on}'");
-    return parsePaneStateReply(lines[0] ?? '');
+    const [state, screen] = await Promise.all(this.write(["display-message -p '#{pane_id} #{alternate_on} #{history_size}'", 'capture-pane -p']));
+    return parsePaneStateReply(state[0] ?? '', screen);
   }
 
   /** Spawn the control attach and write `refresh-client -f pause-after=20`
@@ -294,7 +348,14 @@ export class Control {
       }
       attachLines.push(...colourReportCommands(this.deps.paneId));
     }
-    const [pauseAck] = this.write(attachLines);
+    attachLines.push(PANES_SUBSCRIPTION);
+    const acks = this.write(attachLines);
+    const [pauseAck] = acks;
+    // A tmux without subscriptions refuses the line (kept in lastError); the
+    // tap then learns of an end from `%exit` alone.
+    acks[acks.length - 1].catch((err: unknown) => {
+      this.lastError = err instanceof Error ? err : new Error(String(err));
+    });
     // Resolved or rejected (`%error`): the line is on the wire either way.
     // A rejection is recorded (not swallowed silently) so a stall after a
     // failed pause-after is diagnosable; it surfaces through the RSS lane
@@ -303,7 +364,7 @@ export class Control {
       this.lastPauseAfterError = err instanceof Error ? err.message : String(err);
       ack();
     });
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('control attach timed out after 10s')), 10_000);
     });
@@ -367,7 +428,7 @@ export class Control {
 
   /** Send one command through write() (so it owns its Pending and its
    * %begin/%end block is consumed correctly) but drop the promise: used for
-   * pause-after and the pause continue, whose replies no caller awaits. */
+   * the pause continue, whose reply no caller awaits. */
   private writeFireAndForget(text: string): void {
     const [p] = this.write([text]);
     // No caller awaits this promise; the rejection goes to lastError so a
@@ -410,6 +471,10 @@ export class Control {
             // handling instead of silently ending the loop.
             this.lastError = err instanceof Error ? err : new Error(String(err));
           }
+          // The waiter of a closed block runs before the next line, which can
+          // be in the same read: a reseed must not take output that follows
+          // its capture for output the capture holds.
+          if (ev.kind === 'end' || ev.kind === 'error') await Promise.resolve();
         }
       }
     } catch (err) {
@@ -418,6 +483,13 @@ export class Control {
       // tmux died mid-reseed: every blocked cmd/write promise must reject
       // instead of hanging its awaiter forever.
       this.failPending(new ControlError('control process exited', []));
+      // stop() clears `proc` first: the tap's own shutdown is no loss.
+      if (this.proc === proc) {
+        // Nothing answers a later command: write() must reject it.
+        this.proc = null;
+        proc.kill();
+        if (!this.exitSeen) for (const h of this.exitHandlers) h(CLIENT_GONE);
+      }
     }
   }
 
@@ -457,11 +529,14 @@ export class Control {
         for (const h of this.continueHandlers) h(ev.pane);
         return;
       case 'exit':
+        this.exitSeen = true;
         for (const h of this.exitHandlers) h(ev.reason);
         return;
       case 'other': {
         const grid = parseLayoutChange(ev.line);
         if (grid !== null) for (const h of this.layoutHandlers) h(grid);
+        const program = parseProgramState(ev.line);
+        if (program !== null) for (const h of this.programHandlers) h(program);
         return;
       }
       case 'begin': {
@@ -505,8 +580,16 @@ export class Control {
   }
 }
 
-/** Whether tmux's disconnect reason means output was lost and a reseed is
- * required. Reseed wiring (T7) calls this from onExit. */
-export function exitNeedsReseed(reason: string): boolean {
-  return reason.includes('too far behind');
+/** Whether a `%exit` means the session is gone, and the program with it. The
+ * control client itself is gone after any `%exit`.
+ *
+ *  * no reason: the session was killed or the server stopped. tmux prints the
+ *    same bare line for a control client that was detached or terminated;
+ *  * `server exited unexpectedly` (the server died) and `server exited`: gone.
+ *
+ * Any other reason names why this one client is gone while the session lives
+ * on: `too far behind` (a client without pause-after that is 5 minutes
+ * behind), `access not allowed` (a server-access rule) or CLIENT_GONE. */
+export function exitEndsSession(reason: string): boolean {
+  return reason === '' || reason.startsWith('server exited');
 }

@@ -29,7 +29,7 @@ export class FrameError extends Error {
 }
 
 export type ServerFrame =
-  | { t: 'hello'; proto: string; session: string; epoch: string; harness: string; bound_sid: string | null; viewer?: string; pong?: boolean }
+  | { t: 'hello'; proto: string; session: string; epoch: string; harness: string; bound_sid: string | null; viewer?: string; pong?: boolean; park?: boolean }
   | {
       t: 'profile';
       xterm: string;
@@ -45,7 +45,7 @@ export type ServerFrame =
       theme: null;
     }
   | { t: 'imagedef'; seq: number; id: number; gen: number; sha256: string; mime: string; w: number; h: number; cols: number; rows: number; offset: number }
-  | { t: 'seed'; offset: number; len: number }
+  | { t: 'seed'; offset: number; len: number; mseq?: number; partial?: boolean }
   | { t: 'resize'; seq: number; offset: number; cols: number; rows: number }
   | { t: 'sizechanged'; seq: number; cols: number; rows: number; by: string; offset: number }
   | { t: 'gfxreset'; seq: number; gen: number; offset: number }
@@ -58,7 +58,9 @@ export type ClientFrame =
   | { t: 'resumefrom'; offset: number; mseq: number; epoch: string }
   | { t: 'takesize'; cols: number; rows: number }
   | { t: 'input'; data: string }
-  | { t: 'ping' };
+  | { t: 'ping' }
+  | { t: 'park' }
+  | { t: 'unpark' };
 
 export interface ResumeInfo {
   offset: number;
@@ -67,7 +69,9 @@ export interface ResumeInfo {
 }
 
 export type ControlMessage =
-  | { t: 'viewer-open'; viewer: string; profile: 'desktop' | 'phone'; resume: ResumeInfo | null }
+  // `history`: at most this many history lines in a full join's seed. A tap
+  // from before the field closes the connection on it.
+  | { t: 'viewer-open'; viewer: string; profile: 'desktop' | 'phone'; resume: ResumeInfo | null; history?: number }
   | { t: 'viewer-close'; viewer: string }
   | { t: 'typed'; viewer: string }
   | { t: 'stats' };
@@ -114,7 +118,7 @@ const SERVER_T: Record<string, true> = {
   error: true,
   pong: true,
 };
-const CLIENT_T: Record<string, true> = { resumefrom: true, takesize: true, input: true, ping: true };
+const CLIENT_T: Record<string, true> = { resumefrom: true, takesize: true, input: true, ping: true, park: true, unpark: true };
 const CONTROL_T: Record<string, true> = { 'viewer-open': true, 'viewer-close': true, typed: true, stats: true };
 
 /** A parsed JSON value with a string discriminator. Narrows without a cast. */
@@ -196,6 +200,9 @@ function validateServerFrame(o: FieldObj, t: string): void {
       // non-boolean is a bad frame. The Rust ServerFrame::Hello is untouched: no
       // Rust path re-serializes a tap hello (the relay forwards the text verbatim).
       if (o.pong !== undefined) reqBool(o, t, 'pong');
+      // This tap understands `park` / `unpark`. Optional like `pong`: a client
+      // must not park a viewer of a tap that does not say so.
+      if (o.park !== undefined) reqBool(o, t, 'park');
       return;
     }
     case 'profile': {
@@ -228,6 +235,11 @@ function validateServerFrame(o: FieldObj, t: string): void {
     case 'seed':
       u64('offset');
       u64('len');
+      // Newest marker the seed already covers (older taps omit it): the client
+      // names it in its next resume, so old markers are not replayed.
+      if (o.mseq !== undefined) u64('mseq');
+      // Set on the short screen an unparked viewer gets: older history exists.
+      if (o.partial !== undefined) reqBool(o, t, 'partial');
       return;
     case 'resize':
       u64('seq');
@@ -288,6 +300,8 @@ function validateClientFrame(o: FieldObj, t: string): void {
       reqStr(o, t, 'data');
       return;
     case 'ping':
+    case 'park':
+    case 'unpark':
       onlyKeys(o, t, { t: true });
       return;
     default:
@@ -299,7 +313,7 @@ function validateControlMessage(o: FieldObj, t: string): void {
   const u64 = (k: string): number => reqUint(o, t, k, Number.MAX_SAFE_INTEGER);
   switch (t) {
     case 'viewer-open': {
-      onlyKeys(o, t, { t: true, viewer: true, profile: true, resume: true });
+      onlyKeys(o, t, { t: true, viewer: true, profile: true, resume: true, history: true });
       reqStr(o, t, 'viewer');
       const profile = reqStr(o, t, 'profile');
       if (profile !== 'desktop' && profile !== 'phone') {
@@ -317,6 +331,7 @@ function validateControlMessage(o: FieldObj, t: string): void {
         reqUint(r, `${t}.resume`, 'mseq', Number.MAX_SAFE_INTEGER);
         reqStr(r, `${t}.resume`, 'epoch');
       }
+      if (o.history !== null && o.history !== undefined) reqUint(o, t, 'history', 0xffffffff);
       return;
     }
     case 'viewer-close':

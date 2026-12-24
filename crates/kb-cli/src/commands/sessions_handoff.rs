@@ -265,7 +265,7 @@ fn load_conversation(id: &str, lk: &SourceLookup<'_>) -> Result<Conversation> {
         .with_context(|| format!("read capture {}", hit.path.display()))?;
     let note = if conv.harness == Harness::Omp {
         "source is a kb capture, not the omp session file: lossy for omp (leaf chain only, \
-         tool results capped at 2000 chars, no images)"
+         tool results capped at 16384 chars, no images)"
     } else {
         "source is a kb capture, not the Claude Code transcript"
     };
@@ -352,10 +352,7 @@ fn run_brief(
         if let Some(w) = &warning {
             eprintln!("warning: {w}");
         }
-        let mut out = std::io::stdout().lock();
-        out.write_all(brief.text.as_bytes())?;
-        out.flush()?;
-        return Ok(());
+        return super::write_stdout(brief.text.as_bytes());
     }
     if args.launch {
         // Replace this process: the target harness owns the terminal now.
@@ -591,7 +588,7 @@ fn run_transplant(
     )?;
 
     if args.launch {
-        std::io::stdout().flush()?;
+        kb_core::stdio::stdout().flush()?;
         let mut cmd = std::process::Command::new(target.as_str());
         cmd.args(["-r", &plan.new_session_id]).current_dir(&cwd);
         apply_claude_config_dir(&mut cmd, target, explicit_cfg_dir);

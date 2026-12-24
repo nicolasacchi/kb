@@ -92,6 +92,47 @@ impl Renderer {
     }
 }
 
+/// The shell an `exec` runs its command line with (closed set, mirrors
+/// kb-term's `wire::ExecShell`). The runner looks the name up on its own
+/// PATH; anything else fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecShell {
+    /// POSIX `sh`.
+    Sh,
+    /// `bash`.
+    Bash,
+    /// `zsh`.
+    Zsh,
+}
+
+impl ExecShell {
+    /// Every shell in wire order.
+    pub const ALL: [ExecShell; 3] = [ExecShell::Sh, ExecShell::Bash, ExecShell::Zsh];
+
+    /// The lowercase wire name of this shell.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExecShell::Sh => "sh",
+            ExecShell::Bash => "bash",
+            ExecShell::Zsh => "zsh",
+        }
+    }
+
+    /// The shell named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sh| sh.as_str() == s)
+    }
+}
+
+/// The runner's `exec` wall-clock limit when the request names none, in
+/// seconds (mirrors kb-term).
+pub(crate) const EXEC_DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// The smallest `exec` limit the runner applies, in seconds.
+pub(crate) const EXEC_MIN_TIMEOUT_SECS: u64 = 1;
+/// The largest `exec` limit the runner applies, in seconds.
+pub(crate) const EXEC_MAX_TIMEOUT_SECS: u64 = 120;
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -140,6 +181,15 @@ pub enum RunnerRequest {
         /// Grace in seconds before the forced path runs.
         #[serde(default)]
         grace_secs: Option<u64>,
+    },
+    /// Remove a stale entry's leftovers and nothing else (BPH-A4): the
+    /// runner reaps only when no holder answers, and refuses `not-stale`
+    /// when one does. A runner that predates the op answers `bad-request`
+    /// (unknown variant `reap`); the kill route turns that into a typed
+    /// refusal and never falls back to `kill`.
+    Reap {
+        /// Session id.
+        id: String,
     },
     /// Paste text into a session.
     Paste {
@@ -216,6 +266,35 @@ pub enum RunnerRequest {
     Grid {
         /// Session id.
         id: String,
+    },
+    /// Whether the runner has a session; it answers [`ExistsData`] from the
+    /// session's holder socket, without starting a process. An older runner
+    /// answers `bad-request` (unknown variant `exists`).
+    Exists {
+        /// Session id.
+        id: String,
+    },
+    /// Write what the operator puts on a session, a label and a pin, as
+    /// options of its holder. An absent field is left as it is and an empty
+    /// label clears it; the runner cleans and cuts the label and answers
+    /// `{"label", "pinned"}`, both as they are afterwards. An older runner
+    /// answers `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
+    /// Search one text in the screen and the scroll-back of every session
+    /// (SEARCH); the runner answers [`TermSearchReply`]. An older
+    /// runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// The text: 2 to 200 characters, no control character.
+        text: String,
     },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
@@ -365,6 +444,27 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
     },
+    /// Run ONE command line on the host, in a session's launch working
+    /// directory, outside the harness (EXEC); the runner answers
+    /// [`TermExecReply`]. An expected outcome (a non-zero exit, a timeout,
+    /// a missing shell, both slots taken) is an `ok` reply carrying a
+    /// state; only an invalid `command` (`bad-request`) or an unknown
+    /// session is refused. An older runner answers `bad-request` (unknown
+    /// variant `exec`).
+    Exec {
+        /// Session id.
+        id: String,
+        /// The command line: not empty after trimming, at most 2000 bytes,
+        /// one line (no control character other than tab, no invisible or
+        /// text-direction character).
+        command: String,
+        /// The shell that runs it.
+        shell: ExecShell,
+        /// Wall-clock limit in seconds; absent means the runner's default
+        /// (30). The runner clamps it to 1..=120.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -389,7 +489,18 @@ pub enum RunnerRequest {
         /// Newest marker sequence the client applied; absent = 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. An
+        /// older runner answers `bad-request` (unknown field `history`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
+}
+
+/// The `data` of a successful `exists` reply. Mirrors `kb-term`'s type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistsData {
+    /// Whether the session's holder socket is there.
+    pub exists: bool,
 }
 
 /// The `data` of a successful `upload` reply, and the body kb-server
@@ -542,6 +653,88 @@ pub struct TermDiffAnswer {
     pub truncated: bool,
 }
 
+// The answer of `POST /api/terms/{id}/exec`: the runner's `exec` data
+// (`kb-term`'s `ExecData`), every field always present. `state` is kept as
+// the runner's own kebab-case word; the relay itself adds one state,
+// `runner-too-old`. `exit_code` is set only for `exited`, `signal` only for
+// `signaled` and `timed-out`. `output` is the command's own text: it is
+// never logged, never put on an event and never stored. (Plain comments:
+// ts-rs would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermExecReply {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            type = "\"exited\" | \"signaled\" | \"timed-out\" | \"shell-not-found\" | \"busy\" | \"runner-too-old\""
+        )
+    )]
+    pub state: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub output: String,
+    pub truncated: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub duration_ms: u64,
+}
+
+// A hand-written Debug: the derived one would print the command's output
+// into any log line or panic message that formats this value.
+impl std::fmt::Debug for TermExecReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermExecReply")
+            .field("state", &self.state)
+            .field("exit_code", &self.exit_code)
+            .field("signal", &self.signal)
+            .field("output_bytes", &self.output.len())
+            .field("truncated", &self.truncated)
+            .field("duration_ms", &self.duration_ms)
+            .finish()
+    }
+}
+
+// The answer of `POST /api/terms/search`, exactly the runner's `search` data
+// (`kb-term`'s `SearchData`): the terminals with a hit, and how many
+// terminals were searched and how many were not. (Plain comments: ts-rs
+// would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchReply {
+    pub terms: Vec<TermSearchTerm>,
+    pub searched: u32,
+    pub skipped: u32,
+}
+
+// One terminal of a `TermSearchReply`: at most five lines, newest first;
+// `more` when older lines hold the text too.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchTerm {
+    pub id: String,
+    pub hits: Vec<TermSearchHit>,
+    pub more: bool,
+}
+
+// One line that holds the text, cut around it, and how many lines above the
+// last line with text it is.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchHit {
+    pub text: String,
+    pub from_end: u32,
+}
+
+// A hand-written Debug: the derived one would print a terminal's text into
+// any log line or panic message that formats this value.
+impl std::fmt::Debug for TermSearchHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermSearchHit")
+            .field("text_bytes", &self.text.len())
+            .field("from_end", &self.from_end)
+            .finish()
+    }
+}
+
 /// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
 /// `FsTailData`; unknown fields are tolerated so a newer runner stays
 /// readable. `lines` is the transcript's own text, unscrubbed: it must go
@@ -676,6 +869,24 @@ pub struct SessionInfo {
     /// The terminal's renderer; present only for a `fullscreen` terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. Mirrors `kb-term`'s
+/// type: the three fields are absent from a row when they are not known (a
+/// stale socket, an older runner), `null` and `false` when known and unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it.
+    pub pinned: bool,
+    /// The title the program set on its own terminal (at most 120
+    /// characters).
+    pub title: Option<String>,
 }
 
 #[cfg(test)]
@@ -730,6 +941,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_stream_resume.json"),
             ),
             (
+                "req_stream_history",
+                include_str!("../../../kb-term/tests/golden/req_stream_history.json"),
+            ),
+            (
                 "req_take_size",
                 include_str!("../../../kb-term/tests/golden/req_take_size.json"),
             ),
@@ -752,6 +967,22 @@ mod tests {
             (
                 "req_grid",
                 include_str!("../../../kb-term/tests/golden/req_grid.json"),
+            ),
+            (
+                "req_exists",
+                include_str!("../../../kb-term/tests/golden/req_exists.json"),
+            ),
+            (
+                "req_set_meta",
+                include_str!("../../../kb-term/tests/golden/req_set_meta.json"),
+            ),
+            (
+                "req_set_meta_pin",
+                include_str!("../../../kb-term/tests/golden/req_set_meta_pin.json"),
+            ),
+            (
+                "req_search",
+                include_str!("../../../kb-term/tests/golden/req_search.json"),
             ),
             (
                 "req_upload",
@@ -806,6 +1037,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_get_browse.json"),
             ),
             (
+                "req_exec",
+                include_str!("../../../kb-term/tests/golden/req_exec.json"),
+            ),
+            (
+                "req_exec_timeout",
+                include_str!("../../../kb-term/tests/golden/req_exec_timeout.json"),
+            ),
+            (
                 "req_typed",
                 include_str!("../../../kb-term/tests/golden/req_typed.json"),
             ),
@@ -820,6 +1059,10 @@ mod tests {
             (
                 "session_info",
                 include_str!("../../../kb-term/tests/golden/session_info.json"),
+            ),
+            (
+                "session_info_meta",
+                include_str!("../../../kb-term/tests/golden/session_info_meta.json"),
             ),
         ]
     }
@@ -866,6 +1109,24 @@ mod tests {
     }
 
     #[test]
+    fn exists_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/exists_data.json").trim_end();
+        let data: ExistsData = serde_json::from_str(golden).expect("exists_data golden");
+        assert_eq!(data, ExistsData { exists: true });
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+    }
+
+    #[test]
+    fn search_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/search_data.json").trim_end();
+        let data: TermSearchReply = serde_json::from_str(golden).expect("search_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.terms[0].hits[0].from_end, 12);
+        // A hit is a terminal's text: no formatted value may carry it.
+        assert!(!format!("{data:?}").contains("refused"));
+    }
+
+    #[test]
     fn upload_data_matches_the_runner_golden() {
         let golden = include_str!("../../../kb-term/tests/golden/upload_data.json").trim_end();
         let data: UploadData = serde_json::from_str(golden).expect("upload_data golden");
@@ -903,6 +1164,96 @@ mod tests {
         // Additive-reader rule: a newer runner may add a field.
         let more = golden.replacen('{', "{\"future\":1,", 1);
         assert!(serde_json::from_str::<TermDiffAnswer>(&more).is_ok());
+    }
+
+    #[test]
+    fn exec_data_matches_the_runner_goldens() {
+        let exited = include_str!("../../../kb-term/tests/golden/exec_data.json").trim_end();
+        let data: TermExecReply = serde_json::from_str(exited).expect("exec_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), exited);
+        assert_eq!(data.state, "exited");
+        assert_eq!(data.exit_code, Some(0));
+        assert_eq!(data.signal, None);
+        let timed_out =
+            include_str!("../../../kb-term/tests/golden/exec_data_timed_out.json").trim_end();
+        let data: TermExecReply =
+            serde_json::from_str(timed_out).expect("exec_data_timed_out golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), timed_out);
+        assert_eq!(data.state, "timed-out");
+        assert_eq!(data.exit_code, None);
+        // Additive-reader rule: a newer runner may add a field or a state.
+        let more = exited.replacen('{', "{\"future\":1,", 1);
+        assert!(serde_json::from_str::<TermExecReply>(&more).is_ok());
+        let newer = exited.replacen("\"exited\"", "\"paused\"", 1);
+        assert_eq!(
+            serde_json::from_str::<TermExecReply>(&newer).unwrap().state,
+            "paused"
+        );
+    }
+
+    /// The Debug form never carries the command's output.
+    #[test]
+    fn exec_reply_debug_hides_the_output() {
+        let reply = TermExecReply {
+            state: "exited".to_string(),
+            exit_code: Some(0),
+            signal: None,
+            output: "synthetic-output-sentinel".to_string(),
+            truncated: false,
+            duration_ms: 3,
+        };
+        let dbg = format!("{reply:?}");
+        assert!(
+            !dbg.contains("synthetic-output-sentinel") && dbg.contains("output_bytes: 25"),
+            "{dbg}"
+        );
+    }
+
+    /// EXEC: `timeout_secs` is optional on the wire (absent parses as
+    /// `None`, `None` serializes with no key), the shell set is closed and
+    /// lowercase, and unknown fields are refused.
+    #[test]
+    fn exec_request_shape_is_the_contract() {
+        let bare = RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "ls -la".to_string(),
+            shell: ExecShell::Sh,
+            timeout_secs: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&bare).unwrap(),
+            r#"{"op":"exec","id":"abcd1234","command":"ls -la","shell":"sh"}"#
+        );
+        let timed = RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "make test".to_string(),
+            shell: ExecShell::Zsh,
+            timeout_secs: Some(30),
+        };
+        let out = serde_json::to_string(&timed).unwrap();
+        assert_eq!(
+            out,
+            r#"{"op":"exec","id":"abcd1234","command":"make test","shell":"zsh","timeout_secs":30}"#
+        );
+        assert_eq!(serde_json::from_str::<RunnerRequest>(&out).unwrap(), timed);
+        for shell in ExecShell::ALL {
+            assert_eq!(
+                serde_json::to_string(&shell).unwrap(),
+                format!("\"{}\"", shell.as_str())
+            );
+            assert_eq!(ExecShell::parse(shell.as_str()), Some(shell));
+        }
+        for bad in ["fish", "SH", "Bash", "", "sh "] {
+            assert_eq!(ExecShell::parse(bad), None, "{bad:?}");
+        }
+        assert!(serde_json::from_str::<RunnerRequest>(
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<RunnerRequest>(
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/"}"#
+        )
+        .is_err());
     }
 
     #[test]
@@ -1100,6 +1451,7 @@ mod tests {
                 assert_eq!(infos.len(), 1);
                 assert_eq!(infos[0].id, "abcd1234");
                 assert_eq!(infos[0].harness, Some(Harness::Omp));
+                assert_eq!(infos[0].meta, None, "an older runner does not know them");
             }
             RunnerReply::Err { .. } => panic!("must not err"),
         }

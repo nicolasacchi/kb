@@ -152,15 +152,35 @@ pub fn sync_payload(a: &SyncArgs) -> Value {
     p
 }
 
-/// `GET /api/reviews/{id}/status[?fetch=1]` (walked by main.rs's
-/// dead-surface test).
-pub fn review_status_request(fetch: bool) -> (&'static str, Vec<(&'static str, String)>) {
-    let q = if fetch {
-        vec![("fetch", "1".to_string())]
+/// `GET /api/reviews/{id}/status` (walked by main.rs's dead-surface test).
+/// `--fetch` is the `POST` twin, [`fetch_status`].
+pub fn review_status_request() -> (&'static str, Vec<(&'static str, String)>) {
+    (
+        kb_code_server::review_sync::REVIEW_STATUS_ROUTE.path,
+        vec![],
+    )
+}
+
+/// `POST /api/reviews/{id}/status/fetch`: the same body after the daemon
+/// fetched base and PR head into its review store.
+async fn fetch_status(daemon: &str, id: i64) -> Result<Value, AgentError> {
+    let client = crate::client_builder(daemon)
+        .timeout(review_agent::READ_TIMEOUT)
+        .build()
+        .map_err(|e| AgentError::new("client", e.to_string(), envelope::EXIT_GENERIC))?;
+    let path = review_agent::fill_id(kb_code_server::review_sync::REVIEW_STATUS_FETCH_PATH, id);
+    let (status, body) = crate::post_json_query_raw(&client, daemon, &path, &[], &json!({}))
+        .await
+        .map_err(|e| transport_error(&e, daemon))?;
+    if status.is_success() {
+        Ok(body)
     } else {
-        vec![]
-    };
-    (kb_code_server::review_sync::REVIEW_STATUS_ROUTE.path, q)
+        Err(AgentError::from_http(
+            status.as_u16(),
+            &body,
+            "review status --fetch",
+        ))
+    }
 }
 
 /// The argv that re-runs this sync (attaches to a running job).
@@ -477,9 +497,16 @@ async fn sync_run(a: &SyncArgs) -> Result<i32, AgentError> {
     check_args(a)?;
     let mut payload = sync_payload(a);
     if a.gh_token_from_cli {
+        if !crate::token::is_loopback_daemon(&a.daemon) {
+            return Err(AgentError::usage(format!(
+                "--gh-token-from-cli sends your GitHub token to the daemon, so it needs a daemon \
+                 on this machine; {} is not one",
+                a.daemon
+            )));
+        }
         payload["gh_token"] = json!(gh_token()?);
     }
-    let client = crate::client_builder()
+    let client = crate::client_builder(&a.daemon)
         .timeout(CLIENT_TIMEOUT)
         .build()
         .map_err(|e| AgentError::new("client", e.to_string(), envelope::EXIT_GENERIC))?;
@@ -640,14 +667,18 @@ async fn status_run(a: &StatusArgs) -> Result<(), AgentError> {
             "review status is about the whole review — address it as <id> or pr:<N>, not a patchset",
         ));
     }
-    let (tpl, q) = review_status_request(a.fetch);
-    let body = review_agent::get_ok(
-        &a.daemon,
-        &review_agent::fill_id(tpl, res.id),
-        &q,
-        "review status",
-    )
-    .await?;
+    let body = if a.fetch {
+        fetch_status(&a.daemon, res.id).await?
+    } else {
+        let (tpl, q) = review_status_request();
+        review_agent::get_ok(
+            &a.daemon,
+            &review_agent::fill_id(tpl, res.id),
+            &q,
+            "review status",
+        )
+        .await?
+    };
     if a.json {
         envelope::print_value(&status_envelope(&body, &a.target));
         return Ok(());
@@ -915,11 +946,9 @@ mod tests {
 
     #[test]
     fn the_status_request_names_the_declared_route() {
-        let (path, q) = review_status_request(false);
+        let (path, q) = review_status_request();
         assert_eq!(path, "/api/reviews/{id}/status");
         assert!(q.is_empty());
-        let (_, q) = review_status_request(true);
-        assert_eq!(q, vec![("fetch", "1".to_string())]);
     }
 
     #[test]

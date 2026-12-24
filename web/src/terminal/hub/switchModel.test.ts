@@ -1,8 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { groupSwitcher, stepTerm, flattenSwitcher } from "./switchModel";
+import { disconnectNames, groupSwitcher, stepTerm, flattenSwitcher } from "./switchModel";
 import { fixtureTerms, mkTerm, ordered } from "./switchTestKit";
 
 const ids = (rows: { term: { id: string } }[]): string[] => rows.map((r) => r.term.id);
+
+describe("disconnectNames", () => {
+  const names = (...rows: Array<[id: string, title: string, project: string]>): string[] => [
+    ...disconnectNames(
+      rows.map(([id, title, project]) => ({ ...ordered([mkTerm(id, { cwd: `/w/${project}` })])[0], title })),
+    ).values(),
+  ];
+
+  it("is the title alone while no other open terminal has it", () => {
+    expect(names(["a", "Fix the build", "p1"], ["b", "Write the notes", "p1"])).toEqual([
+      "Disconnect Fix the build",
+      "Disconnect Write the notes",
+    ]);
+  });
+
+  it("adds the project where two share the title, and the id where they share both", () => {
+    expect(names(["a", "starting…", "p1"], ["b", "starting…", "p2"])).toEqual([
+      "Disconnect starting…, p1",
+      "Disconnect starting…, p2",
+    ]);
+    expect(names(["a", "starting…", "p1"], ["b", "starting…", "p1"], ["c", "starting…", "p2"])).toEqual([
+      "Disconnect starting…, p1, a",
+      "Disconnect starting…, p1, b",
+      "Disconnect starting…, p2",
+    ]);
+  });
+});
 
 describe("groupSwitcher", () => {
   const rows = ordered(fixtureTerms());
@@ -33,6 +60,31 @@ describe("groupSwitcher", () => {
     const g = groupSwitcher(shuffled, "p1");
     expect(ids(g.thisProject)).toEqual(["a", "b"]);
     expect(ids(g.everywhere)).toEqual(["e", "c"]);
+  });
+
+  describe("held terminals", () => {
+    it("come first, in opening order, and leave the group they were in", () => {
+      const g = groupSwitcher(rows, "p1", ["c", "b"]);
+      expect(ids(g.open)).toEqual(["c", "b"]);
+      expect(ids(g.thisProject)).toEqual(["a"]);
+      expect(ids(g.everywhere)).toEqual(["e"]);
+      expect(ids(g.ended)).toEqual(["d"]);
+    });
+    it("a needs-you row is not moved ahead inside Open: marks there never move by themselves", () => {
+      expect(ids(groupSwitcher(rows, "p1", ["b", "a", "e"]).open)).toEqual(["b", "a", "e"]);
+    });
+    it("an ended one stays in Open while it is held", () => {
+      const g = groupSwitcher(rows, "p1", ["d", "b"]);
+      expect(ids(g.open)).toEqual(["d", "b"]);
+      expect(g.ended).toEqual([]);
+    });
+    it("fewer than two make no group, and an id with no row does not count", () => {
+      for (const held of [[], ["b"], ["b", "gone"]]) {
+        const g = groupSwitcher(rows, "p1", held);
+        expect(g.open).toEqual([]);
+        expect(ids(g.thisProject)).toEqual(["a", "b"]);
+      }
+    });
   });
 
   it("does not mutate its input", () => {
@@ -79,6 +131,61 @@ describe("stepTerm live", () => {
     const again = ordered([t[3], t[1], t[4], t[0], t[2]]);
     expect(stepTerm(again, "b", 1, "live")).toBe(stepTerm(rows, "b", 1, "live"));
     expect(stepTerm(again, "a", -1, "live")).toBe(stepTerm(rows, "a", -1, "live"));
+  });
+});
+
+describe("a terminal whose holder does not answer is ended, not live", () => {
+  // p1 gains two stale terminals: `s` was working, `sb` was blocked (the oldest block of all).
+  const rows = ordered([
+    ...fixtureTerms(),
+    mkTerm("s", { cwd: "/w/p1", stale: true, state: "working", started_unix: 250 }),
+    mkTerm("sb", { cwd: "/w/p1", stale: true, blocked: true, started_unix: 10 }),
+  ]);
+
+  it("the hub order files it with the ended rows, after every live one", () => {
+    expect(ids(rows)).toEqual(["e", "a", "b", "c", "d", "s", "sb"]);
+  });
+
+  it("groupSwitcher files it under ended, whatever its tier or project", () => {
+    const g = groupSwitcher(rows, "p1");
+    expect(ids(g.thisProject)).toEqual(["a", "b"]);
+    expect(ids(g.everywhere)).toEqual(["e", "c"]);
+    expect(ids(g.ended)).toEqual(["d", "s", "sb"]);
+    expect(ids(groupSwitcher(rows, null).everywhere)).toEqual(["e", "a", "b", "c"]);
+  });
+
+  it("flattenSwitcher leaves it out of the walk, and still groups by its project when it is open", () => {
+    expect(ids(flattenSwitcher(rows, "b"))).toEqual(["a", "b", "e", "c"]);
+    expect(ids(flattenSwitcher(rows, "s"))).toEqual(["a", "b", "e", "c"]);
+    expect(ids(flattenSwitcher(rows, null))).toEqual(["e", "a", "b", "c"]);
+  });
+
+  it("the live keys never land on it, and from it they start at an end", () => {
+    const seen = new Set<string | null>();
+    for (const from of ["a", "b", "e", "c"]) {
+      seen.add(stepTerm(rows, from, 1, "live"));
+      seen.add(stepTerm(rows, from, -1, "live"));
+    }
+    expect([...seen].sort()).toEqual(["a", "b", "c", "e"]);
+    expect(stepTerm(rows, "s", 1, "live")).toBe("a");
+    expect(stepTerm(rows, "sb", -1, "live")).toBe("c");
+  });
+
+  it("the needs keys skip one that was blocked when it stopped answering", () => {
+    expect(stepTerm(rows, "b", 1, "needs")).toBe("e");
+    expect(stepTerm(rows, "e", 1, "needs")).toBe("a");
+    expect(stepTerm(rows, "a", 1, "needs")).toBe("e");
+    expect(stepTerm(rows, "e", -1, "needs")).toBe("a");
+    expect(stepTerm(rows, "sb", 1, "needs")).toBe("e");
+    const onlyStale = ordered([mkTerm("x"), mkTerm("y", { stale: true, blocked: true })]);
+    expect(stepTerm(onlyStale, "x", 1, "needs")).toBeNull();
+  });
+
+  it("a lone live row beside it has nowhere to go", () => {
+    const two = ordered([mkTerm("x"), mkTerm("y", { stale: true, state: "working" })]);
+    expect(stepTerm(two, "x", 1, "live")).toBeNull();
+    expect(stepTerm(two, "x", -1, "live")).toBeNull();
+    expect(stepTerm(two, "y", 1, "live")).toBe("x");
   });
 });
 
