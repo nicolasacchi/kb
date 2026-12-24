@@ -4887,9 +4887,12 @@ POST   /api/kb/{kb}/lists/{id}/import        ?format=md|json&mode=replace|append
 GET    /api/notes[?folder=&status=]         cross-kb notes fan-out
 GET    /api/kb/{kb}/notes[?folder=&status=] per-kb notes list
 GET    /api/kb/{kb}/notes/{id}              one note (raw body_md + counts)
-POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?};
+POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?,scrub?};
                                             400 when a part of `folder` starts with a dot
-                                            or the folder leads outside the corpus
+                                            or the folder leads outside the corpus;
+                                            `scrub: true` puts title and text through the
+                                            secrets scrub first, and the answer then carries
+                                            `redactions` (how many secrets were hidden)
 PATCH  /api/kb/{kb}/notes/{id}              update {title?,body_md?,status?,tags?}
 POST   /api/kb/{kb}/notes/{id}/toggle       flip Nth checklist item {index,on}
 POST   /api/kb/{kb}/notes/{id}/tasks        append a task {text}

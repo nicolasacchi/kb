@@ -759,13 +759,21 @@ pub fn scrub_growing(text: &str, ended: bool) -> String {
     // After the last word is gone: it may be the end of an END marker, and the
     // key before it is then not redacted.
     let text = &text[..open_pem_at(text).unwrap_or(text.len())];
+    scrub_text(text).map(|(t, _)| t).unwrap_or_default()
+}
+
+/// A finished text with its secrets redacted, and how many were. It is scrubbed
+/// as it is and as the JSON string it is in a transcript, so it is never less
+/// redacted than the same words read from a capture or the live tail. A text
+/// with no secret in it comes back unchanged. `None`: the redacted JSON form
+/// did not read back, and the text must not be used.
+pub fn scrub_text(text: &str) -> Option<(String, u32)> {
     let opts = ScrubOptions::secrets_only();
-    let (plain, _) = scrub_transcript(text, &opts);
-    let Ok(json) = serde_json::to_string(&plain) else {
-        return String::new();
-    };
-    let (json, _) = scrub_transcript(&json, &opts);
-    serde_json::from_str(&json).unwrap_or_default()
+    let (plain, first) = scrub_transcript(text, &opts);
+    let json = serde_json::to_string(&plain).ok()?;
+    let (json, second) = scrub_transcript(&json, &opts);
+    let text = serde_json::from_str(&json).ok()?;
+    Some((text, first.total + second.total))
 }
 
 /// How much of a growing `text` ends before the word it is in the middle of.
@@ -1942,6 +1950,24 @@ mod tests {
         let shut = format!("{open}-----END PRIVATE KEY-----\nthat was it");
         let shown = scrub_growing(&shut, true);
         assert_eq!(shown, "key:\n[redacted:private-key]\nthat was it");
+    }
+
+    #[test]
+    fn a_finished_text_is_redacted_and_counted_and_a_clean_one_is_unchanged() {
+        let clean = "---\ntitle: x\n---\n\n| a | b |\n|---|---|\n\n```sh\necho \"hi\\n\"\n```\n\t<template>\u{2014}</template>\n";
+        assert_eq!(scrub_text(clean), Some((clean.to_string(), 0)));
+
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        // The second secret is one only the transcript form shows.
+        let text = format!(
+            "use {key} here\nmachine h.example.com\n  login demo\n  password EXAMPLElines\nok"
+        );
+        let (shown, n) = scrub_text(&text).expect("reads back");
+        assert_eq!(n, 2, "{shown}");
+        assert!(!shown.contains(&key) && !shown.contains("EXAMPLElines"));
+        assert!(shown.starts_with("use [redacted:api-key] here\n") && shown.ends_with("\nok"));
+        // Text that was scrubbed before counts nothing new.
+        assert_eq!(scrub_text(&shown), Some((shown.clone(), 0)));
     }
 
     /// A `.netrc` over real lines is redacted in a transcript line only: the

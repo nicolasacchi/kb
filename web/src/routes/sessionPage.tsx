@@ -7,7 +7,7 @@
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
@@ -40,7 +40,7 @@ import {
   outcomeLine,
   substanceBadge,
 } from "../lib/sessionChips";
-import { replayUrl } from "../lib/sessionsUrl";
+import { replayUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
 import { unsavedNote } from "../lib/unsaved";
@@ -473,6 +473,12 @@ export default function SessionPage() {
     detail?.source_relative != null
       ? artifactHref(card.kb, detail.source_relative)
       : null;
+
+  // An address that names a turn (a note saved from an answer has one) is for the transcript, where the turns are.
+  const turn = turnOfHash(location.hash);
+  if (turn !== null && detail?.source_relative != null) {
+    return <Navigate to={artifactHref(card.kb, detail.source_relative, { turn })} replace />;
+  }
 
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
 
