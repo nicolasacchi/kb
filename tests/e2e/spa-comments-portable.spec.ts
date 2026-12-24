@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { readFileSync } from "node:fs";
 import { PORT } from "./helpers";
 import { openCommentsMore } from "./fixtures/comments";

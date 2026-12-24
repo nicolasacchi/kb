@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // A-SPA — durable comment-composer drafts (web/src/lib/drafts.ts): every

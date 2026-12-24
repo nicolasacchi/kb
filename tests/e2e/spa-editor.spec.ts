@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // Obsidian-class markdown editor (CodeMirror 6). The shared MarkdownEditor keeps
