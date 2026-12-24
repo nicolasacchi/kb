@@ -104,8 +104,15 @@ export interface ComposerProps {
   onCaption: (text: string | null) => void;
   /** Something was written to the session: a message, a paste or a picture's path. */
   onTyped?: () => void;
-  /** PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only. */
-  onSent?: () => void;
+  /**
+   * PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only.
+   * `entered` is false when the text stands in the prompt and its Enter did not go.
+   */
+  onSent?: (entered: boolean) => void;
+  /** Nothing was sent and the text stays: the host says why beside the message. Absent: a toast says it. */
+  onFailed?: (why: string) => void;
+  /** What the text field is called. Absent: it says who reads the message. */
+  label?: string;
   /**
    * The element the quick replies render into: the dock's replies slot (portrait, above the key bar) or the key
    * bar's reply host (a landscape phone). Null: in place, inside the form (the Long message sheet, tests).
@@ -139,7 +146,7 @@ export function imageChip(sha256: string, mime: string): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false } = props;
+  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, onFailed, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false } = props;
   const hintId = useId();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(() => loadDraft(drive.termId));
@@ -248,11 +255,12 @@ export function Composer(props: ComposerProps) {
       const enter = plan.kind === "paste-enter" && bound;
       const r = command ? await runCommand(plan.text.trim()) : await sendText(drive, plan.text, { enter });
       if (r.kind === "declined") return;
-      if (override === undefined) setText("");
+      // Before the host hears of it: it may take this composer off the page at once.
+      if (override === undefined) dropDraft();
       // Under a conversation the note says "with your next message", and this was it.
       if (openWith !== undefined) setChip(null);
       onTyped?.();
-      onSent?.();
+      onSent?.(r.kind === "sent" && (command || enter));
       if (r.kind === "pasted-not-sent") {
         // The text IS in the pane: clear it, say so, and offer no resend.
         onCaption(openWith === undefined ? CAPTION.pastedNotSent(r.detail) : CAPTION.unseenNotSent(r.detail));
@@ -271,8 +279,10 @@ export function Composer(props: ComposerProps) {
       // the one failure with its own words; the rest is a toast (invariant #32).
       if (e instanceof DriveError && e.type === "urn:kb:errors:terminal-refused") {
         onCaption(CAPTION.refuse);
-      } else if (tellOnce(e)) {
-        toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+      } else {
+        const why = e instanceof DriveError ? e.detail : "Could not reach the terminal";
+        if (onFailed !== undefined) onFailed(why);
+        else if (tellOnce(e)) toast.err(why);
       }
     } finally {
       sending.current = false;
@@ -404,7 +414,7 @@ export function Composer(props: ComposerProps) {
           ref={taRef}
           className="kb-drive__input"
           data-testid="kb-drive-input"
-          aria-label={openWith === undefined ? "Message to the terminal" : `Message to ${agentName(drive.harness)}`}
+          aria-label={props.label ?? (openWith === undefined ? "Message to the terminal" : `Message to ${agentName(drive.harness)}`)}
           aria-describedby={hintId}
           placeholder="Message"
           rows={1}

@@ -20790,6 +20790,61 @@ async fn wait_for_note(
     }
 }
 
+/// `scrub: true` hides a secret in the title (the file name is made from it)
+/// and in the text before the note is written, and says how many; a create
+/// without it is as before.
+#[tokio::test]
+async fn a_note_made_with_scrub_holds_no_secret_and_keeps_its_text() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let key = format!("sk-{}", "a1b2".repeat(8));
+    let text = "From the session, 1 May 2026.\n\n---\ntitle: planted\nkb-status: archived\n---\n\n| a | b |\n|---|---|\n\n```sh\necho hi\n```\n";
+    let create = |body: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .post(url(addr, "/api/kb/smoke/notes"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 201);
+            resp.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+
+    let made = create(serde_json::json!({
+        "title": format!("Key {key}"),
+        "body_md": format!("{text}\nuse {key}\n"),
+        "scrub": true,
+    }))
+    .await;
+    assert_eq!(made["redactions"], 2);
+    assert!(!made["path"].as_str().unwrap().contains("a1b2"), "{made}");
+    let id = made["id"].as_str().unwrap();
+    wait_for_note(&client, addr, "smoke", id).await;
+    let detail: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/notes/{id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["title"], "Key [redacted:api-key]");
+    assert_eq!(
+        detail["body_md"],
+        format!("{text}\nuse [redacted:api-key]\n")
+    );
+    // The answer's own `---` block is text, not the note's front matter.
+    assert!(detail.get("status").is_none(), "{detail}");
+
+    let clean = create(serde_json::json!({"body_md": text, "scrub": true})).await;
+    assert_eq!(clean["redactions"], 0);
+    let plain = create(serde_json::json!({"title": "Plain", "body_md": text})).await;
+    assert!(plain.get("redactions").is_none(), "{plain}");
+}
+
 #[tokio::test]
 async fn notes_create_list_toggle_append_delete() {
     let (_tmp, addr) = boot().await;

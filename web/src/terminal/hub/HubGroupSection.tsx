@@ -7,6 +7,7 @@
 import type { ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
+import { ManyAll } from "../many/ManyRow";
 import { HubItem } from "./HubItem";
 import { groupSummary, type HubGroup } from "./hubGroups";
 import { RUN_LABEL } from "./runState";
@@ -44,6 +45,7 @@ export function HubGroupSection({
         <span className="kb-hub__group-sum" data-testid="hub-group-summary">
           {groupSummary(group.counts)}
         </span>
+        <ManyAll project={project} rows={live} />
       </header>
       {live.length > 0 ? (
         <ul className="kb-hub__list" data-testid="hub-group-live">

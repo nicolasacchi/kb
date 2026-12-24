@@ -1,0 +1,211 @@
+/* One message to several terminals, on the Terminals page. Tokens only. But for the button in the header, nothing
+ * here is on the page until the choice is on. */
+
+.kb-many__door,
+.kb-many__btn {
+  flex: none;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* It leads the actions at the right end of the header: the space before them is in front of it now. */
+.kb-many__door {
+  align-self: center;
+  margin-left: auto;
+}
+.kb-hub__head .kb-many__door ~ .kb-sendfile-entry--compact {
+  margin-left: 0;
+}
+.kb-many__door:hover,
+.kb-many__btn:hover:not([aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+/* Pressed is a tint and a line: a tint alone is too close to the button at rest. */
+.kb-many__door[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-many__door:focus-visible,
+.kb-many__btn:focus-visible,
+.kb-many__text:focus-visible,
+.kb-many__check input:focus-visible,
+.kb-many__all input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The whole label is the target, not the small box in it. */
+.kb-many__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 28px;
+  cursor: pointer;
+}
+.kb-many__all {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-1);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-many__check input,
+.kb-many__all input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+
+/* A row with a line under it is a grid, as one that shows its answers is. */
+.kb-hub__item:has(> .kb-many__note) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.kb-hub__item.kb-hub__item:is(.kb-hub__item--asks, :has(> .kb-many__note)):has(> .kb-many__check) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.kb-many__note {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0 var(--pad-3) var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-many__note[data-result] {
+  color: var(--ink);
+}
+
+/* It stays in sight while the list scrolls behind it. */
+.kb-many {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-bar);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--pad-1) var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--ink);
+}
+.kb-many__count,
+.kb-many__said,
+.kb-many__hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+/* The line is always in the page, so that its first words are read out; empty, it takes no room. */
+.kb-many__said:empty {
+  margin-top: calc(var(--pad-1) * -1);
+}
+.kb-many__hint {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-many__text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  max-height: 144px;
+  field-sizing: content;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  resize: none;
+}
+.kb-many__text::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
+}
+.kb-many__btns {
+  display: flex;
+  gap: var(--pad-2);
+}
+.kb-many__btn--send {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-many__btn[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-many__door,
+  .kb-many__btn,
+  .kb-many__all {
+    min-height: var(--touch-min);
+  }
+  .kb-many__check {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  /* iOS zooms the page when a smaller field takes the focus. */
+  .kb-many__text {
+    font-size: var(--fs-input);
+  }
+}
+
+@media (max-width: 860px) {
+  /* On the shelf of the New session button, which steps aside: above the tab bar, across the page. */
+  .kb-many {
+    position: fixed;
+    right: 0;
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    left: 0;
+    z-index: var(--z-float);
+    grid-template-columns: minmax(0, 1fr);
+    max-height: calc(100dvh - var(--spine-h) - var(--tabbar-h) - env(safe-area-inset-bottom, 0px));
+    padding: var(--pad-2) var(--pad-3);
+    overflow-y: auto;
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+  .kb-many__btns > .kb-many__btn {
+    flex: 1 1 0;
+  }
+  /* The last row can be scrolled clear of it. */
+  :root .kb-hub.kb-hub--phone:has(> .kb-many) {
+    padding-bottom: calc(var(--tabbar-h) + 320px + env(safe-area-inset-bottom, 0px));
+  }
+  :root:has(.kb-many) .pill-container {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .kb-many__door[aria-pressed="true"] {
+    border: 3px solid Highlight;
+  }
+  .kb-many__btn[aria-disabled="true"] {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

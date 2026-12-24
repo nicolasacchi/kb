@@ -440,3 +440,15 @@ describe("KBDSUGG: the password proxy draws no reveal eye or autofill badge", ()
     expect(body).toMatch(/display:\s*none\s*!important/);
   });
 });
+
+describe("the composer brings its own styles", () => {
+  // The To review page loads drive.css without phone.css: a class only phone.css knew showed its hidden hint there
+  // and left the text field 40 px.
+  it("every class of the composer is in drive.css", () => {
+    const used = new Set(read("./Composer.tsx").match(/\bkb-drive__[a-z-]+/g) ?? []);
+    // A name for the tests and the outside alone.
+    used.delete("kb-drive__chip-x");
+    expect(used.size).toBeGreaterThan(5);
+    for (const name of used) expect(FILES.drive, name).toMatch(new RegExp(`\\.${name}(?![a-z-])`));
+  });
+});

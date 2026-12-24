@@ -88,7 +88,10 @@ describe("no static xterm imports", () => {
     const seen = new Set<string>();
     const outside = new Set<string>();
     const routes = here("../../src/routes/");
-    const queue = [routes + "termPage.tsx", routes + "terminalsPage.tsx", dir + "notify/NotifyHost.tsx", dir + "peek/PeekHost.tsx", dir + "convfirst/ConvPanel.tsx"];
+    const queue = [
+      ...["termPage.tsx", "terminalsPage.tsx", "terminalsReview.tsx"].map((f) => routes + f),
+      ...["notify/NotifyHost.tsx", "peek/PeekHost.tsx", "convfirst/ConvPanel.tsx"].map((f) => dir + f),
+    ];
     for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
       if (seen.has(file)) continue;
       seen.add(file);
@@ -99,7 +102,7 @@ describe("no static xterm imports", () => {
       }
     }
     // The walk really follows imports.
-    for (const file of ["ticketStash.ts", "enginePool.ts", "useOpenTerminals.ts", "split/TermPane.tsx", "split/splitPage.ts"]) expect([...seen]).toContain(dir + file);
+    for (const file of ["ticketStash.ts", "enginePool.ts", "useOpenTerminals.ts", "split/TermPane.tsx", "split/splitPage.ts", "review/ReviewCard.tsx"]) expect([...seen]).toContain(dir + file);
     expect([...outside].filter((s) => s.startsWith("@xterm/"))).toEqual([]);
     expect([...seen]).not.toContain(dir + "engine.ts");
   });

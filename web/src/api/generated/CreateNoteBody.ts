@@ -10,4 +10,10 @@ folder?: string, title?: string, body_md?: string, tags?: Array<string>, status?
  * an ad-hoc `note-<slug>-<unix>.md`. Idempotent: an existing notepad is
  * returned as-is (never overwritten).
  */
-notepad?: boolean, };
+notepad?: boolean, 
+/**
+ * When true, the title and the text go through the secrets scrub of the
+ * terminal's live tail before anything is written. For text a session
+ * wrote: a capture made before captures were scrubbed still holds it raw.
+ */
+scrub?: boolean, };

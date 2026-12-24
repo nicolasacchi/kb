@@ -239,6 +239,10 @@ prompt across the `</template>` and fragment it in the index (the scrub still
 strips it either way, so nothing leaks — but the indexed prompt gets mangled).
 Line breaks without a blank line are fine.
 
+A note (`kb-category: note`) is the exception: its text can come from anywhere,
+so neither a prompt template nor a `<meta name="kb-*">` in it counts. A note's
+metadata is its frontmatter alone.
+
 ### Headings, ids, and anchors
 
 Write normal Markdown headings (`#`, `##`, …); the in-iframe runtime

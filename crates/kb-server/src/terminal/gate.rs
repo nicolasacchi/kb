@@ -56,6 +56,9 @@ pub(crate) const ERR_TERMINAL_TICKET_UNAVAILABLE: &str =
     "urn:kb:errors:terminal-ticket-unavailable";
 /// `urn:kb:errors:term-blocked` — the bound session is blocked (409) (T13).
 pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
+/// `urn:kb:errors:term-unbound` — no session is bound to the terminal, so
+/// nobody knows whether it asks something; nothing was written (409).
+pub(crate) const ERR_TERM_UNBOUND: &str = "urn:kb:errors:term-unbound";
 /// `urn:kb:errors:term-prompt-changed` — the prompt an answer names is
 /// not the one on the screen now; nothing was sent (409).
 pub(crate) const ERR_TERM_PROMPT_CHANGED: &str = "urn:kb:errors:term-prompt-changed";

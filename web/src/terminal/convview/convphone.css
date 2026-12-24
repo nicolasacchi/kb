@@ -362,7 +362,9 @@
 /* The copy button: a persistent 44 px hit cell, 20 px glyph, floated top right so the first line wraps
  * around it; its margin box is only 8 px tall, so later lines use the full width. */
 .kb-convview[data-phone] .kb-convview__turnhead {
-  position: static;
+  /* The items beside it are positioned, so a plain float would lie under them and take no tap. */
+  position: relative;
+  inset: auto;
   float: right;
   display: flex;
   align-items: center;
@@ -371,6 +373,15 @@
   height: var(--touch-min);
   margin: -12px -12px -24px 0.5ch;
   opacity: 1;
+}
+
+/* An answer that can be saved has two such cells, side by side. */
+.kb-convview[data-phone] .kb-convview__turn--acts > .kb-convview__turnhead:not(.kb-convview__turnhead--prov) {
+  width: calc(2 * var(--touch-min));
+}
+
+.kb-convview[data-phone] .kb-convview__acts {
+  flex-wrap: nowrap;
 }
 
 .kb-convview[data-phone] .kb-convview__time {

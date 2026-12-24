@@ -717,6 +717,14 @@
   border-color: var(--kbcv-accent);
 }
 
+/* An answer's two actions stay together: under the time where the strip is too short for all three, and one
+ * under the other where it holds a single button. */
+.kb-convview__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .kb-convview__copy:focus-visible,
 .kb-cvmd__copy:focus-visible,
 .kb-cvmd__pre:focus-visible,
@@ -745,6 +753,11 @@
 
   .kb-convview__turn {
     min-height: 44px;
+  }
+
+  /* Always in sight here, so both actions need their place: stacked they would lie on the next turn's. */
+  .kb-convview:not([data-phone]) .kb-convview__turn--acts {
+    --kbcv-lane: 88px;
   }
 
   .kb-convview__turn > .kb-convview__turnhead--prov {

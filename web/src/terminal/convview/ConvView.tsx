@@ -63,6 +63,7 @@ import {
   chipCount,
   CONV_COMPACT_BELOW_PX,
   footerKind,
+  answerText,
   captureFailure,
   isWorkingRow,
   statesFromPrefs,
@@ -75,6 +76,8 @@ import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
+import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
+import { ConvSaveContext } from "./save/saveContext";
 import { blockTurns } from "./convRows";
 import { goToNewText, newSince, newText, reportReader, sinceText, useVisit } from "../looked";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
@@ -551,8 +554,18 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const last = shownTurns.length - 1;
   const newest = last < 0 ? undefined : shownTurns[last];
   const seen = newest !== undefined && newest.id === merged.provisionalId ? shownTurns[last - 1] : newest;
-  const newestId =
-    seen === undefined || (!captured.includes(seen) && tail.result?.turns.some((t) => t.id === seen.id && !t.stable) === true) ? null : seen.id;
+  const ownId = (turn: Turn): string | null =>
+    !captured.includes(turn) && tail.result?.turns.some((t) => t.id === turn.id && !t.stable) === true ? null : turn.id;
+  const newestId = seen === undefined ? null : ownId(seen);
+  // "Save to kb": the answer as it was when it was pressed. The callback keeps its identity, so no row renders for it.
+  const [saving, setSaving] = useState<AnswerToSave | null>(null);
+  const ownIdRef = useRef(ownId);
+  ownIdRef.current = ownId;
+  const onSave = useCallback(
+    (turn: Turn): void => setSaving({ text: answerText(turn), turnId: ownIdRef.current(turn), ts: turn.ts }),
+    [],
+  );
+  const endSaving = useCallback((): void => setSaving(null), []);
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
@@ -874,6 +887,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             </p>
           ) : null}
           <ConvProvisionalContext.Provider value={merged.provisionalId ?? null}>
+          <ConvSaveContext.Provider value={onSave}>
           <ConvViewList
             ref={listRef}
             harness={props.harness}
@@ -899,6 +913,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             {...(tailOn || writing ? { followKey: String(followRev) } : {})}
             writing={writing ? <ConvWriting blocks={writing.blocks} cut={writing.cut} states={states} linkCtx={linkCtx} /> : null}
           />
+          </ConvSaveContext.Provider>
           </ConvProvisionalContext.Provider>
           {merged.gap ? (
             <p className="kb-convview__note" data-testid="convview-tail-gap" role="status">
@@ -1000,5 +1015,19 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     </ConvPhoneContext.Provider>
   );
   // TURNSLIM: a truncated tool result opens by reading its one turn in the full shape.
-  return <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>;
+  return (
+    <>
+      <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>
+      {saving !== null ? (
+        <SaveAnswerSheet
+          answer={saving}
+          sid={sid}
+          liveName={live?.name ?? live?.title}
+          liveProject={live?.project}
+          phone={phone}
+          onClose={endSaving}
+        />
+      ) : null}
+    </>
+  );
 }));

@@ -27,14 +27,19 @@ interface Row extends HarnessCaps {
    * screen. omp pins its input, approvals and questions there; nothing in this repo says the same of Claude.
    */
   fullscreenPromptBelow: boolean;
+  /**
+   * What it does with a message that is entered while it works. omp's own docs say it (Enter steers the running
+   * turn, setting `steeringTarget`). Null: nothing in this repo says it.
+   */
+  whileWorking: string | null;
 }
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp." },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -89,6 +94,11 @@ export function isPlainCommand(harness: string, text: string): boolean {
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;
+}
+
+/** What the harness does with a message that arrives while it works, or null when that is not known. */
+export function takesWhileWorking(harness: string): string | null {
+  return row(harness).whileWorking;
 }
 
 /** Why the Conversation view is unavailable in a full-screen Claude (the More row's reason). */

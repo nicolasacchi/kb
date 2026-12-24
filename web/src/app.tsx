@@ -26,6 +26,7 @@ import Toasts from "./components/Toasts";
 import NotifyHost from "./terminal/notify/NotifyHost";
 import PushHost from "./terminal/push/PushHost";
 import { PulseHost } from "./terminal/pulse/PulseHost";
+import { SeenMarks } from "./terminal/review/SeenMarks";
 import { PeekHost } from "./terminal/peek";
 import ConfirmProvider from "./components/ConfirmProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -72,6 +73,8 @@ const GuestsRoute = lazy(() => import("./routes/guests"));
 const TermPageRoute = lazy(() => import("./routes/termPage"));
 // HUBDOOR — the Terminals hub list page and the legacy /term/:id redirect.
 const TerminalsPageRoute = lazy(() => import("./routes/terminalsPage"));
+// The terminals that finished a turn, one card under the other.
+const TerminalsReviewRoute = lazy(() => import("./routes/terminalsReview"));
 // SHAREFILES — confirm + send files picked on the phone into a terminal upload.
 const UploadFileRoute = lazy(() => import("./routes/uploadFile"));
 const NotesRoute = lazy(() => import("./routes/notes"));
@@ -414,6 +417,15 @@ export default function App() {
             </RailShell>
           }
         />
+        {/* Not a terminal's address: no id has an underscore. */}
+        <Route
+          path="/terminals/_review"
+          element={
+            <RailShell rail={false}>
+              <TerminalsReviewRoute />
+            </RailShell>
+          }
+        />
         <Route
           path="/terminals/:id"
           element={
@@ -591,6 +603,11 @@ export default function App() {
       {!safe && (
         <HostBoundary label="notify">
           <NotifyHost />
+        </HostBoundary>
+      )}
+      {!safe && (
+        <HostBoundary label="seen-marks">
+          <SeenMarks />
         </HostBoundary>
       )}
       {!safe && (

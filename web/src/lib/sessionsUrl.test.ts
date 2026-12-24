@@ -8,8 +8,19 @@ import {
   sessionsUrl,
   sessionsWorklogUrl,
   sessionsTreeFromSearch,
+  sessionTurnUrl,
+  turnOfHash,
 } from "./sessionsUrl";
 import { normalizeScrollKey } from "../hooks/useScrollRestoration";
+
+describe("sessionTurnUrl", () => {
+  it("names a turn in the hash, and turnOfHash reads exactly that back", () => {
+    expect(sessionTurnUrl("s 1", "t-0a1b2c3d4e5f")).toBe("/sessions/s%201#t-0a1b2c3d4e5f");
+    expect(sessionTurnUrl("s1", null)).toBe("/sessions/s1");
+    expect(turnOfHash("#t-0a1b2c3d4e5f")).toBe("t-0a1b2c3d4e5f");
+    for (const other of ["", "#", "#t-", "#sec-terminal", "#t-a&turn=end", "#xt-a"]) expect(turnOfHash(other), other).toBeNull();
+  });
+});
 
 describe("sessionsUrl", () => {
   it("bare call is the unfiltered list landing", () => {

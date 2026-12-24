@@ -2307,7 +2307,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere (the operator's own "Save to kb" on one answer writes that answer as an ordinary note through the notes route, #16; nothing else of the view is ever kept); the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
@@ -2677,8 +2677,16 @@ shapes:
   address the same task for EVERY GFM form (bullet, ordered, blockquoted, nested)
   — don't regress to a line scanner (only handled bullets, silently diverged).
   `parser::tests::task_counts_match_source_scan` pins comrak-count == scanner.
-- **Whole-file rewrite is safe** (vs #12's byte-preserving rule): notes are
-  system-authored Markdown with no `<template id="kb-prompt">`. A note write emits
+- **A note's metadata is its front matter alone.** Its text can be anything
+  (an agent's answer, a paste), so `parser::extract_markdown` takes nothing from
+  raw HTML in it: no `<meta name="kb-*">`, no `<template id="kb-prompt">`. A body
+  that starts with its own `---` block would become the front matter, so a caller
+  that sends foreign text puts a line of its own first ("Save to kb" sends the
+  source line). `POST …/notes` with `scrub: true` puts title and text through
+  `session_scrub::scrub_text` before the file is written: set it for text that
+  comes from a session.
+- **Whole-file rewrite is safe** (vs #12's byte-preserving rule): nothing in a
+  note's text is metadata, so no template has to survive. A note write emits
   a `watch.modify` nudge so the indexer picks it up even in a not-yet-watched
   subfolder; the content-hash dedup gate makes a duplicate event a no-op.
 - **Notes are excluded from the gallery grid + atlas + `/folders` counts**
@@ -3171,6 +3179,8 @@ finite-stale poll with no SSE tie: every 3 s while the view is open, the tab
 visible and the session working; one read when a finished turn is not captured
 yet; none for 60 s after an answer that says there is no tail. `after` is the
 newest captured turn, so a capture that lands is a new key and an immediate read.
+A card of the To review page (`/terminals/_review`) uses the same key for that one
+read, when its capture is older than the end of the turn, and never polls.
 The tail is merged by turn id under the held capture windows and dropped when a
 capture lands. The server answers idle polls from a cache and reads the runner at
 most once a second per terminal. Terminal bytes still never enter the cache; the
@@ -3227,9 +3237,12 @@ text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
 size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
 looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
-which terminals have their reader open is module memory for one page load. The
+which terminals have their reader open is module memory for one page load, and so
+are the text, the choice and the results of a message to several terminals. The
 reader still reads only the capture-scoped keys named above, mounted only
-while it is open.
+while it is open. The To review page registers no key: each of its cards reads the
+same ones once it is near the screen, three cards at a time, and which cards there
+are comes from the terminals list, `live-status` and the marks of `kb-term-looked`.
 
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates

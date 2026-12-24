@@ -16,10 +16,11 @@
 //!   `toggle {index}` address the same task. Invariant pinned by
 //!   `parser::tests::task_counts_match_source_scan`.
 //!
-//! A note is system-authored Markdown with NO `<template id="kb-prompt">`,
-//! so the route can rewrite the whole file safely (the byte-preserving
-//! `<meta>`-splice rule of invariant #12 is about HTML artifacts that *do*
-//! carry a prompt template — not these).
+//! A note's metadata is its front matter and nothing else. Its text may hold
+//! any HTML, a `<meta>` or a `<template id="kb-prompt">` included, and none of
+//! it counts (`parser::extract_markdown`), so the route can rewrite the whole
+//! file safely (the byte-preserving `<meta>`-splice rule of invariant #12 is
+//! about HTML artifacts that *do* carry a prompt template — not these).
 
 use crate::docs_query::DocRow;
 use crate::markdown::{self, FrontMatter};

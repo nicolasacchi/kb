@@ -10,7 +10,7 @@ import { effectiveBody } from "../commands/settings/commandsFake.testkit";
 import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
 import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import type { OverlayPut } from "../../api/generated/OverlayPut";
-import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS, type ComposerHandle, type ComposerProps } from "./Composer";
+import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS, saveDraft, type ComposerHandle, type ComposerProps } from "./Composer";
 import type { Drive } from "./driveApi";
 import { UPLOAD_MAX_BYTES } from "../upload";
 import { CAPTION } from "./planSend";
@@ -831,6 +831,36 @@ describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typin
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
     expect(onTyped).toHaveBeenCalledTimes(1);
     expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it("says whether the Enter went, after the draft is gone: the host may take the composer away at once", async () => {
+    const drafts: Array<string | null> = [];
+    const onSent = vi.fn(() => void drafts.push(localStorage.getItem("kb.term.draft.abcd1234")));
+    saveDraft("abcd1234", "go on");
+    m = mount(<Host drive={mkDrive()} onSent={onSent} />);
+    await send();
+    expect(onSent).toHaveBeenLastCalledWith(true);
+    rig.reply(200, { entered: false, enter_error: { status: 409, detail: "the screen moves" } });
+    typeInto(input(), "go on");
+    await send();
+    expect(onSent).toHaveBeenLastCalledWith(false);
+    expect(drafts).toEqual([null, null]);
+  });
+
+  it("a host that says itself why nothing was sent gets the reason instead of a toast, and the text stays", async () => {
+    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
+    const onFailed = vi.fn();
+    rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "down" });
+    m = mount(
+      <MoreActionsContext.Provider value={more}>
+        <Composer drive={mkDrive()} bracketPaste blocked={false} bound caption={null} onCaption={() => undefined} onFailed={onFailed} />
+      </MoreActionsContext.Provider>,
+    );
+    typeInto(input(), "keep me");
+    await send();
+    expect(onFailed.mock.calls).toEqual([["down"]]);
+    expect(err).not.toHaveBeenCalled();
+    expect(input().value).toBe("keep me");
   });
 
   it("a refused multi-line send calls neither", async () => {
