@@ -1014,7 +1014,11 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed] [--accept-deletes]
 kb compact [--kb NAME] [--json] [--daemon URL]
                                     lance maintenance: merge small
                                     fragments, rebuild indices, prune old
-                                    manifest versions. Synchronous
+                                    manifest versions. Synchronous. The
+                                    daemon also runs it by itself on a
+                                    fragmented kb; after a pass that merged
+                                    nothing it waits an hour, or until the
+                                    fragment count has moved by 32
 kb exclude <target> [--kb NAME] [--rm] [--list] [--note TEXT] [--json]
                                     v0.24 X3: per-file index exclusion.
                                     Excluded = dropped from the index but
@@ -1033,7 +1037,8 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     readable by its owner only (0600). The
                                     tarball also carries the daemon-wide state
                                     (`slates/`, `term-prompts/`,
-                                    `term-commands.json`, `dispatch/`,
+                                    `term-commands.json`,
+                                    `term-launches.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are

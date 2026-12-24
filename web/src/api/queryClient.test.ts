@@ -283,6 +283,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["term", "commands"]]);
   });
 
+  it("term.launches invalidates exactly [\"term\", \"launches\"]", () => {
+    emit("term.launches", { rev: 3 });
+    expect(keys()).toEqual([["term", "launches"]]);
+  });
+
   // PQUI — a project's queue event invalidates that project's key only.
   it("term.prompts invalidates exactly [\"term\", \"prompts\", project]", () => {
     emit("term.prompts", { project: "demo", rev: 3 });

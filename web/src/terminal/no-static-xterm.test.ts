@@ -43,14 +43,14 @@ describe("no static xterm imports", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("TerminalSlot.tsx is a door: no @xterm import, no panel seam; termPage.tsx holds the lazy( seam", () => {
+  it("TerminalSlot.tsx is a door: no @xterm import, no panel seam; the page's pane holds the lazy( seam", () => {
     const slot = nodeFs.readFileSync(here("../components/TerminalSlot.tsx"), "utf8");
     expect(findXtermImports(slot)).toEqual([]);
     expect(slot).not.toContain("TerminalPanel");
-    const page = nodeFs.readFileSync(here("../routes/termPage.tsx"), "utf8");
-    expect(page).toContain("lazy(");
-    expect(page).toContain("TerminalPanel.lazy");
-    expect(findXtermImports(page)).toEqual([]);
+    const pane = nodeFs.readFileSync(here("split/TermPane.tsx"), "utf8");
+    expect(pane).toMatch(/lazy\(\(\) => import\("\.\.\/TerminalPanel\.lazy"\)\)/);
+    expect(findXtermImports(pane)).toEqual([]);
+    expect(nodeFs.readFileSync(here("../routes/termPage.tsx"), "utf8")).not.toContain("TerminalPanel.lazy");
   });
 
   it("within terminal/, only TerminalPanel.lazy.ts references ./TerminalPanel, and never wraps it in another lazy(", () => {
@@ -74,5 +74,33 @@ describe("no static xterm imports", () => {
       .filter((l) => !l.trimStart().startsWith("//"))
       .join("\n");
     expect(codeOnly).not.toContain("lazy(");
+  });
+
+  it("what the hub, its lists and the terminal page import statically pulls in neither @xterm nor the engine", () => {
+    const dir = here("../../src/terminal/");
+    /** The static imports of `file` that survive the build (no `import type`), relative ones as paths. */
+    const importsOf = (file: string): string[] => {
+      const text = nodeFs.readFileSync(file, "utf8");
+      const re = /^(?:import|export)\s+(?!type\b)(?:[^"';]*?from\s+)?"([^"]+)"/gm;
+      return [...text.matchAll(re)].map((m) => (m[1].startsWith(".") ? new URL(m[1], `file://${file}`).pathname : m[1]));
+    };
+    const all = new Set(walk(SRC));
+    const seen = new Set<string>();
+    const outside = new Set<string>();
+    const routes = here("../../src/routes/");
+    const queue = [routes + "termPage.tsx", routes + "terminalsPage.tsx", dir + "notify/NotifyHost.tsx", dir + "peek/PeekHost.tsx"];
+    for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const spec of importsOf(file)) {
+        const target = [`${spec}.ts`, `${spec}.tsx`, `${spec}/index.ts`].find((p) => all.has(p));
+        if (target) queue.push(target);
+        else outside.add(spec);
+      }
+    }
+    // The walk really follows imports.
+    for (const file of ["ticketStash.ts", "enginePool.ts", "useOpenTerminals.ts", "split/TermPane.tsx", "split/splitPage.ts"]) expect([...seen]).toContain(dir + file);
+    expect([...outside].filter((s) => s.startsWith("@xterm/"))).toEqual([]);
+    expect([...seen]).not.toContain(dir + "engine.ts");
   });
 });

@@ -3,7 +3,7 @@
 // itself: the same Fit action, once the host box has settled, that never asks,
 // never toasts and never sends a take that would not change the grid.
 
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -70,6 +70,8 @@ interface Over {
   streamLive?: boolean;
   startedUnix?: number;
   phone?: boolean;
+  /** React's development check: every effect runs, is cleaned up and runs again. */
+  strict?: boolean;
 }
 let over: Over;
 
@@ -120,8 +122,9 @@ function render(): void {
       />
     </QueryClientProvider>
   );
-  if (m) act(() => m!.root.render(el));
-  else m = mount(el);
+  const tree = over.strict ? <StrictMode>{el}</StrictMode> : el;
+  if (m) act(() => m!.root.render(tree));
+  else m = mount(tree);
 }
 
 const set = (patch: Over): void => {
@@ -882,6 +885,54 @@ describe("the grid follows the window: a window resize and the reader's side pan
     over = { ...over, streamGrid: { cols: 90, rows: 30 } };
     render();
     act(() => announceLayout("reader"));
+    await frame(3);
+    expect(takes()).toEqual([take(NORMAL)]);
+  });
+
+  it("a pane beside this one opened, closed or came to rest: followed once where the box stands, and in silence", async () => {
+    render();
+    // Told after the change: the box is the new one already.
+    box = { w: 440, h: 614 };
+    act(() => announceLayout("panes"));
+    await frame(3);
+    expect(takes()).toEqual([take({ w: 440, h: 614 })]);
+    expect(said).toEqual([]);
+    await frame(6);
+    await pass(1000);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("another panel's native full screen resizes the window: this one, out of sight, follows nothing", async () => {
+    render();
+    const cover = document.createElement("div");
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
+    try {
+      box = { ...WIDE };
+      resize();
+      await pass(WINDOW_SETTLE_MS);
+      await frame(4);
+      expect(takes()).toEqual([]);
+      // One that begins while a resize is still being waited for ends the wait too.
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
+      resize();
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
+      await pass(WINDOW_SETTLE_MS);
+      expect(takes()).toEqual([]);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+    }
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take(WIDE)]);
+  });
+
+  it("what is told about another terminal of the page is not this one's", async () => {
+    over = { ...over, streamGrid: { cols: 90, rows: 30 } };
+    render();
+    act(() => announceLayout("reader", "other"));
+    await frame(4);
+    expect(takes()).toEqual([]);
+    act(() => announceLayout("reader", "abcd1234"));
     await frame(3);
     expect(takes()).toEqual([take(NORMAL)]);
   });
@@ -1852,6 +1903,16 @@ describe("the first time a terminal is live after it was opened or switched to, 
     expect(takes()).toHaveLength(1);
   });
 
+  it("a kept terminal is live when its panel mounts: one take each time it is shown, also when the effects run twice", async () => {
+    for (const strict of [false, true]) {
+      over = opened({ streamLive: true, strict });
+      render();
+      await frame(6);
+      drop();
+    }
+    expect(takes()).toEqual([inline, inline]);
+  });
+
   it("opened, a grid the web owns: one take", async () => {
     over = opened({ owner: "kb-term" });
     render();
@@ -2418,5 +2479,112 @@ describe("two windows that show the same terminal never fight over its grid", ()
     await run(60);
     expect(log).toEqual([`ws-a ${dimsOf({ w: 1000, h: 700 }).cols}x${dimsOf({ w: 1000, h: 700 }).rows}`]);
     expect(session).toEqual(dimsOf({ w: 1000, h: 700 }));
+  });
+});
+
+describe("two terminals side by side on one page", () => {
+  const sizes: Record<string, { w: number; h: number }> = { left: { w: 600, h: 614 }, right: { w: 600, h: 614 } };
+  let grids: Record<string, { cols: number; rows: number }>;
+  const sent: string[] = [];
+
+  const steps: Record<string, GridActions> = {};
+  function Pane({ id }: { id: string }) {
+    steps[id] = useGridActions(
+      {
+        termId: id,
+        harness: "omp",
+        viewer: `ws-${id}`,
+        owner: null,
+        measureWindow: (font) => {
+          const px = font ?? readTermFont();
+          return { width: sizes[id].w, height: sizes[id].h, font: px, cellW: 0.6, cellH: 1.32, cell: cellAt(px) };
+        },
+        say: () => {},
+        fullscreen: false,
+        live: true,
+        canAutoFit: () => true,
+        streamGrid: () => grids[id],
+      },
+      confirmMock,
+    );
+    return null;
+  }
+  const rows = (): unknown[] => Object.entries(grids).map(([id, g]) => ({ id, ...g, grid_owner: null, stale: false }));
+  const page = (...ids: string[]): void => {
+    qc.setQueryDefaults(["terms"], { retry: false, queryFn: async () => rows() });
+    qc.setQueryData(["terms"], rows(), { updatedAt: Date.now() + 3_600_000 });
+    const el = <QueryClientProvider client={qc}>{ids.map((id) => <Pane key={id} id={id} />)}</QueryClientProvider>;
+    if (m) act(() => m!.root.render(el));
+    else m = mount(el);
+  };
+
+  beforeEach(() => {
+    sizes.left = { w: 600, h: 614 };
+    sizes.right = { w: 600, h: 614 };
+    grids = { left: { cols: 120, rows: 40 }, right: { cols: 120, rows: 40 } };
+    sent.length = 0;
+    // Two panels ask for frames here: cancelling one's leaves the other's alone.
+    const none = (): void => {};
+    vi.stubGlobal("cancelAnimationFrame", (n: number) => {
+      if (n > 0 && n <= frames.length) frames[n - 1] = none;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const id = /terms\/([^/]+)\/take-size/.exec(url)![1];
+        const b = JSON.parse(String(init.body)) as { cols: number; rows: number };
+        sent.push(`${id} ${b.cols}x${b.rows}`);
+        grids[id] = { cols: b.cols, rows: b.rows };
+        return new Response(JSON.stringify({ ...b, owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+  });
+  const dims = (id: string): string => `${id} ${dimsOf(sizes[id]).cols}x${dimsOf(sizes[id]).rows}`;
+
+  it("a text-size step in one is followed by the other, one take each: there is one size, and both bars say it", async () => {
+    page("left", "right");
+    await frame(12);
+    page("left", "right");
+    sent.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() => steps.left.font.step(1));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(FONT_STEP_MS)));
+      for (let i = 0; i < 12; i += 1) await frame();
+    } finally {
+      vi.useRealTimers();
+    }
+    const d = dimsAt(sizes.left, 15);
+    expect(sent.slice().sort()).toEqual([`left ${d.cols}x${d.rows}`, `right ${d.cols}x${d.rows}`]);
+  });
+
+  it("opening beside: the first narrows and the second opens, one take each; closing: one, for the one that stays", async () => {
+    sizes.left = { ...NORMAL };
+    page("left");
+    await frame(6);
+    sent.length = 0;
+    sizes.left = { w: 430, h: 614 };
+    page("left", "right");
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent.slice().sort()).toEqual([dims("left"), dims("right")]);
+    sent.length = 0;
+    sizes.left = { ...NORMAL };
+    page("left");
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent).toEqual([dims("left")]);
+  });
+
+  it("the divider at rest, the window's edge at rest: one take per pane", async () => {
+    page("left", "right");
+    await frame(12);
+    sent.length = 0;
+    page("left", "right");
+    sizes.left = { w: 480, h: 614 };
+    sizes.right = { w: 720, h: 614 };
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent.slice().sort()).toEqual([dims("left"), dims("right")]);
   });
 });

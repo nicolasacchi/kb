@@ -4,7 +4,7 @@
 // ONE polite announce region). The overlay is positioned over the pane's box
 // by CSS; it never sizes the pane, so tmux geometry is never renegotiated.
 
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useTermRestart } from "./TermRestartContext";
 
 export type OverlayKind = "connecting" | "reconnecting" | "expired" | "ended" | "blocked";
@@ -14,12 +14,12 @@ export interface TermStateOverlayProps {
   caption: string;
   exitCode: number | null;
   blockedReason: string | null;
-  /** True until the stream has been live once in this mount. */
+  /** True until the stream has been live once, in this panel or an earlier one of the same open terminal. */
   firstConnect: boolean;
   /** Skip the backoff now (the session's `kick()`). */
   onReconnect?: () => void;
   /** Leave the terminal (the panel's close). */
-  onBack?: () => void;
+  onBack?: (e: MouseEvent) => void;
   /** The phone type step. */
   compact: boolean;
 }
@@ -69,7 +69,7 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
   if (kind === null) return null;
   let title: string;
   let detail: string | null = null;
-  let action: { label: string; run?: () => void } | null = null;
+  let action: { label: string; run?: (e: MouseEvent) => void } | null = null;
   switch (kind) {
     case "connecting":
       title = "Connecting";

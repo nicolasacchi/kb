@@ -10,15 +10,17 @@
 //     0, then payload. Shorter than 8 bytes is a protocol error. Offsets
 //     are JS-safe integers (`< 2^53`, matching the Rust `MAX_OFFSET`).
 //     The viewer-id prefix the tap adds to S→C bodies is stripped by
-//     kb-server (`strip_s2c_id`); the browser only ever sees this shape.
+//     kb-server (`strip_s2c_id`); the browser only ever sees this shape,
+//     or, when it asked for it, a large frame compressed by kb-server
+//     (`splitDeflated`).
 //   * Server→client text: JSON `{"t": "<kind>", ...}` with unknown
 //     fields tolerated on read (newer servers stay readable). Unknown
 //     kinds are ignored by the session machine, never thrown.
-//   * Client→server: JSON `{"t": "input", "data": "<string>"}` only.
-//     Resume is the `?from=` query parameter on the WebSocket URL, not
-//     a frame; the client never sends `resumefrom`, `ping` or
-//     `takesize` frames (T12's relay pings the browser at the WS layer,
-//     which browsers answer automatically).
+//   * Client→server: JSON `{"t": "input", "data": "<string>"}`, plus the
+//     bodiless `ping`, `park` and `unpark`, each only to a tap whose `hello`
+//     said it knows them. Resume is the `?from=` query parameter on the
+//     WebSocket URL, not a frame; the client never sends `resumefrom` or
+//     `takesize` frames.
 
 export const PROTO = "kb-term/1";
 
@@ -55,6 +57,35 @@ export function decodeBinaryFrame(frame: ArrayBuffer | Uint8Array): DecodedBinar
   return { offset: Number(offsetBig), payload: bytes.subarray(8) };
 }
 
+/** Longest payload a compressed frame may declare: the tap's own frame limit. */
+const MAX_INFLATED = 1024 * 1024 + 512;
+
+/** A compressed binary frame, taken apart. */
+export interface DeflatedFrame {
+  /** Room for the plain frame: its header is written, the payload is still to come. */
+  plain: Uint8Array;
+  /** The payload part of `plain`. */
+  payload: Uint8Array;
+  /** The raw deflate data. */
+  body: Uint8Array;
+}
+
+/**
+ * Take a frame that kb-server compressed apart: the 8-byte offset with its top
+ * bit set, the length of the payload (u32, big-endian), then the payload as raw
+ * deflate. An offset never has that bit, so any other frame gives null. So does
+ * a length no frame can have: read as a plain frame it is a protocol error.
+ */
+export function splitDeflated(frame: Uint8Array): DeflatedFrame | null {
+  if (frame.length < 12 || (frame[0] & 0x80) === 0) return null;
+  const size = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(8, false);
+  if (size > MAX_INFLATED) return null;
+  const plain = new Uint8Array(8 + size);
+  plain.set(frame.subarray(0, 8));
+  plain[0] &= 0x7f;
+  return { plain, payload: plain.subarray(8), body: frame.subarray(12) };
+}
+
 /** Encode one binary frame (used by tests and the e2e fake tap). */
 export function encodeBinaryFrame(offset: number, payload: Uint8Array): Uint8Array {
   if (!Number.isSafeInteger(offset) || offset < 0) {
@@ -74,6 +105,8 @@ export interface HelloFrame {
   viewer?: string;
   /** The tap answers a client `ping` with `{t:"pong"}` (FUTERMLIVE). Absent from an older tap. */
   pong?: boolean;
+  /** The tap stops sending to a viewer that asks it to (`park`), until `unpark`. Absent from an older tap. */
+  park?: boolean;
 }
 export interface ProfileFrame {
   t: "profile"; xterm: string; serialize: string; width: string; image: string;
@@ -84,7 +117,13 @@ export interface ImageDefFrame {
   t: "imagedef"; seq: number; id: number; gen: number; sha256: string; mime: string;
   w: number; h: number; cols: number; rows: number; offset: number;
 }
-export interface SeedFrame { t: "seed"; offset: number; len: number }
+export interface SeedFrame {
+  t: "seed"; offset: number; len: number;
+  /** The newest marker this seed already covers. Absent from an older tap. */
+  mseq?: number;
+  /** Older history exists that this seed does not carry (the answer to an `unpark` that missed much). */
+  partial?: boolean;
+}
 export interface ResizeFrame { t: "resize"; seq: number; offset: number; cols: number; rows: number }
 export interface SizechangedFrame { t: "sizechanged"; seq: number; cols: number; rows: number; by: string; offset: number }
 export interface GfxresetFrame { t: "gfxreset"; seq: number; gen: number; offset: number }
@@ -142,10 +181,10 @@ export function parseTextFrame(raw: string): ServerTextFrame {
 // table is extended alongside the TS type.
 
 export const KNOWN_SERVER_KEYS: Record<string, readonly string[]> = {
-  hello: ["t", "proto", "session", "epoch", "harness", "bound_sid", "viewer", "pong"],
+  hello: ["t", "proto", "session", "epoch", "harness", "bound_sid", "viewer", "pong", "park"],
   profile: ["t", "xterm", "serialize", "width", "image", "cols", "rows", "scrollback", "scroll_on_erase_in_display", "cell_px_w", "cell_px_h", "theme"],
   imagedef: ["t", "seq", "id", "gen", "sha256", "mime", "w", "h", "cols", "rows", "offset"],
-  seed: ["t", "offset", "len"],
+  seed: ["t", "offset", "len", "mseq", "partial"],
   resize: ["t", "seq", "offset", "cols", "rows"],
   sizechanged: ["t", "seq", "cols", "rows", "by", "offset"],
   gfxreset: ["t", "seq", "gen", "offset"],
@@ -159,6 +198,8 @@ export const KNOWN_CLIENT_KEYS: Record<string, readonly string[]> = {
   input: ["t", "data"],
   resumefrom: ["t", "offset", "mseq", "epoch"],
   ping: ["t"],
+  park: ["t"],
+  unpark: ["t"],
   takesize: ["t", "cols", "rows"],
 };
 
@@ -187,4 +228,14 @@ export function encodeBinaryInput(data: Uint8Array): string {
 /** Encode the liveness probe: `{"t":"ping"}` (the cframe_ping golden). */
 export function encodePing(): string {
   return JSON.stringify({ t: "ping" });
+}
+
+/** Stop sending to this viewer: nobody looks at it. Only to a tap whose `hello` said `park`. */
+export function encodePark(): string {
+  return JSON.stringify({ t: "park" });
+}
+
+/** Start sending again: what was missed, or the current screen. */
+export function encodeUnpark(): string {
+  return JSON.stringify({ t: "unpark" });
 }

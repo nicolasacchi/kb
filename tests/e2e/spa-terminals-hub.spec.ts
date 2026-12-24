@@ -1,6 +1,6 @@
-import { test, expect, type Locator, type Page } from "./test";
+import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
-import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { fakeTermMeta, installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // HUBDOOR — the Terminals door (sixth Spine door, admitted callers only), the
 // /terminals hub list and the /term/:id redirect. Transport is the fake tap;
@@ -1015,5 +1015,239 @@ test.describe("TERMPEEK hover preview on the rail", () => {
     await page.mouse.click(pb.x + pb.width / 2, pb.y + pb.height / 2);
     await expect(page).toHaveURL(new RegExp(`/terminals/${PEEK_OTHER}$`));
     await expect(peek).toHaveCount(0);
+  });
+});
+
+// A terminal's label, pin and program title belong to the terminal: every browser shows the same ones.
+// `fakeTermMeta` is the one runner and daemon behind all the pages of a test; browser A is the test's own
+// context, browser B a second one, so nothing in B can come from A's localStorage. CHROMIUM desktop only.
+test.describe("ROAM labels, pins and program titles are the same in every browser", () => {
+  const OTHER = "t-roam-2";
+  const LABELS_KEY = "kb-term-labels";
+  type Meta = ReturnType<typeof fakeTermMeta>;
+
+  const others: BrowserContext[] = [];
+  test.afterEach(async () => {
+    await Promise.all(others.splice(0).map((c) => c.close()));
+  });
+
+  async function browserB(browser: Browser): Promise<BrowserContext> {
+    const ctx = await browser.newContext();
+    others.push(ctx);
+    return ctx;
+  }
+
+  /** Open `path` on the shared runner. `reads()` counts this page's list reads answered so far. */
+  async function open(page: Page, meta: Meta, path = "/terminals"): Promise<{ page: Page; reads: () => number }> {
+    let reads = 0;
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await columnOpen(page);
+    await installFakeTerminal(page, { total: 300, seedLines: 100, meta });
+    await page.route("**/api/terms", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [
+            row(TERM_ID, { grid_owner: "local:1", started_unix: 1760000100, ...meta.fields(TERM_ID) }),
+            row(OTHER, { grid_owner: "local:1", started_unix: 1760000200, ...meta.fields(OTHER) }),
+          ],
+        }),
+      });
+      reads += 1;
+    });
+    await page.goto(`${BASE}${path}`);
+    await page.evaluate(() => {
+      (window as unknown as { __roamDocument?: boolean }).__roamDocument = true;
+    });
+    return { page, reads: () => reads };
+  }
+
+  /** The document `open` loaded is still the one on screen: nothing reloaded it. */
+  const neverReloaded = (page: Page) => page.evaluate(() => (window as unknown as { __roamDocument?: boolean }).__roamDocument === true);
+
+  /**
+   * An event makes every page read the list again, and this one's read is answered. A PATCH a page sends
+   * because of an earlier read is on record by then.
+   */
+  async function readAgain(meta: Meta, on: { reads: () => number }): Promise<void> {
+    const before = on.reads();
+    await meta.changed(OTHER);
+    await expect.poll(on.reads, { message: "the event made the page read the list again" }).toBeGreaterThan(before);
+  }
+
+  /** A label this browser kept by itself, there before the app first runs and not put back by a reload. */
+  async function localLabel(page: Page, label: string): Promise<void> {
+    await page.addInitScript(
+      ([key, value]) => {
+        if (sessionStorage.getItem("roam-seeded") !== null) return;
+        sessionStorage.setItem("roam-seeded", "1");
+        localStorage.setItem(key, value);
+      },
+      [LABELS_KEY, JSON.stringify([[TERM_ID, label]])],
+    );
+  }
+
+  const stored = (page: Page) => page.evaluate((k) => localStorage.getItem(k), LABELS_KEY);
+  const item = (page: Page, id: string) => page.locator(`[data-testid="hub-item"][data-term="${id}"]`);
+  const nameOf = (page: Page, id: string) => item(page, id).locator(".kb-hub__name");
+  const pinOf = (page: Page, id: string) => item(page, id).locator('[data-testid="hub-pin"]');
+  const hubOrder = (page: Page) => page.locator('[data-testid="hub-item"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-term")));
+  const columnRow = (page: Page, id: string) => page.locator(`[data-testid="hub-switcher"] [data-switch-row][data-term="${id}"]`);
+
+  async function rename(page: Page, id: string, label: string): Promise<void> {
+    await item(page, id).locator('[data-testid="hub-actions-menu"]').click();
+    await item(page, id).locator('[data-testid="hub-act-rename"]').click();
+    const input = item(page, id).locator('[data-testid="hub-rename-input"]');
+    await input.fill(label);
+    await input.press("Enter");
+  }
+
+  test("a rename in one browser shows in the other without a reload: in the row, the title bar and the switchers", async ({ page, browser }) => {
+    const meta = fakeTermMeta();
+    const b = await browserB(browser);
+    await open(page, meta);
+    const { page: bHub } = await open(await b.newPage(), meta);
+    const { page: bTerm } = await open(await b.newPage(), meta, `/terminals/${TERM_ID}`);
+    await expect(nameOf(bHub, TERM_ID)).toHaveText("starting…", { timeout: 20_000 });
+    await expect(bTerm.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    await expect(columnRow(bTerm, TERM_ID).locator(".kb-hubsw__name")).toHaveText("starting…");
+    await expect(page.locator('[data-testid="hub-prefs-note"]')).toHaveText("Labels and pins are the same on every device.");
+
+    await rename(page, TERM_ID, "Release train");
+    await expect(nameOf(page, TERM_ID)).toHaveText("Release train");
+    await expect(nameOf(bHub, TERM_ID)).toHaveText("Release train");
+    await expect(nameOf(bHub, OTHER)).toHaveText("starting…");
+    await expect(bTerm.locator('[data-testid="kb-term-name"]')).toHaveText("Release train");
+    await expect(columnRow(bTerm, TERM_ID).locator(".kb-hubsw__name")).toHaveText("Release train");
+    await bTerm.locator('[data-testid="kb-term-switcher-btn"]').click();
+    await expect(bTerm.locator(`[data-testid="kb-term-switcher-row"][data-term="${TERM_ID}"] .kb-term-switcher__title`)).toHaveText("Release train");
+
+    expect(meta.patches, "one save, of the label alone").toEqual([{ id: TERM_ID, body: { label: "Release train" } }]);
+    expect(await neverReloaded(bHub), "B's list is the document it opened").toBe(true);
+    expect(await neverReloaded(bTerm), "B's terminal is the document it opened").toBe(true);
+    // Neither browser keeps a copy of its own.
+    expect(await stored(page)).toBeNull();
+    expect(await stored(bHub)).toBeNull();
+  });
+
+  test("a pin and an unpin in one browser show in the other without a reload: pressed, and the order", async ({ page, browser }) => {
+    const meta = fakeTermMeta();
+    const b = await browserB(browser);
+    await open(page, meta);
+    const { page: bHub } = await open(await b.newPage(), meta);
+    const { page: bTerm } = await open(await b.newPage(), meta, `/terminals/${TERM_ID}`);
+    const columnOrder = () => bTerm.locator('[data-testid="switch-this"] [data-switch-row]').evaluateAll((els) => els.map((e) => e.getAttribute("data-term")));
+    // Not pinned: the newest terminal leads.
+    await expect.poll(() => hubOrder(bHub), { timeout: 20_000 }).toEqual([OTHER, TERM_ID]);
+    await expect.poll(columnOrder, { timeout: 20_000 }).toEqual([OTHER, TERM_ID]);
+    await expect(pinOf(bHub, TERM_ID)).toHaveAttribute("aria-pressed", "false");
+
+    for (const [pressed, order] of [
+      ["true", [TERM_ID, OTHER]],
+      ["false", [OTHER, TERM_ID]],
+    ] as const) {
+      await pinOf(page, TERM_ID).click();
+      for (const p of [page, bHub]) {
+        await expect(pinOf(p, TERM_ID)).toHaveAttribute("aria-pressed", pressed);
+        await expect.poll(() => hubOrder(p)).toEqual(order);
+        await expect(pinOf(p, OTHER)).toHaveAttribute("aria-pressed", "false");
+      }
+      await expect.poll(columnOrder).toEqual(order);
+      await expect(columnRow(bTerm, TERM_ID).locator('[data-testid="switch-pin"]')).toHaveCount(pressed === "true" ? 1 : 0);
+    }
+    expect(meta.patches).toEqual([
+      { id: TERM_ID, body: { pinned: true } },
+      { id: TERM_ID, body: { pinned: false } },
+    ]);
+    expect(await neverReloaded(bHub)).toBe(true);
+    expect(await neverReloaded(bTerm)).toBe(true);
+  });
+
+  test("a label this browser kept is sent once and forgotten, shows in the other browser, and a reload sends nothing", async ({ page, browser }) => {
+    const meta = fakeTermMeta();
+    const { page: bHub } = await open(await (await browserB(browser)).newPage(), meta);
+    await expect(nameOf(bHub, TERM_ID)).toHaveText("starting…", { timeout: 20_000 });
+
+    await localLabel(page, "local");
+    const a = await open(page, meta);
+    await expect(nameOf(page, TERM_ID)).toHaveText("local", { timeout: 20_000 });
+    await expect(nameOf(bHub, TERM_ID)).toHaveText("local");
+    await expect.poll(() => stored(page), { message: "the browser's own copy is gone" }).toBeNull();
+    await readAgain(meta, a);
+    expect(meta.patches, "sent once").toEqual([{ id: TERM_ID, body: { label: "local" } }]);
+
+    await page.reload();
+    await expect(nameOf(page, TERM_ID)).toHaveText("local", { timeout: 20_000 });
+    await readAgain(meta, a);
+    expect(meta.patches, "the reload sent nothing").toHaveLength(1);
+    expect(await stored(page)).toBeNull();
+  });
+
+  test("the terminal's own label wins over the one this browser kept, which is dropped and never sent", async ({ page }) => {
+    const meta = fakeTermMeta();
+    meta.set(TERM_ID, { label: "from the host" });
+    await localLabel(page, "local");
+    const a = await open(page, meta);
+    await expect(nameOf(page, TERM_ID)).toHaveText("from the host", { timeout: 20_000 });
+    await expect.poll(() => stored(page), { message: "the browser's own copy is gone" }).toBeNull();
+    await readAgain(meta, a);
+    await expect(nameOf(page, TERM_ID)).toHaveText("from the host");
+    expect(meta.patches).toEqual([]);
+  });
+
+  test("a rename the server does not take shows at once, then gives the old name back and says why", async ({ page }) => {
+    const meta = fakeTermMeta();
+    meta.set(TERM_ID, { label: "old name" });
+    await open(page, meta);
+    await expect(nameOf(page, TERM_ID)).toHaveText("old name", { timeout: 20_000 });
+
+    meta.refuse(502);
+    const answer = meta.hold();
+    await rename(page, TERM_ID, "new name");
+    await expect(nameOf(page, TERM_ID)).toHaveText("new name");
+    answer();
+    await expect(page.locator('[data-kb-toast="err"] .kb-toast__msg')).toHaveText(
+      "The label was not saved, so the old one is back: the terminal runner gave no answer",
+    );
+    await expect(nameOf(page, TERM_ID)).toHaveText("old name");
+    expect(meta.patches, "one try").toEqual([{ id: TERM_ID, body: { label: "new name" } }]);
+    expect(await stored(page), "the refused label is not kept here either").toBeNull();
+  });
+
+  test("with an older runner a label stays in the browser that set it, and nothing is sent", async ({ page, browser }) => {
+    const meta = fakeTermMeta({ old: true });
+    const a = await open(page, meta);
+    const b = await open(await (await browserB(browser)).newPage(), meta);
+    await expect(nameOf(b.page, TERM_ID)).toHaveText("starting…", { timeout: 20_000 });
+    await expect(page.locator('[data-testid="hub-prefs-note"]')).toHaveText("Labels and pins stay in this browser.", { timeout: 20_000 });
+
+    await rename(page, TERM_ID, "only here");
+    await expect(nameOf(page, TERM_ID)).toHaveText("only here");
+    expect(await stored(page)).toBe(JSON.stringify([[TERM_ID, "only here"]]));
+    await readAgain(meta, a);
+    await readAgain(meta, b);
+    await expect(nameOf(page, TERM_ID)).toHaveText("only here");
+    await expect(nameOf(b.page, TERM_ID)).toHaveText("starting…");
+    expect(meta.patches).toEqual([]);
+    expect(await stored(page), "the label is still this browser's").toBe(JSON.stringify([[TERM_ID, "only here"]]));
+  });
+
+  test("a title the program sets while no panel is open names the row in both browsers at the next list read", async ({ page, browser }) => {
+    const meta = fakeTermMeta();
+    await open(page, meta);
+    const { page: bHub } = await open(await (await browserB(browser)).newPage(), meta);
+    for (const p of [page, bHub]) await expect(nameOf(p, TERM_ID)).toHaveText("starting…", { timeout: 20_000 });
+
+    meta.set(TERM_ID, { title: "Synthetic indexing run" });
+    // The list is read again because of ANOTHER terminal: a title has no event of its own.
+    await meta.changed(OTHER);
+    for (const p of [page, bHub]) {
+      await expect(nameOf(p, TERM_ID)).toHaveText("Synthetic indexing run");
+      await expect(nameOf(p, OTHER)).toHaveText("starting…");
+      expect(await neverReloaded(p)).toBe(true);
+    }
+    expect(meta.patches, "a title is never saved as a label").toEqual([]);
   });
 });

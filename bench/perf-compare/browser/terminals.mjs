@@ -137,8 +137,8 @@ export class Viewer {
     term.viewers.add(this);
   }
 
-  /** `from`, `epoch`, `mseq`: the resume coordinates of the socket's URL. */
-  async join({ from, epoch, mseq }) {
+  /** `from`, `epoch`, `mseq`: the resume coordinates of the socket's URL. `history`: the lines a full join sends at most, or null. */
+  async join({ from, epoch, mseq, history }) {
     const t = this.term;
     const resume = epoch === t.epoch && from > 0 && from <= t.head && t.head - from <= RESUME_MAX_BYTES;
     if (!resume) await t.quiescent();
@@ -147,7 +147,8 @@ export class Viewer {
     if (resume) this.replay(from, mseq);
     else {
       this.socket.text(profileFrame({ cols: t.cols, rows: t.rows }));
-      this.seed(0, false);
+      const start = history === null ? 0 : this.term.lastLines(this.term.rows + history);
+      this.seed(start, start > 0);
     }
     this.live = true;
   }

@@ -118,8 +118,8 @@ export function InputProxy(props: InputProxyProps) {
   const harnessProp = props.harness;
   const hasConfirm = props.confirm != null;
 
-  // The element at the cursor cell: after every parsed write, and whenever the box it stands in or the grid
-  // changes size (the soft keyboard, the font). Left behind, it is outside the grid, and the browser scrolls
+  // The element at the cursor cell: once per frame with parsed writes, and whenever the box it stands in or the
+  // grid changes size (the soft keyboard, the font). Left behind, it is outside the grid, and the browser scrolls
   // the terminal to its caret at the next key.
   useEffect(() => {
     const el = elRef.current;
@@ -141,7 +141,16 @@ export function InputProxy(props: InputProxyProps) {
       el.style.top = `${Math.round(s.top - v.top + b.cursorY * ch)}px`;
     };
     place();
-    const sub = termRef.current.onWriteParsed?.(place);
+    // Reads two rectangles: once per write would force a layout for each.
+    let frame = 0;
+    const placeSoon = (): void => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        place();
+      });
+    };
+    const sub = termRef.current.onWriteParsed?.(placeSoon);
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     ro?.observe(viewport);
     const screen = termRef.current.element?.querySelector(".xterm-screen");
@@ -149,6 +158,7 @@ export function InputProxy(props: InputProxyProps) {
     return () => {
       sub?.dispose();
       ro?.disconnect();
+      if (frame !== 0) cancelAnimationFrame(frame);
       if (wasStatic) viewport.style.position = prevPos;
     };
   }, [viewport, term, variant]);

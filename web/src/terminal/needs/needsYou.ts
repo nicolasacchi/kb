@@ -24,6 +24,14 @@ export interface NeedsYou {
 
 export const GENERIC_NEEDS_TEXT = "Waiting for you";
 
+/** What kind of answer is wanted, in words. */
+export const NEEDS_KIND_LABEL: Readonly<Record<NeedsKind, string>> = {
+  question: "Question",
+  plan: "Plan approval",
+  permission: "Permission",
+  attention: "Needs you",
+};
+
 /** The verb after a count of terminals: "1 needs you", "2 need you". */
 export function needWord(n: number): "needs you" | "need you" {
   return n === 1 ? "needs you" : "need you";

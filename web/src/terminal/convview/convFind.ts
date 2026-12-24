@@ -1,6 +1,7 @@
 // CVFIND - pure find over the turns the Conversation view holds. No React, no
-// fetching. The index is built once per input (the caller memoises it on the held
-// value and the tool-output opt-in); a scan walks it per query.
+// fetching. A turn is folded once for as long as its object lives (the view keeps the
+// object of a turn that did not change), so a new input folds only its new turns; a
+// scan walks the index per query.
 //
 // Keys follow the list's shipped scheme so the highlight context lines up with what
 // `ConvViewList` renders: `${turn.id}:${i}` for a text run, a thinking block or a tool
@@ -79,11 +80,24 @@ function entriesOf(turn: Turn, item: Item, i: number, includeTools: boolean): In
   }
 }
 
-function turnIndex(turn: Turn, includeTools: boolean): TurnIndex | null {
+function foldTurn(turn: Turn, includeTools: boolean): TurnIndex | null {
   const entries: IndexEntry[] = [];
   turn.items.forEach((item, i) => entries.push(...entriesOf(turn, item, i, includeTools)));
   if (entries.length === 0) return null;
   return { turnId: turn.id, ordinal: turn.ordinal, folded: entries.map((e) => foldText(e.text)).join("\n"), entries };
+}
+
+/** Turns are never changed in place, so an object's index holds for as long as the object does. */
+const withTools = new WeakMap<Turn, TurnIndex | null>();
+const withoutTools = new WeakMap<Turn, TurnIndex | null>();
+
+function turnIndex(turn: Turn, includeTools: boolean): TurnIndex | null {
+  const cache = includeTools ? withTools : withoutTools;
+  const hit = cache.get(turn);
+  if (hit !== undefined) return hit;
+  const built = foldTurn(turn, includeTools);
+  cache.set(turn, built);
+  return built;
 }
 
 /**

@@ -98,6 +98,20 @@ test("a full join gets hello, profile, the whole history, then live bytes from t
     assert.equal(daemon.openSockets, 0);
   }));
 
+test("a join that asks for a short history gets the newest lines, and hears whether there are more", () =>
+  withDaemon({}, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    for (const [history, partial] of [[50, true], [2000, undefined]]) {
+      const c = await Client.open(origin, "t1", `&history=${history}`);
+      const [, , seed, ...rest] = await c.take((f) => f.some((x) => x.t === "seed") && size(f) >= f.find((x) => x.t === "seed").len);
+      assert.deepEqual([seed.offset, seed.partial], [t1.head, partial]);
+      const got = outputOf(rest);
+      assert.ok(got.equals(t1.bytes(t1.head - got.length, t1.head)));
+      assert.equal(got.length < t1.head, partial === true);
+      await c.close();
+    }
+  }));
+
 test("a resume gets only what was missed, with the grid change in its place", () =>
   withDaemon({}, async (daemon, origin) => {
     const t1 = daemon.terminals.get("t1");

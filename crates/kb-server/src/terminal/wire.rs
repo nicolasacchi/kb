@@ -274,6 +274,28 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Write what the operator puts on a session, a label and a pin, as
+    /// options of its holder. An absent field is left as it is and an empty
+    /// label clears it; the runner cleans and cuts the label and answers
+    /// `{"label", "pinned"}`, both as they are afterwards. An older runner
+    /// answers `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
+    /// Search one text in the screen and the scroll-back of every session
+    /// (SEARCH); the runner answers [`TermSearchReply`]. An older
+    /// runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// The text: 2 to 200 characters, no control character.
+        text: String,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -467,6 +489,10 @@ pub enum RunnerRequest {
         /// Newest marker sequence the client applied; absent = 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
+        /// Most history lines a full join sends; absent = all of them. An
+        /// older runner answers `bad-request` (unknown field `history`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<u32>,
     },
 }
 
@@ -667,6 +693,48 @@ impl std::fmt::Debug for TermExecReply {
     }
 }
 
+// The answer of `POST /api/terms/search`, exactly the runner's `search` data
+// (`kb-term`'s `SearchData`): the terminals with a hit, and how many
+// terminals were searched and how many were not. (Plain comments: ts-rs
+// would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchReply {
+    pub terms: Vec<TermSearchTerm>,
+    pub searched: u32,
+    pub skipped: u32,
+}
+
+// One terminal of a `TermSearchReply`: at most five lines, newest first;
+// `more` when older lines hold the text too.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchTerm {
+    pub id: String,
+    pub hits: Vec<TermSearchHit>,
+    pub more: bool,
+}
+
+// One line that holds the text, cut around it, and how many lines above the
+// last line with text it is.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchHit {
+    pub text: String,
+    pub from_end: u32,
+}
+
+// A hand-written Debug: the derived one would print a terminal's text into
+// any log line or panic message that formats this value.
+impl std::fmt::Debug for TermSearchHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermSearchHit")
+            .field("text_bytes", &self.text.len())
+            .field("from_end", &self.from_end)
+            .finish()
+    }
+}
+
 /// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
 /// `FsTailData`; unknown fields are tolerated so a newer runner stays
 /// readable. `lines` is the transcript's own text, unscrubbed: it must go
@@ -801,6 +869,24 @@ pub struct SessionInfo {
     /// The terminal's renderer; present only for a `fullscreen` terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. Mirrors `kb-term`'s
+/// type: the three fields are absent from a row when they are not known (a
+/// stale socket, an older runner), `null` and `false` when known and unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it.
+    pub pinned: bool,
+    /// The title the program set on its own terminal (at most 120
+    /// characters).
+    pub title: Option<String>,
 }
 
 #[cfg(test)]
@@ -855,6 +941,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_stream_resume.json"),
             ),
             (
+                "req_stream_history",
+                include_str!("../../../kb-term/tests/golden/req_stream_history.json"),
+            ),
+            (
                 "req_take_size",
                 include_str!("../../../kb-term/tests/golden/req_take_size.json"),
             ),
@@ -881,6 +971,18 @@ mod tests {
             (
                 "req_exists",
                 include_str!("../../../kb-term/tests/golden/req_exists.json"),
+            ),
+            (
+                "req_set_meta",
+                include_str!("../../../kb-term/tests/golden/req_set_meta.json"),
+            ),
+            (
+                "req_set_meta_pin",
+                include_str!("../../../kb-term/tests/golden/req_set_meta_pin.json"),
+            ),
+            (
+                "req_search",
+                include_str!("../../../kb-term/tests/golden/req_search.json"),
             ),
             (
                 "req_upload",
@@ -958,6 +1060,10 @@ mod tests {
                 "session_info",
                 include_str!("../../../kb-term/tests/golden/session_info.json"),
             ),
+            (
+                "session_info_meta",
+                include_str!("../../../kb-term/tests/golden/session_info_meta.json"),
+            ),
         ]
     }
 
@@ -1008,6 +1114,16 @@ mod tests {
         let data: ExistsData = serde_json::from_str(golden).expect("exists_data golden");
         assert_eq!(data, ExistsData { exists: true });
         assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+    }
+
+    #[test]
+    fn search_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/search_data.json").trim_end();
+        let data: TermSearchReply = serde_json::from_str(golden).expect("search_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.terms[0].hits[0].from_end, 12);
+        // A hit is a terminal's text: no formatted value may carry it.
+        assert!(!format!("{data:?}").contains("refused"));
     }
 
     #[test]
@@ -1335,6 +1451,7 @@ mod tests {
                 assert_eq!(infos.len(), 1);
                 assert_eq!(infos[0].id, "abcd1234");
                 assert_eq!(infos[0].harness, Some(Harness::Omp));
+                assert_eq!(infos[0].meta, None, "an older runner does not know them");
             }
             RunnerReply::Err { .. } => panic!("must not err"),
         }

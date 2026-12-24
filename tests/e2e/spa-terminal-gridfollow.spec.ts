@@ -95,6 +95,8 @@ test.describe("GRIDFOLLOW the terminal's text size, desktop 1280x720", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
   test("three quick clicks of Larger text move the readout at once and send ONE take, for fewer columns; the size is stored once it is taken", async ({ page }) => {
+    // The side panel is the strip already: at 18 px an open one would give the terminal its room, and the grid follow that.
+    await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-mini", "1"));
     const stats = await open(page, { held: true });
     await page.waitForTimeout(SETTLE_MS);
     expect(takes(stats), "opening a terminal a local attach holds takes nothing").toEqual([]);

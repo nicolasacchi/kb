@@ -2,8 +2,10 @@
 //
 // No React, no DOM, no clock: the join of terminal rows with live-session rows,
 // the row order, the filters and the one URL builder/parser for `/terminals`.
-// Labels, pins and remembered names arrive as plain arguments (see termPrefs.ts
-// for the browser storage). Nothing here fetches anything.
+// A row's own label, pin and program title are the server's and always win. The
+// browser-local ones and the remembered names arrive as plain arguments (see
+// termPrefs.ts): a local label or pin speaks for a row that has none, a
+// remembered title for a row that lacks the field. Nothing here fetches anything.
 //
 // A row carries two readings of the same daemon facts: `tier` is the ORDER
 // (a pin is a tier), `run` is what the terminal is doing (a pin is not a run
@@ -66,6 +68,7 @@ export interface HubUrlInput {
 }
 
 export interface HubPrefs {
+  /** Browser-local labels and pins: for a runner that does not keep them, or not moved to it yet. */
   labels: Readonly<Record<string, string>>;
   pins: ReadonlySet<string>;
   /** Automatic names this browser remembers, by term id. */
@@ -136,7 +139,8 @@ const TIER_RANK: Readonly<Record<HubTier, number>> = {
   ended: 4,
 };
 
-function cwdProject(cwd: string): string {
+/** Basename of a directory, "/" for the root. */
+export function cwdProject(cwd: string): string {
   // `listTerms` already fills a stale row's null cwd with "" (normalizeTermRow);
   // this guard keeps a row from any other source from crashing every page.
   if (typeof cwd !== "string") return "/";
@@ -178,9 +182,9 @@ export function joinHub(
     const term = coerceTermFacts(given);
     const sid = term.session_id ?? null;
     const lv = sid !== null ? (bySid.get(sid) ?? null) : null;
-    const rawLabel = own(prefs.labels, term.id);
-    const label = rawLabel !== undefined && rawLabel !== "" ? rawLabel : null;
-    const pinned = prefs.pins.has(term.id);
+    // A local copy is forgotten once the server has it, so one that is left speaks where the server has none.
+    const label = term.label || own(prefs.labels, term.id) || null;
+    const pinned = term.pinned === true || prefs.pins.has(term.id);
     const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
     // Ended, for every surface and every reading of the row = the pane died or its holder does
     // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
@@ -203,6 +207,7 @@ export function joinHub(
       harness: term.harness,
       cwd: term.cwd,
       started: term.started_unix,
+      programTitle: term.title,
       remembered: own(prefs.names, term.id),
     });
     const needsSince =

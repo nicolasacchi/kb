@@ -32,6 +32,9 @@ vi.mock("./hub/termPrefs", () => ({ rememberOscTitle: h.remember }));
 
 import { TermHeader, sameTitle, type BarAct } from "./TermHeader";
 import { statusChips } from "./statusChips";
+import type { TermRow } from "../api/terms";
+import { mkTerm } from "./hub/switchTestKit";
+import { editsOf } from "./termEdits";
 import { PhoneTitleBar, markFor } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
 import { FindNote } from "./FindNote";
@@ -1460,6 +1463,17 @@ describe("TERMUI: the program title is remembered per terminal", () => {
     rerender(tree("t1", false, "Write the tests", { sid: "s-1" }));
     expect(h.remember.mock.calls[1]).toEqual(["t1", "Write the tests", "s-1"]);
     expect(h.remember).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells the list row at once where the runner reports titles, once per title and not per spinner step", () => {
+    editsOf(QC).titles.set("t9", { title: "Old task", sid: "s-9", read: 0, noted: 0, saved: true });
+    QC.setQueryData(["terms"], [mkTerm("t9", { session_id: "s-9", title: "Old task" })]);
+    const row = () => QC.getQueryData<TermRow[]>(["terms"])![0];
+    const { rerender } = mountIn("t9", false, "\u2810 New task", { sid: "s-9" });
+    const told = row();
+    expect(told.title).toBe("New task");
+    rerender(tree("t9", false, "\u2819 New task", { sid: "s-9" }));
+    expect(row()).toBe(told);
   });
 
   it("a presumed binding (the server's folder guess) vouches for nothing: the session id passed is null", () => {
