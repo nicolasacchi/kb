@@ -8,7 +8,7 @@
 /// Classify access at `(line, col)` (1-based line, 0-based col) for a
 /// reference token. `None` when unsure or the language isn't covered.
 pub fn access_at(lang_id: &str, source: &[u8], line: u32, col: u32) -> Option<&'static str> {
-    let (tree, _) = crate::lang::parse(lang_id, source).ok()?;
+    let tree = crate::lang::parse(lang_id, source).ok()?;
     let root = tree.root_node();
     let point = tree_sitter::Point {
         row: (line.saturating_sub(1)) as usize,
