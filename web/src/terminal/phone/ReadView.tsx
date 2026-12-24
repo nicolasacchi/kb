@@ -1,7 +1,10 @@
 // T17 — the Read view: native scrolling and native text selection over a
 // snapshot of the panel's own xterm buffer (no round trip, so it works on
 // a bad network). The snapshot is taken when Read opens and again on
-// "Refresh"; it never follows the stream by itself.
+// "Refresh"; it never follows the stream by itself. One exception: a
+// terminal that holds only its newest lines fetches the older ones when Read
+// opens, and the snapshot is taken again when they are there. Until then the
+// caption, Find and Copy all say what they cover.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "../../lib/toast";
@@ -13,6 +16,7 @@ import {
   snapshotLines,
   type ReadBuffer,
 } from "./readText";
+import { coverage, useWholeHistory, type HistoryState } from "../shortHistory";
 import { takePressedLine } from "./pressedLine";
 import { ReadFindBar } from "./ReadFindBar";
 
@@ -23,11 +27,17 @@ export interface ReadViewProps {
   read: () => ReadBuffer;
   fontSize: number;
   cols: number;
+  /** How much of its history the terminal holds (default: all of it). */
+  history?: HistoryState;
+  /** The history is short: fetch the rest. */
+  onNeedHistory?: () => void;
   onWatch: () => void;
 }
 
 interface Snapshot {
   lines: string[];
+  /** The terminal held all of its history when this was taken. */
+  whole: boolean;
   /** Rows the line cap cut off the front (a buffer row minus this is a `lines` index). */
   dropped: number;
   /** Copy all: the same rows with soft-wrapped continuations joined back. */
@@ -35,12 +45,13 @@ interface Snapshot {
   at: string;
 }
 
-function take(read: () => ReadBuffer): Snapshot {
+function take(read: () => ReadBuffer, whole: boolean): Snapshot {
   const buf = read();
   const { lines, dropped } = snapshotLines(buf, { max: MAX_LINES });
   return {
     lines,
     dropped,
+    whole,
     copy: bufferToCopyText(buf, { max: MAX_LINES }),
     at: new Date().toTimeString().slice(0, 8),
   };
@@ -90,8 +101,8 @@ function renderLines(lines: string[]): ReactNode[] {
   return out;
 }
 
-export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
-  const [snap, setSnap] = useState<Snapshot>(() => take(read));
+export function ReadView({ read, fontSize, cols, history = "whole", onNeedHistory, onWatch }: ReadViewProps) {
+  const [snap, setSnap] = useState<Snapshot>(() => take(read, history === "whole"));
   const scroller = useRef<HTMLDivElement | null>(null);
   const text = useRef<HTMLPreElement | null>(null);
   const [copied, setCopied] = useState(false);
@@ -100,12 +111,32 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
   // FUPHONELINKS — the row a long press opened Read on, used for the first snapshot only.
   const target = useRef<number | null | undefined>(undefined);
   if (target.current === undefined) target.current = takePressedLine();
+  /** Height below the view's top to keep when older lines are put in above. */
+  const keep = useRef<number | null>(null);
+  useWholeHistory(history, true, {
+    need: () => onNeedHistory?.(),
+    rows: () => read().length,
+    arrived: () => {
+      const el = scroller.current;
+      keep.current = el ? el.scrollHeight - el.scrollTop : null;
+      setCopied(false);
+      setSnap(take(read, true));
+    },
+  });
+  // What this snapshot covers: an older one stays short until it is taken again.
+  const covered: HistoryState = snap.whole ? "whole" : history === "whole" ? "short" : history;
 
   // Start (and restart after Refresh) scrolled to the newest line, except the
   // first snapshot of a long press: centred on the pressed row.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    const below = keep.current;
+    keep.current = null;
+    if (below !== null) {
+      el.scrollTop = el.scrollHeight - below;
+      return;
+    }
     const line = target.current;
     target.current = null;
     const pre = text.current;
@@ -145,6 +176,11 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
       <div className="kb-term-read__bar">
         <span className="kb-term-read__caption" data-testid="kb-term-read-caption">
           Snapshot at {snap.at}
+          {covered !== "whole"
+            ? `, ${coverage(covered)}`
+            : snap.dropped > 0
+              ? `, last ${MAX_LINES.toLocaleString("en-US")} lines only`
+              : null}
         </span>
         <button
           type="button"
@@ -152,7 +188,7 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
           data-testid="kb-term-read-refresh"
           onClick={() => {
             setCopied(false);
-            setSnap(take(read));
+            setSnap(take(read, history === "whole"));
           }}
         >
           Refresh
@@ -172,7 +208,7 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
           data-testid="kb-term-read-copy"
           onClick={copyAll}
         >
-          {copied ? "Copied" : "Copy all"}
+          {copied ? (snap.whole ? "Copied" : `Copied ${coverage("short")}`) : "Copy all"}
         </button>
         <button
           type="button"
@@ -187,6 +223,7 @@ export function ReadView({ read, fontSize, cols, onWatch }: ReadViewProps) {
         <ReadFindBar
           getText={() => text.current?.textContent ?? ""}
           rev={snap}
+          history={covered}
           scroller={scroller}
           pre={text}
           onClose={() => setFindOpen(false)}

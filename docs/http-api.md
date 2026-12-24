@@ -2961,7 +2961,8 @@ POST   /api/terms/{id}/viewer-close         Body `{}`. Closes the
 GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             stream upgrade (T12).
                                             `?ticket=<t>&from=<offset>
-                                            &epoch=<e>&mseq=<n>` (all
+                                            &epoch=<e>&mseq=<n>
+                                            &history=<lines>` (all
                                             optional except ticket). A
                                             resume carries the tap
                                             epoch the client's last
@@ -2970,12 +2971,21 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             and the newest marker seq it
                                             applied (`mseq`: decimal, at
                                             most 2^53-1; 0/absent =
-                                            none). The relay forwards
-                                            them to the runner's
+                                            none). `history` is the most
+                                            history lines a full join
+                                            sends (decimal, below 2^32;
+                                            absent = all of them), with
+                                            or without `from`; a seed
+                                            that left lines out carries
+                                            `partial: true`. The relay
+                                            forwards them to the runner's
                                             `stream` request (`{id, from,
-                                            epoch?, mseq?}`, both new
-                                            keys optional and omitted
-                                            when absent) and the runner
+                                            epoch?, mseq?, history?}`,
+                                            the last three omitted when
+                                            absent; a runner that does
+                                            not know `history` is asked
+                                            again without it) and the
+                                            runner
                                             puts them into the tap's
                                             `ResumeFrom`: the tap
                                             resumes from its ring only
@@ -2999,7 +3009,8 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             (403) -> missing ticket /
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
-                                            `epoch`/`mseq` parse (400)
+                                            `epoch`/`mseq`/`history`
+                                            parse (400)
                                             -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;

@@ -232,6 +232,9 @@ describe("terms API", () => {
     expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, true)).toBe(`${base}&deflate=1`);
     expect(wsUrl("t1", "tick", 5, "e1", 7, "phone", true)).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone&deflate=1`);
     expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, false)).toBe(base);
+    // The short history goes on a resume too, which may still end in a full join.
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, undefined, false, 2000)).toBe(`${base}&history=2000`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7, "phone", true, 2000)).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone&history=2000&deflate=1`);
   });
 
   it("wsUrl derives scheme and host from a non-empty daemon base", () => {

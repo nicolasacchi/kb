@@ -486,6 +486,25 @@ export async function waitDone(page: Page, marker = "DONE", timeout = 120_000): 
   return last;
 }
 
+/**
+ * waitDone, after the reader scrolled to the top: a panel opens with the last 2,000 lines and
+ * fetches the older ones there.
+ */
+export async function waitDoneWithOlder(page: Page): Promise<string> {
+  await waitDone(page);
+  await page.evaluate(() => {
+    const host = document.querySelector("[data-kb-term]") as unknown as { __kbTerm: { scrollToTop(): void } };
+    host.__kbTerm.scrollToTop();
+  });
+  await expect
+    .poll(async () => ((await readNormalBuffer(page)) ?? "").split("\n").some((l) => l.startsWith("L000001")), {
+      timeout: 60_000,
+      intervals: [500, 1000],
+    })
+    .toBe(true);
+  return waitDone(page);
+}
+
 export interface Expected {
   total: number;
   seed: number;

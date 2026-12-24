@@ -263,12 +263,12 @@ describe("TermSession", () => {
       return h.urls.map((u) => new URL(u).search);
     };
     expect(await queries("phone")).toEqual([
-      "?ticket=tick-1&profile=phone",
+      "?ticket=tick-1&profile=phone&history=2000",
       "?ticket=tick-2&from=105&epoch=E1&profile=phone",
       "?ticket=tick-3&profile=phone",
     ]);
     expect(await queries()).toEqual([
-      "?ticket=tick-1",
+      "?ticket=tick-1&history=2000",
       "?ticket=tick-2&from=105&epoch=E1",
       "?ticket=tick-3",
     ]);
@@ -1634,6 +1634,102 @@ describe("markers a resume repeats", () => {
   });
 });
 
+describe("a short history", () => {
+  const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null };
+  const asks = (url: string): Array<string | null> => {
+    const q = new URL(url).searchParams;
+    return [q.get("from"), q.get("history")];
+  };
+
+  function joined(s: FakeSocket, partial: boolean): void {
+    s.pushText(HELLO);
+    s.pushText(PROFILE);
+    s.pushText({ t: "seed", offset: 105, len: 5, ...(partial ? { partial: true } : {}) });
+    s.pushBinary(105, "hello");
+  }
+
+  /** A new session whose first seed left older lines out. */
+  async function short() {
+    const seen: string[] = [];
+    const h = setup({ callbacks: { onHistory: (x) => seen.push(x) } });
+    h.session.start();
+    await flush();
+    joined(h.sockets[0], true);
+    await flush();
+    return { h, seen };
+  }
+
+  it("is asked for until all of it is fetched; from then on every join asks for all of it", async () => {
+    const { h, seen } = await short();
+    expect(asks(h.urls[0])).toEqual([null, "2000"]);
+    expect(seen).toEqual(["short"]);
+    // A resume can end in a full join: that one would be short as well.
+    h.sockets[0].closeFromServer(1006);
+    h.fire(250);
+    await flush();
+    expect(asks(h.urls[1])).toEqual(["105", "2000"]);
+    h.sockets[1].pushText(HELLO);
+
+    h.session.loadHistory();
+    h.session.loadHistory();
+    await flush();
+    expect(seen).toEqual(["short", "loading"]);
+    expect(h.sockets[1].closeCodes).toEqual([1000]);
+    expect(h.sockets).toHaveLength(3);
+    expect(asks(h.urls[2])).toEqual([null, null]);
+    joined(h.sockets[2], false);
+    await flush();
+    expect(seen).toEqual(["short", "loading", "whole"]);
+
+    // A gap: the next join starts over.
+    h.sockets[2].pushBinary(999, "far");
+    h.fire(500);
+    await flush();
+    expect(asks(h.urls[3])).toEqual([null, null]);
+  });
+
+  it("changes only once the seed is parsed, after the reader's place is restored", async () => {
+    const seen: string[] = [];
+    const h = setup({ callbacks: { onSeeded: () => void seen.push("seeded"), onHistory: (x) => void seen.push(x) } });
+    let parsed: () => void = () => {};
+    h.sink.write = (_data, done) => {
+      parsed = done;
+    };
+    h.session.start();
+    await flush();
+    joined(h.sockets[0], true);
+    await flush();
+    expect(seen).toEqual([]);
+    parsed();
+    await flush();
+    expect(seen).toEqual(["seeded", "short"]);
+  });
+
+  it("is whole once the program has cleared it: there is nothing left to fetch", async () => {
+    const { h, seen } = await short();
+    h.session.historyCleared();
+    h.session.loadHistory();
+    await flush();
+    expect(seen).toEqual(["short", "whole"]);
+    expect(h.sockets).toHaveLength(1);
+    // What was printed since is all in this terminal: a later full join must not cut it.
+    h.sockets[0].pushBinary(999, "far");
+    h.fire(250);
+    await flush();
+    expect(asks(h.urls[1])).toEqual([null, null]);
+  });
+
+  it("does not stay on its way when the terminal ends before it comes", async () => {
+    const { h, seen } = await short();
+    h.session.loadHistory();
+    await flush();
+    h.sockets[1].pushText(HELLO);
+    h.sockets[1].pushText({ t: "exit", seq: 1, code: 0, offset: 105 });
+    await flush();
+    expect(seen).toEqual(["short", "loading", "short"]);
+  });
+});
+
 describe("compressed frames", () => {
   const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null };
 
@@ -1685,7 +1781,7 @@ describe("compressed frames", () => {
     h.fire(250);
     await flush();
     expect(h.urls.map((u) => new URL(u).search)).toEqual([
-      "?ticket=tick-1&deflate=1",
+      "?ticket=tick-1&history=2000&deflate=1",
       "?ticket=tick-2&from=105&epoch=E1&mseq=1&deflate=1",
     ]);
   });
@@ -1715,7 +1811,8 @@ describe("compressed frames", () => {
     expect(s.closeCodes).toEqual([1000]);
     h.fire(250);
     await flush();
-    expect(new URL(h.urls[1]).search).toBe("?ticket=tick-2");
+    // No seed came whole, so it still asks for the short history.
+    expect(new URL(h.urls[1]).search).toBe("?ticket=tick-2&history=2000");
   });
 
   it("a declared length no frame can have is refused before any room is made for it", async () => {

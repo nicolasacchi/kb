@@ -42,6 +42,7 @@ import { profileMatchesBundle } from "./pins";
 import { installReplyGuards } from "./replyGuards";
 import { readScreenReader } from "./screenReaderPref";
 import { TermSession, type SessionState } from "./session";
+import type { HistoryState } from "./shortHistory";
 import { scrollKey } from "./termWheel";
 import { readTheme } from "./theme";
 import { mintOrTake } from "./ticketStash";
@@ -75,6 +76,8 @@ export interface EngineFacts {
   viewer: string | null;
   /** The view is scrolled up. */
   behind: boolean;
+  /** How much of its history the terminal holds. */
+  history: HistoryState;
   /** The stream was live once: a connection that is made now is not the first. */
   everLive: boolean;
   /** Kept out of sight, or shown again a moment ago and reconnecting: not worth telling the reader yet. */
@@ -104,6 +107,7 @@ export const IDLE_FACTS: EngineFacts = {
   progTitle: "",
   viewer: null,
   behind: false,
+  history: "whole",
   everLive: false,
   quiet: false,
   transient: null,
@@ -185,6 +189,24 @@ function remeasureLetters(term: Terminal): void {
   term.options.wordSeparator = own;
 }
 
+/**
+ * Tell when the program clears its scroll-back: ED 3 on the normal screen, or a full reset. xterm does
+ * the clearing itself. A fake terminal in a test may have a parser without these hooks.
+ */
+function onHistoryCleared(term: Terminal, cleared: () => void): void {
+  if (typeof term.parser?.registerCsiHandler !== "function") return;
+  for (const id of [{ final: "J" }, { prefix: "?", final: "J" }]) {
+    term.parser.registerCsiHandler(id, (params) => {
+      if (params[0] === 3 && term.buffer.active.type === "normal") cleared();
+      return false;
+    });
+  }
+  term.parser.registerEscHandler({ final: "c" }, () => {
+    cleared();
+    return false;
+  });
+}
+
 let parking: HTMLElement | null = null;
 /** Where the elements of terminals nobody sees wait. In the document: xterm opens only there. */
 function parkingBox(): HTMLElement {
@@ -219,6 +241,8 @@ export class TermEngine implements PooledEngine {
   private typedAt = 0;
   /** Rows above the bottom to go back to once a full join has brought the older history. */
   private returnTo: number | null = null;
+  /** Somebody reads the history and it was short: fetch the rest as soon as the stream is live. */
+  private wantsHistory = false;
   /** Drops a link that waits for its double-click interval. */
   private cancelOpen: (() => void) | null = null;
   private unbindLinks: (() => void) | null = null;
@@ -280,6 +304,11 @@ export class TermEngine implements PooledEngine {
           this.patch({ progTitle: "" });
         },
         onSeeded: () => this.onSeeded(),
+        onHistory: (history) => {
+          this.patch({ history });
+          if (history === "whole") this.wantsHistory = false;
+          else if (history === "short") this.fetchHistorySoon();
+        },
         onSizeChanged: (cols, rows, by) => this.caption(`grid ${cols}x${rows} by ${by}`, TRANSIENT_MS),
         onClipboard: (dataB64) => this.writeClipboard(`c;${dataB64}`),
         onViewer: (viewer) => this.patch({ viewer }),
@@ -374,6 +403,7 @@ export class TermEngine implements PooledEngine {
       }
     }
     this.view = null;
+    this.wantsHistory = false;
     this.stopTimers();
     this.patch({ transient: null, quiet: false });
   }
@@ -409,6 +439,12 @@ export class TermEngine implements PooledEngine {
   /** "Reconnect now". */
   reconnect(): void {
     this.session.kick();
+  }
+
+  /** Fetch the older lines a short history left out; `history` in the facts says how far that is. */
+  loadHistory(): void {
+    this.wantsHistory = true;
+    this.fetchHistory();
   }
 
   // ------------------------------------------------------------ the pool's side
@@ -532,6 +568,7 @@ export class TermEngine implements PooledEngine {
     // `term.ended` refreshes the list too, but not while the event stream is down or for a terminal gone on a reconnect.
     if (s.phase === "ended" && prev.phase !== "ended") this.view?.refreshTerms();
     if (s.phase === "live") this.pictures?.markLive();
+    if (s.phase === "live" && prev.phase !== "live") this.fetchHistorySoon();
     if (s.phase === "sleeping" && this.parked) noteAsleep(this);
   }
 
@@ -575,15 +612,28 @@ export class TermEngine implements PooledEngine {
     if (term && back !== null) term.scrollToLine(Math.max(0, term.buffer.active.baseY - back));
   }
 
+  /** Not from inside the session: fetching replaces the connection it is busy with. */
+  private fetchHistorySoon(): void {
+    if (this.wantsHistory) queueMicrotask(() => this.fetchHistory());
+  }
+
+  private fetchHistory(): void {
+    const term = this.terminal;
+    if (!this.wantsHistory || this.view === null || term === null) return;
+    if (this.facts.history !== "short" || this.stream.phase !== "live") return;
+    this.wantsHistory = false;
+    const buf = term.buffer.active;
+    this.returnTo = buf.baseY - buf.viewportY;
+    this.beQuiet();
+    this.session.loadHistory();
+  }
+
   private onScrolled(term: Terminal): void {
     const buf = term.buffer.active;
     this.patch({ behind: scrolledUp(buf) });
     if (buf.type !== "normal" || buf.baseY === 0 || buf.viewportY > 0) return;
     // At the top of a history that was cut short: fetch all of it.
-    if (this.view === null || !this.session.isPartial() || this.stream.phase !== "live") return;
-    this.returnTo = buf.baseY;
-    this.beQuiet();
-    this.session.rejoinFull();
+    if (this.view !== null && this.facts.history === "short") this.loadHistory();
   }
 
   private writeClipboard(data: string): void {
@@ -716,6 +766,7 @@ export class TermEngine implements PooledEngine {
       this.writeClipboard(data);
       return true;
     });
+    onHistoryCleared(term, () => this.session.historyCleared());
     // ALTSCREEN1: parser-derived alt/mouse state (module-local, never TanStack); the hint says how
     // to select once a full-screen program has taken the mouse (desktop only, once per terminal).
     this.alt = attachAltState(term, (s) => {

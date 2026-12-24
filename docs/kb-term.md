@@ -371,6 +371,18 @@ seed was taken at.
 - **A join prefers silence but does not insist on it.** It first waits for 50 ms
   without output. A program that never pauses that long is joined after 250 ms, as
   soon as all the other conditions hold. The seed is just as exact then.
+- **A viewer can ask for a short history.** `history` in `viewer-open` is the most
+  history lines its full joins send (on a resume it counts only if that ends in a full
+  join). The seed then holds the newest lines and says `partial: true`, but only when
+  there are more. `profile.scrollback` stays the same, so a client keeps its terminal
+  when it fetches the rest. Without the field a viewer gets all the history, as before:
+  up to 50,000 lines, 20,000 with the phone profile. `kb-term attach` never asks for less.
+- **Older parts on the way:** a daemon or runner that does not know `history` sends or
+  gets no such field, and the viewer gets all the history. An older runner refuses the
+  field, so kb-server asks it once more without it. A running terminal keeps the tap it
+  was started with, and an older tap closes the connection on the field before it sends a
+  byte. The runner then joins once more without it, and remembers that for as long as this
+  tap lives.
 - **The seed is sent at the viewer's pace,** in 64 KiB steps that stop while the
   socket is full and go on when it drains. Markers and live bytes wait behind it.
   The seed does not count as lag, and until the viewer has caught up after it the
@@ -419,8 +431,8 @@ seed was taken at.
     other viewer, and one that never had its whole seed, gets the current screen:
     `resize` with the current grid (`seq: 0`), one `imagedef` per picture
     (`seq: 0`), then a `seed` with about 2,000 lines of history and
-    `partial: true`. `partial` means older history exists that this terminal does
-    not have; a full join brings it. An unpark without a park does nothing.
+    `partial: true` if there is more. `partial` means older history exists that this
+    terminal does not have; a full join brings it. An unpark without a park does nothing.
   - The current screen waits for the same quiescent point as a join. If that is not
     reached the tap answers `error{busy}` and closes, and the client resumes by
     offset. A park during that wait returns to silence.
@@ -479,8 +491,20 @@ seed was taken at.
 - **Quiet viewers:** a tap that says `park: true` in `hello` is told `{"t":"park"}` when
   its terminal leaves the screen, and `{"t":"unpark"}` when it is back. It sends nothing in
   between, so that socket may stay open until the terminal is let go of. When much was
-  missed it answers with the current screen and a short history; the rest is fetched when
-  you scroll to the top.
+  missed it answers with the current screen and a short history.
+- **Newest lines first:** a terminal is opened with its screen and the last 2,000 lines
+  (`history=2000` on the socket URL), on the desktop and on the phone, so the first screen
+  does not wait for the whole history. The older lines are fetched when somebody reads
+  them: when you scroll to the top, open Find, or open the phone's Read view (and so Copy
+  all). That is a new full join, and the view returns to the row it was at. Until they are
+  there, Find counts "3+ matches in the last 2,000 lines, loading the rest", Read says the
+  same under its time, and a copy is labelled "Copied last 2,000 lines only". Then the
+  search is made again and the snapshot is taken again by themselves. Once a terminal has
+  its whole history, its later full joins ask for all of it, until the terminal is let go
+  of. A terminal that comes back after a long absence is treated the same way. When the
+  program clears its history (`CSI 3 J` on the normal screen, or a reset) nothing is
+  missing any more. A terminal that ends while it holds the last 2,000 lines keeps those;
+  closing it and opening it again brings the rest.
 - **Refusal captions:** the relay close reasons are `idle` (1001), `slow consumer`
   (1013) and `service restart` (1012) and the reconnect caption names them; a bare
   1001 with no reason is a plain reconnect, not "idle". A

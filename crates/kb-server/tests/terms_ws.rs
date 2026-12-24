@@ -1441,7 +1441,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         addr,
         TERM_ID,
         &ticket,
-        Some("1234&epoch=0123abcd&mseq=7"),
+        Some("1234&epoch=0123abcd&mseq=7&history=2000"),
         &origin_header(addr),
         None,
     )
@@ -1471,13 +1471,25 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         "{}",
         reqs[0]
     );
+    assert_eq!(
+        reqs[0].get("history"),
+        Some(&serde_json::json!(2000)),
+        "{}",
+        reqs[0]
+    );
     drop(ws);
 
     // A malformed epoch / mseq is a 400 before any upstream work and
     // leaves the ticket usable.
     let ticket = mint_ticket(addr, TERM_ID, None).await;
     let conns_before = fake.conns.load(Ordering::SeqCst);
-    for bad in ["5&epoch=a%20b", "5&epoch=", "5&mseq=-1", "5&mseq=x"] {
+    for bad in [
+        "5&epoch=a%20b",
+        "5&epoch=",
+        "5&mseq=-1",
+        "5&mseq=x",
+        "5&history=all",
+    ] {
         let (status, _text) = ws_http_get(
             addr,
             TERM_ID,

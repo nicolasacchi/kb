@@ -1284,6 +1284,8 @@ async fn connect_tap(
         viewer: viewer.to_string(),
         profile: crate::wire::Profile::Desktop,
         resume,
+        // The outer terminal's own scrollback is filled once, by the seed.
+        history: None,
     };
     let body = serde_json::to_string(&msg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;

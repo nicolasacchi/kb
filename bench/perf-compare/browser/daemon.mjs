@@ -328,6 +328,7 @@ export class MockDaemon {
     });
     viewer = new Viewer(term, socket, { park: this.park });
     const number = (name) => Number(url.searchParams.get(name) ?? 0);
-    void viewer.join({ from: number("from"), epoch: url.searchParams.get("epoch"), mseq: number("mseq") });
+    const history = url.searchParams.has("history") ? number("history") : null;
+    void viewer.join({ from: number("from"), epoch: url.searchParams.get("epoch"), mseq: number("mseq"), history });
   }
 }

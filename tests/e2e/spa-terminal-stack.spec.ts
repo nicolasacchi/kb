@@ -19,7 +19,7 @@ import {
   beat, bindSession, collectPageErrors, decodeStream, holdGrid, holderDir, idleHarness, keepBound,
   firstTextAt, killLaunched, kittyHarness, launch, listTerms, mintTicket, newSid, numberedHarness, openPanel,
   openPanelWhen, panelAttrs, rawUpgrade, readExpected, readMark, recordSockets, repoRoot, root, scratch,
-  runnerRpc, sha256, tmuxBin, touch, waitDone, waitFile, waitPhase, wideHarness,
+  runnerRpc, sha256, tmuxBin, touch, waitDone, waitDoneWithOlder, waitFile, waitPhase, wideHarness,
   type Harness, type Launched, type Sock,
 } from "./terminal-stack/stack";
 import { checkNumbered, describeNumbered, frameTracker, scanForQueries } from "./terminal-stack/oracle";
@@ -280,8 +280,8 @@ test("join waits for the frame to end: a join requested INSIDE a ?2026 frame is 
   const seedAt = firstTextAt(joined!, "seed")!;
   // 250 ms of slack: the harness stamps frame-end just after it flushes.
   expect(seedAt, `the seed (${seedAt}) waited for the frame to end (${end1})`).toBeGreaterThanOrEqual(end1 - 250);
-  // 3000 lines of history: the browser asked for large frames compressed, and what it shows is
-  // checked line by line below.
+  // 2,000 lines of history: the browser asked for large frames compressed. The next rebuild clears
+  // the history and prints all of it, and what the browser then shows is checked line by line below.
   expect(new URL(joined!.url).searchParams.get("deflate"), "the browser asks for compressed frames").toBe("1");
   expect(decodeStream(joined!.rx).deflated, "compressed frames of the seed").toBeGreaterThan(0);
   await waitFile(join(h.out, "expected.json"), 180_000);
@@ -635,7 +635,7 @@ test("ResumeFrom after 3 forced drops, backoff bounded, scrollback complete once
   }
   await waitFile(join(h.out, "expected.json"), 180_000);
   const exp = readExpected(h.out);
-  const text = await waitDone(page);
+  const text = await waitDoneWithOlder(page);
   const r = checkNumbered(text, { expectTotal: exp.total });
   expect(r.ok, describeNumbered(r)).toBe(true);
 });
@@ -2238,7 +2238,7 @@ test.describe.serial("T25 in-process restart", () => {
       expect(epochOf(resumed), "the reconnect echoes the epoch the first connection announced").toBe(prevEpoch);
       await waitFile(join(h.out, "expected.json"), 180_000);
       const exp = readExpected(h.out);
-      const text = await waitDone(page);
+      const text = await waitDoneWithOlder(page);
       const r = checkNumbered(text, { expectTotal: exp.total });
       expect(r.ok, describeNumbered(r)).toBe(true);
     } finally {
