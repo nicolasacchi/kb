@@ -7,11 +7,11 @@ without running. Every check reads committed text; nothing builds.
      `permissions:` block;
   2. no workflow `run:` line, composite action (.github/actions/**) or justfile line pipes into a quiet `grep -q`/`grep -qE` (SIGPIPE
      under pipefail makes "found" read as "not found");
-  3. the five path-filtered `code-*` jobs of ci.yml each call
-     scripts/ci/code-changed.sh (and its --skip-message) and carry no inline
-     copy of the filter; the three that only compile and test Rust
-     (code-drift, code-lint, code-test) call it with `--lane rust`, code-spa
-     and code-e2e bare;
+  3. every job of ci.yml that decides on the kb-code path filter (CODE_JOBS)
+     calls scripts/ci/code-changed.sh (and its --skip-message) and carries no
+     inline copy of the filter; the two that only compile and test Rust
+     (code-lint, code-test) call it with `--lane rust`, code-spa and
+     build-fast (for code-e2e) bare;
   4. every `witness.py ... --lane X` in ci.yml names a lane that has a floor in
      ci/test-floors.toml, and every floor lane is witnessed;
   5. every `actions/checkout` pin is the same commit SHA with the same version
@@ -34,7 +34,7 @@ without running. Every check reads committed text; nothing builds.
      one of the lane's legs, and the job keeps its `cargo test --doc` step (a
      step keyed on a leg that no longer exists never runs, and the witness
      does not count doctests).
- 10. the five Rust-only unfiltered lanes (NO_RUST_JOBS) each call
+ 10. the four Rust-only unfiltered lanes (NO_RUST_JOBS) each call
      scripts/ci/no-rust.sh and its --skip-message, and no other job of ci.yml
      does (ci-gate, which holds the lane's witness, prints the skip message
      only).
@@ -47,14 +47,22 @@ without running. Every check reads committed text; nothing builds.
      ci/impact.toml that a crate those lanes compile reads, or that a recipe
      or script their steps run names, is on no-rust.sh's RUST_READ_PROSE, and
      docs-only.sh's allowlist lies inside the class.
- 13. the `shard:` matrix of every Playwright suite of scripts/ci/e2e-shards.py
-     is 1..N for the script's N, the job runs the shard the script cut, and
-     `ci-gate` demands N reports and their union, and fails a test that is
-     flaky in two main runs in a row (check_e2e_shards).
+ 13. the `shards:` matrix of every Playwright suite of scripts/ci/e2e-shards.py
+     holds each of the script's 1..N once, the job cuts and runs its matrix
+     entry's shards (scripts/ci/e2e-pair.py), and `ci-gate` demands N reports
+     and their union, and fails a test that is flaky in two main runs in a row
+     (check_e2e_shards).
  14. `ci-gate` reads a lane as skipped only on the exact output 'false': an
      empty one demands reports (check_gate_conditions).
  15. `just redeploy-code` passes KB_BUILD_VERSION and KB_BUILD_SHA to the cargo
      command that builds kb-code-server (check_redeploy_code_stamp).
+ 16. the jobs skipped at job level are exactly the ones `ci-gate` may accept
+     as `skipped`, each on the build-fast output its own `if:` reads, and
+     build-fast computes every such output (check_job_level_skips).
+ 17. the generated TypeScript types are regenerated and compared by one step
+     that can fail its test job (check_generated_types).
+ 18. kb-core uses its `local-embedder` feature only in the files whose tests
+     embedder-test runs (check_local_embedder).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -74,13 +82,15 @@ except ModuleNotFoundError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import impact  # noqa: E402  the [prose] class and the path scanner
 
-CODE_JOBS = ["code-drift", "code-lint", "code-test", "code-spa", "code-e2e"]
-# The code-* jobs that only compile and test Rust: `code-changed.sh --lane rust`.
-RUST_CODE_JOBS = ["code-drift", "code-lint", "code-test"]
+# The jobs that take a verdict from scripts/ci/code-changed.sh. build-fast
+# computes the one of code-e2e, which is skipped at job level from it.
+CODE_JOBS = ["code-lint", "code-test", "code-spa", "build-fast"]
+# Those that only compile and test Rust: `code-changed.sh --lane rust`.
+RUST_CODE_JOBS = ["code-lint", "code-test"]
 # The unfiltered lanes audited to read nothing under the SPA directories but
 # no-rust.sh's deny list. build-fast is NOT one: the e2e lanes need its
 # binaries on an SPA-only PR.
-NO_RUST_JOBS = ["workspace-lint", "workspace-test", "drift", "embedder-lint", "embedder-test"]
+NO_RUST_JOBS = ["workspace-lint", "workspace-test", "embedder-lint", "embedder-test"]
 # Holds the workspace nextest witness and reads the legs' verdict through
 # `needs`; may print the skip message only.
 NO_RUST_SKIP_ONLY = ["ci-gate"]
@@ -106,7 +116,7 @@ NO_RUST_UNGATED_SCRIPTS = ("scripts/ci/no-rust.sh", "scripts/ci/docs-only.sh", "
 CODE_FILTER_MUST = ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
                     '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
                     '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"',
-                    '"ci/e2e-durations.json"', '"scripts/ci/e2e-shards.py"',
+                    '"ci/e2e-durations.json"', '"scripts/ci/e2e-shards.py"', '"scripts/ci/e2e-pair.py"',
                     '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"',
                     '"scripts/check-ts-shadows.sh"', '"scripts/ci/ts-shadow-allowlist.txt"',
                     '"scripts/check-wire-ratchet.sh"', '"scripts/ci/wire-ratchet.toml"')
@@ -190,7 +200,7 @@ def check_code_jobs(root, errs):
             if not bare:
                 errs.append(f"ci.yml: `{j}` does not call scripts/ci/code-changed.sh")
             if "--lane rust" in code:
-                errs.append(f"ci.yml: `{j}` uses `--lane rust`, which drops web/, web-code/ and ui/ -- the paths this node lane builds and tests")
+                errs.append(f"ci.yml: `{j}` uses `--lane rust`, which drops web/, web-code/ and ui/ -- the paths its node lane builds and tests")
         if "scripts/ci/code-changed.sh --skip-message" not in code:
             errs.append(f"ci.yml: `{j}` skip step does not use code-changed.sh --skip-message")
         if re.search(r"crates/kb-\(code-\(server", block):
@@ -207,8 +217,7 @@ def check_code_jobs(root, errs):
 def check_no_rust_jobs(root, errs):
     """Exactly NO_RUST_JOBS take their verdict from scripts/ci/no-rust.sh.
 
-    The script's allowlist was audited against what THOSE jobs read. A job
-    that still calls docs-only.sh merely runs more than it must; a job outside
+    The script's allowlist was audited against what THOSE jobs read. A job outside
     the list that adopts no-rust.sh skips on SPA-only PRs without anybody
     having checked what it reads there.
     """
@@ -333,7 +342,7 @@ def check_no_rust_reads(root, errs):
                 rel = re.sub(r"^\{\{\s*justfile_directory\(\)\s*\}\}/", "", m.group(1).strip("'\"")).removeprefix("./").rstrip("/")
                 if any((rel + "/").startswith(r) for r in roots) and not deny.match(rel + "/"):
                     errs.append(f"justfile:{i}: TS_RS_EXPORT_DIR `{rel}` is regenerated from the Rust wire types and diffed by a "
-                                "drift job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
+                                "Rust test job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
 
 
 def recipe_texts(justfile, names):
@@ -638,7 +647,7 @@ GATE_LANES = {
     "nextest": "needs.workspace-test.outputs.run",
     "code-nextest": "needs.code-test.outputs.run",
     "e2e": "needs.build-fast.outputs.e2e",
-    "code-e2e": "needs.code-e2e.outputs.run",
+    "code-e2e": "needs.build-fast.outputs.code_e2e",
 }
 
 
@@ -674,13 +683,96 @@ def check_gate_conditions(root, errs):
             errs.append(f"ci.yml: `ci-gate` needs one witness step for lane `{lane}` with `if: {runs_unless_false(output)}`, found {conds}")
 
 
-def shard_counts():
-    """{suite: number of shards}; the suite's name is its lane in ci/test-floors.toml."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "e2e-shards.py")
-    spec = importlib.util.spec_from_file_location("e2e_shards", path)
+def sibling(name):
+    """A script beside this one as a module; `import` cannot spell a `-`."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    spec = importlib.util.spec_from_file_location(name.removesuffix(".py").replace("-", "_"), path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return {name: suite.shards for name, suite in module.SUITES.items()}
+    return module
+
+
+# output of build-fast -> what its step of that id runs, and the output that step writes
+LANE_VERDICTS = {
+    "e2e": ("python3 scripts/ci/impact.py verdict e2e --output-key e2e", "e2e"),
+    "term_e2e": ("python3 scripts/ci/impact.py verdict term-e2e --output-key term_e2e", "term_e2e"),
+    "code_e2e": ("scripts/ci/code-changed.sh", "run"),
+}
+
+
+def check_job_level_skips(root, errs, skippable=None):
+    """A job-level skip needs the job, build-fast and gate-results.py to agree.
+
+    The job's `if:` reads an output of build-fast, build-fast computes that
+    output, and `ci-gate` accepts the job's `skipped` on the same output
+    (SKIPPABLE of gate-results.py, whose self-test holds the decision itself).
+    A job with an `if:` the table lacks turns the gate red on every skip; an
+    entry on another job's output accepts a skip nobody decided; an output
+    nobody writes is empty for good.
+    """
+    skippable = sibling("gate-results.py").SKIPPABLE if skippable is None else skippable
+    jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
+    build = jobs.get("build-fast", "")
+    build_steps = re.split(r"^(?=      - )", build, flags=re.M)[1:]
+    results = [s for s, _ in gate_steps(root) if "        run: python3 scripts/ci/gate-results.py\n" in s]
+    if (len(results) != 1 or "          RESULTS: ${{ toJSON(needs) }}\n" not in results[0] or "        if: ${{ always() }}\n" not in results[0]
+            or "continue-on-error" in results[0]):
+        errs.append("ci.yml: `ci-gate` needs one step `run: python3 scripts/ci/gate-results.py` with `if: ${{ always() }}`, "
+                    "`RESULTS: ${{ toJSON(needs) }}` and no `continue-on-error` (nothing else reads the job results)")
+    for job, code in jobs.items():
+        if job != "ci-gate" and job not in skippable and re.search(r"^    if:", code, re.M):
+            errs.append(f"ci.yml: `{job}` has a job-level `if:`, but SKIPPABLE of gate-results.py does not list it (every skip would fail the gate)")
+    for job, output in skippable.items():
+        code = jobs.get(job)
+        if code is None:
+            errs.append(f"gate-results.py: SKIPPABLE names `{job}`, which is not a job of ci.yml")
+            continue
+        want = f"needs.build-fast.outputs.{output} == 'true'"
+        conds = re.findall(r"^    if:[ \t]*(.*)$", code, re.M)
+        if conds != [want]:
+            errs.append(f"ci.yml: `{job}` needs the job-level `if: {want}` (gate-results.py accepts its skip on that output), found {conds}")
+        if not re.search(r"^    needs: \[build-fast\]$", code, re.M):
+            errs.append(f"ci.yml: `{job}` reads an output of build-fast and needs `needs: [build-fast]`")
+        command, key = LANE_VERDICTS[output]
+        step = [s for s in build_steps if f"        id: {output}\n" in s]
+        chain = (f"      {output}: ${{{{ steps.lanes.outputs.{output} }}}}\n", f'            echo "{output}=${output.upper()}"\n',
+                 f"          {output.upper()}: ${{{{ steps.{output}.outputs.{key} }}}}\n")
+        if len(step) != 1 or f"        run: {command}\n" not in step[0] or any(line not in build for line in chain):
+            errs.append(f"ci.yml: the output `{output}` of `build-fast` must be, through its `lanes` step, the verdict of the step "
+                        f"`id: {output}` that runs `{command}` (`{job}` is skipped on it)")
+
+
+# job -> the recipe that regenerates its lane's TypeScript types
+GENERATED_TYPES = {"workspace-test": "just types-check", "code-test": "just gen-ts-code-check"}
+
+
+def check_generated_types(root, errs):
+    """The generated types are a step of a test job, easy to lose with no job
+    name to miss. `continue-on-error` would keep the job green."""
+    jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
+    for job, recipe in GENERATED_TYPES.items():
+        steps = [s for s in re.split(r"^(?=      - )", jobs.get(job, ""), flags=re.M)[1:] if f"        run: {recipe}\n" in s]
+        if len(steps) != 1 or "continue-on-error" in steps[0]:
+            errs.append(f"ci.yml: `{job}` needs exactly one step `run: {recipe}`, without `continue-on-error` (nothing else compares the generated types)")
+
+
+# The kb-core sources `local-embedder` changes. embedder-test runs the lib tests
+# whose name contains `embed`; workspace-test runs all of them without the feature.
+LOCAL_EMBEDDER_FILES = ("crates/kb-core/src/embed.rs",)
+
+
+def check_local_embedder(root, errs):
+    """A second file under the feature would be compiled by embedder-test and
+    tested by no lane."""
+    for path in sorted(glob.glob(os.path.join(root, "crates/kb-core/**/*.rs"), recursive=True)):
+        rel = os.path.relpath(path, root)
+        if rel not in LOCAL_EMBEDDER_FILES and re.search(r'feature\s*=\s*"local-embedder"', open(path, encoding="utf-8").read()):
+            errs.append(f"{rel}: uses the feature `local-embedder`, but ci.yml's embedder-test runs only the lib tests named `embed*`; widen its filter, then list the file in LOCAL_EMBEDDER_FILES (scripts/ci/selfcheck.py)")
+
+
+def shard_counts():
+    """{suite: number of shards}; the suite's name is its lane in ci/test-floors.toml."""
+    return {name: suite.shards for name, suite in sibling("e2e-shards.py").SUITES.items()}
 
 
 # suite -> the ci.yml job that runs it
@@ -688,14 +780,15 @@ SHARD_JOBS = {"e2e": "e2e-shard", "code-e2e": "code-e2e"}
 
 
 def check_e2e_shards(root, errs, counts=None):
-    """A Playwright suite's matrix must be the shards e2e-shards.py cuts.
+    """A Playwright suite's matrix must hold the shards e2e-shards.py cuts.
 
     A shard missing from the matrix is a range of specs nobody runs. The
-    witness would notice after the full run; this notices at once. A
-    `playwright test --shard` built from anything but KB_E2E_SHARD, or a gate
-    without the `union` step, could leave a gap the floor does not see. The
-    flaky-twice check needs three steps that name one file: the merged report
-    is uploaded, the next main run downloads it, and the witness reads it.
+    witness would notice after the full run; this notices at once. A shard
+    e2e-pair.py was not told to run, a `playwright test --shard` built from
+    anything but the KB_E2E_SHARD it cut, or a gate without the `union` step
+    could leave a gap the floor does not see. The flaky-twice check needs
+    three steps that name one file: the merged report is uploaded, the next
+    main run downloads it, and the witness reads it.
     """
     steps = gate_steps(root)
     jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
@@ -706,16 +799,18 @@ def check_e2e_shards(root, errs, counts=None):
         if code is None:
             errs.append(f"ci.yml: job `{job}` (Playwright suite `{suite}`) not found")
             continue
-        want = list(range(1, count + 1))
-        found = re.findall(r"^\s+shard:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", code, re.M)
-        if not re.search(r"^\s+matrix:\s*$", code, re.M) or [x.replace(" ", "").split(",") for x in found] != [[str(k) for k in want]]:
-            errs.append(f"ci.yml: `{job}` needs one `matrix:` `shard: {want}` line (scripts/ci/e2e-shards.py cuts `{suite}` into {count})")
-        cut = f'e2e-shards.py cut {suite} --shard "${{{{ matrix.shard }}}}"'
-        if cut not in code:
-            errs.append(f"ci.yml: `{job}` does not call `{cut}`")
+        found = re.findall(r'^        shards:[ \t]*\["([1-9+", ]*)"\][ \t]*(?:#.*)?$', code, re.M)
+        held = sorted(re.split(r'\+|", *"', found[0])) if len(found) == 1 else []
+        if not re.search(r"^      matrix:\s*$", code, re.M) or held != sorted(str(k) for k in range(1, count + 1)):
+            errs.append(f"ci.yml: `{job}` needs one `matrix:` line `shards: [\"K+K\", ...]` that holds each of 1..{count} once "
+                        f"(scripts/ci/e2e-shards.py cuts `{suite}` into {count}), found {found}")
+        for command in ("cut", "run"):
+            call = f'e2e-pair.py {command} {suite} --shards "${{{{ matrix.shards }}}}"'
+            if call not in code:
+                errs.append(f"ci.yml: `{job}` does not call `{call}`")
         shards = re.findall(r"--shard=(\S+)", code)
-        if not shards or any(re.match(r'"?\$KB_E2E_SHARD\b', s) is None for s in shards):
-            errs.append(f"ci.yml: every `--shard=` of `{job}` must be the KB_E2E_SHARD that `e2e-shards.py cut` exports, found {shards}")
+        if any(re.match(r'"?\$KB_E2E_SHARD\b', s) is None for s in shards):
+            errs.append(f"ci.yml: every `--shard=` of `{job}` must be the KB_E2E_SHARD of a cut.env that `e2e-pair.py cut` wrote, found {shards}")
         if f"e2e-shards.py count {suite}" not in gate:
             errs.append(f"ci.yml: `ci-gate` does not call `e2e-shards.py count {suite}`")
         want_if = runs_unless_false(GATE_LANES[suite])
@@ -737,32 +832,37 @@ def check_e2e_shards(root, errs, counts=None):
             errs.append(f"ci.yml: `ci-gate` does not witness `{suite}` over its shards (`--lane {suite} --parts`)")
 
 
-DEV_PROFILE = "ci/dev-profile.toml"
+# file -> (the profile it changes, the settings it may change, why no other)
+CI_PROFILES = {
+    "ci/dev-profile.toml": ("dev", {"opt-level", "debug"}, "assertions and overflow checks stay on"),
+    "ci/fast-profile.toml": ("fast", {"opt-level", "codegen-units"}, "the binaries behave as shipped ones"),
+}
 
 
-def check_dev_profile(root, errs):
-    """ci/dev-profile.toml holds one table per workspace crate and only the two
-    settings its header argues for: a crate without a table silently compiles
-    at the slow settings, and a `*` table rebuilds the cached dependencies."""
-    path = os.path.join(root, DEV_PROFILE)
-    if not os.path.exists(path):
-        return
-    doc = tomllib.load(open(path, "rb"))
-    dev = doc.get("profile", {}).get("dev", {})
-    if set(doc) != {"profile"} or set(doc["profile"]) != {"dev"} or set(dev) != {"package"}:
-        errs.append(f"{DEV_PROFILE}: must hold only [profile.dev.package.<crate>] tables")
-        return
+def check_ci_profiles(root, errs):
+    """Each file holds one table per workspace crate and only the settings its
+    header argues for: a crate without a table silently compiles at the slow
+    settings, and a `*` table rebuilds the cached dependencies."""
     crates = set()
     for manifest in glob.glob(os.path.join(root, "crates", "*", "Cargo.toml")):
         crates.add(tomllib.load(open(manifest, "rb"))["package"]["name"])
-    tables = dev["package"]
-    for name in sorted(crates - set(tables)):
-        errs.append(f"{DEV_PROFILE}: workspace crate `{name}` has no table")
-    for name in sorted(set(tables) - crates):
-        errs.append(f"{DEV_PROFILE}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
-    for name, table in sorted(tables.items()):
-        if not set(table) <= {"opt-level", "debug"}:
-            errs.append(f"{DEV_PROFILE}: `{name}` sets more than opt-level and debug (assertions and overflow checks stay on)")
+    for file, (profile, allowed, why) in CI_PROFILES.items():
+        path = os.path.join(root, file)
+        if not os.path.exists(path):
+            continue
+        doc = tomllib.load(open(path, "rb"))
+        held = doc.get("profile", {}).get(profile, {})
+        if set(doc) != {"profile"} or set(doc["profile"]) != {profile} or set(held) != {"package"}:
+            errs.append(f"{file}: must hold only [profile.{profile}.package.<crate>] tables")
+            continue
+        tables = held["package"]
+        for name in sorted(crates - set(tables)):
+            errs.append(f"{file}: workspace crate `{name}` has no table")
+        for name in sorted(set(tables) - crates):
+            errs.append(f"{file}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
+        for name, table in sorted(tables.items()):
+            if not set(table) <= allowed:
+                errs.append(f"{file}: `{name}` sets more than {' and '.join(sorted(allowed, reverse=True))} ({why})")
 
 
 def run(root, today):
@@ -783,7 +883,10 @@ def run(root, today):
     check_nextest_legs(root, errs)
     check_e2e_shards(root, errs)
     check_gate_conditions(root, errs)
-    check_dev_profile(root, errs)
+    check_job_level_skips(root, errs)
+    check_generated_types(root, errs)
+    check_local_embedder(root, errs)
+    check_ci_profiles(root, errs)
     return errs
 
 
@@ -798,7 +901,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI profiles: ok")
     return 0
 
 

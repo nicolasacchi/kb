@@ -22,8 +22,9 @@
 //! - [`CascadeMode::Full`] — a real delete. Removes every store above.
 //! - [`CascadeMode::KeepUserData`] — the exclusion shape (consumed by X2):
 //!   removes the same EXCEPT it keeps the `.review` sidecar + attachments and
-//!   the reading `history` + `reading_sections` rows, so an excluded-then-
-//!   re-included artifact keeps its comments and reading progress.
+//!   the reading rows (`history`, `reading_sections`, `reading_places`), so
+//!   an excluded-then-re-included artifact keeps its comments and reading
+//!   progress.
 //!
 //! ## Events
 //!
@@ -45,7 +46,8 @@ pub enum CascadeMode {
     /// A real delete — remove every store tied to the artifact.
     Full,
     /// Exclusion shape (X2): remove everything EXCEPT the `.review` sidecar +
-    /// attachments and the reading `history` + `reading_sections` rows.
+    /// attachments and the reading rows (`history`, `reading_sections`,
+    /// `reading_places`).
     KeepUserData,
 }
 
@@ -192,7 +194,7 @@ pub struct SweepReport {
 /// R2 — the reconcile orphan backstop. Prunes sqlite dependents that reference
 /// artifact ids no longer present in lance — catching leaks from pre-v0.24
 /// deletes that never cascaded (`edges`/`corkboard`/`pinned_memories`/
-/// `history`+`reading_sections`). `list_entries` is excluded — an entry
+/// `history`+`reading_sections`+`reading_places`). `list_entries` is excluded — an entry
 /// pointing at a deleted artifact is an intentional read-time tombstone.
 ///
 /// `live_ids` is the lance doc-id set the caller listed before its walk; the

@@ -1,12 +1,13 @@
 import type { Page } from "@playwright/test";
+import { e2ePort } from "./ports";
 
-// Shared constants for e2e specs + global-setup.ts. A plain compile-time
-// constant re-evaluated once per process (the main Playwright process and
+// Shared constants for e2e specs + global-setup.ts. A constant
+// evaluated once per process (the main Playwright process and
 // each test worker) — safe to import from both, unlike the daemon's live
 // `ChildProcess` handle itself (which only exists in the main process; see
 // global-setup.ts's own doc for why THAT is stashed on `globalThis`
 // instead).
-export const PORT = 4757; // distinct from the dev daemon's 4747 + its SPA's 4748
+export const PORT = e2ePort(4757); // distinct from the dev daemon's 4747 + its SPA's 4748
 export const BASE = `http://127.0.0.1:${PORT}`;
 export const REPO_NAME = "fixture";
 /// The fixture repo's absolute filesystem path — set by `global-setup.ts`

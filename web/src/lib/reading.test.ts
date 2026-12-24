@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { classify, expectedMs, liveSummaryFromBeacon, MIN_EXPECTED_MS } from "./reading";
+import {
+  classify,
+  expectedMs,
+  furthestPct,
+  liveSummaryFromBeacon,
+  MIN_EXPECTED_MS,
+} from "./reading";
 import type { ReadingSectionBeacon } from "../api/generated/ReadingSectionBeacon";
 
 // Golden-mirrors crates/kb-core/src/reading.rs #[test] expected_ms_floors_and_scales
@@ -58,6 +64,21 @@ describe("liveSummaryFromBeacon", () => {
     expect(s.visit_count).toBe(1);
     // section_id is remapped from the beacon's `id`.
     expect(s.sections?.[0].section_id).toBe("s1");
+  });
+
+  // The numbers of reading.rs `place_after_visit`: four sections of 100 words.
+  it("furthestPct counts the words before the furthest section, and its own once read", () => {
+    const seen = (c: number) => [
+      b("a", 0, 100, 20_000, 1),
+      b("b", 1, 100, 1_000, 1),
+      b("c", 2, 100, c, 1),
+      b("d", 3, 100, 0, 0),
+    ];
+    expect(furthestPct(seen(1_000), false, 99)).toBe(50);
+    expect(furthestPct(seen(15_000), false, 99)).toBe(75);
+    expect(furthestPct(seen(1_000), true, 0)).toBe(100);
+    // Without headings there are no words to count.
+    expect(furthestPct([], false, 60)).toBe(60);
   });
 
   it("empty beacon → zeroed single-visit summary", () => {

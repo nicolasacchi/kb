@@ -82,9 +82,9 @@ export default function HistoryTimeline({ kb }: { kb: string }) {
     return () => loadCtl.current?.abort();
   }, [load]);
 
-  // Refetch on history.recorded SSE — server emits on every new insert
-  // (not on bumps / scroll updates), so this fires at most once per
-  // user-initiated event. Leading-edge with a small cooldown keeps the
+  // Refetch on history.recorded SSE — the server emits on every new row, page
+  // turn and mark (not on bumps / scroll updates), so this fires at most once
+  // per user-initiated event. Leading-edge with a small cooldown keeps the
   // list fresh without thrashing when a burst of comments lands.
   useEffect(() => {
     let lastTick = 0;
@@ -201,8 +201,8 @@ function HistoryRow({ kb, entry }: { kb: string; entry: HistoryEntry }) {
           {pct !== null && (
             <span
               className="history__scroll"
-              title={`${pct}% read`}
-              aria-label={`scrolled ${pct}%`}
+              title={`got to ${pct}% in this visit`}
+              aria-label={`got to ${pct}% in this visit`}
             >
               <span className="history__scroll-bar">
                 <span

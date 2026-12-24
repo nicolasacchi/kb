@@ -418,26 +418,21 @@ async fn collect_kb(
     review_dir: &FsPath,
     user: &str,
 ) -> Vec<DeskListItem> {
-    // PF-R1 — reuse the per-(kb, generation) gallery row-set memo
-    // (invariant #15) instead of an independent `list_docs(u32::MAX)` actor
-    // round-trip; `GET /api/desk` fans this out over every kb concurrently
-    // (invariant #28), so sharing the SAME warm scan the high-traffic
-    // `/docs`/`/facets`/`/edges` routes keep hot matters more here, not
-    // less. Only the (typically tiny) `handoff/`-prefixed subset is cloned
-    // out of the memo, same cost as the old owned-Vec filter.
-    let (rows, _edge_counts) = match crate::routes::docs::gallery_snapshot(ctx).await {
-        Ok(v) => v,
+    // Ask for the `handoff/` rows by path. The Desk count is shown on every
+    // page and asks every corpus, so a listing of each whole corpus (the
+    // sessions one included) after every change is far more than it needs.
+    // Stored paths are canonical (#27), so the prefix has to be as well.
+    let prefix = format!("{DESK_DIR}/");
+    let root = kb_core::paths::canonical_abs(&ctx.source_path);
+    let dir = format!("{}/", root.join(DESK_DIR).to_string_lossy());
+    let mut handoff = match ctx.storage.list_docs_by_path_prefix(dir).await {
+        Ok(rows) => rows,
         Err(e) => {
-            tracing::warn!(kb, error = %e, "desk aggregate gallery_snapshot failed");
+            tracing::warn!(kb, error = %e, "desk aggregate handoff listing failed");
             return Vec::new();
         }
     };
-    let prefix = format!("{DESK_DIR}/");
-    let handoff: Vec<_> = rows
-        .iter()
-        .filter(|r| doc_rel_path(&r.doc.path, &ctx.source_path).starts_with(&prefix))
-        .map(|r| r.doc.clone())
-        .collect();
+    handoff.retain(|d| doc_rel_path(&d.path, &ctx.source_path).starts_with(&prefix));
     if handoff.is_empty() {
         return Vec::new();
     }

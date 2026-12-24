@@ -683,10 +683,14 @@ describe("in the list", () => {
       vi.unstubAllGlobals();
     });
     const scroller = (c: HTMLElement): HTMLElement => c.querySelector<HTMLElement>('[data-testid="convview-scroll"]')!;
-    /** The banner above the list goes. A browser fires a scroll event only when the offset changed. */
+    /**
+     * The banner above the list goes. A browser takes a list that is taller now back to its end before an
+     * observer hears of it, and fires a scroll event only when the offset changed.
+     */
     function dropChrome(c: HTMLElement): void {
       const before = top;
       chrome = 0;
+      top = Math.max(0, Math.min(top, height - VIEW_H));
       act(() => {
         for (const cb of observers) cb();
       });
@@ -782,6 +786,24 @@ describe("in the list", () => {
       fireEvent.keyDown(document.body, { key: "Escape" });
       frames();
       expect(top).toBe(860);
+    });
+
+    it.each([
+      ["at its end", 730],
+      ["just above its end", 720],
+      ["far from its end", 400],
+    ])("the banner that goes leaves the text of a held list where it is on the screen: %s", (_where, at) => {
+      chrome = 30;
+      const { container } = render(polled(1));
+      frames();
+      fireEvent.click(hereBtn(container)!);
+      top = at;
+      fireEvent.scroll(scroller(container));
+      frames();
+      dropChrome(container);
+      expect(top).toBe(at - 30);
+      frames();
+      expect(top).toBe(at - 30);
     });
 
     it("a write of the list that moved nothing does not swallow the reader's next scroll", () => {
