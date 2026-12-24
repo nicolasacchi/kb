@@ -4,7 +4,9 @@
 //! 1. **Asset requests** (`/assets/...`, `/logomark.svg`, `/fonts/...`,
 //!    anything with an extension) get the file directly with a long
 //!    `Cache-Control: public, max-age=31536000, immutable` (Vite hashes
-//!    the asset filenames so they're safe to cache forever).
+//!    the asset filenames so they're safe to cache forever). Those under
+//!    `/assets/` are sent ready-compressed when the browser accepts it
+//!    ([`crate::precompressed`]).
 //! 2. **Client-routed requests** (`/`, `/settings`, `/a/{kb}/{id}`, any
 //!    URL the React Router knows about) get `dist/index.html` with
 //!    `Cache-Control: no-cache` so the SPA shell is always re-validated.
@@ -105,7 +107,7 @@ pub async fn serve(
     let view = || corpus_view(&state, peer.ip(), &headers, &uri);
     let candidate = spa_dist.join(trimmed);
     if has_extension(trimmed) {
-        match read_asset(spa_dist, &candidate) {
+        match read_asset(spa_dist, &candidate, &headers) {
             Some(resp) => resp,
             // A `.html`-suffixed path that isn't a real asset can still
             // be a client route — a single-file artifact permalink
@@ -421,22 +423,25 @@ fn is_client_route(trimmed: &str) -> bool {
     trimmed.starts_with("a/")
 }
 
-fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
+fn read_asset(root: &Path, candidate: &Path, request: &HeaderMap) -> Option<Response<Body>> {
     let resolved = candidate.canonicalize().ok()?;
     let root_canonical = root.canonicalize().ok()?;
     if !resolved.starts_with(&root_canonical) {
         return None;
     }
-    let bytes = std::fs::read(&resolved).ok()?;
-    let ct = super::guess_content_type(&resolved);
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    resp.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     // Vite emits content-hashed filenames for everything in /assets,
     // so they're safe to cache forever. Other assets (logomark.svg,
     // fonts, etc.) get a shorter window.
     let rel = resolved.strip_prefix(&root_canonical).unwrap_or(&resolved);
     let hashed = rel.starts_with("assets");
+    let mut resp = if hashed {
+        crate::precompressed::respond(&resolved, request)?
+    } else {
+        std::fs::read(&resolved).ok()?.into_response()
+    };
+    let ct = super::guess_content_type(&resolved);
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     if ct.starts_with("text/html") {
         if rel == Path::new(SKETCH_PAGE) {
             resp.headers_mut().insert(
@@ -773,7 +778,8 @@ mod tests {
         ] {
             std::fs::write(root.join(file), "x").unwrap();
         }
-        let asset = |rel: &str| read_asset(root, &root.join(rel)).expect("asset served");
+        let asset =
+            |rel: &str| read_asset(root, &root.join(rel), &HeaderMap::new()).expect("asset served");
 
         for (what, resp) in [
             ("shell", serve_shell(root)),

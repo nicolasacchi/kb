@@ -2310,7 +2310,7 @@ jobs:
         # font-size / hex / z-index / legacy-alias literal counts vs
         # web/ratchet.json, two-way (docs/web-internals.md "Frontend gates").
         run: |
-          node --test ui/scripts/css-undefined-vars.test.mjs
+          node --test ui/scripts/css-undefined-vars.test.mjs ui/scripts/precompress.test.mjs
           node ui/scripts/css-undefined-vars.mjs web
           node ui/scripts/ratchet.mjs web
 
@@ -2408,6 +2408,8 @@ jobs:
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/run-lanes.sh
+          # BPH-S4 - the weekly pause report against a ledger shaped from the real kinds.
+          bash scripts/tests/test-term-pause-report.sh
 
       - name: Skipped (no change in a module this lane is affected by)
         if: steps.impact.outputs.run != 'true'

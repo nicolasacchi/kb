@@ -41,8 +41,7 @@ tracing-subscriber = { workspace = true }
 # Git-compatible blob content hash (`sha1("blob {len}\0" + content)`,
 # hex-encoded) — the SAME formula and the SAME pinned sha1 crate/version as
 # kb-code-server's `ingest::git_blob_hash` (see the root Cargo.toml's sha1
-# comment: gix-hash's own "sha1" feature already pulls this exact version
-# into the workspace's supply-chain surface, so reusing it here adds none).
+# comment).
 # kb-lip does NOT depend on kb-code-server (independent crate, invariant:
 # never linked into kb-code-server) — the formula is duplicated on purpose,
 # pinned by kb-lip's own `git_blob_sha1_matches_git_hash_object` test.

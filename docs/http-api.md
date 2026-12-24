@@ -3049,7 +3049,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
                                             `epoch`/`mseq` parse (400)
-                                            -> socket cap 16 (503) ->
+                                            -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;
                                             every failure is the same
@@ -3164,7 +3164,11 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             It closes 1012 on daemon
                                             restart (reason `service
                                             restart`), 1013 for a slow
-                                            consumer (`slow consumer`),
+                                            consumer (`slow consumer`:
+                                            one frame not taken for
+                                            30 s, or the tap's
+                                            `too-far-behind` error,
+                                            which is forwarded first),
                                             1011 when the
                                             upstream ends (1000 after
                                             an `exit` frame), and 1001
@@ -4996,7 +5000,9 @@ POST   /api/shutdown                        graceful daemon shutdown (loopback)
 
 GET  /                                      SPA shell
 GET  /a/{kb}/{id}                           SPA permalink (no-cache)
-GET  /assets/*                              hashed SPA assets (immutable cache)
+GET  /assets/*                              hashed SPA assets (immutable cache;
+                                            brotli or gzip when the request's
+                                            Accept-Encoding allows it)
 
 GET  /                                      with Host=<id>.artifacts.localhost
                                             (or the v2-qualified
