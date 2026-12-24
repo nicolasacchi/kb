@@ -135,7 +135,7 @@ export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, on
               ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
               : undefined
           }
-          endRemove={ended}
+          endRemove={ended || row?.stale === true}
           endPending={endCtl.pending}
           onOpenBeside={() => setAsked((n) => n + 1)}
           onSwapSides={onSwapSides}
