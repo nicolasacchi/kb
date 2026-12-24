@@ -606,6 +606,13 @@ goes only while that whole prompt is on the screen, and once; a command of which
 program shows only a part can be refused there, not approved (see
 [kb-term.md](kb-term.md#the-terminals-hub)).
 
+**Send to several** on `/terminals` writes one message to the terminals you choose:
+a box on every running agent's row, one for a whole project, and a line at the
+bottom with the text. Each terminal gets it once and its row says what came of it.
+One that asks something, or that somebody typed in a moment ago, gets nothing and
+can be tried again; a command that opens a menu is not sent (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
+
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of

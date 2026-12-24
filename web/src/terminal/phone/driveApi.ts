@@ -222,11 +222,15 @@ interface PasteReply {
  *
  * While the terminal is not on show (`composeHere.ts`) text without Enter is not left in a prompt nobody sees:
  * it goes into the message being written. `toPrompt`: the caller knows, and means the prompt.
+ *
+ * `ifFree`: nobody looks at the terminal, so the daemon writes nothing while its agent asks something, right
+ * after somebody typed there, or without a linked session (a 409, thrown). A `/` command is then entered too:
+ * the caller knows that it opens no menu.
  */
 export async function sendText(
   d: Drive,
   text: string,
-  opts: { enter: boolean; toPrompt?: boolean },
+  opts: { enter: boolean; toPrompt?: boolean; ifFree?: boolean },
 ): Promise<SendTextResult> {
   const composer = opts.enter || opts.toPrompt === true ? null : composerOf(d.termId);
   if (composer !== null) {
@@ -242,7 +246,7 @@ export async function sendText(
       postJson<PasteReply>(
         d.termId,
         "paste",
-        withViewer(opts.enter ? { text, enter: true } : { text }, d.viewer),
+        withViewer({ text, ...(opts.enter ? { enter: true } : {}), ...(opts.ifFree === true ? { if_free: true } : {}) }, d.viewer),
         signal,
       ),
     // The Enter was refused: keys made after it must not meet the text without it.

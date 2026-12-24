@@ -3187,7 +3187,8 @@ text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
 size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and when each session was last
 looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
-which terminals have their reader open is module memory for one page load. The
+which terminals have their reader open is module memory for one page load, and so
+are the text, the choice and the results of a message to several terminals. The
 reader still reads only the capture-scoped keys named above, mounted only
 while it is open.
 

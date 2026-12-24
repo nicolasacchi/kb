@@ -1,10 +1,12 @@
 // PHUIHUB — the phone-only pieces of the Terminals hub: the header More sheet
-// (the terminal count against the cap, and End all live) and the New session
+// (the terminal count against the cap, Send to several, and End all live) and the New session
 // floating button. Nothing here renders on desktop; the page picks them with its
 // own phone gate, and every handler is the one the desktop controls already use.
 
 import type { ReactElement, Ref } from "react";
 import { Icon } from "@kb/ui/icons";
+import { canChoose } from "../many/manyModel";
+import { openMany } from "../many/manyStore";
 import { EndAllLive } from "./EndAllLive";
 import { HubSheet } from "./HubSheet";
 import { useAtCap } from "./TermLimitNote";
@@ -36,6 +38,12 @@ export function HubMenuSheet({
             >
               {limit.live} of {limit.max} terminals
             </p>
+          ) : null}
+          {rows.some(canChoose) ? (
+            <button type="button" className="kb-hubsheet__item" data-testid="many-open" onClick={() => dismiss(openMany)}>
+              <Icon.Send aria-hidden="true" />
+              <span>Send to several</span>
+            </button>
           ) : null}
           <EndAllLive rows={rows} admitted filtered={filtered} onDone={onDone} variant="item" onActivate={() => dismiss()} />
         </div>

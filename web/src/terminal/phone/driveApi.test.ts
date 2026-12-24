@@ -213,6 +213,14 @@ describe("sendText with enter is ONE round trip (FUPHONESEND)", () => {
     expect(body(calls[0])).toEqual({ text: "hello", enter: true, viewer: "ws-abc1234567" });
   });
 
+  it("for a terminal nobody looks at it asks the daemon to write only while that is free; a refusal feeds no line fact", async () => {
+    await sendText(mkDrive({ viewer: null }), "/compact", { enter: true, ifFree: true });
+    expect(body(calls[0])).toEqual({ text: "/compact", enter: true, if_free: true });
+    replies.push(json(409, { type: "urn:kb:errors:term-blocked", detail: "blocked" }));
+    await expect(sendText(mkDrive(), "hello", { enter: true, ifFree: true })).rejects.toBeInstanceOf(DriveError);
+    expect(lineFact.get("abcd1234")).toBe(false);
+  });
+
   it("without enter the body carries no enter key", async () => {
     await sendText(mkDrive(), "/compact", { enter: false });
     expect(body(calls[0])).toEqual({ text: "/compact", viewer: "ws-abc1234567" });

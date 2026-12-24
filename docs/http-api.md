@@ -3052,7 +3052,7 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             advisory and an idle poll is answered from
                                             the answer already held. Derived per
                                             request, persisted nowhere, no SSE event.
-POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?}`; decoded
+POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?, if_free?}`; decoded
                                             text over 32 KiB is 413
                                             (the cap counts bytes, so
                                             multibyte characters count
@@ -3074,6 +3074,32 @@ POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?}`; deco
                                             error status and wrote
                                             nothing. `enter` absent =
                                             false, answer unchanged.
+                                            `if_free: true` is for a
+                                            terminal nobody looks at
+                                            (Send to several): in this
+                                            request, right before the
+                                            paste, the relay refuses with
+                                            409 and writes nothing when
+                                            no session is bound
+                                            (`urn:kb:errors:term-unbound`),
+                                            when the bound one is blocked
+                                            (`urn:kb:errors:term-blocked`)
+                                            and when somebody typed there
+                                            in the last 20 s and this
+                                            route has pressed no Enter
+                                            since
+                                            (`urn:kb:errors:term-just-typed`).
+                                            An older text in the input
+                                            line is not known to the
+                                            daemon. The Enter then differs
+                                            twice: it goes after a `/`
+                                            command too (the caller
+                                            vouches that it opens no
+                                            menu), and when the pane is
+                                            not quiet within 5 s, as that
+                                            of a working agent, it goes as
+                                            a named key, unless the
+                                            session is blocked by then.
                                             `viewer` (the id the panel's
                                             WebSocket `hello` frame
                                             gave it, `[a-z0-9:_-]{1,64}`,
