@@ -1559,7 +1559,7 @@ describe("prune effect keys on the id set (HUBFIX)", () => {
       release();
       await pending;
     });
-    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    await waitFor(() => expect(qc.isFetching({ queryKey: ["terms"] })).toBe(0));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
     });
