@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import type { ReporterDescription } from "@playwright/test";
+import { PORT_OFFSET } from "./helpers";
 
 // V72-C3 — GitHub-hosted CI runners are load, not logic: with 282 specs
 // (chromium+firefox) on a shared hosted runner, one random `expect` a run
@@ -55,6 +56,9 @@ const GFX_ARGS = [
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.ts/,
+  // Playwright deletes this directory when a run starts, so a second run beside
+  // the first needs its own.
+  outputDir: PORT_OFFSET ? `test-results-${PORT_OFFSET}` : "test-results",
   timeout: 60_000,
   // CI-only widening of the PER-ASSERTION budget (load, not a logic change):
   // doubles the 5s default so a slow-under-contention `expect` on a hosted

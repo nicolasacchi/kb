@@ -1,5 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
+import { SETTLE, boxesOf } from "./fixtures/boxes";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // HUBPHONE - the Terminals hub on a phone: a single column of 52 px row cards with
@@ -257,22 +258,26 @@ test.describe("HUBPHONE hub list on a phone", () => {
     await expect(page.locator('[data-testid="hub-tools"] > [data-testid="hub-clear-ended"]')).toHaveCount(1);
     // On a phone End all live stays in the header's More sheet: the row holds this one button.
     await expect(page.locator('[data-testid="hub-tools"] [data-testid="hub-end-all"]')).toHaveCount(0);
-    // Scrolled to the end, whatever scrolls.
-    await page.evaluate(() => {
-      const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
-      for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
-    });
-    const cb = (await clear.boundingBox())!;
-    const gb = (await page.locator('[data-testid="hub-groups"]').boundingBox())!;
-    const nb = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
-    expect(cb.height).toBeGreaterThanOrEqual(43.5);
-    expect(cb.width).toBeGreaterThanOrEqual(43.5);
-    expect(cb.y, "under the last project").toBeGreaterThanOrEqual(gb.y + gb.height - 0.5);
-    const gap = gb.x + gb.width - (cb.x + cb.width);
-    expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
-    expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(1);
-    expect(cb.x, "inside the viewport").toBeGreaterThanOrEqual(0);
-    expect(cb.y + cb.height, "clear of the New session button").toBeLessThanOrEqual(nb.y + 0.5);
+    await expect(async () => {
+      // Scrolled to the end, whatever scrolls.
+      await page.evaluate(() => {
+        const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
+        for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+      });
+      const { cb, gb, nb } = await boxesOf(page, {
+        cb: '[data-testid="hub-clear-ended"]',
+        gb: '[data-testid="hub-groups"]',
+        nb: '[data-testid="hub-new"]',
+      });
+      expect(cb.height).toBeGreaterThanOrEqual(43.5);
+      expect(cb.width).toBeGreaterThanOrEqual(43.5);
+      expect(cb.y, "under the last project").toBeGreaterThanOrEqual(gb.y + gb.height - 0.5);
+      const gap = gb.x + gb.width - (cb.x + cb.width);
+      expect(gap, `right gap ${gap}`).toBeGreaterThanOrEqual(-0.5);
+      expect(gap, `right gap ${gap}`).toBeLessThanOrEqual(1);
+      expect(cb.x, "inside the viewport").toBeGreaterThanOrEqual(0);
+      expect(cb.y + cb.height, "clear of the New session button").toBeLessThanOrEqual(nb.y + 0.5);
+    }).toPass(SETTLE);
     // It asks before it removes anything.
     await clear.click();
     await expect(page.locator(".confirm__title")).toHaveText("Remove 1 ended terminal");
@@ -346,15 +351,19 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(nb.y + nb.height, "button bottom is above the tab bar top").toBeLessThanOrEqual(tb.y + 0.5);
     expect(nb.x + nb.width, "button is at the right edge, inside the gutter").toBeLessThanOrEqual(360 + 0.5);
     expect(nb.x, "button is on the right half").toBeGreaterThan(180);
-    // Scrolled to the end, the last row's bottom is above the New session button's top.
-    await page.evaluate(() => {
-      const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
-      for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
-    });
-    // The last drawn card (a closed Completed group draws none; here the last project has only an ended
-    // terminal, so its group is open and that card is the last).
-    const lastRow = (await page.locator('[data-testid="hub-row"]:visible').last().boundingBox())!;
-    expect(lastRow.y + lastRow.height, "last row clears the New session button").toBeLessThanOrEqual(nb.y + 0.5);
+    // Scrolled to the end, the last row's bottom is above the New session button's top. The scroll and both edges
+    // are one step, so a list that still grows cannot leave the end between them.
+    const overlap = () =>
+      page.evaluate(() => {
+        const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub")];
+        for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+        // The last drawn card (a closed Completed group draws none; here the last project has only an ended
+        // terminal, so its group is open and that card is the last).
+        const drawn = [...document.querySelectorAll('[data-testid="hub-row"]')].filter((el) => el.checkVisibility());
+        const button = document.querySelector('[data-testid="hub-new"]')!;
+        return drawn[drawn.length - 1].getBoundingClientRect().bottom - button.getBoundingClientRect().top;
+      });
+    await expect.poll(overlap, { message: "last row clears the New session button" }).toBeLessThanOrEqual(0.5);
   });
 
   test("hub -> terminal -> switch to another -> Close lands on the hub, not the first terminal", async ({ page }) => {

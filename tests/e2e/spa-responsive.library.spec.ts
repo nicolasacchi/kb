@@ -55,10 +55,16 @@ test.describe("mobile library landing (OL L6)", () => {
     ]);
     expect(leadPx).toBe(titlePx);
 
+    // Both edges in one read: the main column still grows while its cards load. A column that is not drawn has no place.
+    const gap = () =>
+      page.evaluate(() => {
+        const [main, cov] = [".kb-fp__main", ".kb-fp__coverage"].map((s) => document.querySelector(s)!);
+        const drawn = main.getClientRects().length > 0 && cov.getClientRects().length > 0;
+        return drawn ? cov.getBoundingClientRect().top - main.getBoundingClientRect().bottom : 0;
+      });
+    await expect(page.locator(".kb-fp__main")).toHaveCount(1);
     await expect(page.locator(".kb-fp__coverage")).toBeVisible();
-    const main = (await page.locator(".kb-fp__main").boundingBox())!;
-    const cov = (await page.locator(".kb-fp__coverage").boundingBox())!;
-    expect(cov.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
+    await expect.poll(gap, { message: "the coverage column sits under the main one" }).toBeGreaterThanOrEqual(-1);
   });
 
   test("ViewBar controls and Front Page tools are >=44px; the bar is one row", async ({ page }) => {
