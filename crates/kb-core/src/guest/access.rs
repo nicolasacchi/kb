@@ -44,6 +44,12 @@ pub enum Verb {
     List,
     Read,
     Outline,
+    /// `GET /g/v1/sessions`: the sessions in progress; a call like `list`.
+    Sessions,
+    /// `GET /g/v1/sessions/{id}`: one session's text. A read: it counts in
+    /// `reads`, its session id counts as a distinct document and its bytes
+    /// count against the daily bytes.
+    Session,
     /// `GET /g/v1/drops`: status polling, in the log and never presence.
     Drops,
     /// `POST /g/v1/drops`: a call, and a refusal when refused; never a read.
@@ -602,6 +608,9 @@ impl Aggregates {
             (Verb::Read | Verb::Outline, Some(kb), Some(doc)) if row.status < 400 => {
                 Some(format!("{kb}/{doc}"))
             }
+            // A session is a document of its own namespace: the id of a
+            // session can never collide with a `{kb}/{doc}` key.
+            (Verb::Session, _, Some(doc)) if row.status < 400 => Some(format!("session:{doc}")),
             _ => None,
         };
         g.events.push_back(Ev {
@@ -641,9 +650,9 @@ impl Aggregates {
             s.bytes_out = s.bytes_out.saturating_add(e.bytes_out);
             s.refusals += u64::from(e.refusal);
             match e.verb {
-                Verb::Read | Verb::Outline => s.reads += 1,
+                Verb::Read | Verb::Outline | Verb::Session => s.reads += 1,
                 Verb::Search => s.searches += 1,
-                Verb::List => s.lists += 1,
+                Verb::List | Verb::Sessions => s.lists += 1,
                 Verb::Identity | Verb::Drops | Verb::Drop | Verb::Withdraw | Verb::Unknown => {}
             }
             if let Some(d) = &e.doc {
@@ -1216,6 +1225,40 @@ mod tests {
         assert_eq!(s.distinct_docs, 0, "a drop id is never a budget document");
         assert_eq!(s.last_call_at, Some(102), "the list is not presence");
         for v in [Verb::Drop, Verb::Withdraw] {
+            let j = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<Verb>(&j).unwrap(), v);
+        }
+    }
+
+    /// A session read is a read of a document of its own namespace (its row
+    /// names no corpus), its bytes count, and the session list is a list. Drop
+    /// the `Session` arms and `reads` or `distinct_docs` stays 0.
+    #[test]
+    fn a_session_read_is_a_read_of_a_distinct_document_and_the_session_list_is_a_list() {
+        let mut a = Aggregates::default();
+        let mut s1 = mk(1, 100, "g", Verb::Session, Some("sess-1"), 700, 200, "n");
+        s1.kb = None;
+        a.record(&s1);
+        let mut again = mk(2, 101, "g", Verb::Session, Some("sess-1"), 300, 200, "n");
+        again.kb = None;
+        a.record(&again);
+        let mut s2 = mk(3, 102, "g", Verb::Session, Some("sess-2"), 100, 200, "n");
+        s2.kb = None;
+        a.record(&s2);
+        // a refused read is no document
+        let mut gone = mk(4, 103, "g", Verb::Session, Some("sess-3"), 10, 404, "n");
+        gone.kb = None;
+        a.record(&gone);
+        a.record(&mk(5, 104, "g", Verb::Sessions, None, 50, 200, "n"));
+        let s = a.stats("g", 200);
+        assert_eq!(
+            (s.reads, s.lists),
+            (4, 1),
+            "a refused read is still a read call"
+        );
+        assert_eq!(s.distinct_docs, 2, "two sessions, the repeat counted once");
+        assert_eq!(s.bytes_out, 700 + 300 + 100 + 10 + 50);
+        for v in [Verb::Sessions, Verb::Session] {
             let j = serde_json::to_string(&v).unwrap();
             assert_eq!(serde_json::from_str::<Verb>(&j).unwrap(), v);
         }

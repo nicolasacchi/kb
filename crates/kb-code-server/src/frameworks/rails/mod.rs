@@ -74,24 +74,17 @@ fn extract_quoted_gem_name(s: &str) -> Option<&str> {
 /// The per-file dispatch entry — see `frameworks::extract_edges`'s doc for
 /// the caller contract (already gated on `is_rails`).
 ///
-/// # PRR-N4: multiple extractors per file, each its own independent parse
+/// # PRR-N4: multiple extractors per file, one tree
 ///
 /// N3 had a strict one-path-one-extractor dispatch; N4 widens the grammar
 /// enough that a SINGLE file often has several DIFFERENT things to say
 /// (a controller has render/redirect targets AND may enqueue jobs AND may
 /// `include` a concern AND may call `t(...)` AND has a `helper_for`
 /// file-level convention edge) — so each branch below UNIONS the relevant
-/// extractors' output. Every extractor still does its OWN independent
-/// `crate::lang::parse` call (N3's `routes.rs`/`views.rs` precedent — see
-/// `views.rs`'s module doc's "deliberately NOT shared" note) — a controller
-/// file is therefore parsed several times over by several extractors. This
-/// is a deliberate, accepted cost: ingest-time only (never per-request),
-/// gated on `is_rails` so it's zero-cost for every non-Rails repo, and
-/// re-parsing a single small `.rb`/`.erb` file 3-5× is immaterial next to
-/// the grammar's own `resources`/DSL-walk cost. Sharing one parsed tree
-/// across extractors would need a bigger refactor (a shared "parsed Ruby
-/// file" context threaded through every extractor's signature) that isn't
-/// justified by this milestone's actual cost profile.
+/// extractors' output. Every extractor makes its own `crate::lang::parse`
+/// call. During ingest those calls return the one tree `lang::share_tree`
+/// keeps for the file, so pass `bytes` through as is: a copy would be parsed
+/// again.
 /// The language ids [`extract`]'s PATH dispatch below can actually reach —
 /// Ruby source, ERB views and (V72-H3) HAML views. Declared here, beside
 /// the dispatch it describes, because the `syntax/1` Parity Grid's

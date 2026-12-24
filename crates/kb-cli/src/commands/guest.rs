@@ -34,6 +34,7 @@ pub struct IssueArgs<'a> {
     pub label: &'a str,
     pub kbs: &'a [String],
     pub drop: bool,
+    pub sessions: bool,
     pub expires: Option<&'a str>,
     pub tokens_dir: Option<&'a PathBuf>,
     pub json: bool,
@@ -155,6 +156,9 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     if a.drop && !g.drops {
         bail!("--drop would have no effect: `[guest] drops` is false; set it to true first");
     }
+    if a.sessions && g.session_roots_clean().is_empty() {
+        bail!("--sessions would have no effect: `[guest] session_roots` lists no project; add one first");
+    }
     let days = match a.expires {
         Some(s) => parse_expiry_days(s)?,
         None => g.default_expiry_days(),
@@ -177,7 +181,8 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
             dir.display()
         )
     })?;
-    let (token, rec) = reader_tokens::issue(&GUEST, label, kbs, now, expires, a.drop)?;
+    let (token, rec) =
+        reader_tokens::issue_with_sessions(&GUEST, label, kbs, now, expires, a.drop, a.sessions)?;
     reader_tokens::write_record(&dir, &rec)?;
 
     let host = usable_host(&cfg).unwrap_or_else(|| "<guest-host>".to_string());
@@ -194,6 +199,7 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
                 "label": rec.label,
                 "kbs": rec.kbs,
                 "drop": rec.drop,
+                "sessions": rec.sessions,
                 "expires": rec.expires,
                 "base_url": base_url,
                 "token": token,
@@ -204,6 +210,14 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
         println!("Base URL: {base_url}");
         println!("Corpora: {}", rec.kbs.join(", "));
         println!("Drops: {}", if rec.drop { "yes" } else { "no" });
+        if rec.sessions {
+            println!(
+                "Sessions: {} (read the conversation)",
+                g.session_projects().join(", ")
+            );
+        } else {
+            println!("Sessions: no");
+        }
         println!("Expires: {}", date(rec.expires));
         println!(
             "Daily limits: {} documents, {} bytes read; {} requests a minute",
@@ -276,6 +290,7 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
                     "state": state_of(r, now),
                     "kbs": r.kbs,
                     "drop": r.drop,
+                    "sessions": r.sessions,
                     "created": r.created,
                     "expires": r.expires,
                     "revoked_at": r.revoked_at,
@@ -291,12 +306,12 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<16} {:<8} {:<11} {:<11} {:<5} CORPORA",
-        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED", "DROP"
+        "{:<10} {:<16} {:<8} {:<11} {:<11} {:<5} {:<8} CORPORA",
+        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED", "DROP", "SESSIONS"
     );
     for r in &recs {
         println!(
-            "{:<10} {:<16} {:<8} {:<11} {:<11} {:<5} {}",
+            "{:<10} {:<16} {:<8} {:<11} {:<11} {:<5} {:<8} {}",
             r.id,
             r.label.chars().take(16).collect::<String>(),
             state_of(r, now),
@@ -305,6 +320,7 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
                 .get(&r.id)
                 .map_or_else(|| "-".to_string(), |t| date(*t)),
             if r.drop { "yes" } else { "-" },
+            if r.sessions { "yes" } else { "-" },
             r.kbs.join(",")
         );
     }
