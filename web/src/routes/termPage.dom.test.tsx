@@ -346,12 +346,12 @@ describe("/terminals/:id", () => {
     );
   }
 
-  it("the panel's End row says Remove only for a pane reported dead: a terminal that is not answering keeps End", async () => {
+  it("the panel's End row says Remove for a pane reported dead and for a stale row (reap-only, BPH-A4); a live one says End", async () => {
     viewport(861, 720, false);
     listRows = [{ ...ROW, stale: true }];
     const stale = mountAt("/terminals/t1");
     await screen.findByTestId("mock-panel");
-    expect(screen.getByTestId("mock-panel").getAttribute("data-end-remove")).toBe("false");
+    expect(screen.getByTestId("mock-panel").getAttribute("data-end-remove")).toBe("true");
     stale.unmount();
     listRows = [{ ...ROW, pane_dead: true }];
     mountAt("/terminals/t1");

@@ -1,6 +1,6 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
-// End / Remove button (Remove only for a pane reported dead; a row that is only
-// not answering may be alive, so it reads End), and an "Actions" menu with
+// End / Remove button (Remove for a pane reported dead or a stale row, which is
+// removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
 // Restart (ended rows), Open beside, Duplicate, Rename and Copy attach command.
 // Open beside puts this terminal on one page with the one this tab looked at
 // last (`split/`), and is disabled while there is none. Browser-local
