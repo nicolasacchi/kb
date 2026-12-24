@@ -505,6 +505,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms/{id}/enter", post(routes::terms::enter))
         .route("/terms/{id}/keys", post(routes::terms::keys))
         .route("/terms/{id}/kill", post(routes::terms::kill))
+        .route("/terms/{id}/pause", post(routes::terms_pause::pause_term))
+        .route("/terms/{id}/resume", post(routes::terms_pause::resume_term))
+        .route(
+            "/terms/{id}/keep",
+            axum::routing::put(routes::terms_pause::keep_on).delete(routes::terms_pause::keep_off),
+        )
+        .route("/terms/memory", get(routes::terms_pause::memory))
         .route("/terms/{id}/take-size", post(routes::terms::take_size))
         .route("/terms/{id}/read", get(routes::terms::read))
         .route("/terms/{id}/history", get(routes::terms::history))

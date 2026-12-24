@@ -131,6 +131,9 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
+        RunnerRequest::Memory { .. } | RunnerRequest::Ended {} => Duration::from_secs(30),
+        // stop grace plus the runner's own polls
+        RunnerRequest::Pause { .. } => Duration::from_secs(60),
         // EXEC — the runner answers only when the command ends or its
         // limit passes, so the relay must outlast that limit.
         RunnerRequest::Exec { timeout_secs, .. } => {
@@ -967,6 +970,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1053,6 +1057,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
