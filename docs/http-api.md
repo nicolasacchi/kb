@@ -678,7 +678,14 @@ GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             deadline_ms is an optional federated budget
                                             in ms: an arm that misses it is dropped and
                                             named in degraded[] (error_class: timeout);
-                                            scope=one is not bounded by it.
+                                            scope=one is not bounded by it. The query
+                                            embed (one per embedding model) may use half
+                                            of what is left of it, at most 2.5 s; after
+                                            that the corpora answer from keywords and
+                                            degraded[] names `search.vector` (timeout).
+                                            The same holds for deadline_ms on
+                                            /api/memory/recall, /api/context and
+                                            /api/sessions/recollect.
                                             Q-track filters (all optional, csv where
                                             multi): category, folder, tags, exclude_tags,
                                             status, severity, caps, since=day|week|month|year
@@ -4318,9 +4325,18 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             fails is named in degraded[]
                                             (error_class timeout|storage|
                                             embed|index_fragment|other); a
-                                            corpus that answered keyword-only
-                                            because its query embedder is down
-                                            is named `embed`. No re-ranking.
+                                            corpus that answered keyword-only is
+                                            named with its vector lane
+                                            (`recall.vector`, `recollect.vector`,
+                                            `artifacts.vector`): `embed` when the
+                                            query embedder is down, `timeout`
+                                            when it was too slow. The embed (one
+                                            per embedding model) gets half of
+                                            what is left of the deadline, at most
+                                            2.5 s, and one that was too slow is
+                                            not started again for the context
+                                            lane, so the lanes behind it still
+                                            answer. No re-ranking.
 
 # OL IDEA5 — "since you left", the PROJECT axis
 GET  /api/changes?since=<unix>[&project=ID_OR_LABEL&session=SID]
