@@ -37,6 +37,8 @@
 
 #![allow(dead_code)] // not every test binary that includes this module uses every helper.
 
+pub mod fake_runner;
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::Child;
