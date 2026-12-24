@@ -265,7 +265,8 @@ export function moveLocalPrefs(
 function titleName(row: TermRow, title: string | null): string | null {
   return title === null
     ? null
-    : tidyTitle(title, { harness: row.harness, project: cwdProject(row.cwd), cwd: row.cwd });
+    : // A fact the runner did not report (a stale row) matches no title.
+      tidyTitle(title, { harness: row.harness ?? "", project: row.cwd === null ? "" : cwdProject(row.cwd), cwd: row.cwd ?? "" });
 }
 
 /**

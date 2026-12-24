@@ -2,9 +2,10 @@
 // switcher does. Imported by tests only.
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { joinHub, orderHub, type HubRow } from "./termHub";
+import { joinHub, orderHub, type HubRow, type WholeTermRow } from "./termHub";
 
-export function mkTerm(id: string, o: Partial<TermRow> = {}): TermRow {
+// A whole row (every runner fact present), the shape a joined HubRow carries.
+export function mkTerm(id: string, o: Partial<WholeTermRow> = {}): WholeTermRow {
   return {
     id,
     harness: "claude",

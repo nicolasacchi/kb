@@ -1,0 +1,107 @@
+{
+ "schema": "terms-list-v1",
+ "rows": [
+  {
+   "name": "live",
+   "row": {
+    "id": "abcd1234",
+    "harness": "omp",
+    "cwd": "/work/proj",
+    "started_unix": 1234567890,
+    "resume_sid": null,
+    "pane_pid": 4242,
+    "cols": 120,
+    "rows": 40,
+    "bracket_paste_flag": true,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 2,
+    "anchor_pid": 4241,
+    "stale": false,
+    "session_id": "9f1c2d3e-0000-4000-8000-000000000001",
+    "state": "working",
+    "blocked": false,
+    "session_hint": null
+   }
+  },
+  {
+   "name": "stale",
+   "row": {
+    "id": "deadbeef",
+    "harness": null,
+    "cwd": null,
+    "started_unix": null,
+    "resume_sid": null,
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null
+   }
+  },
+  {
+   "name": "pane_dead",
+   "row": {
+    "id": "c0ffee01",
+    "harness": "claude",
+    "cwd": "/work/other",
+    "started_unix": 1234567000,
+    "resume_sid": "11111111-2222-4333-8444-555555555555",
+    "pane_pid": 4300,
+    "cols": 100,
+    "rows": 30,
+    "bracket_paste_flag": true,
+    "pane_dead": true,
+    "exit_code": 1,
+    "grid_owner": null,
+    "conf_version": 2,
+    "anchor_pid": null,
+    "stale": false,
+    "renderer": "fullscreen",
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": {
+     "session_id": "22222222-3333-4444-8555-666666666666",
+     "via": "cwd"
+    }
+   }
+  },
+  {
+   "name": "unknown_harness",
+   "row": {
+    "id": "feed0002",
+    "harness": "hermes",
+    "cwd": "/work/new",
+    "started_unix": 1234568000,
+    "resume_sid": null,
+    "pane_pid": 4400,
+    "cols": 90,
+    "rows": 25,
+    "bracket_paste_flag": true,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 3,
+    "anchor_pid": 4399,
+    "stale": false,
+    "renderer": "wide",
+    "future_fact": 7,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null
+   }
+  }
+ ]
+}

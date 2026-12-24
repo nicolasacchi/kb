@@ -34,9 +34,13 @@ import type { Anchor as AnchorWire } from "./generated/Anchor";
 import type { NoteSummary as NoteSummaryWire } from "./generated/NoteSummary";
 import type { Anchor, DocSummary } from "./client";
 import type { NoteSummary } from "./notes";
+import type { SessionHint as SessionHintWire } from "./generated/SessionHint";
+import type { TermItem } from "./generated/TermItem";
+import type { TermRow, TermSessionHint } from "./terms";
 
 type Satisfies<Wire, Client> = [Wire] extends [Client] ? true : false;
 type Assert<T extends true> = T;
+type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 // DocSummary also reads the lookup endpoint's page-bearing shape, so it
 // stays hand-written and wider; the wire row set must satisfy it.
@@ -54,3 +58,21 @@ export type _Anchor = Assert<Satisfies<AnchorWire, Anchor>>;
 // here by construction: notes.ts only reads the cross-kb route, which
 // always sets `kb`.)
 export type _NoteSummary = Assert<Satisfies<NoteSummary, NoteSummaryWire>>;
+
+// BPH A2: the terminal list row IS the generated wire row, fact for fact. The
+// hand-written `TermRow` once said `cwd: string` where the wire says
+// `string | null`, and a stale row crashed the app. The only differences allowed
+// are the ones `terms.ts` documents: the enrichment fields are optional and
+// `renderer` is narrowed to the value the SPA acts on.
+type TermRowLoosened = "renderer" | "session_id" | "state" | "blocked" | "session_hint";
+// TERMUI3's label, pin and title pass through outside the generated type (see terms.ts);
+// a key the generated type gains must leave this list.
+type TermRowPassThrough = "label" | "pinned" | "title";
+type PassThroughNotInWire = [Extract<keyof TermItem, TermRowPassThrough>] extends [never] ? true : false;
+type TermRowFactsMatch = Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened | TermRowPassThrough>>;
+export type _TermRowFacts = Assert<[TermRowFactsMatch, PassThroughNotInWire] extends [true, true] ? true : false>;
+// Every wire enrichment value must be readable as the client's.
+export type _TermRowEnrichment = Assert<
+  Satisfies<Pick<TermItem, "session_id" | "state" | "blocked" | "session_hint">, Pick<TermRow, "session_id" | "state" | "blocked" | "session_hint">>
+>;
+export type _TermSessionHint = Assert<Mutual<SessionHintWire, TermSessionHint>>;

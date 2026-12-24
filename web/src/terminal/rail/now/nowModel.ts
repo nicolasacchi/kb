@@ -12,7 +12,7 @@ import type { SlateBoardCard } from "../../../api/slateTypes";
 import type { TermRow } from "../../../api/terms";
 import { rowRequest } from "../../../lib/liveRowWire";
 import { humanizeDuration, relativeAge } from "../../../lib/time";
-import { joinHub } from "../../hub/termHub";
+import { joinHub, termHarness } from "../../hub/termHub";
 import { requestLine } from "../../needs/needsYou";
 import { statusChips, type StatusChip } from "../../statusChips";
 import type { TermMarks } from "../../notify/attention";
@@ -331,7 +331,7 @@ function deriveSiblings(i: NowInput): SiblingView[] {
       const m = marks[r.term.id];
       return {
         id: r.term.id,
-        harness: r.term.harness,
+        harness: termHarness(r.term),
         title: r.title,
         project: r.project,
         state: r.live?.state ?? r.term.state ?? "unknown",

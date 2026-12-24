@@ -308,27 +308,14 @@ async fn terminals(call: &Call<'_>, held: &HashSet<String>) -> Option<Vec<Termin
         .iter()
         .filter(|t| !held.contains(&t.id))
         .filter_map(|t| {
-            let cwd = t.extra.get("cwd")?.as_str()?;
+            // BPH-A2: the runner's facts are typed fields of the row now, not `extra`.
+            let cwd = t.cwd.as_deref()?;
             let project = call.rt.cfg.session_project_of(cwd)?;
             Some(TerminalItem {
                 project,
-                harness: scrub_line(
-                    t.extra
-                        .get("harness")
-                        .and_then(|h| h.as_str())
-                        .unwrap_or("unknown"),
-                    32,
-                ),
-                started: t
-                    .extra
-                    .get("started_unix")
-                    .and_then(|s| s.as_i64())
-                    .unwrap_or(0),
-                ended: t
-                    .extra
-                    .get("pane_dead")
-                    .and_then(|p| p.as_bool())
-                    .unwrap_or(false),
+                harness: scrub_line(t.harness.as_deref().unwrap_or("unknown"), 32),
+                started: t.started_unix.unwrap_or(0),
+                ended: t.pane_dead,
             })
         })
         .collect();

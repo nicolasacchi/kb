@@ -764,7 +764,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // A terminal launched from this window is fitted to it once, when it first goes live and is really new.
     fitOnOpen: props.fitOnOpen === true,
     live: state.phase === "live",
-    startedUnix: termRow?.started_unix,
+    startedUnix: termRow?.started_unix ?? undefined,
     canAutoFit: () => !isMobileRef.current && !convFitHeldRef.current && engineRef.current?.phase === "live",
     // The reader's own clicks (Fit, a text-size step) need only a live stream and the desktop panel.
     phone: isMobile,

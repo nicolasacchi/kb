@@ -7,10 +7,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DispatchAct } from "../../api/dispatch";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import type { TermRow } from "../../api/terms";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
-import { joinHub, type HubRow } from "../hub/termHub";
+import { joinHub, type HubRow, type WholeTermRow } from "../hub/termHub";
 import {
   JUST_TYPED_TYPE,
   PROMPT_ABRIDGED_TYPE,
@@ -129,7 +128,7 @@ async function pass(ms = 20): Promise<void> {
   });
 }
 
-function rowOf(live: Partial<LiveStatusRow> = {}, term: Partial<TermRow> = {}): HubRow {
+function rowOf(live: Partial<LiveStatusRow> = {}, term: Partial<WholeTermRow> = {}): HubRow {
   return joinHub(
     [mkTerm("a", term)],
     [mkLive("s-a", { term: "a", blocked: true, blocked_since_unix: 100, request: { ...REQUEST }, ...live })],

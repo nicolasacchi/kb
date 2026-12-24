@@ -11,9 +11,9 @@
 //     every POST. The SPA constant spells the canonical case.
 //   * `crates/kb-server/src/routes/terms.rs`: `TicketResponse`
 //     (`{ticket, expires_in, term}`, 32 lowercase-hex chars, single-use
-//     ~30 s TTL) and the list envelope `{terms: [...]}` whose items are
-//     `SessionInfo` plus the T13-enriched `session_id`/`state`/
-//     `blocked` fields.
+//     ~30 s TTL) and the list envelope `{terms: [...]}` whose items are the
+//     generated `TermItem` (the runner's facts, each nullable, plus the
+//     T13-enriched `session_id`/`state`/`blocked`/`session_hint`).
 //
 // Terminal BYTES never enter TanStack Query; this module only mints
 // tickets and lists rows. The per-panel WebSocket lives in
@@ -21,7 +21,9 @@
 // `api/sse.ts` or the SharedWorker (invariant #24 carve-out).
 
 import { currentDaemonBase } from "./base";
+import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
+import type { TermItem } from "./generated/TermItem";
 
 /**
  * The intent-header pair the terminal gate requires on every POST and
@@ -53,29 +55,22 @@ export interface TicketResult {
 }
 
 /**
- * One `GET /api/terms` row. There is no ts-rs-generated type for the
- * list (`TermsList` is private server-side), so this is copied from the
- * `SessionInfo` struct (`crates/kb-server/src/terminal/wire.rs`) plus
- * the three fields T13 enriches each item with (`routes/terms.rs`
- * `enrich_terms`): `session_id` (bound session, if any), the derived
- * `state`, and `blocked`.
+ * One `GET /api/terms` row: the generated `TermItem` (ts-rs, from
+ * `routes/terms.rs`), so every runner fact is as nullable here as on the wire
+ * (a stale holder, a socket on disk that nothing answers, reports `{id,
+ * stale: true}` with every fact `null`; consumers must handle that, the compiler
+ * enforces it). Three deliberate differences, all checked in `drift.ts`:
+ *
+ *   * the enrichment fields (`session_id`, `state`, `blocked`, `session_hint`)
+ *     are optional, so a reader tolerates a daemon from before them;
+ *   * `renderer` is narrowed to the one value the SPA acts on. The wire carries
+ *     any string (a newer runner may add one); `decodeTermRow` keeps
+ *     `"fullscreen"` and treats every other value as the classic renderer;
+ *   * `label`, `pinned` and `title` are not in the generated type: the daemon
+ *     passes them through as the runner sends them, absent when it does not
+ *     know them, so they are optional here.
  */
-export interface TermRow {
-  id: string;
-  harness: string;
-  cwd: string;
-  started_unix: number;
-  resume_sid: string | null;
-  pane_pid: number;
-  cols: number;
-  rows: number;
-  bracket_paste_flag: boolean;
-  pane_dead: boolean;
-  exit_code: number | null;
-  grid_owner: string | null;
-  conf_version: number;
-  anchor_pid: number | null;
-  stale: boolean;
+export type TermRow = Omit<TermItem, "renderer" | "session_id" | "state" | "blocked" | "session_hint"> & {
   session_id?: string | null;
   state?: LiveState | null;
   blocked?: boolean;
@@ -100,7 +95,7 @@ export interface TermRow {
   label?: string | null;
   pinned?: boolean;
   title?: string | null;
-}
+};
 
 /** The `PATCH /api/terms/{id}` body: only the fields to change; a null label clears it. */
 export interface TermPrefsPatch {
@@ -237,6 +232,62 @@ function nonNegInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
+const LIVE_STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
+
+/**
+ * Decode one wire row, or null when it is not a terminal row at all (no id).
+ * Total: it never throws and never invents a value. A fact the runner did not
+ * report stays `null`; a fact of the wrong type is read as not reported; a
+ * `state` or `renderer` this build does not know is read as absent. A stale
+ * row is a valid row (it is the only way the operator can remove it).
+ */
+export function decodeTermRow(raw: unknown): TermRow | null {
+  if (!isRecord(raw)) return null;
+  const id = str(raw.id);
+  if (id === null || id === "") return null;
+  const h = raw.session_hint;
+  const hintSid = isRecord(h) ? str(h.session_id) : null;
+  const hint: TermSessionHint | null =
+    isRecord(h) && h.via === "cwd" && hintSid !== null && hintSid !== "" ? { session_id: hintSid, via: "cwd" } : null;
+  const row: TermRow = {
+    id,
+    harness: str(raw.harness),
+    cwd: str(raw.cwd),
+    started_unix: num(raw.started_unix),
+    resume_sid: str(raw.resume_sid),
+    pane_pid: num(raw.pane_pid),
+    cols: num(raw.cols),
+    rows: num(raw.rows),
+    bracket_paste_flag: raw.bracket_paste_flag === true,
+    pane_dead: raw.pane_dead === true,
+    exit_code: num(raw.exit_code),
+    grid_owner: str(raw.grid_owner),
+    conf_version: num(raw.conf_version) ?? 0,
+    anchor_pid: num(raw.anchor_pid),
+    stale: raw.stale === true,
+    session_id: str(raw.session_id),
+    state: oneOf(raw.state, LIVE_STATES),
+    blocked: raw.blocked === true,
+    session_hint: hint,
+  };
+  if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  // Label, pin and title stay ABSENT unless the runner reported them; a value
+  // of the wrong type is read as not reported.
+  if (raw.label === null || typeof raw.label === "string") row.label = raw.label;
+  if (typeof raw.pinned === "boolean") row.pinned = raw.pinned;
+  if (raw.title === null || typeof raw.title === "string") row.title = raw.title;
+  return row;
+}
+
+// Rows the list left out (the daemon could not parse them, or this client could
+// not): said once per change on the console, never a render error and never silent.
+let reportedDropped = 0;
+function reportDroppedRows(n: number): void {
+  if (n === reportedDropped) return;
+  reportedDropped = n;
+  if (n > 0) console.warn(`kb: ${n} terminal row${n === 1 ? "" : "s"} could not be read and ${n === 1 ? "was" : "were"} left out of the list`);
+}
+
 const NO_HARNESS: readonly string[] = [];
 /** What a runner means that lists `fullscreen` and does not say for whom: it takes it for Claude alone. */
 const CLAUDE_ALONE: readonly string[] = ["claude"];
@@ -244,16 +295,21 @@ const CLAUDE_ALONE: readonly string[] = ["claude"];
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
 /** `GET /api/terms` with the additive limit fields kept: `limit` is null unless BOTH are valid. */
-export async function listTermsEnvelope(
-  signal?: AbortSignal,
-): Promise<{ terms: TermRow[]; limit: TermsLimit | null; fullscreenHarnesses: readonly string[] }> {
+export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
+  terms: TermRow[];
+  limit: TermsLimit | null;
+  fullscreenHarnesses: readonly string[];
+  /** Rows left out: the daemon's own count plus the ones this client could not decode. */
+  dropped: number;
+}> {
   const res = await fetch(`${currentDaemonBase()}/api/terms`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,
   });
   if (!res.ok) throw await termsError(res);
   const body = (await res.json()) as {
-    terms?: TermRow[];
+    terms?: unknown;
+    dropped_rows?: unknown;
     max_terms?: unknown;
     live_count?: unknown;
     launch_renderers?: unknown;
@@ -271,31 +327,10 @@ export async function listTermsEnvelope(
     : strings(body.fullscreen_harnesses)
       ? body.fullscreen_harnesses
       : CLAUDE_ALONE;
-  return { terms: (body.terms ?? []).map(normalizeTermRow), limit, fullscreenHarnesses };
-}
-
-// The runner facts a stale row sends as explicit nulls (see normalizeTermRow).
-const TERM_STRING_FACTS = ["harness", "cwd"] as const;
-const TERM_NUMBER_FACTS = ["started_unix", "pane_pid", "cols", "rows"] as const;
-
-/**
- * Fill in the runner facts of a STALE row. A session whose socket is still on
- * disk but whose holder no longer answers (an OOM-killed holder, say) is listed
- * as `{id, stale: true}` with every fact an explicit `null` (the `SessionInfo`
- * stale golden in `crates/kb-server/src/terminal/wire.rs`). `TermRow` types those
- * facts as plain strings and numbers, so the list read is the one place that
- * makes the type true: `""` for a string fact, `0` for a number fact. A row
- * without nulls comes back unchanged. Without this, one stale row's `cwd: null`
- * reached `cwd.split("/")` in the app-wide notifier and blanked every page.
- */
-export function normalizeTermRow(row: TermRow): TermRow {
-  const raw = row as unknown as Record<string, unknown>;
-  const hasNull = [...TERM_STRING_FACTS, ...TERM_NUMBER_FACTS].some((k) => raw[k] === null);
-  if (!hasNull) return row;
-  const out = { ...row };
-  for (const k of TERM_STRING_FACTS) if (raw[k] === null) out[k] = "";
-  for (const k of TERM_NUMBER_FACTS) if (raw[k] === null) out[k] = 0;
-  return out;
+  const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
+  const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
+  reportDroppedRows(dropped);
+  return { terms: ok, limit, fullscreenHarnesses, dropped };
 }
 
 // The harnesses the runner can launch full screen ride beside the `["terms"]`

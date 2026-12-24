@@ -11,6 +11,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { toast } from "../../lib/toast";
 import type { TermRow } from "../../api/terms";
+import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
 import { pastePath } from "../files/filesApi";
@@ -25,8 +26,8 @@ import "./sendFile.css";
 const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale;
 
 function termLabel(t: TermRow): string {
-  const base = t.cwd.split("/").filter(Boolean).pop() ?? t.cwd;
-  return `${t.harness} · ${displayName(base)} (${t.id})`;
+  const base = typeof t.cwd === "string" ? (t.cwd.split("/").filter(Boolean).pop() ?? t.cwd) : UNKNOWN_FACT;
+  return `${termHarness(t)} · ${displayName(base)} (${t.id})`;
 }
 
 function useOnline(): boolean {

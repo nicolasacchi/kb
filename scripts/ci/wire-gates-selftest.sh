@@ -10,15 +10,23 @@ trap 'rm -rf "$tmp"' EXIT
 
 mk() {
   rm -rf "$tmp/r"; mkdir -p "$tmp/r/scripts/ci" "$tmp/r/web-code/src/api/generated" \
-    "$tmp/r/web/src/api/generated" "$tmp/r/crates/kb-code-server/src"
+    "$tmp/r/web/src/api/generated" "$tmp/r/crates/kb-code-server/src" \
+    "$tmp/r/crates/kb-server/src/routes"
   cp "$here/scripts/check-ts-shadows.sh" "$here/scripts/check-wire-ratchet.sh" "$tmp/r/scripts/"
   echo 'export type Foo = { a: string };' > "$tmp/r/web-code/src/api/generated/Foo.ts"
   printf 'export type { Foo } from "./generated/Foo";\nexport interface Bar { x: number }\n' \
     > "$tmp/r/web-code/src/api/types.ts"
   : > "$tmp/r/web-code/src/api/drift.ts"
   printf '# none\n' > "$tmp/r/scripts/ci/ts-shadow-allowlist.txt"
-  printf 'hand_exports = 1\njson_sites = 1\n' > "$tmp/r/scripts/ci/wire-ratchet.toml"
+  printf 'hand_exports = 1\njson_sites = 1\nkb_hand_exports = 1\nkb_json_sites = 1\nkb_opaque_bodies = 1\n' \
+    > "$tmp/r/scripts/ci/wire-ratchet.toml"
   printf 'fn f(){ Json(json!({"a":1})); }\n' > "$tmp/r/crates/kb-code-server/src/a.rs"
+  # kb's own SPA + daemon counts (BPH A2): one of each, and a test file that must not count.
+  echo 'export interface K { a: string }' > "$tmp/r/web/src/api/k.ts"
+  echo 'export interface NotCounted { a: string }' > "$tmp/r/web/src/api/k.test.ts"
+  printf 'fn f(){ Json(json!({"a":1})); }\n' > "$tmp/r/crates/kb-server/src/b.rs"
+  printf '#[derive(Serialize)]\npub struct R {\n    pub terms: Vec<serde_json::Value>,\n}\n' \
+    > "$tmp/r/crates/kb-server/src/routes/r.rs"
 }
 expect() { # expect <ok|fail> <script> <why>
   local want=$1 s=$2 why=$3 rc=0
@@ -59,7 +67,27 @@ expect fail check-wire-ratchet.sh "hand_exports above ceiling"
 mk; printf 'fn g(){ Json(json!({"b":2})); }\n' >> "$tmp/r/crates/kb-code-server/src/a.rs"
 expect fail check-wire-ratchet.sh "json_sites above ceiling"
 
-mk; printf 'hand_exports = 5\njson_sites = 1\n' > "$tmp/r/scripts/ci/wire-ratchet.toml"
+mk; printf 'hand_exports = 5\njson_sites = 1\nkb_hand_exports = 1\nkb_json_sites = 1\nkb_opaque_bodies = 1\n' \
+  > "$tmp/r/scripts/ci/wire-ratchet.toml"
 expect fail check-wire-ratchet.sh "ceiling not lowered after reduction"
+
+mk; echo 'export type K2 = { b: number };' >> "$tmp/r/web/src/api/k.ts"
+expect fail check-wire-ratchet.sh "kb_hand_exports above ceiling"
+
+mk; echo 'export interface AlsoNotCounted { b: 1 }' >> "$tmp/r/web/src/api/k.test.ts"
+expect ok check-wire-ratchet.sh "a web/src/api test file never counts"
+
+mk; printf 'fn g(){ Json(serde_json::json!({"b":2})); }\n' >> "$tmp/r/crates/kb-server/src/b.rs"
+expect fail check-wire-ratchet.sh "kb_json_sites above ceiling"
+
+mk; printf '#[derive(Debug, Serialize)]\npub struct S {\n    pub extra: Option<serde_json::Value>,\n}\n' \
+  >> "$tmp/r/crates/kb-server/src/routes/r.rs"
+expect fail check-wire-ratchet.sh "kb_opaque_bodies above ceiling"
+
+mk; printf 'pub struct NotSerialized {\n    pub v: serde_json::Value,\n}\n' >> "$tmp/r/crates/kb-server/src/routes/r.rs"
+expect ok check-wire-ratchet.sh "a Value field outside a Serialize struct is not a body"
+
+mk; sed -i '/^kb_opaque_bodies/d' "$tmp/r/scripts/ci/wire-ratchet.toml"
+expect fail check-wire-ratchet.sh "a missing kb ceiling fails"
 
 echo "wire gates self-test: ok"
