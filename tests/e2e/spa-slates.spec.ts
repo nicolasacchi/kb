@@ -1,4 +1,4 @@
-import { test, expect as baseExpect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect as baseExpect, type APIRequestContext, type Page } from "./test";
 
 // This box is an IO-bound RAID5 shared with other builds: a mutation's fsync
 // plus the SSE-driven refetch can take seconds, so every expectation here

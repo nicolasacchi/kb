@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // OL F3 -- visual baselines for the two surfaces most affected by the type /

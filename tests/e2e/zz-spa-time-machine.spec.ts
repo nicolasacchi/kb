@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { PORT } from "./helpers";

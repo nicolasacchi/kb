@@ -4,7 +4,7 @@
 // how Authelia-behind-traefik delivers identity in production). Verifies:
 // independent read-state per user, comment attribution + the owner-only
 // edit gate, and the identity chip surfaces the resolved user.
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext } from "./test";
 import { BASE } from "./helpers";
 
 async function apiJson(

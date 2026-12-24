@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // OL R3 — memory rows lead with the memory: a full-title row, one quiet meta

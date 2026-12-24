@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // W3.P-c — provenance registers, and the SUBSUMPTION of W2.6b marks.

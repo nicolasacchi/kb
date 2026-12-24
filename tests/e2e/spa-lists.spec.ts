@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { PORT } from "./helpers";
 
 // RL-track (v0.18) — /lists index + detail round-trip. Lists are

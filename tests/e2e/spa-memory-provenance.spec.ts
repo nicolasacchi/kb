@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // MI-W4.6 → CT-E4 — the provenance dossier. The seeded `mem` kb

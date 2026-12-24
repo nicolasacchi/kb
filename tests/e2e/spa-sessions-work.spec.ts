@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Page, type Route } from "./test";
 import { BASE } from "./helpers";
 
 // A6 — the SPA work view (`/sessions?view=work`, kb-session-work/1).

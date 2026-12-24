@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // OL F10 -- the chrome budget: how many pixels of fixed/sticky page chrome sit

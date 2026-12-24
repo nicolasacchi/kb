@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { BASE } from "./helpers";
 
 // OL IDEA1 - "Blocked on you": a permission prompt becomes a first-class

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT, artifactUrlRe } from "./helpers";
 
 // G3/G4/G7: PreviewInspector Folder section. The right-rail inspector

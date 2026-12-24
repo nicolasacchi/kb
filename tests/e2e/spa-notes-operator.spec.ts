@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { BASE } from "./helpers";
 
 // v0.44 P2 — private notes, second pass. Drives the real daemon + SPA:

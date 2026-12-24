@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { PORT, artifactUrlRe } from "./helpers";
 
 // G8 — Recent section in Cmdk. Shown only when the search input is

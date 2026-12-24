@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // W3.C-b — the multi-facet reflection canvas (`?view=canvas`): four

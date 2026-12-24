@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // T21 - the Images strip of /sessions/:sid on the DEFAULT daemon, where the

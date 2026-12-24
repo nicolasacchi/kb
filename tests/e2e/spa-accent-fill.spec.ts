@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // OL P6 — the solid accent fill (`--accent-fill`, behind the reader rail's

@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { BASE } from "./helpers";
 import { cleanupStalePhone2, seedPhone2 } from "./fixtures/phone2-fixtures";
 

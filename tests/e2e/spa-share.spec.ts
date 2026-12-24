@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // kb share — the ContextBar "Share" button (`data-kb-act="share"`) opens a

@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "./test";
 import { BASE } from "./helpers";
 
 // GLANCE5 - on a phone the /sessions Now band is not a nested scroller: eight live sessions in four folders

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 import { ARTIFACT, expectNoHorizontalScroll } from "./fixtures/phone2-fixtures";
 

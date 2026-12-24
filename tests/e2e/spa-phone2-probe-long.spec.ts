@@ -1,4 +1,4 @@
-import { test, type Page } from "@playwright/test";
+import { test, type Page } from "./test";
 import { BASE } from "./helpers";
 import { SIZES, answer, attachAggregate, cornerSamples, cornerSummary, noHorizontalOverflow, probeSurface, table, take, type Region, type Row } from "./fixtures/phone2-probe";
 

@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // GLANCE3 - the /sessions Now band's By folder view. Beats go straight to the daemon (the hook's own wire

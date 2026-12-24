@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { BASE } from "./helpers";
 
 // ARTIFACT HOST GRAMMAR v2 (docs/architecture-invariants.md #7) — the

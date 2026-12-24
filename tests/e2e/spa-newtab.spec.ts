@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT, BASE, artifactUrlRe } from "./helpers";
 
 // "Open in a new tab — inside kb." Two mechanisms:

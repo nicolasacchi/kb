@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // RLs1 — section permalinks. `?sec=<heading-id>` scrolls the artifact

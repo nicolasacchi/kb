@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // DKLIBB (DK-LIB-B) - the kb Search page on a desktop: a one-row bar with the meta line in its lead, a

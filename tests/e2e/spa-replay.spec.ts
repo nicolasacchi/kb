@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // W3.R-c — the session-replay reader (`/replay/:kb/:sid`).

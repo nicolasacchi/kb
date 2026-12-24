@@ -8,7 +8,7 @@
 // `term-e2e` CI job). All content is synthetic. Tests share one terminal per
 // describe (read-mostly) and use unique file names so a retry is safe.
 
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
