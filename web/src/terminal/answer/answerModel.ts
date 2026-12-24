@@ -32,7 +32,7 @@ export function movesOnly(b: ChoiceButton): boolean {
 export const SHOWN_COLS = 500;
 
 /** Characters without a width, and those that turn the order of the text round. */
-const UNSEEN_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const UNSEEN_RE = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 
 /**
  * `lines` as they are shown: a command must read here as it reads to the program, so a character that hides or
