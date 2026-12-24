@@ -33,8 +33,12 @@
 //!    `git/spawn.rs` (`user_git`, which turns off every program a
 //!    repository's configuration can name) and `review_store/git.rs`
 //!    (`StoreGit`, which does the same and clears the environment).
+//! 6. Production code reaches the blocking pool only through
+//!    `exec::spawn_blocking`, which takes the request along. git started
+//!    behind a bare `tokio::task::spawn_blocking` would count as background
+//!    work: it gets the long limits and outlives the client that asked.
 //!
-//! Failure of any of the five is a real signal; passing all five is not
+//! Failure of any of the six is a real signal; passing all six is not
 //! a proof. That asymmetry is the honest description of what a source-scan
 //! lint buys, and it is written here rather than in a commit message so
 //! the next person to extend it knows what they are extending.
@@ -275,6 +279,21 @@ fn production_git_calls_go_through_a_spawner_that_disables_repository_programs()
         "SEC-K2: build the command with `crate::git::user_git(root, args)`. A bare \
          `Command::new(\"git\")` lets the repository's own configuration choose hooks, \
          a filesystem monitor and diff programs to run."
+    );
+}
+
+#[test]
+fn blocking_work_takes_its_request_along() {
+    let direct: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, src)| contains_outside_comments(src, "task::spawn_blocking("))
+        .map(|(r, _)| r)
+        .collect();
+    assert_eq!(
+        direct,
+        ["exec.rs"],
+        "use `crate::exec::spawn_blocking(f)` instead of tokio's: only then is git started in \
+         `f` stopped when the client leaves, and does a limit it reaches show in the reply."
     );
 }
 

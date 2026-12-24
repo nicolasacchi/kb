@@ -11,4 +11,6 @@ export interface MoreItem {
   onSelect: () => void;
   /** A destructive row (warn colour). */
   tone?: "warn";
+  /** A switch with this state: flipping it leaves the sheet open. Absent: an action. */
+  checked?: boolean;
 }

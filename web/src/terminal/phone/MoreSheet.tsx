@@ -35,13 +35,22 @@ export interface MoreSheetProps {
   store: MoreActionsStore;
   grid: { cols: number; rows: number } | null;
   cropped: boolean;
-  font: { size: number; canDown: boolean; canUp: boolean; down: () => void; up: () => void };
+  /**
+   * The terminal's text size. Absent: the terminal is not on show (its conversation is, alone), and what speaks of
+   * its screen and its keys goes with it: the size, the keyboard suggestions, the guide to its icons.
+   */
+  font?: { size: number; canDown: boolean; canUp: boolean; down: () => void; up: () => void } | undefined;
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
   /** Read mode, where the title bar's reading slot holds the Conversation view; absent = it is in the bar. */
   readMode?: { on: boolean; toggle: () => void } | undefined;
   /** Close More and open the panels sheet; the owner leaves the focus where it is. Absent = no panels here. */
   onPanels?: (() => void) | undefined;
   onRequestEnd?: (() => void) | undefined;
+  /**
+   * Which view the terminal has, and how agents open. Above Commands, as Expand is: the sheet stands on its
+   * bottom edge, so a row under Commands moves it.
+   */
+  viewItems?: readonly MoreItem[] | undefined;
   menuItems?: readonly MoreItem[] | undefined;
   /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
   expand?: { state: ExpandState; send: () => boolean } | undefined;
@@ -105,12 +114,12 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, viewItems, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
   const [suggestOff, setSuggestOff] = usePhoneSuggestOff();
-  const suggestShown = directOn && kbdPlatform(typeof navigator === "undefined" ? {} : navigator) !== "ios";
+  const suggestShown = font !== undefined && directOn && kbdPlatform(typeof navigator === "undefined" ? {} : navigator) !== "ios";
   const [view, setView] = useState<"menu" | "guide">("menu");
   const panel = useRef<HTMLDivElement | null>(null);
   /** The row that turns to the other view: Icon guide in the menu, Back in the guide. */
@@ -154,6 +163,21 @@ export function MoreSheet(props: MoreSheetProps) {
     e.preventDefault();
     e.stopPropagation();
     onClose();
+  };
+
+  const hostRow = (m: MoreItem): ReactNode => {
+    const G = Icon[m.icon];
+    return (
+      <Row
+        key={m.id}
+        testId={`kb-term-more-item-${m.id}`}
+        icon={<G />}
+        label={m.label}
+        tone={m.tone}
+        checked={m.checked}
+        onSelect={m.checked === undefined ? finish(m.onSelect) : m.onSelect}
+      />
+    );
   };
 
   const fit = state.grid;
@@ -210,41 +234,44 @@ export function MoreSheet(props: MoreSheetProps) {
             {fit?.release ? (
               <Row testId="kb-term-more-release" icon={<Icon.Swap />} label="Release grid" disabled={fit.busy} onSelect={finish(fit.release)} />
             ) : null}
-            <div className="kb-term-more__row kb-term-more__row--font" role="group" aria-label="Text size">
-              <span className="kb-term-more__ico" aria-hidden="true">
-                <Icon.Type />
-              </span>
-              <span className="kb-term-more__txt">
-                <span className="kb-term-more__label">Text size</span>
-              </span>
-              <button
-                type="button"
-                className="kb-term-more__step"
-                data-testid="kb-term-phone-font-down"
-                aria-label="Smaller text"
-                title={`Smaller text, now ${font.size} px`}
-                disabled={!font.canDown}
-                {...keep}
-                onClick={font.down}
-              >
-                <Icon.Minus aria-hidden="true" />
-              </button>
-              <span className="kb-term-more__size" data-testid="kb-term-phone-font-size">
-                {`${font.size} px`}
-              </span>
-              <button
-                type="button"
-                className="kb-term-more__step"
-                data-testid="kb-term-phone-font-up"
-                aria-label="Larger text"
-                title={`Larger text, now ${font.size} px`}
-                disabled={!font.canUp}
-                {...keep}
-                onClick={font.up}
-              >
-                <Icon.Plus aria-hidden="true" />
-              </button>
-            </div>
+            {font ? (
+              <div className="kb-term-more__row kb-term-more__row--font" role="group" aria-label="Text size">
+                <span className="kb-term-more__ico" aria-hidden="true">
+                  <Icon.Type />
+                </span>
+                <span className="kb-term-more__txt">
+                  <span className="kb-term-more__label">Text size</span>
+                </span>
+                <button
+                  type="button"
+                  className="kb-term-more__step"
+                  data-testid="kb-term-phone-font-down"
+                  aria-label="Smaller text"
+                  title={`Smaller text, now ${font.size} px`}
+                  disabled={!font.canDown}
+                  {...keep}
+                  onClick={font.down}
+                >
+                  <Icon.Minus aria-hidden="true" />
+                </button>
+                <span className="kb-term-more__size" data-testid="kb-term-phone-font-size">
+                  {`${font.size} px`}
+                </span>
+                <button
+                  type="button"
+                  className="kb-term-more__step"
+                  data-testid="kb-term-phone-font-up"
+                  aria-label="Larger text"
+                  title={`Larger text, now ${font.size} px`}
+                  disabled={!font.canUp}
+                  {...keep}
+                  onClick={font.up}
+                >
+                  <Icon.Plus aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+            {(viewItems ?? []).map(hostRow)}
             {readMode ? (
               <Row
                 testId="kb-term-more-read"
@@ -287,10 +314,7 @@ export function MoreSheet(props: MoreSheetProps) {
                 onSelect={() => setSuggestOff(!suggestOff)}
               />
             ) : null}
-            {(menuItems ?? []).map((m) => {
-              const G = Icon[m.icon];
-              return <Row key={m.id} testId={`kb-term-more-item-${m.id}`} icon={<G />} label={m.label} tone={m.tone} onSelect={finish(m.onSelect)} />;
-            })}
+            {(menuItems ?? []).map(hostRow)}
             {fullscreen.available ? (
               <Row
                 testId="kb-term-phone-fullscreen"
@@ -300,7 +324,7 @@ export function MoreSheet(props: MoreSheetProps) {
                 onSelect={finish(fullscreen.toggle)}
               />
             ) : null}
-            <Row testId="kb-term-more-guide" buttonRef={turn} icon={<Icon.Info />} label="Icon guide" onSelect={() => setView("guide")} />
+            {font ? <Row testId="kb-term-more-guide" buttonRef={turn} icon={<Icon.Info />} label="Icon guide" onSelect={() => setView("guide")} /> : null}
             {onRequestEnd ? (
               <>
                 <hr className="kb-term-more__rule" />

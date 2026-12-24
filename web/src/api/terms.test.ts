@@ -5,7 +5,7 @@ import {
   launchTerm,
   listTerms,
   listTermsEnvelope,
-  getLaunchRenderers,
+  getFullscreenHarnesses,
   getTermsLimit,
   mintTicket,
   decodeTermRow,
@@ -214,19 +214,28 @@ describe("terms API", () => {
     expect(getTermsLimit()).toBeNull();
   });
 
-  it("FSR2: listTermsEnvelope reads launch_renderers (strings only) and listTerms publishes it", async () => {
-    mockFetch(() => jsonResponse(200, { terms: [], launch_renderers: ["classic", "fullscreen"] }));
-    expect((await listTermsEnvelope()).launchRenderers).toEqual(["classic", "fullscreen"]);
+  it("FSR2: listTermsEnvelope says which harnesses can be launched full screen and listTerms publishes it", async () => {
+    const launch_renderers = ["classic", "fullscreen"];
+    mockFetch(() => jsonResponse(200, { terms: [], launch_renderers, fullscreen_harnesses: ["claude", "omp"] }));
+    expect((await listTermsEnvelope()).fullscreenHarnesses).toEqual(["claude", "omp"]);
     await listTerms();
-    expect(getLaunchRenderers()).toEqual(["classic", "fullscreen"]);
-    // Absent (an older runner/daemon, a failed probe) and malformed shapes are null, never a guess.
-    for (const body of [{ terms: [] }, { terms: [], launch_renderers: "fullscreen" }, { terms: [], launch_renderers: [1, "fullscreen"] }]) {
+    expect(getFullscreenHarnesses()).toEqual(["claude", "omp"]);
+    // A runner that does not say for whom takes it for Claude alone.
+    mockFetch(() => jsonResponse(200, { terms: [], launch_renderers }));
+    expect((await listTermsEnvelope()).fullscreenHarnesses).toEqual(["claude"]);
+    // Absent (an older runner/daemon, a failed probe) and malformed shapes are nobody, never a guess.
+    for (const body of [
+      { terms: [] },
+      { terms: [], launch_renderers: "fullscreen" },
+      { terms: [], launch_renderers: [1, "fullscreen"] },
+      { terms: [], launch_renderers: ["classic"], fullscreen_harnesses: ["claude", "omp"] },
+    ]) {
       mockFetch(() => jsonResponse(200, body));
-      expect((await listTermsEnvelope()).launchRenderers).toBeNull();
+      expect((await listTermsEnvelope()).fullscreenHarnesses).toEqual([]);
     }
     mockFetch(() => jsonResponse(200, { terms: [] }));
     await listTerms();
-    expect(getLaunchRenderers()).toBeNull();
+    expect(getFullscreenHarnesses()).toEqual([]);
   });
 
   it("FSR2: launchTerm sends renderer only when the body has it", async () => {

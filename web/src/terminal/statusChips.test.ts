@@ -19,6 +19,17 @@ describe("statusChips", () => {
     ]);
   });
 
+  it("leads with the warning that the session is not saved, and only then", () => {
+    const chips = statusChips({ model: "opus", branch: "main", save: { state: "behind", copy: true } });
+    expect(chips.map((c) => [c.id, c.label])).toEqual([
+      ["save", "Not saved"],
+      ["model", "opus"],
+      ["branch", "main"],
+    ]);
+    expect(chips[0]!.title).toContain("kb keeps a copy");
+    expect(statusChips({ model: "opus", save: { state: "saved", copy: false } }).map((c) => c.id)).toEqual(["model"]);
+  });
+
   it("absent or undefined status yields no chips", () => {
     expect(statusChips(undefined)).toEqual([]);
     expect(statusChips(null)).toEqual([]);
@@ -85,15 +96,21 @@ describe("statusChips", () => {
 describe("withRendererChip (FSR2)", () => {
   it("a classic terminal gets exactly the chips it had (same array, no chip)", () => {
     const chips = statusChips({ model: "opus" });
-    expect(withRendererChip(chips, undefined)).toBe(chips);
+    expect(withRendererChip(chips, undefined, "claude")).toBe(chips);
   });
   it("a fullscreen terminal leads with the renderer chip and says what it gives up", () => {
     const chips = statusChips({ model: "opus", branch: "main" });
-    const out = withRendererChip(chips, "fullscreen");
+    const out = withRendererChip(chips, "fullscreen", "claude");
     expect(out.map((c) => c.id)).toEqual(["renderer", "model", "branch"]);
     expect(out[0]).toBe(RENDERER_CHIP);
     expect(RENDERER_CHIP.label).toBe("Full screen");
     expect(RENDERER_CHIP.title).toContain("Conversation view");
     expect(chips.map((c) => c.id)).toEqual(["model", "branch"]);
+  });
+  it("a fullscreen omp's chip does not say the Conversation view is gone", () => {
+    const [chip] = withRendererChip([], "fullscreen", "omp");
+    expect(chip?.id).toBe("renderer");
+    expect(chip?.title).toContain("The Conversation view has all of it.");
+    expect(chip?.title).not.toContain("not available");
   });
 });

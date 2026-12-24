@@ -98,6 +98,37 @@ describe("MoreSheet rows", () => {
     expect(must("kb-term-end").textContent).toBe("End terminal");
   });
 
+  it("the rows about the view stand above Commands; a switch among them stays open, an action closes the sheet", () => {
+    register();
+    const flip = vi.fn();
+    const show1 = vi.fn();
+    const p = show(
+      props({
+        viewItems: [
+          { id: "one", label: "One", icon: "Terminal", onSelect: show1 },
+          { id: "two", label: "Two", icon: "Comment", checked: true, onSelect: flip },
+        ],
+      }),
+    );
+    const ids = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid);
+    expect(ids.indexOf("kb-term-more-item-two")).toBe(ids.indexOf("kb-term-more-item-one") + 1);
+    expect(ids.indexOf("kb-term-more-item-two")).toBeLessThan(ids.indexOf("kb-term-more-commands"));
+    expect(must("kb-term-more-item-two").getAttribute("role")).toBe("switch");
+    expect(must("kb-term-more-item-two").getAttribute("aria-checked")).toBe("true");
+    click("kb-term-more-item-two");
+    expect(flip).toHaveBeenCalledTimes(1);
+    expect(p.onClose).not.toHaveBeenCalled();
+    click("kb-term-more-item-one");
+    expect(show1).toHaveBeenCalledTimes(1);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("with no terminal on show there is no text size, no keyboard suggestions and no guide to its icons", () => {
+    show(props({ font: undefined }));
+    for (const id of ["kb-term-phone-font-up", "kb-term-more-suggest", "kb-term-more-guide"]) expect(q(id), id).toBeNull();
+    expect(q("kb-term-end")).not.toBeNull();
+  });
+
   it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no shell means no Panels, no host means no End", () => {
     show(props({ onRequestEnd: undefined, fullscreen: { available: false, on: false, toggle: vi.fn() } }));
     for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-panels", "kb-term-more-replies", "kb-term-more-commands", "kb-term-end", "kb-term-phone-fullscreen"]) expect(q(id), id).toBeNull();
@@ -193,7 +224,7 @@ describe("MoreSheet rows", () => {
     expect((must("kb-term-phone-font-down") as HTMLButtonElement).disabled).toBe(true);
     click("kb-term-phone-font-up");
     click("kb-term-phone-font-up");
-    expect(p.font.up).toHaveBeenCalledTimes(2);
+    expect(p.font!.up).toHaveBeenCalledTimes(2);
     expect(p.onClose).not.toHaveBeenCalled();
     // The desktop's words: the name of the verb, and a tooltip that says the size too.
     expect(must("kb-term-phone-font-size").closest('[role="group"]')!.getAttribute("aria-label")).toBe("Text size");

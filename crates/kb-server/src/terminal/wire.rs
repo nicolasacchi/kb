@@ -63,7 +63,7 @@ impl Harness {
     }
 }
 
-/// How a Claude terminal renders (closed set, mirrors kb-term's
+/// How the harness renders (closed set, mirrors kb-term's
 /// `wire::Renderer`). `classic` is the default and is never forwarded; the
 /// launch route sends `fullscreen` only. Anything else fails to parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +71,18 @@ impl Harness {
 pub enum Renderer {
     /// The main-screen renderer (native scroll-back; the default).
     Classic,
-    /// Claude's own full-screen renderer on the alternate screen.
+    /// The harness's own full-screen renderer on the alternate screen
+    /// (Claude and omp have one, see [`Renderer::has_fullscreen`]).
     Fullscreen,
 }
 
 impl Renderer {
+    /// Whether `harness` can be launched full screen (mirrors kb-term's
+    /// `Renderer::FULLSCREEN_HARNESSES`).
+    pub fn has_fullscreen(harness: Harness) -> bool {
+        matches!(harness, Harness::Claude | Harness::Omp)
+    }
+
     /// The lowercase wire name of this renderer.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -168,9 +175,10 @@ pub enum RunnerRequest {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
-        /// Claude renderer. Absent means `classic`; only `fullscreen` is
-        /// ever sent (an older runner rejects the unknown field, which the
-        /// launch route maps to a typed `renderer-unsupported` refusal).
+        /// The harness's renderer. Absent means `classic`; only `fullscreen`
+        /// is ever sent (an older runner rejects the unknown field, or takes
+        /// it for Claude alone; the launch route maps both to a typed
+        /// `renderer-unsupported` refusal).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
     },
@@ -1406,6 +1414,20 @@ mod tests {
         assert!(out.contains(r#""handoff_from":"sid-1""#), "{out}");
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
+    }
+
+    /// The route and the runner answer alike which harness may be launched
+    /// full screen.
+    #[test]
+    fn fullscreen_harnesses_match_the_runners() {
+        let runners = kb_term::wire::Renderer::FULLSCREEN_HARNESSES.map(|h| h.as_str());
+        for harness in Harness::ALL {
+            assert_eq!(
+                Renderer::has_fullscreen(harness),
+                runners.contains(&harness.as_str()),
+                "{harness:?}"
+            );
+        }
     }
 
     /// FSR2: `renderer` is optional on the wire (absent parses as `None`,

@@ -13,6 +13,7 @@ import { useControlledSessions } from "../hooks/useDispatch";
 import { boardHref } from "../lib/dispatchBoard";
 import { harnessGlyph } from "../lib/sessionChips";
 import { relativeAge } from "../lib/time";
+import { unsavedNote } from "../lib/unsaved";
 import { MAX_REQUEST_OPTIONS, rowName, rowRequest } from "../lib/liveRowWire";
 import {
   backgroundLabel,
@@ -156,6 +157,7 @@ export default function LiveSessionRow({
   const presumed = honesty === "presumed";
   const ageFrom = blocked ? blockedSince(row) : row.since_unix;
   const branch = row.status?.branch?.trim();
+  const unsaved = unsavedNote(row.status?.save, now);
   const lastTool =
     row.holder === "agent" && !blocked && (row.state === "working" || row.state === "stalled" || isPresumedEnded(row))
       ? lastToolLabel(row, now)
@@ -201,6 +203,11 @@ export default function LiveSessionRow({
         {isStalled(row) && !blocked && (
           <span className="kb-nowf__chip kb-nowf__chip--doubt" data-testid="nowf-stalled">
             stalled?
+          </span>
+        )}
+        {unsaved && (
+          <span className="kb-nowf__chip kb-nowf__chip--doubt" data-testid="nowf-unsaved" title={unsaved.text}>
+            {unsaved.label}
           </span>
         )}
         {isLongWait(row) && (
@@ -284,6 +291,14 @@ export default function LiveSessionRow({
                   : "from the beat"}
             </span>
           )}
+        </div>
+      )}
+
+      {unsaved && (
+        <div className="kb-nowf__line2">
+          <span className="kb-nowf__note" data-testid="nowf-unsaved-note">
+            {unsaved.text}
+          </span>
         </div>
       )}
 
