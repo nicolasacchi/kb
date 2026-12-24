@@ -832,32 +832,37 @@ def check_e2e_shards(root, errs, counts=None):
             errs.append(f"ci.yml: `ci-gate` does not witness `{suite}` over its shards (`--lane {suite} --parts`)")
 
 
-DEV_PROFILE = "ci/dev-profile.toml"
+# file -> (the profile it changes, the settings it may change, why no other)
+CI_PROFILES = {
+    "ci/dev-profile.toml": ("dev", {"opt-level", "debug"}, "assertions and overflow checks stay on"),
+    "ci/fast-profile.toml": ("fast", {"opt-level", "codegen-units"}, "the binaries behave as shipped ones"),
+}
 
 
-def check_dev_profile(root, errs):
-    """ci/dev-profile.toml holds one table per workspace crate and only the two
-    settings its header argues for: a crate without a table silently compiles
-    at the slow settings, and a `*` table rebuilds the cached dependencies."""
-    path = os.path.join(root, DEV_PROFILE)
-    if not os.path.exists(path):
-        return
-    doc = tomllib.load(open(path, "rb"))
-    dev = doc.get("profile", {}).get("dev", {})
-    if set(doc) != {"profile"} or set(doc["profile"]) != {"dev"} or set(dev) != {"package"}:
-        errs.append(f"{DEV_PROFILE}: must hold only [profile.dev.package.<crate>] tables")
-        return
+def check_ci_profiles(root, errs):
+    """Each file holds one table per workspace crate and only the settings its
+    header argues for: a crate without a table silently compiles at the slow
+    settings, and a `*` table rebuilds the cached dependencies."""
     crates = set()
     for manifest in glob.glob(os.path.join(root, "crates", "*", "Cargo.toml")):
         crates.add(tomllib.load(open(manifest, "rb"))["package"]["name"])
-    tables = dev["package"]
-    for name in sorted(crates - set(tables)):
-        errs.append(f"{DEV_PROFILE}: workspace crate `{name}` has no table")
-    for name in sorted(set(tables) - crates):
-        errs.append(f"{DEV_PROFILE}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
-    for name, table in sorted(tables.items()):
-        if not set(table) <= {"opt-level", "debug"}:
-            errs.append(f"{DEV_PROFILE}: `{name}` sets more than opt-level and debug (assertions and overflow checks stay on)")
+    for file, (profile, allowed, why) in CI_PROFILES.items():
+        path = os.path.join(root, file)
+        if not os.path.exists(path):
+            continue
+        doc = tomllib.load(open(path, "rb"))
+        held = doc.get("profile", {}).get(profile, {})
+        if set(doc) != {"profile"} or set(doc["profile"]) != {profile} or set(held) != {"package"}:
+            errs.append(f"{file}: must hold only [profile.{profile}.package.<crate>] tables")
+            continue
+        tables = held["package"]
+        for name in sorted(crates - set(tables)):
+            errs.append(f"{file}: workspace crate `{name}` has no table")
+        for name in sorted(set(tables) - crates):
+            errs.append(f"{file}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
+        for name, table in sorted(tables.items()):
+            if not set(table) <= allowed:
+                errs.append(f"{file}: `{name}` sets more than {' and '.join(sorted(allowed, reverse=True))} ({why})")
 
 
 def run(root, today):
@@ -881,7 +886,7 @@ def run(root, today):
     check_job_level_skips(root, errs)
     check_generated_types(root, errs)
     check_local_embedder(root, errs)
-    check_dev_profile(root, errs)
+    check_ci_profiles(root, errs)
     return errs
 
 
@@ -896,7 +901,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI profiles: ok")
     return 0
 
 

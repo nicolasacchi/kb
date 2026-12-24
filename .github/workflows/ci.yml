@@ -879,6 +879,9 @@ jobs:
       - name: Install Rust toolchain
         if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
+        with:
+          # Workspace crates unoptimized (ci/fast-profile.toml says why).
+          dev-profile: ci/fast-profile.toml
 
       - name: Cache cargo + target
         if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
@@ -2582,7 +2585,7 @@ jobs:
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
         if: steps.impact.outputs.run == 'true'
-        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
+        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci --test-threads 4 -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
         timeout-minutes: 25
 
       - name: Merge term-int JUnit (smoke + reseed)

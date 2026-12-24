@@ -784,8 +784,8 @@ class SelfCheck(unittest.TestCase):
         self.assertEqual(errors("other.rs", '// the `local-embedder` feature\n'), "")
         self.assertIn("crates/kb-core/src/other.rs", errors("other.rs", gate))
 
-    def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
-        def errors(toml):
+    def test_ci_profiles_hold_one_plain_table_per_workspace_crate(self):
+        def errors(toml, file="ci/dev-profile.toml"):
             root = tempfile.mkdtemp()
             self.addCleanup(shutil.rmtree, root)
             os.makedirs(os.path.join(root, "ci"))
@@ -793,10 +793,10 @@ class SelfCheck(unittest.TestCase):
                 os.makedirs(os.path.join(root, "crates", crate))
                 with open(os.path.join(root, "crates", crate, "Cargo.toml"), "w", encoding="utf-8") as f:
                     f.write(f'[package]\nname = "{crate}"\n')
-            with open(os.path.join(root, "ci", "dev-profile.toml"), "w", encoding="utf-8") as f:
+            with open(os.path.join(root, file), "w", encoding="utf-8") as f:
                 f.write(toml)
             errs = []
-            selfcheck.check_dev_profile(root, errs)
+            selfcheck.check_ci_profiles(root, errs)
             return "\n".join(errs)
 
         alpha = "[profile.dev.package.alpha]\nopt-level = 0\ndebug = false\n"
@@ -807,6 +807,12 @@ class SelfCheck(unittest.TestCase):
         self.assertIn("`beta` sets more than", errors(alpha + beta + "debug-assertions = false\n"))
         self.assertIn("must hold only", errors("[profile.dev]\nopt-level = 0\n" + alpha + beta))
         self.assertIn("must hold only", errors(alpha + beta + '[build]\nrustflags = ["-Awarnings"]\n'))
+
+        fast = "ci/fast-profile.toml"
+        good = "".join(f"[profile.fast.package.{c}]\nopt-level = 0\ncodegen-units = 256\n" for c in ("alpha", "beta"))
+        self.assertEqual(errors(good, fast), "")
+        self.assertIn("ci/fast-profile.toml: `beta` sets more than", errors(good + "debug-assertions = true\n", fast))
+        self.assertIn("must hold only [profile.fast.package.<crate>]", errors(alpha + beta, fast))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
