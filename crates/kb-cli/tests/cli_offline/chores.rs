@@ -15,8 +15,10 @@ const DEAD: &str = "http://127.0.0.1:1";
 
 #[test]
 fn line_is_silent_and_exit_zero_when_the_daemon_is_down() {
+    let cache = tempfile::tempdir().unwrap();
     Command::cargo_bin("kb")
         .unwrap()
+        .env("XDG_CACHE_HOME", cache.path())
         .args(["chores", "--line", "--daemon", DEAD])
         .assert()
         .success()
@@ -42,7 +44,31 @@ struct FakeDaemon {
     peak: Arc<AtomicUsize>,
 }
 
-fn fake_daemon(delay: fn(&str) -> Duration) -> FakeDaemon {
+/// Two undistilled sessions and eight memories to triage.
+fn work_due(path: &str) -> &'static str {
+    if path.starts_with("/api/sessions") {
+        r#"{"sessions":[{},{}]}"#
+    } else if path.starts_with("/api/memory/triage") {
+        r#"{"items":[{},{},{},{},{},{},{},{}]}"#
+    } else {
+        nothing_due(path)
+    }
+}
+
+/// Every queue answers, and every one is empty.
+fn nothing_due(path: &str) -> &'static str {
+    if path.starts_with("/api/sessions") {
+        r#"{"sessions":[]}"#
+    } else if path.starts_with("/api/kbs") {
+        r#"[{"name":"docs"}]"#
+    } else if path.starts_with("/api/slates") {
+        "[]"
+    } else {
+        r#"{"items":[]}"#
+    }
+}
+
+fn fake_daemon(body: fn(&str) -> &'static str, delay: fn(&str) -> Duration) -> FakeDaemon {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -52,7 +78,7 @@ fn fake_daemon(delay: fn(&str) -> Duration) -> FakeDaemon {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (s, p, open) = (Arc::clone(&s), Arc::clone(&p), Arc::clone(&open));
-            std::thread::spawn(move || answer(stream, delay, &s, &p, &open));
+            std::thread::spawn(move || answer(stream, body, delay, &s, &p, &open));
         }
     });
     FakeDaemon { url, seen, peak }
@@ -60,6 +86,7 @@ fn fake_daemon(delay: fn(&str) -> Duration) -> FakeDaemon {
 
 fn answer(
     mut stream: TcpStream,
+    body: fn(&str) -> &'static str,
     delay: fn(&str) -> Duration,
     seen: &Mutex<Vec<String>>,
     peak: &AtomicUsize,
@@ -79,17 +106,7 @@ fn answer(
     peak.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
     std::thread::sleep(delay(&path));
     open.fetch_sub(1, SeqCst);
-    let body = if path.starts_with("/api/sessions") {
-        r#"{"sessions":[{},{}]}"#
-    } else if path.starts_with("/api/memory/triage") {
-        r#"{"items":[{},{},{},{},{},{},{},{}]}"#
-    } else if path.starts_with("/api/kbs") {
-        r#"[{"name":"docs"}]"#
-    } else if path.starts_with("/api/slates") {
-        "[]"
-    } else {
-        r#"{"items":[]}"#
-    };
+    let body = body(&path);
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -110,7 +127,7 @@ fn line(url: &str, cache: &Path) -> String {
 
 #[test]
 fn a_line_already_shown_today_asks_the_daemon_nothing() {
-    let daemon = fake_daemon(|_| Duration::ZERO);
+    let daemon = fake_daemon(work_due, |_| Duration::ZERO);
     let cache = tempfile::tempdir().unwrap();
     let first = line(&daemon.url, cache.path());
     assert!(first.contains("2 due (distill, memory-triage)"), "{first}");
@@ -126,8 +143,29 @@ fn a_line_already_shown_today_asks_the_daemon_nothing() {
 }
 
 #[test]
+fn a_nothing_due_answer_asks_the_daemon_nothing_for_an_hour() {
+    let daemon = fake_daemon(nothing_due, |_| Duration::ZERO);
+    let cache = tempfile::tempdir().unwrap();
+    let asked = || daemon.seen.lock().unwrap().len();
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    let first = asked();
+    assert!(first > 0);
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    assert_eq!(asked(), first, "a second --line made requests");
+
+    // An hour later a chore may have become due.
+    let stamp = cache.path().join("kb/chores-line-quiet");
+    let text = std::fs::read_to_string(&stamp).unwrap();
+    let (at, dir) = text.split_once('\n').unwrap();
+    let hour_ago = at.parse::<i64>().unwrap() - 3_600;
+    std::fs::write(&stamp, format!("{hour_ago}\n{dir}")).unwrap();
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    assert!(asked() > first, "an old answer still stood");
+}
+
+#[test]
 fn the_lanes_are_read_at_the_same_time_and_the_triage_queue_alone_at_the_end() {
-    let daemon = fake_daemon(|path| match path {
+    let daemon = fake_daemon(work_due, |path| match path {
         "/api/identity" => Duration::ZERO,
         _ => Duration::from_millis(300),
     });
@@ -143,7 +181,7 @@ fn the_lanes_are_read_at_the_same_time_and_the_triage_queue_alone_at_the_end() {
 /// named as not checked, and the line still goes out and stamps the day.
 #[test]
 fn a_lane_slower_than_the_hook_allows_does_not_cost_the_line() {
-    let daemon = fake_daemon(|path| match path {
+    let daemon = fake_daemon(work_due, |path| match path {
         "/api/memory/triage" => Duration::from_secs(30),
         _ => Duration::ZERO,
     });
