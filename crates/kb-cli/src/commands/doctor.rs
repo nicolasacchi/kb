@@ -22,7 +22,9 @@
 //! (`slate-cursor-`/`slate-topic-`, plus `context-scent-`, `beat-heartbeat-`,
 //! `beat-tool-` and `waked-`). `--hooks` flags any older than 30 days — and `--fix`
 //! removes THOSE ONLY. A cursor younger than 30 days, and the slate ledger,
-//! are never removed. Every other check here stays read-only.
+//! are never removed. `--fix` also removes the temporary raw transcripts a
+//! killed capture left in the private spool (`doctor/capture_files.rs`, older
+//! than one hour). Every other check here stays read-only.
 //!
 //! Every check below prints PASS/WARN/SKIP/FAIL + a one-line fix, and is
 //! explicit about what it couldn't verify (a SKIP is never silently
@@ -53,6 +55,7 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 mod capture;
+mod capture_files;
 mod term;
 mod term_files;
 
@@ -1211,7 +1214,7 @@ fn kb_code_why_hook_check() -> HookCheck {
 // doc point 3) that never expire on their own — a long-lived box
 // accumulates one pair per session forever. D30 closes the design's open
 // question by putting the GC here, beside every other `--hooks` check:
-// a lint by default, `--fix` (scoped to THIS check only) removes them.
+// a lint by default, `--fix` removes them.
 
 /// 30 days — D30's marker-GC threshold.
 const SLATE_MARKER_MAX_AGE_SECS: i64 = 30 * 86_400;
@@ -1228,8 +1231,10 @@ struct StaleSlateMarker {
 /// when it starts with one of these literals.
 ///
 /// `context-scent-` (`kb-recall.sh`), `beat-heartbeat-` (`kb-beat-throttle.sh`),
-/// `beat-tool-` (`kb-beat-pretool.sh`, the last tool-start name sent) and
-/// `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
+/// `beat-tool-` (`kb-beat-pretool.sh`, the last tool-start name sent),
+/// `status-` (`kb-status-tee.sh`, the last status sent and looked at),
+/// `distill-nudged-` and `distill-scan-` (the distill nudges: already asked,
+/// and how far the transcript was read) and `waked-` (the `waked-kimi-<sid>` files the removed kimi wake hook left
 /// behind; nothing writes them any more) are the other
 /// per-session files that accumulate forever beside the slate cursor/topic
 /// pair. The slate ledger is not in this list and is never touched. Files
@@ -1241,6 +1246,9 @@ const SESSION_MARKER_PREFIXES: &[&str] = &[
     "context-scent-",
     "beat-heartbeat-",
     "beat-tool-",
+    "status-",
+    "distill-nudged-",
+    "distill-scan-",
     "waked-",
 ];
 
@@ -2791,7 +2799,7 @@ pub async fn hooks(
     // i) captures at rest: any lane still holding a redactable secret.
     checks.push(unscrubbed_captures_check());
 
-    // h) slate marker GC (D30, v0.42) — the ONLY check `--fix` acts on.
+    // h) slate marker GC (D30, v0.42) — one of the two checks `--fix` acts on.
     let removed = fix.then(|| {
         let kb_dir = cache_dir
             .as_deref()
@@ -2802,6 +2810,15 @@ pub async fn hooks(
     checks.push(slate_marker_gc_check(cache_dir.as_deref(), now, removed));
     // i) queued remember writes + spooled captures (v0.44 X6).
     checks.push(outbox_check(cache_dir.as_deref()));
+    // What a killed capture left behind; `--fix` removes the staging copies.
+    let spool = crate::commands::sessions_capture::spool_dir();
+    let spool = spool.as_deref();
+    let removed = fix.then(|| spool.map_or(0, |d| capture_files::gc_spool_tmp(d, now)));
+    checks.push(capture_files::spool_tmp_check(spool, now, removed));
+    checks.push(capture_files::intent_check(
+        crate::commands::sessions_capture::publish_lock_dir().as_deref(),
+        now,
+    ));
     // CAPFIX: refused / failed / lagging captures, from the hook's host-local markers.
     checks.extend(capture::capture_checks(cache_dir.as_deref(), now));
 
@@ -3388,16 +3405,16 @@ mod tests {
 
     #[test]
     fn memory_project_corpus_names_a_missing_derived_slug_unless_aliased() {
-        let missing = decide_memory_project_corpus("morning", &["memory", "memory-1000f"], None);
+        let missing = decide_memory_project_corpus("storefront", &["memory", "memory-acme"], None);
         assert_eq!(missing.status, CheckStatus::Warn);
-        assert!(missing.detail.contains("memory-morning"));
+        assert!(missing.detail.contains("memory-storefront"));
         assert!(missing.detail.contains("no matching corpus"));
         assert!(missing.detail.contains("no project_slugs alias"));
 
         let aliased = decide_memory_project_corpus(
-            "morning",
-            &["memory", "memory-1000f"],
-            Some("memory-1000f"),
+            "storefront",
+            &["memory", "memory-acme"],
+            Some("memory-acme"),
         );
         assert_eq!(aliased.status, CheckStatus::Pass);
 
@@ -3638,6 +3655,8 @@ mod tests {
         assert!(is_slate_marker_name("context-scent-sess-a"));
         assert!(is_slate_marker_name("beat-heartbeat-sess-a"));
         assert!(is_slate_marker_name("beat-tool-sess-a"));
+        assert!(is_slate_marker_name("status-checked-sess-a"));
+        assert!(is_slate_marker_name("distill-scan-omp-sess-a"));
         assert!(is_slate_marker_name("waked-kimi-sess-a"));
         // A non-marker is not selected. The slate ledger is not a marker
         // name, and a prefix without the trailing hyphen is not either.

@@ -63,7 +63,7 @@ function gitSha(): string {
 // collision-safe only because `src/scripts/annotate.ts` wraps its own body
 // in an IIFE. Two guards: scripts/ci/check-annotate-bundle.cjs (a structural
 // parse of dist/annotate.js, run by ci.yml's e2e job after the build -- it is NOT part of
-// `npm run build`, which runs only scripts/check-main-chunk.mjs for the
+// `npm run build`, whose only check of the output is scripts/check-main-chunk.mjs for the
 // mermaid- and KaTeX-out-of-the-shell check below) and the behavioural
 // tests/e2e/annotator-bundle-isolation.spec.ts (e2e job only) — keep the
 // source IIFE.
@@ -134,8 +134,8 @@ export default defineConfig({
         // `import "./mermaid-*.js"`. Left to the default algorithm mermaid is
         // reachable ONLY through the second HTML entry, by the one `import()` in
         // `src/sketch/renderer.ts`.
-        // That used to be a comment; `web/scripts/check-main-chunk.mjs` (the last
-        // step of `npm run build`, so `just ci-spa` and the web CI jobs run it) now fails the build if the mermaid chunk (found
+        // That used to be a comment; `web/scripts/check-main-chunk.mjs` (a step
+        // of `npm run build`, so `just ci-spa` and the web CI jobs run it) now fails the build if the mermaid chunk (found
         // by its mermaidAPI export, not by size) is in the shell's static
         // import closure.
         //

@@ -246,3 +246,26 @@ test('wire_pong_is_a_known_server_frame_and_hello_may_carry_the_capability_bit',
   expect(() => decodeTextFrame(`${base},"pong":"yes"}`)).toThrow(FrameError);
 });
 
+// The fields a newer tap adds are optional, so frames of an older tap stay
+// valid; the frame an older client sees keeps its fields in the same order.
+test('wire_seed_may_name_its_markers_and_say_it_is_partial_and_hello_may_offer_park', () => {
+  expect(decodeTextFrame('{"t":"seed","offset":7,"len":3}').kind).toBe('known');
+  expect(decodeTextFrame('{"t":"seed","offset":7,"len":3,"mseq":2,"partial":true}').kind).toBe('known');
+  expect(encodeServerFrame({ t: 'seed', offset: 7, len: 3, mseq: 2 })).toBe('{"t":"seed","offset":7,"len":3,"mseq":2}');
+  expect(() => decodeTextFrame('{"t":"seed","offset":7,"len":3,"mseq":"2"}')).toThrow(FrameError);
+  expect(() => decodeTextFrame('{"t":"seed","offset":7,"len":3,"mseq":-1}')).toThrow(FrameError);
+  expect(() => decodeTextFrame('{"t":"seed","offset":7,"len":3,"partial":1}')).toThrow(FrameError);
+  const base = '{"t":"hello","proto":"kb-term/1","session":"s","epoch":"e","harness":"omp","bound_sid":null';
+  expect(decodeTextFrame(`${base},"park":true}`).kind).toBe('known');
+  expect(() => decodeTextFrame(`${base},"park":1}`)).toThrow(FrameError);
+});
+
+test('wire_park_and_unpark_are_client_frames_without_fields', () => {
+  for (const t of ['park', 'unpark'] as const) {
+    const raw = encodeClientFrame({ t });
+    expect(raw).toBe(`{"t":"${t}"}`);
+    expect(decodeTextFrame(raw).kind).toBe('known');
+    expect(() => decodeTextFrame(`{"t":"${t}","extra":1}`)).toThrow(FrameError);
+  }
+});
+

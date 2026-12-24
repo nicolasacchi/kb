@@ -399,7 +399,16 @@ GET    /api/kb/{kb}/shares                  list recorded shares (newest-first).
 DELETE /api/kb/{kb}/shares/{name}           revoke: tear down host objects + drop
                                             the registry row. 404 if unknown.
 POST /api/kb/{kb}/sources/{src}/reindex     trigger reindex
-POST /api/kb/{kb}/reindex                   reindex every source in the kb
+POST /api/kb/{kb}/reindex                   reindex every source in the kb.
+                                            Both take optional booleans, as
+                                            query params or JSON fields, off by
+                                            default: re_embed (embed again
+                                            instead of reusing vectors) and
+                                            accept_deletes (for this run, delete
+                                            the documents of missing files that
+                                            the daemon keeps; see
+                                            last_reconcile_held_by in the stats;
+                                            409 while the folder is missing)
 POST /api/kb/{kb}/sources/{src}/{pause,resume}
                                             v0.24 D6: paused is ENFORCED at the
                                             ingest gate (watcher + reconcile +
@@ -462,7 +471,8 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
 # document page), `at=end`; a valid one answers 303 to the clean URL with a
 # `Set-Cookie: kbr_view=f<size>a<0|1>; Path=/r/; Max-Age=31536000; HttpOnly;
-# SameSite=Lax` (display preference only, never part of the gate).
+# SameSite=Lax` (display preference only, never part of the gate); with
+# `[reader] frame_ancestors` set it ends in `HttpOnly; Secure; SameSite=None`.
 # GET and HEAD, plus that one POST; every page also answers without its trailing slash (and
 # those slash-less home/corpus URLs print the token into their relative links,
 # by design, so the page can be bookmarked). Every denial (bad/expired/revoked
@@ -473,7 +483,12 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # a token that holds the comments grant, a bare empty 408 (the body did not
 # arrive in time; no page) and 409/413/422 pages of the comment form (the typed
 # text is kept); /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
-# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. See configuration.md.
+# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. No page can frame them
+# (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) unless `[reader] frame_ancestors`
+# is set: every response of the reader itself (not the 403s above) then names the
+# listed origins in `frame-ancestors` and carries no `X-Frame-Options`, so only those
+# origins can frame it in a browser that reads `frame-ancestors`, and any page can in
+# an older one. See configuration.md.
 
 # v0.6+ H — per-user activity log (history)
 GET  /api/kb/{kb}/history[?limit=N&before=UNIX&kind=open|search|comment|all]
@@ -2989,7 +3004,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
                                             `epoch`/`mseq` parse (400)
-                                            -> socket cap 16 (503) ->
+                                            -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;
                                             every failure is the same
@@ -3104,7 +3119,11 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             It closes 1012 on daemon
                                             restart (reason `service
                                             restart`), 1013 for a slow
-                                            consumer (`slow consumer`),
+                                            consumer (`slow consumer`:
+                                            one frame not taken for
+                                            30 s, or the tap's
+                                            `too-far-behind` error,
+                                            which is forwarded first),
                                             1011 when the
                                             upstream ends (1000 after
                                             an `exit` frame), and 1001
@@ -3780,7 +3799,11 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             daemon's own [kb.*] config (no
                                             storage): the first configured one
                                             wins, none fails OPEN to unscoped
-                                            recall.
+                                            recall. The confirmed pair scopes
+                                            the scent too, as memory_project /
+                                            memory_visible_to on /api/context:
+                                            it counts this project's memories
+                                            and names its slate items in play.
                                             lanes= is a csv of
                                             recall|context|slate (absent =
                                             recall + context, plus slate when
@@ -3794,7 +3817,9 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             other lanes with a blank line, and
                                             `head_seq` is what the CLIENT
                                             advances its own cursor to (this
-                                            route writes no cursor). slate=
+                                            route writes no cursor; `kb turn`
+                                            reports it through POST
+                                            /api/slates/{slug}/cursor). slate=
                                             is the slug (cwd -> slug lives in
                                             the CLI); an unknown slate is
                                             empty text, no head_seq; lanes=slate
@@ -4931,7 +4956,9 @@ POST   /api/shutdown                        graceful daemon shutdown (loopback)
 
 GET  /                                      SPA shell
 GET  /a/{kb}/{id}                           SPA permalink (no-cache)
-GET  /assets/*                              hashed SPA assets (immutable cache)
+GET  /assets/*                              hashed SPA assets (immutable cache;
+                                            brotli or gzip when the request's
+                                            Accept-Encoding allows it)
 
 GET  /                                      with Host=<id>.artifacts.localhost
                                             (or the v2-qualified

@@ -380,6 +380,43 @@ for via in KB_CODE_TOKEN KB_CODE_TOKEN_FILE; do
 done
 stop_mock
 
+# =======================================================================
+# 10. a file with nothing to inject is asked about once per session; a
+#     request that failed is asked again
+# =======================================================================
+why_calls() { grep -c '/api/why?' "$CURL_ARGV_LOG"; }
+shimmed_edit() { # <session_id> <daemon url> <xdg dir> [file]
+  (
+    export PATH="$SHIM_DIR:$PATH"
+    run_hook_env "Edit" "$REPO/src/${4:-greet.rs}" 'println!("hello");' "$1" "$2" "$UNUSED_KB_DAEMON" "$3"
+  )
+}
+port="$(free_port)"
+start_mock "$port" "$REPOS_JSON" "$FUZZY_WHY_JSON"
+: >"$CURL_ARGV_LOG"
+out="$(shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10")"
+out="$out$(shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10")"
+assert_empty "miss: two edits of a fuzzy file inject nothing" "$out"
+assert_eq "miss: and ask once" "1" "$(why_calls)"
+shimmed_edit "sess-J" "http://127.0.0.1:$port" "$TMPROOT/xdg-10" a.rs >/dev/null
+assert_eq "miss: another file is still asked about" "2" "$(why_calls)"
+shimmed_edit "sess-K" "http://127.0.0.1:$port" "$TMPROOT/xdg-10" >/dev/null
+assert_eq "miss: so is the same file in another session" "3" "$(why_calls)"
+[ ! -e "$TMPROOT/xdg-10/kb-code/why-hook-seen-sess-J" ] &&
+  ok "miss: a miss does not count toward the injection cap" ||
+  bad "miss: a miss does not count toward the injection cap"
+stop_mock
+
+LATE_WHY_JSON="$TMPROOT/late-why.json" # absent at first: the mock drops the request
+port="$(free_port)"
+start_mock "$port" "$REPOS_JSON" "$LATE_WHY_JSON"
+out="$(shimmed_edit "sess-L" "http://127.0.0.1:$port" "$TMPROOT/xdg-11")"
+assert_empty "failed request: silent" "$out"
+cp "$TRAILER_WHY_JSON" "$LATE_WHY_JSON"
+out="$(shimmed_edit "sess-L" "http://127.0.0.1:$port" "$TMPROOT/xdg-11")"
+assert_contains "failed request: the next edit asks again and injects" "$out" "fixed the gizmo race"
+stop_mock
+
 echo
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]

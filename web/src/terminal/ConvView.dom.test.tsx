@@ -293,6 +293,8 @@ let harness = "claude";
 let client: QueryClient;
 /** The pane's height (px); the screen is 510 px, so a lower pane crops it. */
 let paneH = 700;
+/** Where the pane's top stands in the window (px); below zero it is scrolled out of sight. */
+let paneTop = 0;
 let origRect: typeof Element.prototype.getBoundingClientRect;
 
 const turn = (ordinal: number, role: "human" | "assistant", items: Turn["items"], over: Partial<Turn> = {}): Turn =>
@@ -347,6 +349,7 @@ beforeEach(() => {
   conversationSids.length = 0;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   paneH = 700;
+  paneTop = 0;
   turnsEnabled = [];
   filesEnabled = [];
   conversation = { kind: "ok" };
@@ -365,7 +368,7 @@ beforeEach(() => {
       const el = this.parentElement as HTMLElement;
       return box((parseFloat(el.style.transform.slice("translateY(".length)) || 0) - el.parentElement!.scrollTop, ROWS * CELL);
     }
-    if (this.classList.contains("kb-term__pane")) return box(0, paneH);
+    if (this.classList.contains("kb-term__pane")) return box(paneTop, paneH);
     return origRect.call(this);
   };
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1400 });
@@ -603,6 +606,129 @@ describe("full screen", () => {
     expect(net.calls.slice(before).filter((c) => /take-size/.test(c.url))).toEqual([]);
   });
 
+  it("takes the page behind it out of reach while it covers the window, and gives it back in the pane, on Close and when the panel goes", async () => {
+    const behind = document.createElement("nav");
+    document.body.prepend(behind);
+    const covered = (): boolean => behind.hasAttribute("inert");
+    try {
+      await mountPanel();
+      await openManual();
+      expect(mode()).toBe("full");
+      expect(covered()).toBe(true);
+      expect(view()!.closest("[inert]")).toBeNull();
+      act(() => tid("convview-full")!.click());
+      expect(mode()).toBe("pane");
+      expect(covered()).toBe(false);
+      act(() => tid("convview-full")!.click());
+      expect(covered()).toBe(true);
+      act(() => tid("convview-close")!.click());
+      expect(covered()).toBe(false);
+      await openByIcon();
+      expect(covered()).toBe(true);
+      act(() => root!.unmount());
+      expect(covered()).toBe(false);
+    } finally {
+      behind.remove();
+    }
+  });
+
+  describe("an ask while the panel covers the window", () => {
+    const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ session_id: "s1", holder: "agent", state: "working", blocked: false, since_unix: 1_700_000_100, ...over });
+    const ask = row({ blocked: true, request: { kind: "permission", tool: "Bash", summary: "Run cargo test" } });
+    const said = (): string => tid("kb-term-announce")!.textContent!;
+
+    it.each(["reader", "overlay"] as const)("the panel says it (%s), once, and takes it back when it is answered or the page is back", async (cover) => {
+      liveRows = [row()];
+      await mountPanel();
+      if (cover === "reader") await openManual();
+      else await act(async () => tid("kb-term-fullscreen")!.click());
+      expect(said()).toBe("");
+      liveRows = [ask];
+      await rerender();
+      expect(said()).toBe("Needs you: Run cargo test");
+      liveRows = [row()];
+      await rerender();
+      expect(said()).toBe("");
+      // The same ask again is a new one.
+      liveRows = [ask];
+      await rerender();
+      expect(said()).toBe("Needs you: Run cargo test");
+      // The notice is back with the page: the sentence is not left there beside it.
+      await act(async () => tid(cover === "reader" ? "convview-full" : "kb-term-fullscreen")!.click());
+      expect(said()).toBe("");
+    });
+
+    it("one that came before the cover was said by the notice: covering the window does not repeat it", async () => {
+      liveRows = [ask];
+      await mountPanel();
+      expect(said()).toBe("");
+      await openManual();
+      expect(mode()).toBe("full");
+      expect(said()).toBe("");
+      // A question that replaces it is new.
+      liveRows = [row({ blocked: true, request: { kind: "question", question: "Which db?" } })];
+      await rerender();
+      expect(said()).toBe("Needs you: Which db?");
+    });
+
+    it("a request nobody knows is said without a text, and a guessed session is not spoken for", async () => {
+      liveRows = [row()];
+      await mountPanel();
+      await openManual();
+      liveRows = [row({ blocked: true })];
+      await rerender();
+      expect(said()).toBe("Needs you");
+      rail = { ...rail, presumed: true };
+      await rerender();
+      expect(said()).toBe("");
+    });
+  });
+
+  describe("a reader that comes back full screen with its terminal", () => {
+    /** Mounts with the keyboard on a link of the page, or inside a dialog above it. */
+    async function comeBack(role?: string): Promise<{ term: Fake; at: HTMLElement; remove(): void }> {
+      const beside = document.createElement("div");
+      if (role) beside.setAttribute("role", role);
+      const at = document.createElement("button");
+      beside.append(at);
+      document.body.prepend(beside);
+      at.focus();
+      rememberReader("abcd1234", true);
+      const term = await mountPanel();
+      expect(mode()).toBe("full");
+      return { term, at, remove: () => beside.remove() };
+    }
+
+    it("takes the keyboard from the page it covers", async () => {
+      const { term, at, remove } = await comeBack();
+      try {
+        expect(at.closest("[inert]")).not.toBeNull();
+        expect(term.focus).toHaveBeenCalledTimes(1);
+      } finally {
+        remove();
+      }
+    });
+
+    it("leaves it to a dialog above the panel", async () => {
+      const { term, remove } = await comeBack("dialog");
+      try {
+        expect(term.focus).not.toHaveBeenCalled();
+      } finally {
+        remove();
+      }
+    });
+
+    it("raises no soft keyboard on a touch device", async () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} }));
+      const { term, remove } = await comeBack();
+      try {
+        expect(term.focus).not.toHaveBeenCalled();
+      } finally {
+        remove();
+      }
+    });
+  });
+
   it("one button switches to the pane; the choice is remembered and the layout is announced once per leave", async () => {
     const heard = vi.fn();
     const stop = onLayout(heard);
@@ -747,8 +873,8 @@ describe("footer and banner", () => {
     expect(tid("convview-banner")).toBeNull();
     const f = tid("convview-footer")!;
     expect(f.getAttribute("data-state")).toBe("idle");
-    expect(f.textContent).toContain("As of last capture");
-    expect(f.textContent).toContain("Live capture may be off");
+    // Two sentences, with a full stop between them.
+    expect(f.textContent).toMatch(/^As of last capture, [^.]+\. Live capture may be off: new turns appear after the next capture\.$/);
   });
 
   it("stale (human-held, capture older than the turn's end by > 120 s): warning-styled, and it opens all the same", async () => {
@@ -1058,6 +1184,33 @@ describe("wheel and geometry", () => {
       expect(box.scrollTop).toBe(0);
     });
 
+    it("collapsed, each new size puts it at its bottom, and one that fits is shown whole", async () => {
+      const term = await mountPanel();
+      const box = crop(400);
+      let gridH = ROWS * CELL;
+      Object.defineProperty(q(".xterm")!, "offsetHeight", { configurable: true, get: () => gridH });
+      await openManual();
+      tallPrompt(term);
+      await written(term);
+      expect(view()!.hasAttribute("data-collapsed")).toBe(true);
+      expect(box.scrollTop).toBe(110);
+      // The bar takes its height from the terminal ...
+      paneH = 360;
+      await written(term);
+      expect(box.scrollTop).toBe(150);
+      // ... whose font is then fitted: the browser keeps the old offset while something in the host is still taller.
+      gridH = 350;
+      await written(term);
+      expect(box.scrollTop).toBe(0);
+      gridH = 380;
+      await written(term);
+      expect(box.scrollTop).toBe(20);
+      // No new size: the offset is the reader's.
+      box.scrollTop = 5;
+      await written(term);
+      expect(box.scrollTop).toBe(5);
+    });
+
     it("a prompt that stands high is in sight when the view folds, and when it closes", async () => {
       const term = await mountPanel();
       const box = crop(400);
@@ -1125,15 +1278,17 @@ describe("open feedback", () => {
   it.each([
     ["none", CONV_HINT_TEXT],
     ["fails", CONV_READ_FAILED_TEXT],
-  ] as const)("a press asks again after an answer of %s: it says why each time, and opens once there is a conversation", async (kind, text) => {
+  ] as const)("a press asks again after an answer of %s: it says why, and opens once there is a conversation", async (kind, text) => {
     conversation = { kind };
     await mountPanel();
     for (const presses of [1, 2]) {
       await openManual();
       expect(conversationSids).toHaveLength(presses);
-      expect(toastInfo.mock.calls).toEqual(Array.from({ length: presses }, () => [text]));
+      expect(tid("kb-term-status")!.textContent).toBe(text);
       expect(view()).toBeNull();
     }
+    // The status line said it: a toast would announce the same sentence a second time.
+    expect(toastInfo).not.toHaveBeenCalled();
     conversation = { kind: "ok" };
     await openManual();
     expect(view()).not.toBeNull();
@@ -1142,6 +1297,19 @@ describe("open feedback", () => {
     await openManual();
     expect(view()).not.toBeNull();
     expect(conversationSids).toHaveLength(3);
+  });
+
+  it("an answer that comes when the status line is scrolled out of sight is said in a toast, and only there", async () => {
+    let answer = (): void => {};
+    conversationLate = new Promise((r) => (answer = r));
+    conversation = { kind: "none" };
+    await mountPanel();
+    await openByIcon();
+    paneTop = -900;
+    answer();
+    await settle(3);
+    expect(toastInfo.mock.calls).toEqual([[CONV_HINT_TEXT]]);
+    expect(tid("kb-term-status")!.textContent).toBe("");
   });
 
   it("the not-available sentence clears itself after 8 s: no chip stays on the view", async () => {

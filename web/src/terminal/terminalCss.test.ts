@@ -41,6 +41,8 @@ describe("terminal.css", () => {
     expect(ring).toContain("pointer-events: none");
     // Outside the pane's box: an inset ring would cover the first column and the first row of the grid.
     expect(ring).not.toContain("outline-offset");
+    // The pane ends at the window's edge in full screen: a frame there would lack its bottom.
+    expect(rule('.kb-term:is(:fullscreen, .kb-term--max, [data-kb-reader="full"]) .kb-term__pane::after')).toContain("content: none");
     // An outline on the view or on the xterm element is painted under xterm's own layers.
     expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view[^{]*\{/);
   });

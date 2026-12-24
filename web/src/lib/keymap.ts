@@ -24,6 +24,12 @@
 // buffer). `when` names that home + any mount precondition; it's a doc-only
 // string, never read by `resolve()`.
 //
+// SINGLE KEYS: a binding that is, or starts with, one plain character stops
+// working while Settings > Preferences "Single-key shortcuts" is off. No entry
+// or handler checks that itself: `lib/singleKeys.ts` stops the key before any
+// `document` or `window` listener sees it, so a new shortcut must listen there
+// (bubble phase) to be covered.
+//
 // For non-global (doc-only) entries `keys` may be a human-readable combined
 // label (`"[ / ]"`, `"j / k / ↑ / ↓"`) rather than a single parseable
 // sequence — safe, because `resolve()` only ever gets called with
@@ -477,6 +483,15 @@ export function resolve(state: KeymapState, key: KeyInput, scope: Scope): Resolv
   }
 
   return { kind: "none", state: initialKeymapState() };
+}
+
+// ── single keys ─────────────────────────────────────────────────────────────
+
+/// One printable character with no Ctrl, Alt or Cmd: `n`, `N`, `?`, `[`, Space.
+/// Shift is part of the character, not a modifier. A named key (`Escape`,
+/// `Enter`, `ArrowDown`, `F6`) is not one.
+export function isSingleKey(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+  return !e.ctrlKey && !e.altKey && !e.metaKey && /^.$/u.test(e.key);
 }
 
 // ── shared input guard ──────────────────────────────────────────────────────

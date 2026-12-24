@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Mutex as StdMutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::{Duration, Instant};
 
 use tokio::process::Command;
 
@@ -135,7 +135,79 @@ pub struct DirectSupervisor {
     run_dir: PathBuf,
     tap_bin: Option<PathBuf>,
     holders: StdMutex<HashMap<String, Held>>,
-    taps: StdMutex<HashMap<String, Held>>,
+    taps: Arc<Taps>,
+}
+
+type Taps = StdMutex<HashMap<String, Held>>;
+
+/// How often a running tap is checked for its exit.
+const TAP_CHECK: Duration = Duration::from_secs(1);
+/// A tap that ran this long before it failed starts a new back-off.
+const TAP_SETTLED: Duration = Duration::from_secs(60);
+
+/// The wait before the restart that follows the `failures`-th failure in a
+/// row (from 1): 1, 2, 4, 8, 16 s, then no more restarts.
+fn tap_restart_delay(failures: u32) -> Option<Duration> {
+    (1..=5)
+        .contains(&failures)
+        .then(|| Duration::from_secs(1 << (failures - 1)))
+}
+
+/// Start the tap of `id` again (`cmd`, the command that started it) each time
+/// it fails, as `Restart=on-failure` does for the systemd unit. Ends when the
+/// tap exits with success, when `stop` took it out of `taps`, or when the
+/// back-off is used up. `Weak`: a dropped supervisor must still close the
+/// taps' stdin.
+async fn restart_failed_tap(taps: Weak<Taps>, id: String, mut cmd: Command) {
+    let mut started = Instant::now();
+    let mut failures = 0;
+    loop {
+        tokio::time::sleep(TAP_CHECK).await;
+        let Some(status) = taps.upgrade().and_then(|taps| {
+            let mut taps = taps.lock().unwrap();
+            taps.get_mut(&id).map(|held| held.child.try_wait())
+        }) else {
+            return;
+        };
+        let status = match status {
+            Ok(None) => continue,
+            Ok(Some(status)) if status.success() => return,
+            Ok(Some(status)) => status,
+            Err(e) => {
+                tracing::warn!(id, error = %e, "cannot watch the tap");
+                return;
+            }
+        };
+        if started.elapsed() >= TAP_SETTLED {
+            failures = 0;
+        }
+        failures += 1;
+        let Some(delay) = tap_restart_delay(failures) else {
+            tracing::warn!(id, %status, "tap keeps failing; not restarted");
+            return;
+        };
+        tracing::warn!(id, %status, ?delay, "tap failed; restarting");
+        tokio::time::sleep(delay).await;
+        // Under the lock, so that a `stop` either finds the new tap or keeps
+        // it from starting.
+        let Some(taps) = taps.upgrade() else {
+            return;
+        };
+        let mut taps = taps.lock().unwrap();
+        let Some(held) = taps.get_mut(&id) else {
+            return;
+        };
+        started = Instant::now();
+        match cmd.spawn() {
+            Ok(mut child) => {
+                held.stdin = child.stdin.take();
+                held.child = child;
+            }
+            // The entry keeps the failed child: the next check counts this
+            // as one more failure.
+            Err(e) => tracing::warn!(id, error = %e, "spawn tap"),
+        }
+    }
 }
 
 impl DirectSupervisor {
@@ -151,7 +223,7 @@ impl DirectSupervisor {
             run_dir,
             tap_bin,
             holders: StdMutex::new(HashMap::new()),
-            taps: StdMutex::new(HashMap::new()),
+            taps: Arc::default(),
         }
     }
 
@@ -222,6 +294,8 @@ impl Supervisor for DirectSupervisor {
             .lock()
             .unwrap()
             .insert(id.to_string(), Held { child, stdin });
+        let taps = Arc::downgrade(&self.taps);
+        tokio::spawn(restart_failed_tap(taps, id.to_string(), cmd));
         Ok(())
     }
 
@@ -433,6 +507,75 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tap_restarts_back_off_and_end() {
+        let secs: Vec<Option<u64>> = (1..=6)
+            .map(|n| tap_restart_delay(n).map(|d| d.as_secs()))
+            .collect();
+        assert_eq!(
+            secs,
+            vec![Some(1), Some(2), Some(4), Some(8), Some(16), None]
+        );
+    }
+
+    /// Start a tap that logs each start as a line, then runs `then`; `$n` is
+    /// the number of the start.
+    async fn logging_tap(dir: &std::path::Path, then: &str) -> DirectSupervisor {
+        use std::os::unix::fs::PermissionsExt;
+        let tap = dir.join("tap.sh");
+        let log = dir.join("starts");
+        let script = format!(
+            "#!/bin/sh\necho start >> '{log}'\nn=$(wc -l < '{log}')\n{then}\n",
+            log = log.display()
+        );
+        std::fs::write(&tap, script).unwrap();
+        std::fs::set_permissions(&tap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sup = DirectSupervisor::new(
+            "tmux".to_string(),
+            dir.join("conf"),
+            dir.to_path_buf(),
+            Some(tap),
+        );
+        sup.start_tap("abc12345").await.unwrap();
+        sup
+    }
+
+    fn starts(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("starts"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// A failed tap starts again under the same id, and `stop` ends the one
+    /// that runs then for good.
+    #[tokio::test]
+    async fn a_failed_tap_is_started_again_until_it_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = logging_tap(dir.path(), "[ \"$n\" -ge 2 ] || exit 1\nexec sleep 60").await;
+        for _ in 0..200 {
+            if starts(dir.path()) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(starts(dir.path()), 2, "the failed tap must start again");
+        let pid = sup.taps.lock().unwrap()["abc12345"].child.id().unwrap();
+        assert!(group_alive(pid), "the held child is the restarted tap");
+        sup.stop("abc12345", StopCtx::default()).await.unwrap();
+        assert!(!group_alive(pid), "stop must end the restarted tap");
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(starts(dir.path()), 2, "a stopped tap stays stopped");
+    }
+
+    #[tokio::test]
+    async fn a_tap_that_exits_with_success_is_not_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let _sup = logging_tap(dir.path(), "exit 0").await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(starts(dir.path()), 1);
+    }
 
     /// `systemctl --user` needs HOME + XDG_RUNTIME_DIR (+ the bus address
     /// when inherited); a cleared environment breaks the user bus, so the

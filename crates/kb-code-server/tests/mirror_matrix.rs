@@ -24,6 +24,7 @@ use crate::common::{git, init_repo};
 use kb_code_server::mirror::{
     MirrorConfig, MirrorSink, MirrorWatcher, RepoRef, RepoWatchConfig, WatchMode,
 };
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -856,4 +857,187 @@ fn confirmed_checkout_switch_triggers_head_moved_via_the_existing_watcher() {
     let (repo, old, _new) = head_moves[0];
     assert_eq!(repo, "repo");
     assert!(old.is_some(), "old HEAD must be known");
+}
+
+// ---- matrix case 10: directories that appear while running ----------------
+
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+/// Make `dir` a repo that tracks `.gitignore` and `src/lib.rs`, and return a
+/// watcher on it that finished its startup reconcile.
+fn watch_repo(dir: &Path, ignore: &str, mode: WatchMode) -> (Arc<RecordingSink>, MirrorWatcher) {
+    init_repo(dir);
+    write(&dir.join(".gitignore"), ignore);
+    write(&dir.join("src/lib.rs"), "v1");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "c1"]);
+
+    let (sink, watcher) = start_watcher(vec![("repo", dir)], 200, mode);
+    assert!(wait_for_call_count_at_least(
+        &sink,
+        2,
+        Duration::from_secs(10)
+    ));
+    (sink, watcher)
+}
+
+fn upserted(sink: &RecordingSink, path: &Path) -> bool {
+    sink.calls()
+        .iter()
+        .any(|c| matches!(c, Call::Upsert(_, p) if p == path))
+}
+
+fn wait_for_upsert(sink: &RecordingSink, path: &Path) {
+    assert!(
+        wait_until(Duration::from_secs(20), || upserted(sink, path)),
+        "no upsert for {}: {:?}",
+        path.display(),
+        sink.calls()
+    );
+}
+
+fn moved_in_top_level_directory_is_indexed_and_watched(mode: WatchMode) {
+    let (_tmp, dir) = canon_tempdir();
+    let (sink, _watcher) = watch_repo(&dir, "", mode);
+    let (_staging_tmp, staging) = canon_tempdir();
+    write(&staging.join("new/a.rs"), "a");
+    write(&staging.join("new/deep/b.rs"), "b");
+
+    std::fs::rename(staging.join("new"), dir.join("new")).unwrap();
+    wait_for_upsert(&sink, &dir.join("new/a.rs"));
+    wait_for_upsert(&sink, &dir.join("new/deep/b.rs"));
+
+    // The directory is watched by now, so this file has an event of its own.
+    write(&dir.join("new/deep/later.rs"), "later");
+    wait_for_upsert(&sink, &dir.join("new/deep/later.rs"));
+}
+
+#[test]
+fn a_moved_in_top_level_directory_is_indexed_and_watched() {
+    let _serial = serial();
+    moved_in_top_level_directory_is_indexed_and_watched(WatchMode::Auto);
+}
+
+#[test]
+fn poll_mode_indexes_and_watches_a_moved_in_top_level_directory() {
+    let _serial = serial();
+    moved_in_top_level_directory_is_indexed_and_watched(WatchMode::Poll);
+}
+
+#[test]
+fn a_directory_moved_into_a_watched_one_is_indexed() {
+    let _serial = serial();
+    let (_tmp, dir) = canon_tempdir();
+    let (sink, _watcher) = watch_repo(&dir, "", WatchMode::Auto);
+    let (_staging_tmp, staging) = canon_tempdir();
+    write(&staging.join("new/a.rs"), "a");
+    write(&staging.join("new/deep/b.rs"), "b");
+
+    std::fs::rename(staging.join("new"), dir.join("src/new")).unwrap();
+
+    wait_for_upsert(&sink, &dir.join("src/new/a.rs"));
+    wait_for_upsert(&sink, &dir.join("src/new/deep/b.rs"));
+}
+
+/// The backend drops the watch of a directory that goes away, so one that
+/// comes back under the same name needs a new watch.
+#[test]
+fn a_top_level_directory_that_comes_back_is_watched_again() {
+    let _serial = serial();
+    let (_tmp, dir) = canon_tempdir();
+    let (sink, _watcher) = watch_repo(&dir, "", WatchMode::Auto);
+    let (_staging_tmp, staging) = canon_tempdir();
+    let src = dir.join("src");
+
+    std::fs::rename(&src, staging.join("src")).unwrap();
+    assert!(wait_until(Duration::from_secs(20), || {
+        sink.calls()
+            .iter()
+            .any(|c| matches!(c, Call::Remove(_, p) if *p == src))
+    }));
+    std::fs::rename(staging.join("src"), &src).unwrap();
+    wait_for_upsert(&sink, &src.join("lib.rs"));
+
+    write(&src.join("later.rs"), "later");
+    wait_for_upsert(&sink, &src.join("later.rs"));
+}
+
+#[test]
+fn an_ignored_directory_that_is_moved_in_stays_unindexed() {
+    let _serial = serial();
+    let (_tmp, dir) = canon_tempdir();
+    let (sink, _watcher) = watch_repo(&dir, "vendor/\n", WatchMode::Auto);
+    let (_staging_tmp, staging) = canon_tempdir();
+    write(&staging.join("vendor/dep.rs"), "x");
+    write(&staging.join("new/a.rs"), "a");
+    write(&staging.join("new/vendor/dep.rs"), "x");
+    write(&staging.join("new/node_modules/pkg/index.js"), "x");
+
+    std::fs::rename(staging.join("vendor"), dir.join("vendor")).unwrap();
+    // Written when the directory is there: only a watch on it could see this.
+    write(&dir.join("vendor/later.rs"), "x");
+    std::fs::rename(staging.join("new"), dir.join("new")).unwrap();
+    wait_for_upsert(&sink, &dir.join("new/a.rs"));
+
+    let calls = settle(&sink, Duration::from_millis(600), Duration::from_secs(10));
+    let upserts: BTreeSet<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Upsert(_, path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(upserts, BTreeSet::from([dir.join("new/a.rs")]));
+}
+
+/// The reconcile reports what the checkout wrote, but only a watch on the new
+/// directory can report the edits after it.
+#[test]
+fn a_top_level_directory_from_a_checkout_is_watched() {
+    let _serial = serial();
+    let (_tmp, dir) = canon_tempdir();
+    init_repo(&dir);
+    write(&dir.join("base.txt"), "base");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "base"]);
+    git(&dir, &["checkout", "-q", "-b", "feature"]);
+    write(&dir.join("feat/a.rs"), "a");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "feature"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    let (sink, _watcher) = start_watcher(vec![("repo", &dir)], 200, WatchMode::Auto);
+    assert!(wait_for_call_count_at_least(
+        &sink,
+        2,
+        Duration::from_secs(10)
+    ));
+
+    git(&dir, &["checkout", "-q", "feature"]);
+    let written = vec![PathBuf::from("feat/a.rs")];
+    assert!(wait_until(Duration::from_secs(20), || {
+        sink.calls()
+            .iter()
+            .any(|c| matches!(c, Call::FullReconcile(_, changed, _) if *changed == written))
+    }));
+
+    // Events are dropped for a while after a reconcile, so keep editing until
+    // one gets through.
+    let edited = dir.join("feat/edited.rs");
+    let mut last_edit = None::<Instant>;
+    let mut round = 0;
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            if last_edit.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
+                round += 1;
+                write(&edited, &format!("round {round}"));
+                last_edit = Some(Instant::now());
+            }
+            upserted(&sink, &edited)
+        }),
+        "an edit in the new directory was never reported: {:?}",
+        sink.calls()
+    );
 }

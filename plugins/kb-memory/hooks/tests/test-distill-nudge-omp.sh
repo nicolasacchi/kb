@@ -101,6 +101,21 @@ else
   bad "CLI mode failed (out=[$out5])"
 fi
 
+# --- 5b. a commit appended after a scan still nudges, once -------------------
+sid5="fx01a034-0000-0000-0000-000000000005"
+grep -v 'git commit' "$COMMIT_FIXTURE" >"$TMPROOT/growing.jsonl"
+grow() { printf '{"session_file":"%s","session_id":"%s"}\n' "$TMPROOT/growing.jsonl" "$sid5" | "$NUDGE" 2>/dev/null; }
+g1="$(grow)"
+grep 'git commit' "$COMMIT_FIXTURE" >>"$TMPROOT/growing.jsonl"
+g2="$(grow)"
+g3="$(grow)"
+if [ -z "$g1$g3" ] && printf '%s' "$g2" | grep -q 'committed code but kept no curated memory' \
+   && [ "$(grep -c "^omp $sid5 " "$ledger")" = 1 ]; then
+  ok "a commit appended after a scan nudges, once"
+else
+  bad "appended commit (1=[$g1] 2=[$g2] 3=[$g3])"
+fi
+
 # --- 6. missing file / empty stdin -> exit 0, silent ------------------------
 printf '{}\n' | "$NUDGE" >/dev/null 2>&1; rc6=$?
 "$NUDGE" /nonexistent/file.jsonl >/dev/null 2>&1; rc7=$?

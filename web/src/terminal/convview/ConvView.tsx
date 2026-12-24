@@ -538,7 +538,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       <ConvViewFind
         sid={sid}
         onHighlight={setHighlight}
-        jumpTo={(id: string) => listRef.current?.jumpTo(id) ?? false}
+        jumpTo={(id: string) => listRef.current?.jumpTo(id, true) ?? false}
         {...(liveTurns.length > 0 ? { liveTurns } : {})}
         {...(phone ? { phone: true } : {})}
       />
@@ -820,7 +820,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 title={kind === "stalled" ? STALLED_TITLE : undefined}
               >
                 {footerText}
-                {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
+                {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap">. {LIVE_CAPTURE_HINT}</span> : null}
               </p>
               {!atEnd ? (
                 <button

@@ -171,7 +171,9 @@ impl GitRepo {
     /// i.e. history is truncated at some boundary and ancestor walks past
     /// it will fail.
     pub fn is_shallow(&self) -> bool {
-        self.repo.is_shallow()
+        // gix fails only when the configured name of the shallow file is not
+        // a path on this system; there is no such file to find then.
+        self.repo.is_shallow().unwrap_or(false)
     }
 
     /// Describe HEAD: detached vs. symbolic, born vs. unborn, branch name,
@@ -208,7 +210,7 @@ impl GitRepo {
             .map(Into::into)
             .map_err(|e| {
                 let mut message = e.to_string();
-                if self.repo.is_shallow() {
+                if self.is_shallow() {
                     message.push_str(
                         " (repository is a shallow clone — the revision may be missing \
                      because it is behind the shallow boundary)",

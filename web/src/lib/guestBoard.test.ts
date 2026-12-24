@@ -33,6 +33,10 @@ import {
   reachRows,
   refusedNotice,
   revokeCommand,
+  sessionProjects,
+  sessionRef,
+  sessionsReach,
+  sessionsTierLine,
   VERB_LABELS,
 } from "./guestBoard";
 
@@ -352,5 +356,63 @@ describe("collapseCalls: a run is one document, one key, one network", () => {
     expect(run).toHaveLength(1);
     expect(run[0].oldest_at).toBe(NOW_S - 2);
     expect(run[0].row.at).toBe(NOW_S - 5);
+  });
+});
+
+describe("GSESSUI: the right to follow sessions", () => {
+  const tier = { enabled: true, projects: ["alpha", "beta"] };
+
+  it("a key with the right and a listed tier gets the warning line naming the projects; breaks if the line drops the names or the tone", () => {
+    expect(sessionsReach(grant({ sessions: true }), tier)).toEqual({
+      tone: "warn",
+      text: "Your sessions in progress: alpha, beta. It reads the whole conversation.",
+    });
+  });
+
+  it("a key without the right, or an older daemon that sends no field, says nothing; breaks if absent is read as true", () => {
+    expect(sessionsReach(grant({ sessions: false }), tier)).toBeNull();
+    expect(sessionsReach(grant(), tier)).toBeNull();
+    expect(sessionsReach(grant(), undefined)).toBeNull();
+  });
+
+  it("a key with the right while the tier lists no project says so quietly; breaks if it keeps the warning or names nothing", () => {
+    const quiet = { tone: "quiet", text: "Allowed to follow sessions, but no project is listed." };
+    expect(sessionsReach(grant({ sessions: true }), { enabled: false, projects: [] })).toEqual(quiet);
+    expect(sessionsReach(grant({ sessions: true }), { enabled: true, projects: [] })).toEqual(quiet);
+    expect(sessionsReach(grant({ sessions: true }), undefined)).toEqual(quiet);
+  });
+
+  it("project names go through cleanText; breaks if a bidi control reaches the line raw", () => {
+    expect(sessionProjects({ enabled: true, projects: ["al\u202epha"] })).toEqual(["al\\u{202e}pha"]);
+  });
+
+  it("the tier line exists only while a project is listed; breaks if it shows for an off tier or an older daemon", () => {
+    expect(sessionsTierLine(tier)).toBe("Keys may be given your sessions in progress in: alpha, beta.");
+    expect(sessionsTierLine({ enabled: false, projects: ["alpha"] })).toBeNull();
+    expect(sessionsTierLine({ enabled: true, projects: [] })).toBeNull();
+    expect(sessionsTierLine(undefined)).toBeNull();
+  });
+
+  it("both verbs are in the filter with words; breaks if either is missing from CALL_VERBS or VERB_LABELS", () => {
+    expect(CALL_VERBS).toContain("sessions");
+    expect(CALL_VERBS).toContain("session");
+    expect(filterLabel("calls", "sessions")).toBe("List your sessions");
+    expect(filterLabel("calls", "session")).toBe("Read a session");
+  });
+
+  it("a session row shows the project and the first 8 characters, and links only for a plain id; breaks if the id is put in a path raw", () => {
+    const row = call(1, { verb: "session", kb: undefined, doc: "0123456789abcdef", rel: "alpha" });
+    expect(sessionRef(row)).toEqual({ project: "alpha", short: "01234567", href: "/sessions/0123456789abcdef" });
+    expect(sessionRef(call(1, { verb: "session", kb: undefined, doc: "../x?y", rel: "alpha" }))?.href).toBeNull();
+    expect(sessionRef(call(1, { verb: "read" }))).toBeNull();
+  });
+
+  it("consecutive reads of one session by one key fold, another session or a document read does not; breaks if session rows are never folded or fold across ids", () => {
+    const s = (seq: number, over: Partial<GuestAccessRow> = {}) => call(seq, { verb: "session", kb: undefined, doc: "s-1", rel: "alpha", ...over });
+    expect(collapseCalls([s(3), s(2), s(1)])).toHaveLength(1);
+    expect(collapseCalls([s(3), s(2, { doc: "s-2" })])).toHaveLength(2);
+    expect(collapseCalls([s(3), s(2, { grant: "ffff0000" })])).toHaveLength(2);
+    expect(collapseCalls([s(3), s(2, { verb: "read", kb: "docs", doc: "s-1" })])).toHaveLength(2);
+    expect(collapseCalls([s(3, { verb: "sessions", doc: undefined }), s(2, { verb: "sessions", doc: undefined })])).toHaveLength(2);
   });
 });

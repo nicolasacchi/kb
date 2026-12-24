@@ -9,6 +9,22 @@ import type { LiveStatusRow } from "../../../api/generated/LiveStatusRow";
 import type { SessionCard } from "../../../api/sessions";
 import type { PulseSeries } from "../../pulse/pulseStore";
 
+/** Every number formatter built since before the block's modules were imported. */
+const formatters = vi.hoisted(() => {
+  const built: string[] = [];
+  const real = Intl.NumberFormat;
+  Object.defineProperty(Intl, "NumberFormat", {
+    configurable: true,
+    writable: true,
+    value: new Proxy(real, {
+      construct(target, args, self) {
+        built.push(JSON.stringify(args));
+        return Reflect.construct(target, args, self) as object;
+      },
+    }),
+  });
+  return built;
+});
 const pulseMock = vi.hoisted(() => ({ series: null as unknown, sids: [] as (string | undefined)[] }));
 vi.mock("../../pulse/usePulse", () => ({
   usePulse: (sid: string | undefined) => {
@@ -85,15 +101,23 @@ describe("NowPulse", () => {
     expect(shown()).toEqual([...BLOCKS]);
     expect(pulseMock.sids.every((s) => s === SID)).toBe(true);
     expect(BLOCKS.map((b) => screen.getByTestId(`pulse-fresh-${b}`).textContent)).toEqual([
-      "observed since this page opened",
+      "10m, as seen by this browser",
       "live, polled 10 s",
       "live, polled 10 s",
       "as of last capture",
       "as of last capture",
       "as of last capture",
-      "observed since this page opened",
+      "5m, as seen by this browser",
     ]);
     expect(screen.queryByTestId("pulse-empty")).toBeNull();
+  });
+
+  // The page is opening while this block first draws: the number tables `Intl` loads would block it.
+  it("neither its modules nor its drawing build an Intl number formatter", () => {
+    pulseMock.series = series();
+    mount({ row: row({ context_pct: 42, cost_usd: 1.25 }), card: card() });
+    expect(shown()).toEqual([...BLOCKS]);
+    expect(formatters).toEqual([]);
   });
 
   it("the ribbon is captioned with its window and the shares of observed time", () => {

@@ -4,7 +4,7 @@
 //! ## What this module is
 //!
 //! kb extracts HINTS (`carts_controller.rb:284`, `Algolia::SearchService#
-//! listable_results`, `acme/shopfront#15357`) out of a document's prose. It
+//! readable_results`, `acme/shopfront#10357`) out of a document's prose. It
 //! has no working tree and no symbol table, so it is structurally unable to
 //! say whether any of them is real — that is the DCB invariant. This module
 //! is the other half: it takes those hints, resolves them against a repo

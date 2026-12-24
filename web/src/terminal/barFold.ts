@@ -2,7 +2,7 @@
 // bar's text gives up once they have. Pure: widths in, the folded ids and the text's steps out. No
 // DOM, no React, no memory: the answer depends only on the widths it is handed (an icon's or a
 // label's width is the same shown or folded), so it needs no hysteresis and cannot oscillate. The
-// header measures once per resize and asks again.
+// header measures those widths once per change of content and asks again at every width of the bar.
 //
 // Two tiers. In the first, icons fold one by one while the text keeps its room (`foldBar`). When
 // every one of them has folded and the bar still does not fit, the second tier gives up, in this
@@ -32,7 +32,7 @@ export interface FoldItem {
 
 /** The room the bar's text side takes, in px, each with the gap that follows it. */
 export interface BarText {
-  /** What is never given up: the state pill, a caption's floor, an open Find, the gaps of what shrinks to nothing. */
+  /** What is never given up: the state pill, an open Find, the gaps of what shrinks to nothing. */
   fixed: number;
   /** The host's label beside the icons (a session binding that is only presumed): the first to go, whole. */
   chip: number;
@@ -161,6 +161,8 @@ export interface TextPiece {
 export interface BarRoom extends BarText {
   /** The name's whole width (never past its cap): what it grows to once the chips on show have their room. */
   nameFull?: number;
+  /** What the state's caption says beside the pill: shown from `min` on, cut short below `full`. */
+  caption?: TextPiece;
   /** The status chips, left to right: each one's width with the gap before it. */
   chips?: readonly number[];
   /** The project beside the harness word. */
@@ -174,7 +176,7 @@ export interface BarRoom extends BarText {
   find?: { floor: number; note: number };
 }
 
-export type Drop = "project" | "title";
+export type Drop = "caption" | "project" | "title";
 
 export interface BarLay extends BarFit {
   /** How many status chips show, from the left. Null: not told (no chip widths were given). */
@@ -192,7 +194,8 @@ export interface BarLay extends BarFit {
  * the room that is left, and what an open Find does).
  *
  * The room left goes, in order: to the match note's words (only while nothing is folded or given
- * up), to the status chips (each whole, from the left; the first that does not fit ends the row),
+ * up), to the state's caption (whole before the first chip gets any), to the status chips (each
+ * whole, from the left; the first that does not fit ends the row),
  * to the name up to its whole width, to the project, to the program title. A piece that gets less
  * than its least is dropped whole, so nothing is ever a blank box, and what stays blank is the one
  * spring before the toolbar.
@@ -207,7 +210,7 @@ export function layBar(items: readonly FoldItem[], room: BarRoom, width: number,
   const find = room.find ?? null;
   const text: BarText = find ? { ...room, fixed: room.fixed + find.floor } : room;
   const { fit, fits } = fitSteps(items, text, width, rule, find ? "held" : "all");
-  const pieces: Drop[] = [...(room.project ? ["project" as const] : []), ...(room.title ? ["title" as const] : [])];
+  const pieces = (["caption", "project", "title"] as const).filter((id) => room[id] !== undefined);
   if (find && !fits) {
     return { fold: [], squeeze: [], chips: room.chips ? 0 : null, drop: [], find: "over", note: find.floor + find.note <= width ? "full" : "short" };
   }
@@ -223,6 +226,15 @@ export function layBar(items: readonly FoldItem[], room: BarRoom, width: number,
     lay.note = "full";
     left -= find.note;
   }
+  const drop: Drop[] = [];
+  const give = (id: Drop, piece: TextPiece | undefined, gone: boolean): void => {
+    if (!piece) return;
+    // Never into no room at all, and never below the least it is worth showing at.
+    if (gone || left <= 0 || left < Math.min(piece.min, piece.full)) drop.push(id);
+    else left -= Math.min(left, piece.full);
+  };
+  // What the state is outranks what the terminal runs: a chip shows only beside a whole caption.
+  give("caption", room.caption, false);
   let chips = 0;
   for (const w of room.chips ?? []) {
     if (w > left) break;
@@ -231,28 +243,9 @@ export function layBar(items: readonly FoldItem[], room: BarRoom, width: number,
   }
   if (room.chips) lay.chips = chips;
   left -= Math.min(left, Math.max(0, (room.nameFull ?? text.name) - text.name));
-  const drop: Drop[] = [];
-  const give = (id: Drop, piece: TextPiece | undefined, gone: boolean): void => {
-    if (!piece) return;
-    // Never into no room at all, and never below the least it is worth showing at.
-    if (gone || left <= 0 || left < Math.min(piece.min, piece.full)) drop.push(id);
-    else left -= Math.min(left, piece.full);
-  };
   // The project goes with the labels; the program title is the last to get any room.
   give("project", room.project, fit.squeeze.includes("labels"));
   give("title", room.title, false);
   lay.drop = drop;
   return lay;
-}
-
-/** Two answers that lay the bar out the same. */
-export function sameLay(a: BarLay, b: BarLay): boolean {
-  return (
-    a.fold.join(" ") === b.fold.join(" ") &&
-    a.squeeze.join(" ") === b.squeeze.join(" ") &&
-    a.chips === b.chips &&
-    a.drop.join(" ") === b.drop.join(" ") &&
-    a.find === b.find &&
-    a.note === b.note
-  );
 }

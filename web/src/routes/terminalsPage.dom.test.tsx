@@ -710,7 +710,7 @@ describe("/terminals", () => {
         // The bar beside "Context 91%" repeats it, and the state mark repeats the state word: neither is read twice.
         expect(name.split("Context 91%")).toHaveLength(2);
         expect(name.split("needs you")).toHaveLength(2);
-        expect(within(rowOf("a")).getByTestId("hub-facts").querySelector('[role="img"]')?.closest('[aria-hidden="true"]')).not.toBeNull();
+        expect(within(rowOf("a")).getByTestId("hub-facts").querySelector('[role="img"]')).toBeNull();
       } finally {
         act(() => __resetMarks());
       }

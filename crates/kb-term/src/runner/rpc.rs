@@ -944,7 +944,7 @@ mod kill_reply_tests {
         body: &str,
     ) -> Runner<crate::runner::supervisor::fake::FakeSupervisor> {
         let script = root.join("tmux.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        crate::write_script::write_script(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::runner::config::RunnerConfig::test_config(
             root.join("run"),

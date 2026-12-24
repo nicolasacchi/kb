@@ -380,9 +380,9 @@
     "src_symbol": null,
     "dst_kind": "controller_action",
     "dst_path": "app/controllers/trade/rounds_controller.rb",
-    "dst_symbol": "trade/rounds#search_pharmacies",
+    "dst_symbol": "trade/rounds#search_warehouses",
     "trust": "likely",
-    "extra_json": "{\"verb\":\"GET\",\"path\":\"/trade/rounds/search_pharmacies\"}"
+    "extra_json": "{\"verb\":\"GET\",\"path\":\"/trade/rounds/search_warehouses\"}"
   },
   {
     "kind": "route_action",
