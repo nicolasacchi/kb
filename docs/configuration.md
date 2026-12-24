@@ -305,6 +305,12 @@ cleanup never reaps. Only uuid-shaped dirs not referenced by the current
 manifest and older than a 60-minute grace window are removed; reclamations
 are logged at INFO (`orphan index GC reclaimed …`).
 
+Every write leaves the version before it on disk, with the files only that
+version uses. These old versions are deleted once they are 24 hours old: by
+every compaction, and every 6 hours on a corpus that needs none. So an old
+version stays for 24 to about 30 hours. Deletions are logged at INFO
+(`old versions removed`).
+
 ## `[defaults]`
 
 D1 — daemon-wide fallback for any `[kb.<name>]` that omits its own

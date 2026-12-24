@@ -911,6 +911,12 @@ impl Storage {
                 .await
                 .map_err(|e| crate::Error::Storage(format!("lance create chunk table: {e}")))?
         };
+        for t in [&table, &chunk_table] {
+            if let Err(e) = drop_lance_auto_cleanup(t).await {
+                // Costs time on some writes, nothing else. The next open tries again.
+                tracing::warn!(error = %e, "lance's own clean-up not switched off");
+            }
+        }
 
         let storage = Self {
             conn,
@@ -1962,7 +1968,7 @@ impl Storage {
     /// safety net; `kb backup` / `kb restore` is the documented rollback
     /// path. Tests that need deterministic reclaim call
     /// `compact_all_with_retention(0, true)` and are unchanged.
-    const PRUNE_RETENTION_MINUTES: i64 = 24 * 60;
+    pub(crate) const PRUNE_RETENTION_MINUTES: i64 = 24 * 60;
 
     /// Run compaction + a physical old-version reclaim.
     ///
@@ -2040,14 +2046,7 @@ impl Storage {
             })
             .await
             .map_err(|e| crate::Error::Storage(format!("lance compact: {e}")))?;
-        let prune = table
-            .optimize(OptimizeAction::Prune {
-                older_than: Some(Duration::minutes(retention_minutes)),
-                delete_unverified: Some(delete_unverified),
-                error_if_tagged_old_versions: None,
-            })
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance prune: {e}")))?;
+        let pruned = Self::prune_table(table, retention_minutes, delete_unverified).await?;
         // Best-effort: a query scans unindexed rows, so a failure here isn't
         // fatal to correctness, just a missed opportunistic speedup.
         if let Err(e) = table
@@ -2057,9 +2056,47 @@ impl Storage {
             tracing::debug!(error = %e, "compact_all: index optimize failed (non-fatal)");
         }
         let mut stats = CompactStats::from(compaction);
-        let pruned = CompactStats::from(prune);
         stats.bytes_pruned = pruned.bytes_pruned;
         stats.old_versions_removed = pruned.old_versions_removed;
+        Ok(stats)
+    }
+
+    /// Delete the versions of one table that are older than the window, and the
+    /// files no other version uses.
+    async fn prune_table(
+        table: &LanceTable,
+        retention_minutes: i64,
+        delete_unverified: bool,
+    ) -> Result<CompactStats> {
+        table
+            .optimize(OptimizeAction::Prune {
+                older_than: Some(Duration::minutes(retention_minutes)),
+                delete_unverified: Some(delete_unverified),
+                error_if_tagged_old_versions: None,
+            })
+            .await
+            .map(CompactStats::from)
+            .map_err(|e| crate::Error::Storage(format!("lance prune: {e}")))
+    }
+
+    /// The prune half of [`Self::compact_all`] alone: no row moves and nothing
+    /// is committed. For a corpus that is written to but never compacted, which
+    /// otherwise keeps every version (see `PruneSchedule`, `storage/actor.rs`).
+    ///
+    /// Reads every manifest on disk. Must not run beside a read of an earlier
+    /// version, whose files may be among the deleted ones.
+    pub async fn prune_old_versions(&self, retention_minutes: i64) -> Result<CompactStats> {
+        let pruned = Self::prune_table(&self.table, retention_minutes, false).await;
+        if !matches!(&pruned, Ok(stats) if stats.old_versions_removed == 0) {
+            *self
+                .version_census
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        let stats = pruned?;
+        if let Err(e) = Self::prune_table(&self.chunk_table, retention_minutes, false).await {
+            tracing::debug!(error = %e, "prune: chunk table failed (non-fatal)");
+        }
         Ok(stats)
     }
 
@@ -5040,6 +5077,41 @@ async fn read_embedding_dim(table: &LanceTable) -> Result<i32> {
             "lance `embedding` column is {other:?}, expected FixedSizeList"
         ))),
     }
+}
+
+/// Take lance's own clean-up out of a table's settings.
+///
+/// Older versions of lance (4.0.0 for one) wrote it into every table they made:
+/// on each twentieth commit remove the versions older than 14 days. Lance still
+/// obeys that, and the commit then reads every manifest on disk before it
+/// returns, inside the write that happened to be the twentieth. The storage
+/// actor removes old versions sooner and beside the queue. Tables made by the
+/// lance of today do not have the setting, and one that never had it or lost it
+/// before costs no commit.
+async fn drop_lance_auto_cleanup(table: &LanceTable) -> Result<()> {
+    let Some(wrapper) = table.dataset() else {
+        return Ok(());
+    };
+    let dataset = wrapper
+        .get()
+        .await
+        .map_err(|e| crate::Error::Storage(format!("lance dataset: {e}")))?;
+    let settings: Vec<(String, Option<String>)> = dataset
+        .config()
+        .keys()
+        .filter(|key| key.starts_with("lance.auto_cleanup."))
+        .map(|key| (key.clone(), None))
+        .collect();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let mut dataset = (*dataset).clone();
+    dataset
+        .update_config(settings)
+        .await
+        .map_err(|e| crate::Error::Storage(format!("lance update_config: {e}")))?;
+    wrapper.update(dataset);
+    Ok(())
 }
 
 /// v0.3: lazy schema migration. Lance `add_columns` is metadata-only
@@ -8333,6 +8405,108 @@ mod tests {
             (d.atlas_x, d.atlas_y, d.atlas_cluster),
             (Some(0.25), Some(0.75), Some(3))
         );
+
+        // A row that was not there before has no coordinates yet.
+        s.upsert_docs(&[doc(200, "new")]).await.unwrap();
+        let d = &s.get_by_ids(&["d200".to_string()]).await.unwrap()[0];
+        assert_eq!(d.title, "new");
+        assert_eq!((d.atlas_x, d.atlas_y, d.atlas_cluster), (None, None, None));
+    }
+
+    /// A table made by an older lance loses that lance's clean-up setting on the
+    /// first open, and nothing else: with it, each twentieth write would read
+    /// every manifest on disk.
+    #[tokio::test]
+    async fn an_old_table_loses_lances_own_clean_up_once() {
+        async fn make_old(table: &LanceTable) {
+            let wrapper = table.dataset().unwrap();
+            let mut dataset = (*wrapper.get().await.unwrap()).clone();
+            dataset
+                .update_config([
+                    ("lance.auto_cleanup.interval", "20"),
+                    ("lance.auto_cleanup.older_than", "14days"),
+                    ("other", "kept"),
+                ])
+                .await
+                .unwrap();
+            wrapper.update(dataset);
+        }
+        async fn settings(table: &LanceTable) -> (bool, bool) {
+            let dataset = table.dataset().unwrap().get().await.unwrap();
+            let config = dataset.config();
+            let cleans = config.keys().any(|k| k.starts_with("lance.auto_cleanup"));
+            (cleans, config.contains_key("other"))
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(settings(&s.table).await, (false, false), "a new table");
+        s.upsert_docs(&[fixture_doc("a", "one", "x")])
+            .await
+            .unwrap();
+        make_old(&s.table).await;
+        make_old(&s.chunk_table).await;
+        assert_eq!(settings(&s.table).await, (true, true));
+        drop(s);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(settings(&s.table).await, (false, true));
+        assert_eq!(settings(&s.chunk_table).await, (false, true));
+        assert_eq!(s.count_rows().await.unwrap(), 1);
+        let version = s.table.version().await.unwrap();
+        drop(s);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.table.version().await.unwrap(), version, "once");
+    }
+
+    /// A corpus where the same document is edited again and again never has
+    /// enough fragments for a compaction. Its old versions go all the same, at
+    /// the limit and not before, and take their data files with them.
+    #[tokio::test]
+    async fn old_versions_go_without_a_compaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_files = |table: &str| {
+            let data = tmp.path().join(format!("{table}.lance/data"));
+            std::fs::read_dir(data).unwrap().count()
+        };
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[fixture_doc("a", "kept", "x")])
+            .await
+            .unwrap();
+        for i in 0..5 {
+            s.upsert_docs(&[fixture_doc("b", &format!("edit {i}"), "x")])
+                .await
+                .unwrap();
+            s.upsert_chunks("b", &[chunk("b", 0, unit_vec(384, i))])
+                .await
+                .unwrap();
+        }
+        let fragments = fragment_ids(&s.table).await;
+        assert_eq!(fragments.len(), 2, "each edit replaced its fragment");
+        let versions = s.dataset_stats().await.unwrap().versions;
+        assert_eq!(data_files(TABLE_NAME), 6);
+        assert_eq!(data_files(CHUNK_TABLE_NAME), 5);
+
+        let day = Storage::PRUNE_RETENTION_MINUTES;
+        let stats = s.prune_old_versions(day).await.unwrap();
+        assert_eq!(stats.old_versions_removed, 0);
+        assert_eq!(s.dataset_stats().await.unwrap().versions, versions);
+        assert_eq!(s.version_listing_count(), 1, "nothing to list again");
+
+        let stats = s.prune_old_versions(0).await.unwrap();
+        assert_eq!(stats.old_versions_removed, versions - 1);
+        assert!(stats.bytes_pruned > 0);
+        assert_eq!(s.dataset_stats().await.unwrap().versions, 1);
+        assert_eq!(data_files(TABLE_NAME), 2);
+        assert_eq!(data_files(CHUNK_TABLE_NAME), 1);
+        assert_eq!(fragment_ids(&s.table).await, fragments, "no row moved");
+        drop(s);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.count_rows().await.unwrap(), 2);
+        let b = s.get_by_id("b").await.unwrap().unwrap();
+        assert_eq!(b.title, "edit 4");
+        assert_eq!(s.list_chunks_for_doc("b").await.unwrap().len(), 1);
     }
 
     /// A table from a build that did not index `id` gets that index once, on

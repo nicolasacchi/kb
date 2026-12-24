@@ -1,10 +1,15 @@
-# What keeping the full-text indexes current costs, by hand.
+# What a write to a corpus costs, by hand. Both measurements use a made-up
+# corpus in the shape of captured sessions and 200 captures of existing rows, and
+# put one table in the job summary.
 #
-# Runs crates/kb-core/tests/fts_upkeep.rs: a made-up corpus in the shape of
-# captured sessions, 200 captures of existing rows, and the indexes updated after
-# every ten of them in six different ways. The job summary gets one table with
-# the time, CPU time, bytes written, index size, query time and agreement of the
-# ranking for each way.
+# measure: full-text (crates/kb-core/tests/fts_upkeep.rs) updates the indexes
+# after every ten captures in six different ways: time, CPU time, bytes written,
+# index size, query time and agreement of the ranking for each way.
+#
+# measure: upserts (crates/kb-core/tests/upsert_cost.rs) stores the captures one
+# at a time in six different ways: time, bytes read and written per capture,
+# what is left on disk, the compaction that follows, and whether rows and search
+# results are the same.
 #
 # workflow_dispatch only: it measures, it gates nothing, and no pull request
 # waits for it. Compare the lines of one run with each other, not two runs:
@@ -19,6 +24,14 @@ name: perf-fts
 on:
   workflow_dispatch:
     inputs:
+      measure:
+        description: "What to measure"
+        required: false
+        type: choice
+        options:
+          - full-text
+          - upserts
+        default: full-text
       docs:
         description: "Documents in the corpus"
         required: false
@@ -48,7 +61,7 @@ jobs:
   perf-fts:
     permissions:
       contents: read
-    name: perf-fts (full-text index upkeep)
+    name: perf-fts (${{ inputs.measure }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -75,9 +88,12 @@ jobs:
         # features the cached dependencies were built with. `--test` builds
         # that one test and what it links, nothing of the other packages.
         env:
+          TEST: ${{ inputs.measure == 'upserts' && 'upsert_cost' || 'fts_upkeep' }}
           KB_FTS_DOCS: ${{ inputs.docs }}
           KB_FTS_RECAPTURES: ${{ inputs.recaptures }}
+          KB_UPSERT_DOCS: ${{ inputs.docs }}
+          KB_UPSERT_RECAPTURES: ${{ inputs.recaptures }}
         run: |
           cargo test --locked --profile fast \
             -p kb-server -p kb-cli -p kb-term -p kb-code-server -p kb-core \
-            --test fts_upkeep -- --ignored --nocapture
+            --test "$TEST" -- --ignored --nocapture
