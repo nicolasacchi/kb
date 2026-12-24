@@ -22,10 +22,9 @@ use kb_core::config::{
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const TERM_ID: &str = "abcd1234";
 const SID: &str = "0a1b2c3d-0000-4000-8000-000000000000";
@@ -104,167 +103,22 @@ async fn boot(
     (tmp, addr)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// Serve `fs_tail` with the runner's real reader.
-    Real,
-    /// An old runner: the op is an unknown variant.
-    OldRunner,
-    /// The runner refuses with `not-found`.
-    NotFound,
+use common::fake_runner::{spawn_fake, Fake, Mode};
+
+/// The transcript of this file's one session, in the fake's projects dir.
+trait Transcript {
+    fn write(&self, body: &str);
+    fn append(&self, body: &str);
 }
 
-struct Fake {
-    /// Every connection, whatever the op.
-    conns: Arc<AtomicUsize>,
-    reqs: Arc<Mutex<Vec<serde_json::Value>>>,
-    mode: Arc<Mutex<Mode>>,
-    /// How long `fs_tail` takes to answer (single-flight tests).
-    delay_ms: Arc<AtomicUsize>,
-    socket: std::path::PathBuf,
-    projects: std::path::PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Fake {
-    fn tail_requests(&self) -> Vec<serde_json::Value> {
-        self.reqs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r["op"] == "fs_tail")
-            .cloned()
-            .collect()
-    }
-
-    fn set_mode(&self, m: Mode) {
-        *self.mode.lock().unwrap() = m;
-    }
-
-    fn transcript(&self) -> std::path::PathBuf {
-        let dir = self.projects.join(kb_term::runner::tail::project_slug(CWD));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join(format!("{SID}.jsonl"))
-    }
-
+impl Transcript for Fake {
     fn write(&self, body: &str) {
-        std::fs::write(self.transcript(), body).unwrap();
+        self.write_of(CWD, SID, body);
     }
 
     fn append(&self, body: &str) {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.transcript())
-            .unwrap();
-        f.write_all(body.as_bytes()).unwrap();
+        self.append_of(CWD, SID, body);
     }
-}
-
-fn list_reply() -> String {
-    serde_json::json!({"status":"ok","data":[{
-        "id": TERM_ID, "harness": "claude", "cwd": CWD, "started_unix": 1234567890,
-        "resume_sid": null, "pane_pid": 4242, "cols": 120, "rows": 40,
-        "bracket_paste_flag": true, "pane_dead": false, "exit_code": null, "grid_owner": null
-    }]})
-    .to_string()
-}
-
-fn spawn_fake() -> Fake {
-    let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("runner.sock");
-    let projects = dir.path().join("projects");
-    std::fs::create_dir_all(&projects).unwrap();
-    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
-    let conns = Arc::new(AtomicUsize::new(0));
-    let reqs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let mode = Arc::new(Mutex::new(Mode::Real));
-    let delay_ms = Arc::new(AtomicUsize::new(0));
-    let (c, r, m, d, p) = (
-        conns.clone(),
-        reqs.clone(),
-        mode.clone(),
-        delay_ms.clone(),
-        projects.clone(),
-    );
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(v) => v,
-                Err(_) => return,
-            };
-            c.fetch_add(1, Ordering::SeqCst);
-            let (r, m, d, p) = (r.clone(), m.clone(), d.clone(), p.clone());
-            tokio::spawn(async move {
-                let mut reader = tokio::io::BufReader::new(stream);
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.is_err() {
-                    return;
-                }
-                let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
-                r.lock().unwrap().push(v.clone());
-                let reply = match v["op"].as_str().unwrap_or_default() {
-                    "list" => list_reply(),
-                    "fs_tail" => {
-                        let ms = d.load(Ordering::SeqCst) as u64;
-                        if ms > 0 {
-                            tokio::time::sleep(Duration::from_millis(ms)).await;
-                        }
-                        let mode = *m.lock().unwrap();
-                        match mode {
-                            Mode::OldRunner => err_line(
-                                "bad-request",
-                                "bad request: unknown variant `fs_tail`, expected one of `list`, `launch`",
-                            ),
-                            Mode::NotFound => err_line("not-found", "no transcript for that session"),
-                            Mode::Real => match serde_json::from_value::<kb_term::wire::Request>(v) {
-                                Ok(kb_term::wire::Request::FsTail {
-                                    session_id,
-                                    cwd,
-                                    from,
-                                    inode,
-                                    max_bytes,
-                                    ..
-                                }) => {
-                                    let args = kb_term::runner::tail::TailArgs {
-                                        session_id,
-                                        cwd,
-                                        from,
-                                        inode,
-                                        max_bytes,
-                                    };
-                                    match kb_term::runner::tail::fs_tail(&p, &args) {
-                                        Ok(data) => serde_json::json!({"status":"ok","data":data})
-                                            .to_string(),
-                                        Err(e) => err_line(e.code(), &e.message()),
-                                    }
-                                }
-                                _ => err_line("bad-request", "not an fs_tail"),
-                            },
-                        }
-                    }
-                    _ => err_line("not-found", "no script"),
-                };
-                let mut stream = reader.into_inner();
-                let _ = stream.write_all(reply.as_bytes()).await;
-                let _ = stream.write_all(b"\n").await;
-            });
-        }
-    });
-    Fake {
-        conns,
-        reqs,
-        mode,
-        delay_ms,
-        socket: sock,
-        projects,
-        _dir: dir,
-    }
-}
-
-fn err_line(code: &str, message: &str) -> String {
-    format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
 }
 
 // ---- synthetic transcript lines -------------------------------------------
