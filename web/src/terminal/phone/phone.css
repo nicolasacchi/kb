@@ -657,6 +657,11 @@
   font-family: inherit;
 }
 
+/* The ring is drawn inside the field: outside it, it would lie on the match count beside it. */
+.kb-term-phone__find-input:focus-visible {
+  outline-offset: calc(var(--drv-bw) * -2);
+}
+
 /* terminal.css makes every coarse-pointer header button 40 px; the find bar's are 44. */
 .kb-term-phone__find .kb-term-phone__btn {
   min-height: var(--touch-min);
@@ -674,6 +679,13 @@
 /* PHONEMIN2: four buttons on a 360 px bar wrap onto a second line instead of clipping. */
 .kb-term-read__bar {
   flex-wrap: wrap;
+}
+
+/* The snapshot's time is the news of the caption: it goes to a second line instead of being cut off. */
+.kb-term-read__bar > .kb-term-read__caption {
+  flex-basis: min-content;
+  line-height: var(--lh-tight);
+  white-space: normal;
 }
 
 /* terminal.css lowers every coarse-pointer phone button to 40 px; the new Find control keeps the 44 px target. */

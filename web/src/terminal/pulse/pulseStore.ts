@@ -55,6 +55,8 @@ const SPANS = 1;
 const CTX = 2;
 const COST = 4;
 const TOOLS = 8;
+/** Nothing but the open span's end moved: the state it draws is the same, a little longer. */
+const GREW = 16;
 
 interface Entry {
   // Append-only lists. An element is never mutated once stored (the open
@@ -77,7 +79,8 @@ function append<T>(list: T[], item: T, cap: number): void {
   if (list.length > cap) list.shift();
 }
 
-function recordSpan(e: Entry, row: LiveStatusRow, now: number): boolean {
+/** The `Entry.stale` bit of what this answer changed in the spans, or 0. */
+function recordSpan(e: Entry, row: LiveStatusRow, now: number): number {
   const run = runOfLive(row);
   // When this run began by the daemon's clock: the block for a needs row, else the state.
   const began = run === "needs" ? (row.blocked_since_unix ?? row.since_unix) : row.since_unix;
@@ -86,12 +89,12 @@ function recordSpan(e: Entry, row: LiveStatusRow, now: number): boolean {
   const last = e.spans[at];
   if (last === undefined) {
     e.spans.push({ run, from: known ? Math.max(began, now - FIRST_SPAN_REACH) : now, to: now });
-    return true;
+    return SPANS;
   }
   if (last.run === run) {
-    if (now <= last.to) return false;
+    if (now <= last.to) return 0;
     e.spans[at] = { run, from: last.from, to: now };
-    return true;
+    return GREW;
   }
   // A clock that stepped back never yields a span that ends before it starts.
   const end = Math.max(now, last.to);
@@ -100,7 +103,7 @@ function recordSpan(e: Entry, row: LiveStatusRow, now: number): boolean {
   const from = known && began > last.to ? began : end;
   if (from !== last.to) e.spans[at] = { run: last.run, from: last.from, to: from };
   append(e.spans, { run, from, to: end }, MAX_SPANS);
-  return true;
+  return SPANS;
 }
 
 function recordPoint(list: PulsePoint[], v: number | undefined, now: number): boolean {
@@ -158,7 +161,7 @@ export function recordLive(rows: readonly LiveStatusRow[], nowUnix: number): voi
     }
     e.touched = nowUnix;
     const stale =
-      (recordSpan(e, row, nowUnix) ? SPANS : 0) |
+      recordSpan(e, row, nowUnix) |
       (recordPoint(e.ctx, row.status?.context_pct, nowUnix) ? CTX : 0) |
       (recordPoint(e.cost, row.status?.cost_usd, nowUnix) ? COST : 0) |
       (recordTool(e.tools, row) ? TOOLS : 0);
@@ -171,14 +174,19 @@ export function recordLive(rows: readonly LiveStatusRow[], nowUnix: number): voi
   if (changed) notify();
 }
 
-/** The session's history, or null when none is held. Same object until that session's data changes. */
-export function getPulse(sid: string): PulseSeries | null {
+/**
+ * The session's history, or null when none is held. Same object until that session's data changes.
+ * `drawnTo` (Unix seconds) is the end of the window the caller draws: a snapshot whose open span
+ * already reaches it stands while that span only grows, since the growth is outside the picture.
+ * The snapshot catches up with the next change, or when the window's end moves past it.
+ */
+export function getPulse(sid: string, drawnTo = Infinity): PulseSeries | null {
   const e = sessions.get(sid);
   if (e === undefined) return null;
   const prev = e.snap;
-  if (prev !== null && e.stale === 0) return prev;
+  if (prev !== null && (e.stale === 0 || (e.stale === GREW && (prev.spans[prev.spans.length - 1]?.to ?? 0) >= drawnTo))) return prev;
   // A list that did not change keeps the previous snapshot's array, so a chart keyed on it does not redraw.
-  const spans = prev !== null && (e.stale & SPANS) === 0 ? prev.spans : e.spans.slice();
+  const spans = prev !== null && (e.stale & (SPANS | GREW)) === 0 ? prev.spans : e.spans.slice();
   const next: PulseSeries = {
     since: spans[0]?.from ?? e.touched,
     spans,

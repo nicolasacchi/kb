@@ -1,6 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
+import { strayStops, tabStops, takesFocus } from "./fixtures/tab-walk";
+import { awaitFitSettled } from "./fixtures/term-fit";
+import { pressTermMoreRow } from "./fixtures/term-more";
 
 // BSHELL — the terminal's own page (/terminals/:id; /term/:id redirects): the Terminals list and the
 // session page both lead to it, the legacy `?term=` link redirects to it, and
@@ -221,6 +224,111 @@ test.describe("BSHELL /terminals/:id", () => {
     await expect(shell).toHaveAttribute("data-rail", "open");
     await expect(page.locator('[data-testid="conv-rail"]')).toBeVisible();
     expect(await stored(page, "kb-term-rail-mini")).toBeNull();
+  });
+
+  // Chromium starts the first Tab from the last element `scrollIntoView` was called on, even when nothing had to
+  // scroll: neither the panel nor the panels' tabs may use it while the page opens.
+  for (const panels of ["open", "hidden"] as const) {
+    test(`(g) the first Tab on a freshly opened terminal page reaches the skip link, panels ${panels}`, async ({ page }) => {
+      await page.addInitScript((v) => window.localStorage.setItem("kb-term-rail-open", v), panels === "open" ? "1" : "0");
+      await installFakeTerminal(page, { total: 300, seedLines: 100 });
+      await admit(page);
+      await page.goto(`${BASE}/terminals/${TERM_ID}`);
+      await expectLive(page);
+      await awaitFitSettled(page);
+      await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-rail", panels === "open" ? "open" : "closed");
+      expect(await page.evaluate(() => document.activeElement === document.body), "opening a terminal takes no focus").toBe(true);
+      await page.keyboard.press("Tab");
+      await expect(page.locator("a.skip-link")).toBeFocused();
+    });
+  }
+
+  test("(h) the maximised terminal keeps Tab and Shift+Tab in its panel and the page behind takes no focus; leaving it gives the page back", async ({ page }) => {
+    // Without Keyboard Lock the panel never asks for native full screen: it is maximised by CSS.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
+      window.localStorage.setItem("kb-term-switch-open", "1");
+    });
+    const stats = await installFakeTerminal(page, { total: 300, seedLines: 300, drive: true, followTakes: true });
+    await admit(page);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    await awaitFitSettled(page);
+    const PANEL = '[data-testid="kb-terminal"]';
+    const list = page.locator('[data-testid="hub-switcher"] [data-switch-row]').first();
+    await expect(list).toBeVisible();
+    expect(await takesFocus(list)).toBe(true);
+
+    await pressTermMoreRow(page, "kb-term-more-fullscreen");
+    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(1);
+    expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+    await expect.poll(() => takesFocus(list), { message: "the page behind the terminal takes no focus" }).toBe(false);
+    // The grid is fitted to the new box by one take; the terminal is scrolled only once it has followed.
+    const taken = (): { cols: number; rows: number } | undefined => stats.drive.find((c: { op: string }) => c.op === "take-size")?.json;
+    await expect.poll(taken).toBeTruthy();
+    await expect(page.locator('[data-testid="kb-term-grid"]')).toContainText(`${taken()!.cols}x${taken()!.rows}`);
+    await awaitFitSettled(page);
+
+    // Back from the panel's first stop (F6 leaves the terminal for it).
+    const input = page.locator(`${VIEW} .xterm-helper-textarea`);
+    await input.focus();
+    await page.keyboard.press("F6");
+    await expect(page.locator('[data-testid="kb-term-bar"] :focus')).toHaveCount(1);
+    expect(strayStops(await tabStops(page, PANEL, "Shift+Tab", 6))).toEqual([]);
+    // And on from its last one: Jump to latest, which stands after the terminal while that is scrolled up.
+    await input.focus();
+    await page.keyboard.press("Shift+PageUp");
+    const jump = page.locator('[data-testid="kb-term-jump"]');
+    await expect(jump).toBeVisible();
+    await jump.focus();
+    await expect(jump).toBeFocused();
+    expect(strayStops(await tabStops(page, PANEL, "Tab", 6))).toEqual([]);
+
+    await page.locator('[data-testid="kb-term-fullscreen"]').click();
+    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(0);
+    await expect.poll(() => takesFocus(list)).toBe(true);
+  });
+
+  // Only the panel scrolls. A visually hidden element of a tab body is absolute: laid out from outside the
+  // panel it stands below the window, the page itself scrolls, and opening the terminal scrolls the banner
+  // under the app bar.
+  test("(i) a Now tab taller than the window leaves the page still, and the banner's Show button can be pressed", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "now"));
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await mockLive(page, {
+      blocked: true,
+      blocked_tool: "Bash",
+      detail_reason: "Synthetic permission needed",
+      status: { model: "opus-synth", context_pct: 42, cost_usd: 1.5, branch: "synthetic/branch" },
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const show = page.locator('[data-testid="needs-you-toggle"]');
+    await expect(show).toBeVisible({ timeout: 25_000 });
+    const panel = page.getByRole("tabpanel");
+    const hidden = panel.locator(".kb-nowrail__sr");
+    await expect(hidden.first()).toBeAttached({ timeout: 25_000 });
+    await awaitFitSettled(page);
+    // The case is real: the tab is taller than the panel, and a hidden element belongs below the panel's lower edge.
+    const below = await panel.evaluate((el) => {
+      el.scrollTop = 0;
+      const last = [...el.querySelectorAll(".kb-nowrail__sr")].at(-1)!.parentElement!;
+      return last.getBoundingClientRect().top - el.getBoundingClientRect().bottom;
+    });
+    expect(below, "how far below the panel the last hidden element's line is").toBeGreaterThan(0);
+
+    const view = page.locator(".view");
+    await expect
+      .poll(() => view.evaluate((v) => ({ scrolled: v.scrollTop, room: v.scrollHeight - v.clientHeight })), { message: "the page has nothing to scroll" })
+      .toEqual({ scrolled: 0, room: 0 });
+    const atShow = await show.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return hit !== null && el.contains(hit) ? "the button" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
+    });
+    expect(atShow, "what is at the middle of the banner's Show button").toBe("the button");
   });
 
   test("an unknown terminal id shows the not-found card with a way back", async ({ page }) => {

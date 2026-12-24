@@ -4,6 +4,10 @@
 //! bytes) through a real `runner.sock`. Every file is synthetic filler
 //! generated here. Every blocking call or socket read carries a deadline.
 
+#[path = "common/write_script.rs"]
+mod write_script;
+use write_script::write_script;
+
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -514,7 +518,7 @@ async fn serve_runner(cwd_recorded: bool) -> Served {
     } else {
         "true".to_string()
     };
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nif [ \"$last\" = \"@kb_cwd\" ]; then {answer}; fi\nexit 0\n"

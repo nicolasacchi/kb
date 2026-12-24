@@ -122,8 +122,19 @@ test.describe("CVMIN desktop 1280x720", () => {
   test("a long wheel up on a cold terminal is the terminal's own scroll-back: it opens nothing, and a key typed after it reaches a closed reader", async ({ page }) => {
     const views = await openTerm(page, 300);
     await gotoTerm(page);
-    await page.waitForTimeout(800);
-    const before = views.length;
+    // The page reads the conversation by itself when the terminal opens: wait until those reads are over
+    // (none new for 1.5 s; on a busy machine they land late), so a read counted after this is the wheel's.
+    let before = -1;
+    await expect
+      .poll(
+        () => {
+          const same = views.length === before;
+          before = views.length;
+          return same;
+        },
+        { message: "the page is still reading the conversation", intervals: [1500], timeout: 20_000 },
+      )
+      .toBe(true);
     await wheelOverTerm(page, -300, 4);
     await expect
       .poll(async () => {

@@ -79,6 +79,10 @@ describe("BPHONE drive.css", () => {
     expect(rule(FILES.phone, ".kb-term-phone__btn")).toContain("min-height: var(--touch-min)");
   });
 
+  it("the panel's buttons wear the app's face, by a rule weaker than any class", () => {
+    expect(rule(FILES.drive, ":where(.kb-term-phone) button")).toContain("font-family: inherit");
+  });
+
   it("keys have a pressed state and a focus-visible ring; the Ctrl states still win over :active", () => {
     expect(FILES.drive).toMatch(/\.kb-drive__key:active:not\(:disabled\)/);
     expect(FILES.drive).toMatch(/\.kb-drive__key:focus-visible/);
@@ -159,6 +163,49 @@ describe("BPHONE landscape command sheet", () => {
   });
 });
 
+describe("the phone dock over a soft keyboard", () => {
+  const LAND = "@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {";
+  const KEYBOARD = "body:has(.kb-termshell__sheet[data-kb-keyboard])";
+  const plain = FILES.drive.replace(/\/\*[\s\S]*?\*\//g, "");
+  const land = plain.slice(plain.lastIndexOf(LAND));
+
+  it("the commands sheet is held to the visual viewport, less the rows it stands on", () => {
+    expect(rule(FILES.drive, ".kb-drive__cmdsheet")).toContain("max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 2.25))");
+    expect(rule(FILES.drive, ".kb-drive:has(> .kb-drive__composer) .kb-drive__cmdsheet")).toContain("var(--kb-term-vvh, 100dvh) - var(--touch-min) * 4)");
+    expect(rule(FILES.drive, ".kb-drive:has(> .kb-drive__composer .kb-drive__attached) .kb-drive__cmdsheet")).toContain("var(--kb-term-vvh, 100dvh) - var(--touch-min) * 5)");
+    // Landscape: up to the title bar, whose state mark is all that says that the agent asks.
+    expect(rule(land, `${KEYBOARD} .kb-drive .kb-drive__cmdsheet`)).toContain("max-height: calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) - 1px)");
+  });
+
+  it("landscape: the floating Fit goes under Find and over a keyboard", () => {
+    expect(rule(land, "body:has(:is(.kb-term-phone__find, .kb-termshell__sheet[data-kb-keyboard])) .kb-drive__fit-land")).toContain("display: none");
+  });
+
+  it("landscape: the key bar gives way to answer keys, to the Long message sheet and to Find, never to a prompt that has no keys", () => {
+    const gone = rule(
+      land,
+      `${KEYBOARD} .kb-drive__choice[data-mode="keys"] ~ .kb-drive__keybar-wrap .kb-drive__keybar,\n  ${KEYBOARD} .kb-drive__long-host ~ .kb-drive__keybar-wrap .kb-drive__keybar,\n  ${KEYBOARD} .kb-term-phone__find ~ div :is(.kb-drive__keybar, .kb-drive > .kb-drive__composer)`,
+    );
+    expect(gone).toContain("display: none");
+    expect(rule(land, `${KEYBOARD} .kb-drive__choice`)).toContain("min-height: var(--touch-min)");
+    // The hint-only prompt keeps its live region.
+    expect(rule(land, `${KEYBOARD} .kb-drive__choice[data-mode="readonly"]`)).not.toContain("display");
+  });
+
+  it("landscape: a passing answer floats on the dock's edge, the standing sentence is only announced", () => {
+    const line = `${KEYBOARD} .kb-drive > .kb-drive__composer > .kb-drive__caption`;
+    expect(rule(land, line)).toContain("position: absolute");
+    const standing = rule(land, `${line}[data-standing]`);
+    expect(standing).toContain("clip-path: inset(50%)");
+    // `display: none` would take the live region away.
+    expect(standing).not.toContain("display");
+  });
+
+  it("landscape: the composer keeps at least one whole row", () => {
+    expect(rule(land, `${KEYBOARD} .kb-drive__composer .kb-drive__input`)).toMatch(/max-height: clamp\(var\(--touch-min\), /);
+  });
+});
+
 describe("BPHONE sessions-page terminals list padding (.kb-ses__terms)", () => {
   it("drops the list's own inline gutter on a phone", () => {
     expect(SESSIONS).toMatch(/@media \(max-width: 860px\) \{\s*\.kb-ses__terms \{\s*padding-inline: 0;/);
@@ -177,12 +224,15 @@ describe("PHINPREF drive.css: the switch is a key and the hint is a toast", () =
     expect(plainOf(FILES.phone)).not.toMatch(/\.kb-drive \.kb-drive__head/);
   });
 
-  it("the one-time hint is a toast: out of flow, above the key bar, never takes a tap, and hidden on a landscape phone", () => {
+  it("the one-time hint is a toast: out of flow, above the whole dock, never takes a tap, and hidden on a landscape phone", () => {
     const hint = rule(FILES.drive, ".kb-drive__hint");
     expect(hint).toContain("position: absolute");
     expect(hint).toContain("bottom: 100%");
     expect(hint).toContain("pointer-events: none");
     expect(hint).not.toContain("display: none");
+    // Its box is the dock, not the key bar's wrap: over the wrap it would lie on the answer keys.
+    expect(rule(FILES.drive, ".kb-drive:has(.kb-drive__hint)")).toContain("position: relative");
+    expect(rule(FILES.drive, ".kb-drive:has(.kb-drive__hint) .kb-drive__keybar-wrap")).toContain("position: static");
     expect(plain).toMatch(/@media \(pointer: coarse\) and \(orientation: landscape\) and \(max-height: 599px\) \{\s*\.kb-drive \{\s*position: relative;\s*\}\s*\.kb-drive__hint \{\s*display: none;/);
     // No landscape rule can show it again.
     expect(plain.slice(plain.lastIndexOf("@media (pointer: coarse) and (orientation: landscape)"))).not.toContain(".kb-drive__hint");
@@ -229,6 +279,16 @@ describe("PHONEMIN stylesheets", () => {
     expect(plain).not.toMatch(/[^-]width:\s*(?!1px)\d/);
   });
 
+  it("the find field's focus ring stays inside the field, clear of the match count beside it", () => {
+    expect(rule(FILES.phone, ".kb-term-phone__find-input:focus-visible")).toMatch(/outline-offset: calc\(var\(--drv-bw\) \* -2\)/);
+  });
+
+  it("the Read bar's caption wraps instead of losing the snapshot's time", () => {
+    const caption = rule(FILES.phone, ".kb-term-read__bar > .kb-term-read__caption");
+    expect(caption).toContain("white-space: normal");
+    expect(caption).toContain("flex-basis: min-content");
+  });
+
   it("the find bar's controls are 44 px and its field is at least 16 px", () => {
     const phone = plainOf(FILES.phone);
     expect(phone).toMatch(/\.kb-term-phone__find-input \{[^}]*min-height: var\(--touch-min\)/);
@@ -251,8 +311,8 @@ describe("PHONEMIN2 stylesheet contract", () => {
   });
 
   it("the Long sheet's max-height is also bounded by the measured room above the dock", () => {
-    expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-drive-long-room");
-    expect(rule(drive, ".kb-drive__long")).toContain("var(--kb-term-vvh");
+    expect(rule(drive, "\n.kb-drive__long")).toContain("var(--kb-drive-long-room");
+    expect(rule(drive, "\n.kb-drive__long")).toContain("var(--kb-term-vvh");
   });
 
   it("the status pill yields while a phone panel is open (Enter, Send and the Read and Conversation verbs live under its corners)", () => {

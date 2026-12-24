@@ -75,8 +75,8 @@ pub async fn get(
 ) -> axum::response::Response {
     // The reader Host answers EVERY path with its one uniform 404; the
     // daemon name, uptime and kb count are not for a link holder.
-    if crate::routes::reader::addressed_to_reader(&state, &headers, &uri) {
-        return crate::routes::reader::not_found();
+    if let Some(refusal) = crate::routes::reader::refuse_on_reader_host(&state, &headers, &uri) {
+        return refusal;
     }
     let uptime_secs = (chrono::Utc::now() - state.started_at).num_seconds().max(0);
     let body = Json(HealthResponse {

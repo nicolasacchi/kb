@@ -1,25 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { contrastRatio, parseHex } from "@kb/ui/themes/derive";
+import { FLOOR_TEXT, contrastRatio, deriveTheme, parseHex, toOklch, type Rgb, type ThemeDef } from "@kb/ui/themes/derive";
 import { readTheme, type TokenSource } from "./theme";
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFileSync(path: string, enc: "utf8"): string };
+const registry = JSON.parse(
+  fs.readFileSync(decodeURIComponent(new URL("../../../crates/kb-code-server/themes/registry.json", import.meta.url).pathname), "utf8"),
+) as { themes: ThemeDef[] };
+
 const tokens = (map: Record<string, string>): TokenSource => ({ getPropertyValue: (n: string) => map[n] ?? "" });
+
+/** A colour as it is painted over `under`: the light theme's `--accent-bor` is translucent. */
+function painted(color: string, under: Rgb): Rgb {
+  const m = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/.exec(color);
+  if (!m) return parseHex(color);
+  const a = Number(m[4]);
+  const over = (i: number, u: number): number => Number(m[i]) * a + u * (1 - a);
+  return { r: over(1, under.r), g: over(2, under.g), b: over(3, under.b) };
+}
 
 const DARK = {
   "--bg-panel-2": " #0c0c0e ",
   "--ink": "#eeeeee",
   "--accent": "#6657f5",
   "--accent-bor": "#3a3870",
-  "--accent-bg": "#1a1830",
 };
 const LIGHT = {
   "--bg-panel-2": "#ecebe5",
   "--ink": "#1a1a1c",
   "--accent": "#6150ee",
   "--accent-bor": "rgba(102, 87, 245, 0.28)",
-  "--accent-bg": "rgba(102, 87, 245, 0.1)",
 };
 
-const BASE_KEYS = ["background", "foreground", "cursor", "cursorAccent", "selectionBackground", "selectionInactiveBackground"];
+const BASE_KEYS = ["background", "foreground", "cursor", "cursorAccent", "selectionBackground", "selectionInactiveBackground", "selectionForeground"];
 const ANSI_KEYS = [
   "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
   "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
@@ -35,7 +48,6 @@ describe("readTheme", () => {
         cursor: "#6657f5",
         cursorAccent: "#0c0c0e",
         selectionBackground: "#3a3870",
-        selectionInactiveBackground: "#1a1830",
       }),
     );
     expect(Object.keys(t).sort()).toEqual([...BASE_KEYS, ...ANSI_KEYS].sort());
@@ -67,7 +79,27 @@ describe("readTheme", () => {
     const t = readTheme(null, tokens(LIGHT));
     expect(t.background).toBe("#ecebe5");
     expect(t.selectionBackground).toBe("rgba(102, 87, 245, 0.28)");
-    expect(t.selectionInactiveBackground).toBe("rgba(102, 87, 245, 0.1)");
+  });
+
+  // A Find hit is the selection of a terminal without the keyboard: the focus is in the Find box.
+  describe("a Find hit shows, and selected text reads, in every theme", () => {
+    for (const def of registry.themes) {
+      it(def.id, () => {
+        const { roles } = deriveTheme(def);
+        const t = readTheme(null, { getPropertyValue: (n: string) => roles[n.slice(2)] ?? "" });
+        const ground = parseHex(t.background!);
+        const hit = parseHex(t.selectionInactiveBackground!);
+        const text = parseHex(t.selectionForeground!);
+        expect(contrastRatio(text, hit), "text on the hit").toBeGreaterThanOrEqual(FLOOR_TEXT);
+        expect(contrastRatio(text, painted(t.selectionBackground!, ground)), "text on a focused selection").toBeGreaterThanOrEqual(FLOOR_TEXT);
+        // 3:1, or all that text at 4.5:1 leaves: white on the hit is then at its limit.
+        const stands = contrastRatio(hit, ground);
+        expect(stands, "the hit on the ground").toBeGreaterThanOrEqual(2);
+        if (stands < 3) expect(contrastRatio(parseHex("#ffffff"), hit), "no room for more").toBeLessThan(FLOOR_TEXT + 0.15);
+        // It is the accent, not a grey of the same weight.
+        expect(toOklch(hit).c, "the hit's colour").toBeGreaterThan(toOklch(parseHex(roles.accent!)).c / 2);
+      });
+    }
   });
 
   it("the Profile palette overrides background, foreground and cursor only; selection stays token-driven", () => {

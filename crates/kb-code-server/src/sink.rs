@@ -84,7 +84,9 @@
 //! check — a path that was never held and whose single `remove_path` event
 //! got dropped is invisible to every future reconcile). Mirrors
 //! `kb_core::indexer::IngestSink`'s own documented choice for the same
-//! reason. Sized well above what a single debounced flush realistically
+//! reason. A directory that is moved in can hold more files than this; the
+//! drain thread then waits, and later events wait in the debouncer's own
+//! channel. Otherwise it is well above what a single debounced flush
 //! produces (`notify-debouncer-full` already coalesces a burst within its
 //! own debounce window; a `full_reconcile` batches an entire changed/removed
 //! set into ONE message, not one per path) — a persistently-full queue
@@ -153,7 +155,7 @@
 use crate::git::GitRepo;
 use crate::ingest;
 use crate::lang;
-use crate::mirror::{MirrorSink, RepoRef};
+use crate::mirror::{is_gone, MirrorSink, RepoRef};
 use crate::security::paths::ReadGate;
 use crate::security::secrets::SecretPolicy;
 use crate::store::{FileRow, Store};
@@ -800,7 +802,9 @@ async fn process_fast(
                 &secret_policy,
             )
         }
-        FastMsg::Remove { repo, path } => handle_remove(&store, &repo_ids, &bus, &repo, &path),
+        FastMsg::Remove { repo, path } => {
+            handle_remove(&store, &repo_ids, &bus, &repo, &path, &secret_policy)
+        }
         FastMsg::HeadMoved { repo, old, new } => handle_head_moved(&bus, &repo, old, new),
     })
     .await;
@@ -964,7 +968,7 @@ async fn step_reconcile_job(
                     &mut touched,
                 ),
                 ReconcileOp::Removed(rel) => {
-                    reconcile_one_removed(&store2, &repo, repo_id, &rel, &mut touched)
+                    reconcile_one_removed(&store2, &repo, repo_id, &rel, &gate, &mut touched)
                 }
             }
         }
@@ -1424,6 +1428,52 @@ fn drop_unindexable(store: &Store, repo: &RepoRef, repo_id: i64, rel: &str) -> b
     }
 }
 
+/// Read the file at `abs` and store its row and derived data. `Ok(false)` when
+/// the store refused it, which is logged here.
+///
+/// A file above the parse limit gets a row and nothing else, so it is hashed
+/// without being read into memory.
+#[allow(clippy::too_many_arguments)]
+fn index_from_disk(
+    store: &Store,
+    repo: &RepoRef,
+    repo_id: i64,
+    rel: &str,
+    abs: &Path,
+    meta: Option<&std::fs::Metadata>,
+    occurrences_enabled: bool,
+    is_rails: bool,
+    comment_keywords: &crate::comments::KeywordSet,
+) -> std::io::Result<bool> {
+    let mtime = meta.and_then(ingest::mtime_unix_secs).unwrap_or(0);
+    let size = meta.map_or(0, std::fs::Metadata::len);
+    let stored = if size > ingest::MAX_PARSE_BYTES {
+        let blob_hash = ingest::git_blob_hash_of_file(abs, size)?;
+        let tier = ingest::TIER_TOO_LARGE;
+        store
+            .upsert_file_with_mtime(repo_id, rel, &blob_hash, tier, size, mtime)
+            .map_err(ingest::IngestError::from)
+    } else {
+        let bytes = std::fs::read(abs)?;
+        ingest::index_file_with_mtime(
+            store,
+            repo_id,
+            rel,
+            &bytes,
+            &ingest::git_blob_hash(&bytes),
+            mtime,
+            occurrences_enabled,
+            is_rails,
+            comment_keywords,
+        )
+        .map(|_| ())
+    };
+    if let Err(e) = &stored {
+        tracing::warn!(repo = %repo.name, path = %rel, error = %e, "kb-code sink: indexing a file failed");
+    }
+    Ok(stored.is_ok())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_upsert(
     store: &Store,
@@ -1475,26 +1525,19 @@ fn handle_upsert(
         }
     }
 
-    match std::fs::read(abs_path) {
-        Ok(bytes) => {
-            let blob_hash = ingest::git_blob_hash(&bytes);
-            let mtime = meta.as_ref().and_then(ingest::mtime_unix_secs).unwrap_or(0);
-            if let Err(e) = ingest::index_file_with_mtime(
-                store,
-                repo_id,
-                &rel,
-                &bytes,
-                &blob_hash,
-                mtime,
-                occurrences_enabled,
-                is_rails,
-                comment_keywords,
-            ) {
-                tracing::warn!(repo = %repo.name, path = %rel, error = %e, "kb-code sink: index_file failed");
-                return;
-            }
-            emit_mirror_updated(bus, &repo.name, std::slice::from_ref(&rel.to_string()));
-        }
+    match index_from_disk(
+        store,
+        repo,
+        repo_id,
+        &rel,
+        abs_path,
+        meta.as_ref(),
+        occurrences_enabled,
+        is_rails,
+        comment_keywords,
+    ) {
+        Ok(true) => emit_mirror_updated(bus, &repo.name, std::slice::from_ref(&rel.to_string())),
+        Ok(false) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Raced: gone again by the time the worker got to it (e.g. a
             // rapid create-then-delete split across two debounce flushes).
@@ -1511,12 +1554,35 @@ fn handle_upsert(
     }
 }
 
+/// The disk no longer has a file of this repo at `rel`.
+fn is_stale(repo: &RepoRef, gate: &ReadGate<'_>, rel: &str) -> bool {
+    is_gone(&repo.root.join(rel)) || !gate.indexable(rel)
+}
+
+/// The stored paths below `rel` that are stale. A removed directory is one
+/// event for all it held, and it may be back with other files by now.
+fn stale_below(
+    store: &Store,
+    repo: &RepoRef,
+    repo_id: i64,
+    rel: &str,
+    gate: &ReadGate<'_>,
+) -> Vec<String> {
+    let mut paths = store.paths_below(repo_id, rel).unwrap_or_else(|e| {
+        tracing::warn!(repo = %repo.name, path = %rel, error = %e, "kb-code sink: paths_below failed");
+        Vec::new()
+    });
+    paths.retain(|path| is_stale(repo, gate, path));
+    paths
+}
+
 fn handle_remove(
     store: &Store,
     repo_ids: &HashMap<String, i64>,
     bus: &EventBus,
     repo: &RepoRef,
     abs_path: &Path,
+    secret_policy: &SecretPolicy,
 ) {
     let Some(&repo_id) = repo_ids.get(&repo.name) else {
         tracing::warn!(repo = %repo.name, "kb-code sink: remove for an unregistered repo — skipping");
@@ -1529,11 +1595,19 @@ fn handle_remove(
         );
         return;
     };
-    if let Err(e) = store.delete_file(repo_id, &rel) {
-        tracing::warn!(repo = %repo.name, path = %rel, error = %e, "kb-code sink: delete_file failed");
+    let gate = ReadGate::new(&repo.root, secret_policy);
+    let mut gone = stale_below(store, repo, repo_id, &rel, &gate);
+    if is_stale(repo, &gate, &rel) {
+        gone.push(rel.to_string());
+    }
+    if gone.is_empty() {
         return;
     }
-    emit_mirror_updated(bus, &repo.name, std::slice::from_ref(&rel.to_string()));
+    if let Err(e) = store.delete_files(repo_id, &gone) {
+        tracing::warn!(repo = %repo.name, path = %rel, error = %e, "kb-code sink: delete_files failed");
+        return;
+    }
+    emit_mirror_updated(bus, &repo.name, &gone);
 }
 
 fn handle_head_moved(
@@ -1587,29 +1661,19 @@ fn reconcile_one_changed(
         }
     }
 
-    match std::fs::read(&abs) {
-        Ok(bytes) => {
-            let blob_hash = ingest::git_blob_hash(&bytes);
-            let mtime = meta.as_ref().and_then(ingest::mtime_unix_secs).unwrap_or(0);
-            if let Err(e) = ingest::index_file_with_mtime(
-                store,
-                repo_id,
-                &rel_str,
-                &bytes,
-                &blob_hash,
-                mtime,
-                occurrences_enabled,
-                is_rails,
-                comment_keywords,
-            ) {
-                tracing::warn!(
-                    repo = %repo.name, path = %rel_str, error = %e,
-                    "kb-code sink: reconcile index_file failed",
-                );
-                return;
-            }
-            touched.push(rel_str);
-        }
+    match index_from_disk(
+        store,
+        repo,
+        repo_id,
+        &rel_str,
+        &abs,
+        meta.as_ref(),
+        occurrences_enabled,
+        is_rails,
+        comment_keywords,
+    ) {
+        Ok(true) => touched.push(rel_str),
+        Ok(false) => {}
         Err(e) => {
             // git reported this path as changed but it isn't readable
             // right now — a rapid follow-up delete, or a path kind ingest
@@ -1625,33 +1689,41 @@ fn reconcile_one_changed(
 }
 
 /// One `Removed` op from a [`ReconcileJob`] chunk — extracted from the
-/// pre-V77-P2 `handle_full_reconcile`'s per-path loop body.
+/// pre-V77-P2 `handle_full_reconcile`'s per-path loop body. `rel` can be a
+/// directory that was removed during a git operation.
 fn reconcile_one_removed(
     store: &Store,
     repo: &RepoRef,
     repo_id: i64,
     rel: &Path,
+    gate: &ReadGate<'_>,
     touched: &mut Vec<String>,
 ) {
     let rel_str = rel.to_string_lossy().to_string();
-    if let Err(e) = store.delete_file(repo_id, &rel_str) {
+    let mut gone = stale_below(store, repo, repo_id, &rel_str, gate);
+    gone.push(rel_str);
+    if let Err(e) = store.delete_files(repo_id, &gone) {
         tracing::warn!(
-            repo = %repo.name, path = %rel_str, error = %e,
-            "kb-code sink: reconcile delete_file failed",
+            repo = %repo.name, path = %rel.display(), error = %e,
+            "kb-code sink: reconcile delete_files failed",
         );
         return;
     }
-    touched.push(rel_str);
+    touched.extend(gone);
 }
 
+/// One event per [`RECONCILE_CHUNK_SIZE`] paths: a removed directory can
+/// name very many.
 fn emit_mirror_updated(bus: &EventBus, repo: &str, paths: &[String]) {
-    bus.emit(
-        "mirror.updated",
-        serde_json::json!({
-            "repo": repo,
-            "paths": paths,
-        }),
-    );
+    for paths in paths.chunks(RECONCILE_CHUNK_SIZE) {
+        bus.emit(
+            "mirror.updated",
+            serde_json::json!({
+                "repo": repo,
+                "paths": paths,
+            }),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1994,6 +2066,100 @@ mod tests {
         let (sink2, repo_ref2, path) = (sink.clone(), repo_ref.clone(), repo_dir.join("a.rs"));
         call_blocking(move || sink2.remove_path(&repo_ref2, &path)).await;
         assert!(wait_for(|| store.get_file(repo_id, "a.rs").unwrap().is_none()).await);
+    }
+
+    /// Store a row for each of `rows`, report `removed` as removed, and return
+    /// the paths that still have a row.
+    fn rows_after_remove(
+        setup: &(tempfile::TempDir, Arc<Store>, HashMap<String, i64>, PathBuf),
+        rows: &[&str],
+        removed: &str,
+    ) -> Vec<String> {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup;
+        let repo_id = repo_ids["fixture"];
+        for path in rows {
+            store.upsert_file(repo_id, path, "h", "unknown", 1).unwrap();
+        }
+        let repo_ref = RepoRef {
+            name: "fixture".to_string(),
+            root: repo_dir.clone(),
+        };
+        handle_remove(
+            store,
+            repo_ids,
+            &EventBus::default(),
+            &repo_ref,
+            &repo_dir.join(removed),
+            &SecretPolicy::default(),
+        );
+        let files = store.list_files(repo_id).unwrap();
+        files.into_iter().map(|f| f.path).collect()
+    }
+
+    /// Nothing here is on disk, so only the query protects the siblings.
+    #[test]
+    fn a_removed_directory_loses_its_rows_and_its_siblings_keep_theirs() {
+        let setup = setup();
+        let left = rows_after_remove(
+            &setup,
+            &[
+                "my_dir/a.rs",
+                "my_dir/deep/b.rs",
+                "my_dir.rs",
+                "my_dir-x/c.rs",
+                "my_dir0",
+                "My_dir/d.rs",
+                "myXdir/e.rs",
+            ],
+            "my_dir",
+        );
+        assert_eq!(
+            left,
+            [
+                "My_dir/d.rs",
+                "myXdir/e.rs",
+                "my_dir-x/c.rs",
+                "my_dir.rs",
+                "my_dir0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_directory_moved_away_loses_the_rows_of_its_old_name_only() {
+        let setup = setup();
+        std::fs::create_dir(setup.3.join("new")).unwrap();
+        std::fs::write(setup.3.join("new/a.rs"), "x").unwrap();
+        let left = rows_after_remove(&setup, &["old/a.rs", "new/a.rs"], "old");
+        assert_eq!(left, ["new/a.rs"]);
+    }
+
+    #[test]
+    fn a_directory_replaced_by_a_file_loses_its_rows() {
+        let setup = setup();
+        std::fs::write(setup.3.join("src"), "x").unwrap();
+        let left = rows_after_remove(&setup, &["src", "src/a.rs"], "src");
+        assert_eq!(left, ["src"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_replaced_by_a_link_loses_its_rows() {
+        let setup = setup();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("a.rs"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), setup.3.join("src")).unwrap();
+        let left = rows_after_remove(&setup, &["src/a.rs"], "src");
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_directory_that_came_back_keeps_the_rows_of_the_files_it_has() {
+        let setup = setup();
+        std::fs::create_dir(setup.3.join("src")).unwrap();
+        std::fs::write(setup.3.join("src/kept.rs"), "x").unwrap();
+        let left = rows_after_remove(&setup, &["src/kept.rs", "src/lost.rs"], "src");
+        assert_eq!(left, ["src/kept.rs"]);
     }
 
     #[tokio::test]

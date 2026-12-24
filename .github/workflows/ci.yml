@@ -1,7 +1,10 @@
 name: ci
 on:
   push:
-    branches: [main]
+    # BPH-A3: `hotfix/**` and `release/**` run the SAME full sweep as main, so
+    # a fix cut from the deployed sha (or a point release) is gated and
+    # imaged without waiting for main to go green. `ci-gate` is unchanged.
+    branches: [main, 'hotfix/**', 'release/**']
   pull_request:
     branches: [main]
   # `workflow_dispatch` exists so any branch can be gated on demand —
@@ -10,8 +13,9 @@ on:
   # gates are a 6-40 minute cargo build, so "just push an empty commit"
   # is not a cheap way to test a branch.
   # It lands in the same concurrency group as a push (keyed on
-  # github.ref), so a dispatch on a branch cancels an in-flight push run
-  # for that branch. A pull_request run is keyed on refs/pull/N/merge and
+  # github.ref); since BPH-A3 a non-PR run is never cancelled, so a
+  # dispatch queues behind (or is replaced as the one pending run by) a
+  # push on that ref. A pull_request run is keyed on refs/pull/N/merge and
   # is therefore in a DIFFERENT group — deliberately, so dispatching on a
   # branch can never cancel that branch's open PR checks.
   workflow_dispatch:
@@ -25,9 +29,18 @@ on:
         type: string
         default: ""
 
+# BPH-A3: only a pull_request run is cancelled by a newer one. A push to main,
+# hotfix/** or release/** (and a dispatch) always runs to a verdict. GitHub
+# keeps ONE pending run per group and replaces it with each newer push, so main
+# is tested one run at a time and the next run always tests the newest tip,
+# which covers every commit merged meanwhile. On 2026-12-22 main had 34
+# cancelled / 5 green of the last 40 runs: the old `cancel-in-progress: true`
+# killed every run before it finished and nothing was deployable for ~20 h.
+# Do NOT use `queue: max` here (it would test every commit in turn and build a
+# backlog); the single pending slot is what batches.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -756,7 +769,7 @@ jobs:
       - name: Check for kb-code-relevant changes
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh --lane rust
 
@@ -1669,7 +1682,7 @@ jobs:
       - name: Check for kb-code-relevant changes
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh --lane rust
 
@@ -1816,7 +1829,7 @@ jobs:
       - name: Check for kb-code-relevant changes
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh --lane rust
 
@@ -1984,7 +1997,7 @@ jobs:
       - name: Check for kb-code-relevant changes
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh
 
@@ -2011,6 +2024,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/witness.py vitest "$RUNNER_TEMP/witness/vitest-web-code.json" --lane web-code-vitest --only-if "${{ steps.changes.outputs.run }}"
 
+      - name: Advisory mode (blocking on manifest/lockfile PRs only)
+        id: advmode
+        if: steps.changes.outputs.run == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: scripts/ci/advisory-mode.sh '^web-code/package(-lock)?\.json$'
+
       - name: Audit web-code production deps (high+ severity)
         if: steps.changes.outputs.run == 'true'
         working-directory: web-code
@@ -2028,7 +2050,18 @@ jobs:
         # advisory endpoint, so a second install would buy nothing.
         # Dependabot's web-code updates ride the same lane (they touch
         # web-code/package.json, which the filter matches).
+        id: audit
+        # BPH-A3: blocking only on a PR that changes the manifest/lockfile;
+        # alert-only on push (main/hotfix/release) so an advisory published
+        # overnight cannot block shipping a fix (prod already has the dep).
+        continue-on-error: ${{ steps.advmode.outputs.blocking != 'true' }}
         run: npm audit --audit-level=high --omit=dev
+
+      - name: Advisory (alert-only)
+        if: steps.audit.outcome == 'failure' && steps.audit.conclusion == 'success'
+        run: |
+          echo "::warning title=npm audit (web-code)::advisory found; not blocking on this event (see scripts/ci/advisory-mode.sh)"
+          echo "npm audit (web-code) reported high+ advisories on a non-blocking event; see the step log." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
@@ -2083,7 +2116,7 @@ jobs:
       - name: Check for kb-code-relevant changes
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh
 
@@ -2310,7 +2343,7 @@ jobs:
         # font-size / hex / z-index / legacy-alias literal counts vs
         # web/ratchet.json, two-way (docs/web-internals.md "Frontend gates").
         run: |
-          node --test ui/scripts/css-undefined-vars.test.mjs
+          node --test ui/scripts/css-undefined-vars.test.mjs ui/scripts/precompress.test.mjs
           node ui/scripts/css-undefined-vars.mjs web
           node ui/scripts/ratchet.mjs web
 
@@ -2319,13 +2352,32 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Advisory mode (blocking on manifest/lockfile PRs only)
+        id: advmode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: scripts/ci/advisory-mode.sh '^web/package(-lock)?\.json$'
+
       - name: Audit production deps (high+ severity)
+        id: audit
         if: steps.impact.outputs.run == 'true'
         working-directory: web
         # Gate on serious PRODUCTION-dependency advisories only. Dev/build-tool
         # vulns (e.g. vite — Windows-specific) are --omit=dev so they don't block
         # CI; Dependabot surfaces those for a deliberate bump instead.
+        # BPH-A3: blocking only on a PR that changes web/package*.json;
+        # alert-only on push (main/hotfix/release) and on other PRs, so an
+        # advisory published overnight cannot block shipping a fix.
+        continue-on-error: ${{ steps.advmode.outputs.blocking != 'true' }}
         run: npm audit --audit-level=high --omit=dev
+
+      - name: Advisory (alert-only)
+        if: steps.audit.outcome == 'failure' && steps.audit.conclusion == 'success'
+        run: |
+          echo "::warning title=npm audit (web)::advisory found; not blocking on this event (see scripts/ci/advisory-mode.sh)"
+          echo "npm audit (web) reported high+ advisories on a non-blocking event; see the step log." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Typecheck (tsc -b, includes *.test.ts)
         if: steps.impact.outputs.run == 'true'
@@ -2408,6 +2460,8 @@ jobs:
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/run-lanes.sh
+          # BPH-S4 - the weekly pause report against a ledger shaped from the real kinds.
+          bash scripts/tests/test-term-pause-report.sh
 
       - name: Skipped (no change in a module this lane is affected by)
         if: steps.impact.outputs.run != 'true'
@@ -3126,8 +3180,24 @@ jobs:
         # v0.45 N7: records in the log which crates (if any) enable lance-io
         # features, so a future re-enabler is named without a local cargo.
         run: cargo tree --locked -e features -i lance-io || true
+      - name: Advisory mode (blocking on manifest/lockfile PRs only)
+        id: advmode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: scripts/ci/advisory-mode.sh '(^|/)Cargo\.(toml|lock)$' '^deny\.toml$'
       - name: cargo-deny (advisories)
+        id: deny_adv
+        # BPH-A3: licenses/bans/sources below stay blocking everywhere; only
+        # the RustSec advisory half is alert-only off a manifest/lockfile PR.
+        continue-on-error: ${{ steps.advmode.outputs.blocking != 'true' }}
         run: cargo-deny check advisories
+      - name: Advisory (alert-only)
+        if: steps.deny_adv.outcome == 'failure' && steps.deny_adv.conclusion == 'success'
+        run: |
+          echo "::warning title=cargo-deny advisories::advisory found; not blocking on this event (see scripts/ci/advisory-mode.sh)"
+          echo "cargo-deny advisories reported findings on a non-blocking event; see the step log." >> "$GITHUB_STEP_SUMMARY"
       - name: cargo-deny (licenses + bans + sources)
         run: cargo-deny check licenses bans sources
       - name: NOTICE drift (just licenses-set-check)

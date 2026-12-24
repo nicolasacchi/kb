@@ -61,10 +61,13 @@
   white-space: nowrap;
 }
 
+/* The caption is the bar's spring as well: it is as wide as its text and takes what nothing else
+ * wants. Where its text is longer than the room it was given (barFold.ts) it is cut, and the name
+ * beside it is not: the factor is the chips row's (termState.css). */
 .kb-term__caption {
   color: var(--ink-mute);
-  flex: 1 1 0;
-  min-width: var(--pad-4);
+  flex: 1 1000000 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -304,6 +307,13 @@
   z-index: var(--z-popover);
   outline: var(--pad-1) solid var(--accent);
   pointer-events: none;
+}
+
+/* In full screen the pane ends at the window's edge: the frame's bottom would be off the screen,
+ * and drawn inside it would cover the last row. No frame there: the cursor says it (solid with the
+ * keyboard, an outline without). */
+.kb-term:is(:fullscreen, .kb-term--max, [data-kb-reader="full"]) .kb-term__pane::after {
+  content: none;
 }
 
 .kb-term {

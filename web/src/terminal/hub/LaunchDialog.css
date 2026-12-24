@@ -61,7 +61,7 @@
 }
 .kb-launch__tab[aria-selected="true"] {
   color: var(--ink);
-  border-bottom-color: var(--accent-fill);
+  border-bottom-color: var(--accent);
 }
 .kb-launch__form,
 .kb-launch__resume,
@@ -112,7 +112,6 @@
 }
 .kb-launch__exp {
   font-size: var(--fs-xs);
-  opacity: 0.8;
 }
 .kb-launch__err {
   margin: 0;
@@ -242,20 +241,58 @@
   max-height: 100vh;
   max-height: 100dvh;
 }
+/* While the soft keyboard is up (useKeyboardInset sets the attribute and the variables on the layer) the
+ * sheet fills the visual viewport: iOS lays the keyboard over the page, and neither `bottom: 0` nor `dvh`
+ * knows of it. The home indicator is under the keyboard then, so the button bar needs no room for it. */
+.kb-launch__layer {
+  display: contents;
+}
+.kb-launch__layer[data-kb-keyboard] #kb-launch-sheet {
+  bottom: max(0px, calc(100% - var(--kb-term-vvh) - var(--kb-term-vvt)));
+  height: var(--kb-term-vvh);
+  max-height: var(--kb-term-vvh);
+}
+.kb-launch__layer[data-kb-keyboard] #kb-launch-sheet .kb-launch__actions {
+  padding-bottom: var(--pad-2);
+}
+.kb-launch__layer[data-kb-keyboard] #kb-launch-sheet .kb-sheet__body {
+  scroll-padding-bottom: calc(var(--touch-min) + 2 * var(--pad-2) + var(--pad-1) + 1px);
+}
 
-/* HUBPROMPT: the optional first prompt in the confirm view. */
-.kb-launch__field textarea {
+/* HUBPROMPT: the optional first prompt in the confirm view. The field is as tall as its text, up to
+ * five lines, then it scrolls. The unseen copy of the text shares the field's grid cell and gives the
+ * cell its height, so both need the same box and the same font. The space after the copy gives an empty
+ * field, or a last empty line, its line. */
+.kb-launch__grow {
+  display: grid;
+}
+.kb-launch__grow > textarea,
+.kb-launch__grow::after {
+  grid-area: 1 / 1;
   box-sizing: border-box;
   width: 100%;
+  min-width: 0;
   min-height: 36px;
+  max-height: calc(5em * var(--lh-tight) + 2 * var(--pad-2) + 2px);
   padding: var(--pad-2) var(--pad-3);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--ink);
   font-family: var(--font-mono);
   font-size: var(--fs-md);
+  line-height: var(--lh-tight);
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.kb-launch__grow > textarea {
+  background: var(--bg-panel);
+  color: var(--ink);
   resize: none;
+}
+.kb-launch__grow::after {
+  content: attr(data-text) " ";
+  visibility: hidden;
+  overflow: hidden;
 }
 
 /* PHUIHUB: the phone launch sheet. Scoped to #kb-launch-sheet, which only the phone
@@ -269,6 +306,14 @@
   height: var(--touch-min);
   min-width: var(--touch-min);
   min-height: var(--touch-min);
+}
+/* iOS zooms the page when a smaller field takes the focus, and a zoomed page hides its keyboard from
+ * useKeyboardInset. The unseen copy keeps the prompt field's font. */
+#kb-launch-sheet .kb-launch__field input,
+#kb-launch-sheet .kb-launch__search,
+#kb-launch-sheet .kb-launch__grow > textarea,
+#kb-launch-sheet .kb-launch__grow::after {
+  font-size: var(--fs-input);
 }
 /* Harness picker: a two-column grid of 44 px text tiles. */
 #kb-launch-sheet .kb-launch__chips {
@@ -303,6 +348,19 @@
 #kb-launch-sheet .kb-launch__inputwrap input {
   padding-left: calc(var(--pad-2h) + 16px + var(--pad-2));
 }
+/* The button bar (terminalsHubPhone.css) sticks to the bottom of the scroller's CONTENT box: any padding
+ * under it is a strip where the form shows below the bar. The bar brings its own padding; the Resume
+ * list has no bar and keeps its room. What is scrolled into view stops above the bar. */
+#kb-launch-sheet .kb-sheet__body {
+  padding-bottom: 0;
+  scroll-padding-bottom: calc(var(--touch-min) + var(--pad-4) + env(safe-area-inset-bottom, 0px));
+}
+#kb-launch-sheet .kb-launch {
+  padding-bottom: 0;
+}
+#kb-launch-sheet .kb-launch__resume {
+  padding-bottom: max(var(--pad-4), env(safe-area-inset-bottom, 0px));
+}
 /* One primary: Review launch (and Launch on the confirm view) fills the footer. */
 #kb-launch-sheet .kb-launch__btn--go {
   flex: 1 1 auto;
@@ -332,5 +390,22 @@
 @media (pointer: coarse), (max-width: 860px) {
   .kb-launch__check {
     min-height: var(--touch-min);
+  }
+}
+
+/* Forced colours drop every fill and draw a transparent border: the chosen tab and the chosen harness are
+ * marked with the system's own selection colours. */
+@media (forced-colors: active) {
+  .kb-launch__tab {
+    border-bottom-color: Canvas;
+  }
+  .kb-launch__tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+  .kb-launch__chip[aria-checked="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }

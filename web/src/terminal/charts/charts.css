@@ -200,3 +200,27 @@
     padding: 0 var(--pad-2);
   }
 }
+
+/* Forced colours: a segment and its swatch are matched by colour, so both keep theirs, edged in the system's
+   text colour against whatever ground it sets. Spans that touch on a ribbon get the ground between them,
+   painted under the fill so that the thinnest span is not covered. */
+@media (forced-colors: active) {
+  .kb-chart__bar,
+  .kb-chart--ribbon,
+  .kb-chart__swatch {
+    forced-color-adjust: none;
+  }
+  .kb-chart__bar,
+  .kb-chart--ribbon {
+    outline: 1px solid CanvasText;
+  }
+  .kb-chart__swatch {
+    border: 1px solid CanvasText;
+  }
+  .kb-chart--ribbon .kb-chart__seg {
+    stroke: Canvas;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+    paint-order: stroke;
+  }
+}

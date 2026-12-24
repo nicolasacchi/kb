@@ -517,7 +517,10 @@ describe("fit", () => {
     });
     await new Promise((r) => setTimeout(r, 100));
     expect(takes()).toHaveLength(before);
-    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 100 && takes().length === before; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      await settle(1);
+    }
     await settle(4);
     // 1900 / (0.6 * 14) and 1000 / (1.32 * 14)
     expect(takes().slice(before)).toEqual([{ cols: 226, rows: 54, viewer: "ws-viewer00001" }]);
@@ -1093,6 +1096,38 @@ describe("find", () => {
     expect(text("kb-term-find-note")).toBe("5 matches");
   });
 
+  it("with scrollback the hit's own row is selected, and brought on screen only when it is not there, wherever the terminal is scrolled", async () => {
+    await mountPanel();
+    const term = await profile();
+    // 200 rows of scrollback over the 48 on screen; one hit far up, two on the last screen.
+    const HITS = [20, 210, 240];
+    term.buf.lines = Array.from({ length: 248 }, (_, y) => ({ text: HITS.includes(y) ? "  needle" : "hay", wrapped: false }));
+    term.buf.baseY = 200;
+    const scrollLines = vi.fn((n: number) => {
+      term.buf.viewportY += n;
+    });
+    Object.assign(term, { scrollLines });
+    act(() => q("kb-term-find-toggle")!.click());
+    const input = q("kb-term-find-input") as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const next = (from: number): { row: unknown; top: number; scrolled: number } => {
+      term.buf.viewportY = from;
+      scrollLines.mockClear();
+      act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      return { row: term.select.mock.lastCall, top: term.buf.viewportY, scrolled: scrollLines.mock.calls.length };
+    };
+    // At the bottom, the hit above the screen: it comes to the middle, or as near as the top lets it.
+    expect(next(200)).toEqual({ row: [2, 20, 6], top: 0, scrolled: 1 });
+    // Scrolled up, the hit on the last screen: the terminal goes down to it, no further than its end.
+    expect(next(0)).toEqual({ row: [2, 210, 6], top: 186, scrolled: 1 });
+    // On screen already: nothing moves.
+    expect(next(200)).toEqual({ row: [2, 240, 6], top: 200, scrolled: 0 });
+    expect(next(10)).toEqual({ row: [2, 20, 6], top: 10, scrolled: 0 });
+  });
+
   it("closing Find returns focus to the Find icon that opened it, not to the terminal", async () => {
     await mountPanel();
     const term = await profile();
@@ -1558,6 +1593,30 @@ describe("W1: the owner chip tells the truth after a grid change", () => {
     spy.mockRestore();
   });
 
+  it("the end of the session invalidates [\"terms\"] once; no other phase does", async () => {
+    const st = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    const spy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const refreshes = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === '["terms"]').length;
+    // Another client owns the grid: a live panel does not take it by itself, which would refresh the list too.
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "local:desk-1" }];
+    await mountPanel();
+    await profile();
+    spy.mockClear();
+    for (const phase of ["connecting", "live", "reconnecting", "sleeping", "expired", "blocked", "live"]) {
+      act(() => lastSession!.callbacks.onState({ ...st, phase, caption: phase }));
+    }
+    await new Promise((r) => setTimeout(r, 450));
+    expect(refreshes()).toBe(0);
+    act(() => lastSession!.callbacks.onState({ ...st, phase: "ended", caption: "exited (code 1)", exitCode: 1 }));
+    await new Promise((r) => setTimeout(r, 450));
+    expect(refreshes()).toBe(1);
+    // A later report of the same end asks for nothing more.
+    act(() => lastSession!.callbacks.onState({ ...st, phase: "ended", caption: "exited (code 1)", exitCode: 1, applied: 9 }));
+    await new Promise((r) => setTimeout(r, 450));
+    expect(refreshes()).toBe(1);
+    spy.mockRestore();
+  });
+
   it("nothing refetches by itself: no resize frame, no invalidation (no polling)", async () => {
     const spy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
     await mountPanel();
@@ -1645,38 +1704,64 @@ describe("W4: a copy ends the selection", () => {
 });
 
 describe("W2: the panel scrolls itself into view on open and before a Fit, never on a re-render", () => {
-  it("scrolls once on mount, not on profile / state / resize frames", async () => {
-    const scroll = vi.fn();
-    (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scroll;
-    try {
-      await mountPanel();
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(scroll.mock.contexts[0]).toBe(q("kb-terminal"));
-      await profile();
-      act(() => lastSession!.sink.resize(80, 24));
-      act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
-      await settle(2);
-      expect(scroll).toHaveBeenCalledTimes(1);
-    } finally {
-      delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
-    }
+  /** The panel's top in the page's content (px). */
+  const PANEL_AT = 500;
+  let page: { top: number; behaviors: unknown[] };
+  let origRect: typeof Element.prototype.getBoundingClientRect;
+
+  // <body> is the page's scroller here: the panel's top in the window follows its offset.
+  beforeEach(() => {
+    page = { top: 0, behaviors: [] };
+    document.body.style.overflowY = "auto";
+    Object.defineProperties(document.body, {
+      scrollHeight: { configurable: true, value: 3000 },
+      clientHeight: { configurable: true, value: 800 },
+      scrollTop: { configurable: true, get: () => page.top },
+      scrollTo: {
+        configurable: true,
+        value: (o: { top: number; behavior: string }) => {
+          page.top = o.top;
+          page.behaviors.push(o.behavior);
+        },
+      },
+    });
+    origRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+      if (this.getAttribute("data-testid") !== "kb-terminal") return origRect.call(this);
+      return new DOMRect(0, PANEL_AT - page.top, 800, 600);
+    };
+  });
+  afterEach(() => {
+    Element.prototype.getBoundingClientRect = origRect;
+    document.body.style.overflowY = "";
+    for (const k of ["scrollHeight", "clientHeight", "scrollTop", "scrollTo"]) delete (document.body as unknown as Record<string, unknown>)[k];
   });
 
-  it("Fit to window scrolls (instantly) BEFORE it measures and posts", async () => {
-    const order: string[] = [];
-    (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = vi.fn(() => order.push("scroll"));
-    try {
-      await mountPanel();
-      await profile();
-      order.length = 0;
-      rig.reply(200, { cols: 166, rows: 43, owner: "kb-term" });
-      act(() => q("kb-term-fit")!.click());
-      await settle(10);
-      expect(order).toEqual(["scroll"]);
-      expect(rig.urls()).toEqual(["/api/terms/abcd1234/take-size"]);
-    } finally {
-      delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
-    }
+  it("the page stands at the panel's top after the mount, and stays where the reader scrolls it on profile / state / resize frames", async () => {
+    await mountPanel();
+    expect(page.top).toBe(PANEL_AT);
+    page.top = 120;
+    await profile();
+    act(() => lastSession!.sink.resize(80, 24));
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    await settle(2);
+    expect(page.top).toBe(120);
+  });
+
+  it("Fit to window has the page at the panel's top, with no animation, BEFORE it measures and posts", async () => {
+    await mountPanel();
+    await profile();
+    page.top = 120;
+    page.behaviors.length = 0;
+    // The box the Fit measures is only this wide once the page is there.
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => (page.top === PANEL_AT ? 1400 : 700) });
+    rig.reply(200, { cols: 166, rows: 43, owner: "kb-term" });
+    act(() => q("kb-term-fit")!.click());
+    await settle(10);
+    expect(page.top).toBe(PANEL_AT);
+    expect(page.behaviors).toEqual(["auto"]);
+    expect(rig.urls()).toEqual(["/api/terms/abcd1234/take-size"]);
+    expect(rig.calls[0].json).toMatchObject({ cols: 166, rows: 43 });
   });
 });
 
@@ -2438,7 +2523,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
     renderPanel();
     expect(conv().disabled).toBe(false);
-    expect(conv().title).toBe("Conversation: Read the session as a conversation, full screen. The prompt stays under it.");
+    expect(conv().title).toBe("Conversation: Read the session as a conversation. The prompt stays under it.");
   });
 
   describe("TERMUI: the terminal's text size", () => {

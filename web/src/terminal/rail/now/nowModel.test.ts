@@ -178,6 +178,21 @@ describe("needs-you", () => {
     expect(n.lastLine).toBe("SECRET LINE");
   });
 
+  it("shows the live row's request, ahead of the reason, until a capture knows the question", () => {
+    const request = { kind: "question" as const, tool: "AskUserQuestion", question: "Which\ndb?" };
+    const r = row({ blocked: true, blocked_tool: "AskUserQuestion", blocked_since_unix: NOW - 120, detail_reason: "reason", request });
+    const stale = buildNow(base({ row: r, conv: conv(`${NOW - 300}-4`) }));
+    expect(sec(stale, "needs")!.needs).toMatchObject({ kind: "question", tool: null, text: "Which db?", textSource: "request" });
+    const fresh = buildNow(base({ row: r, conv: conv(`${NOW - 60}-4`) }));
+    expect(sec(fresh, "needs")!.needs).toMatchObject({ kind: "question", text: "Which database?", textSource: "question" });
+  });
+
+  it("a permission request names its tool even when the row does not, and a captured question never replaces it", () => {
+    const request = { kind: "permission" as const, tool: "Bash", summary: "Run cargo test" };
+    const m = buildNow(base({ row: row({ blocked: true, blocked_since_unix: NOW - 120, request }), conv: conv(`${NOW}-4`) }));
+    expect(sec(m, "needs")!.needs).toMatchObject({ kind: "permission", tool: "Bash", text: "Run cargo test", textSource: "request" });
+  });
+
   it("a permission prompt names the tool and plan asks are labelled plan", () => {
     const perm = buildNow(base({ row: row({ blocked: true, blocked_tool: "Bash", blocked_since_unix: NOW - 5 }) }));
     expect(sec(perm, "needs")!.needs).toMatchObject({ kind: "permission", tool: "Bash" });

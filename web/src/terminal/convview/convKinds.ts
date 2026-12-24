@@ -78,6 +78,17 @@ export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
   }
 }
 
+/**
+ * How many pictures came with the operator's prompt; 0 for an assistant turn. A picture is a
+ * `system` item, which no filter shows as a row, so the prompt itself says how many there are.
+ */
+export function pictureCount(turn: Pick<Turn, "role" | "items">): number {
+  if (turn.role !== "human") return 0;
+  let n = 0;
+  for (const it of turn.items) if (it.item === "Image") n += 1;
+  return n;
+}
+
 /** The two faces of a `Decision`: the prompt is Claude's, the answer (when given) is mine. */
 export function decisionKinds(item: Extract<Item, { item: "Decision" }>): {
   prompt: "claude";
