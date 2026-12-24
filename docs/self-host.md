@@ -866,6 +866,10 @@ the swap to `scripts/redeploy-units.sh`:
   port, and `GET /healthz` answers (`KB_REDEPLOY_WAIT` seconds, default 20).
   Otherwise the recipe exits non-zero and points at the log.
 
+`redeploy-code` also stamps the build (`KB_BUILD_VERSION` and `KB_BUILD_SHA`,
+taken from git), so `kb-code-server --version` and `GET /api/identity` name the
+commit. A server built by hand without the two variables reports `0.0.0-dev`.
+
 `scripts/redeploy-units-selftest.sh` exercises all of this against stub
 `systemctl`, `ss` and `curl`; it runs in `just ci-selfcheck`.
 
@@ -1256,7 +1260,7 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
@@ -1744,12 +1748,16 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Three cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
+runner". Five cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
 answers 200 `{"state":"runner-too-old"}`, running a command
 (`POST /api/terms/{id}/exec`, off unless `[terminal] exec = true`) answers 200
-`{"state":"runner-too-old"}` with empty output, and a Files request for an extra
-`browse_roots` location answers 501
-`urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
+`{"state":"runner-too-old"}` with empty output, a Files request for an extra
+`browse_roots` location and the recent-files listing
+(`GET /api/terms/{id}/ls?recent=1`) answer 501
+`urn:kb:errors:terminal-runner-too-old`, and writing a terminal's label or pin
+(`PATCH /api/terms/{id}`) answers 409 with that same type (the web app does not get
+that far: the old runner lists no label, so it keeps labels and pins in the browser);
+no other new operation has a typed old-runner answer.
 Only the old runner's own refusal messages map to these (a runner `bad-request`
 that is anything else stays a 400 with the runner's message).
 

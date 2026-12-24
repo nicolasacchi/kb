@@ -163,6 +163,23 @@ describe("hub header (phone)", () => {
     expect(screen.queryByTestId("hub-end-all")).toBeNull();
   });
 
+  it("the search opens from an icon in the header, with the focus in its field, and closes again", () => {
+    mount();
+    const toggle = screen.getByRole("button", { name: "Search in all terminals" });
+    expect(screen.queryByTestId("hub-search")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByTestId("hub-search-input"));
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("hub-search")).toBeNull();
+    // With no terminal there is nothing to search.
+    cleanup();
+    m.terms = { terms: [], isLoading: false, isError: false };
+    mount();
+    expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
+  });
+
   it("Upload is an icon button wired to the same file input as before", () => {
     mount();
     expect(screen.getByTestId("upload-entry-btn").querySelector("svg")).not.toBeNull();
@@ -388,6 +405,12 @@ describe("New session (phone)", () => {
     expect(screen.getAllByTestId("hub-new")).toHaveLength(1);
     // The header carries no New session button on a phone.
     expect(document.querySelector(".kb-hub__head")!.querySelector('[data-testid="hub-new"]')).toBeNull();
+  });
+
+  it("reads the saved launches with the page, before the launch sheet opens", async () => {
+    mount();
+    expect(document.querySelector("#kb-launch-sheet")).toBeNull();
+    await waitFor(() => expect(calls.map((c) => c.url)).toContain("/api/term-launches"));
   });
 
   it("collapses to the icon once the list has more than three rows", () => {

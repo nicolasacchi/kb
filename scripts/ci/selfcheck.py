@@ -53,6 +53,8 @@ without running. Every check reads committed text; nothing builds.
      flaky in two main runs in a row (check_e2e_shards).
  14. `ci-gate` reads a lane as skipped only on the exact output 'false': an
      empty one demands reports (check_gate_conditions).
+ 15. `just redeploy-code` passes KB_BUILD_VERSION and KB_BUILD_SHA to the cargo
+     command that builds kb-code-server (check_redeploy_code_stamp).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -497,6 +499,19 @@ def check_ci_code_recipe(root, errs):
         errs.append("justfile: `ci-code` still runs a plain `cargo test` sweep CI replaced with nextest")
 
 
+def check_redeploy_code_stamp(root, errs):
+    """kb-code-server reads its version stamp from the build environment, so a
+    recipe that builds it without the two variables installs `0.0.0-dev`."""
+    recipe = recipe_texts(open(os.path.join(root, "justfile"), encoding="utf-8").read(), ["redeploy-code"]).get("redeploy-code", "")
+    builds = [line for line in recipe.splitlines() if re.search(r"^[^#]*\bcargo build\b.*-p kb-code-server\b", line)]
+    if not builds:
+        errs.append("justfile: `redeploy-code` has no `cargo build ... -p kb-code-server` line")
+    for line in builds:
+        for var in ("KB_BUILD_VERSION", "KB_BUILD_SHA"):
+            if not re.search(rf"\b{var}=\S+.*\bcargo build\b", line):
+                errs.append(f"justfile: `redeploy-code` builds kb-code-server without {var} (the daemon would report 0.0.0-dev)")
+
+
 PLAIN_NAME_COLON = re.compile(r"^\s*(?:-\s+)?name:\s+([^\"'\s|>&*!%@`#\[{][^#]*?):\s")
 
 
@@ -762,6 +777,7 @@ def run(root, today):
     check_checkout_pins(root, errs)
     check_deny_review_by(root, today, errs)
     check_ci_code_recipe(root, errs)
+    check_redeploy_code_stamp(root, errs)
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
     check_nextest_legs(root, errs)
@@ -782,7 +798,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, CI dev profile: ok")
     return 0
 
 

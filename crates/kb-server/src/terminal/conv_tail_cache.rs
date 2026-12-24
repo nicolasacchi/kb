@@ -22,6 +22,15 @@
 //! no file, no event, no log line carries a transcript byte. [`Entry`] and
 //! [`ConvTailCache`] implement `Debug` by hand and print counts only.
 //!
+//! **Cursor.** Every available answer names, in an opaque `cursor`, what its
+//! reader now holds: the entry's `window` (a random id a fresh or reset
+//! entry never shares with an older one), its `generation`, how many turns
+//! had closed, whether the capture was joined and for which `after`. A poll
+//! that sends it back is told `unchanged`, or gets only the turns closed
+//! since and the open one (`delta`); a cursor that no longer proves what the
+//! reader holds gets the whole answer. The reader's state lives in the
+//! cursor alone: nothing is kept per caller.
+//!
 //! **Shape.** [`ConvTailCache`] is a capacity-16 LRU of per-terminal slots;
 //! each slot is an async mutex, so polls of one terminal are single-flight
 //! (a second poll waits for the first and then finds a fresh answer), while
@@ -29,6 +38,7 @@
 //! an `.await` (#15).
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,9 +46,11 @@ use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::omp_tail::OmpTailTranslator;
 use kb_core::sessions::tail::swap_inline_images;
 use kb_core::sessions::view::{
-    view_append, view_snapshot, Turn, TurnStability, ViewCarry, ViewEvent,
+    view_append, view_snapshot, InputView, Item, Turn, TurnStability, ViewCarry, ViewEvent,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+use crate::routes::sessions_lean::LeanTurn;
 
 /// The wire schema string.
 pub const SCHEMA: &str = "kb-conv-tail/1";
@@ -60,9 +72,8 @@ pub const REASON_NOT_FOUND: &str = "not-found";
 pub const REASON_UNAVAILABLE: &str = "tail-unavailable";
 
 /// One turn of the tail: the `/view` turn JSON plus two additive flags.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct TailTurn {
-    #[serde(flatten)]
     pub turn: Turn,
     /// The turn is still being written; it is replaced in place by its
     /// closed form (same id) on a later poll.
@@ -71,6 +82,51 @@ pub struct TailTurn {
     /// turn has in a capture. An unstable id (ordinal-derived, restarting
     /// after a bootstrap) must never be matched against a capture.
     pub stable: bool,
+}
+
+impl TailTurn {
+    /// Line indices count from the window start and nothing reads a tail
+    /// call's raw input (its typed `view` stays), so neither is kept.
+    fn new(mut turn: Turn, provisional: bool, stable: bool) -> Self {
+        turn.raw_lines = Vec::new();
+        for item in &mut turn.items {
+            if let Item::ToolCall { input_view, .. } = item {
+                *input_view = InputView::Small {
+                    pretty: String::new(),
+                };
+            }
+        }
+        Self {
+            turn,
+            provisional,
+            stable,
+        }
+    }
+}
+
+impl Serialize for TailTurn {
+    /// The lean `/view` turn (no `input_view`) with every result body whole:
+    /// a turn no capture holds has no on-demand read.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            #[serde(flatten)]
+            turn: LeanTurn<'a>,
+            raw_lines: &'a [u32],
+            provisional: bool,
+            stable: bool,
+        }
+        Wire {
+            turn: LeanTurn {
+                turn: &self.turn,
+                cap_raw: false,
+            },
+            raw_lines: &self.turn.raw_lines,
+            provisional: self.provisional,
+            stable: self.stable,
+        }
+        .serialize(s)
+    }
 }
 
 /// The composed answer, WITHOUT its `as_of_unix` (stamped when serialized, so
@@ -94,6 +150,17 @@ pub struct TailAnswer {
     /// `after` was given (or known) and is not in the window: the turns
     /// between the capture and the first returned turn are missing.
     pub gap: bool,
+    /// What the reader of this answer now holds; sent back as `?cursor=` to
+    /// be told only what follows. Opaque to the reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Asked with a cursor: every turn is as the reader holds it, none sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+    /// Asked with a cursor: `turns` are those closed since, then the open
+    /// one, which replaces the open one the reader holds.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delta: bool,
 }
 
 impl TailAnswer {
@@ -109,7 +176,68 @@ impl TailAnswer {
             next_from: 0,
             size: 0,
             gap: false,
+            cursor: None,
+            unchanged: false,
+            delta: false,
         }
+    }
+}
+
+/// The identity of one interpreted window. `Default` mints a fresh random
+/// one, so a new entry, a reset one, an evicted slot built again and another
+/// process can never be taken for the window an old cursor names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowId(u64);
+
+impl Default for WindowId {
+    fn default() -> Self {
+        Self(RandomState::new().hash_one(0u8))
+    }
+}
+
+/// The parsed form of [`TailAnswer::cursor`]: what its reader holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cursor {
+    window: WindowId,
+    generation: u64,
+    /// Turns closed in the window so far, trimmed ones included.
+    closed: u64,
+    gap: bool,
+    /// The capture's newest turn the answer was composed for.
+    after: Option<String>,
+}
+
+impl Cursor {
+    fn encode(&self) -> String {
+        format!(
+            "{:x}.{}.{}.{}.{}",
+            self.window.0,
+            self.generation,
+            self.closed,
+            u8::from(self.gap),
+            self.after.as_deref().unwrap_or("-")
+        )
+    }
+
+    /// `None` for anything this build did not write: the caller then gets
+    /// the whole answer.
+    fn parse(s: &str) -> Option<Self> {
+        let mut parts = s.split('.');
+        let cursor = Self {
+            window: WindowId(u64::from_str_radix(parts.next()?, 16).ok()?),
+            generation: parts.next()?.parse().ok()?,
+            closed: parts.next()?.parse().ok()?,
+            gap: match parts.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+            after: match parts.next()? {
+                "-" => None,
+                a => Some(a.to_string()),
+            },
+        };
+        parts.next().is_none().then_some(cursor)
     }
 }
 
@@ -134,7 +262,9 @@ pub struct Entry {
     stability: TurnStability,
     closed: VecDeque<(TailTurn, usize)>,
     closed_bytes: usize,
-    trimmed: bool,
+    /// Every turn closed in this window, the trimmed ones included.
+    closed_total: u64,
+    window: WindowId,
     /// Bumped whenever the interpreted state changes.
     generation: u64,
     primed: bool,
@@ -337,16 +467,9 @@ impl Entry {
         let (events, carry) = view_append(carry, &scrubbed);
         self.carry = carry;
         for event in events {
-            if let ViewEvent::TurnClosed(mut turn) = event {
-                // Line indices count from the window start: meaningless to a
-                // caller, and bytes it never needs.
-                turn.raw_lines.clear();
+            if let ViewEvent::TurnClosed(turn) = event {
                 let stable = self.stability.is_stable(&turn.id);
-                self.push_closed(TailTurn {
-                    turn,
-                    provisional: false,
-                    stable,
-                });
+                self.push_closed(TailTurn::new(turn, false, stable));
             }
         }
         self.generation += 1;
@@ -355,13 +478,13 @@ impl Entry {
     fn push_closed(&mut self, t: TailTurn) {
         let n = serde_json::to_vec(&t).map_or(0, |v| v.len());
         self.closed_bytes += n;
+        self.closed_total += 1;
         self.closed.push_back((t, n));
         while self.closed.len() > 1
             && (self.closed.len() > RETAIN_TURNS || self.closed_bytes > RETAIN_BYTES)
         {
             if let Some((_, n)) = self.closed.pop_front() {
                 self.closed_bytes = self.closed_bytes.saturating_sub(n);
-                self.trimmed = true;
             }
         }
     }
@@ -372,6 +495,120 @@ impl Entry {
             || view_snapshot(&self.carry)
                 .iter()
                 .any(|t| self.stability.is_stable(&t.id) && t.id == id)
+    }
+
+    /// The turns still being written, as they stand (at most a held-back
+    /// command, the open turn and leftover markers).
+    fn open_turns(&self) -> Vec<TailTurn> {
+        view_snapshot(&self.carry)
+            .into_iter()
+            .map(|turn| {
+                let stable = self.stability.is_stable(&turn.id);
+                TailTurn::new(turn, true, stable)
+            })
+            .collect()
+    }
+
+    /// Where the answer for a capture ending at `after` starts, counted over
+    /// the retained closed turns followed by `open`; `None` when the window
+    /// does not hold `after`. Strictly after the capture's newest turn,
+    /// except that a turn still being written is re-sent: the capture holds
+    /// only an earlier part of it.
+    fn start_after(&self, after: &str, open: &[TailTurn]) -> Option<usize> {
+        let is_it = |t: &TailTurn| t.stable && t.turn.id == after;
+        self.closed
+            .iter()
+            .position(|(t, _)| is_it(t))
+            .map(|i| i + 1)
+            .or_else(|| open.iter().position(is_it).map(|i| self.closed.len() + i))
+    }
+
+    /// The retained closed turns followed by `open`, from `start` on.
+    fn turns_from(&self, start: usize, open: Vec<TailTurn>) -> Vec<TailTurn> {
+        let skip_open = start.saturating_sub(self.closed.len());
+        self.closed
+            .iter()
+            .skip(start)
+            .map(|(t, _)| t.clone())
+            .chain(open.into_iter().skip(skip_open))
+            .collect()
+    }
+
+    /// The answer that sends these turns, and the cursor for what its reader
+    /// then holds.
+    fn answer(&self, after: Option<&str>, turns: Vec<TailTurn>, gap: bool) -> TailAnswer {
+        let cursor = Cursor {
+            window: self.window,
+            generation: self.generation,
+            closed: self.closed_total,
+            gap,
+            after: after.map(str::to_string),
+        };
+        TailAnswer {
+            schema: SCHEMA,
+            available: true,
+            reason: None,
+            session_id: Some(self.sid.clone()),
+            turns,
+            capture_newest_turn_id: self.capture_newest.clone(),
+            next_from: self.next_offset,
+            size: self.size,
+            gap,
+            cursor: Some(cursor.encode()),
+            unchanged: false,
+            delta: false,
+        }
+    }
+
+    /// The answer for `after` to a caller that may hold an earlier one: only
+    /// what follows it when `cursor` proves what the caller holds, else the
+    /// whole answer.
+    pub fn compose_since(&mut self, after: Option<&str>, cursor: Option<&str>) -> Arc<TailAnswer> {
+        let held = cursor.and_then(Cursor::parse);
+        if let Some(part) = held.and_then(|held| self.compose_part(after, &held)) {
+            // The whole answer of an older generation is no use to anyone.
+            if self
+                .cached
+                .as_ref()
+                .is_some_and(|(k, _)| k.generation != self.generation)
+            {
+                self.cached = None;
+            }
+            return Arc::new(part);
+        }
+        self.compose(after)
+    }
+
+    /// What turns `held` into the whole answer for `after`; `None` when it
+    /// cannot: another window, another `after`, turns already trimmed that
+    /// the caller never saw, or a capture that is joined only now.
+    fn compose_part(&self, after: Option<&str>, held: &Cursor) -> Option<TailAnswer> {
+        if held.window != self.window || held.after.as_deref() != after {
+            return None;
+        }
+        if held.generation == self.generation {
+            return Some(TailAnswer {
+                unchanged: true,
+                ..self.answer(after, Vec::new(), held.gap)
+            });
+        }
+        let first_retained = self.closed_total - self.closed.len() as u64;
+        let mut start = held.closed.checked_sub(first_retained)? as usize;
+        let open = self.open_turns();
+        // Not finding `after` breaks nothing: a caller that was joined to the
+        // capture stays joined when the turn it names is trimmed here.
+        if let Some(at) = after.and_then(|a| self.start_after(a, &open)) {
+            if held.gap {
+                return None;
+            }
+            // `after` was open when the caller got it and has closed since:
+            // the whole answer leaves it out, so this one does too.
+            start = start.max(at);
+        }
+        Some(TailAnswer {
+            delta: true,
+            ..self.answer(after, self.turns_from(start, open), held.gap)
+        })
     }
 
     /// The answer for `after` (the capture's newest turn id), reusing the last
@@ -387,40 +624,15 @@ impl Entry {
                 return a.clone();
             }
         }
-        let mut all: Vec<TailTurn> = self.closed.iter().map(|(t, _)| t.clone()).collect();
-        for mut turn in view_snapshot(&self.carry) {
-            turn.raw_lines.clear();
-            let stable = self.stability.is_stable(&turn.id);
-            all.push(TailTurn {
-                turn,
-                provisional: true,
-                stable,
-            });
-        }
-        let (turns, gap) = match after {
-            None => (all, false),
-            Some(a) => match all.iter().position(|t| t.stable && t.turn.id == a) {
-                Some(i) => {
-                    // Strictly after the capture's newest turn, except that
-                    // a turn still being written is re-sent: the capture
-                    // holds only an earlier part of it.
-                    let from = if all[i].provisional { i } else { i + 1 };
-                    (all.split_off(from), false)
-                }
-                None => (all, true),
+        let open = self.open_turns();
+        let (start, gap) = match after {
+            None => (0, false),
+            Some(a) => match self.start_after(a, &open) {
+                Some(i) => (i, false),
+                None => (0, true),
             },
         };
-        let answer = Arc::new(TailAnswer {
-            schema: SCHEMA,
-            available: true,
-            reason: None,
-            session_id: Some(self.sid.clone()),
-            turns,
-            capture_newest_turn_id: self.capture_newest.clone(),
-            next_from: self.next_offset,
-            size: self.size,
-            gap,
-        });
+        let answer = Arc::new(self.answer(after, self.turns_from(start, open), gap));
         self.cached = Some((key, answer.clone()));
         answer
     }
@@ -699,6 +911,181 @@ mod tests {
         e.ingest(&asst(2, "m", "x"));
         let d = e.compose(Some(tid(1).as_str()));
         assert!(!Arc::ptr_eq(&c, &d), "new bytes invalidate the answer");
+    }
+
+    /// What a caller holds after `a`, given what it held before.
+    fn accumulate(held: &mut Vec<serde_json::Value>, a: &TailAnswer) {
+        let body = serde_json::to_value(a).unwrap();
+        let turns = body["turns"].as_array().unwrap();
+        if a.unchanged {
+            assert!(turns.is_empty(), "nothing is sent twice");
+            return;
+        }
+        if a.delta {
+            held.retain(|t| t["provisional"] == false);
+        } else {
+            held.clear();
+        }
+        held.extend(turns.iter().cloned());
+    }
+
+    #[test]
+    fn accumulated_answers_equal_the_whole_answer_for_the_same_bytes() {
+        let steps = [
+            format!("{}{}", user(1, "q1"), asst(2, "m1", "a1")),
+            format!("{}{}", user(3, "q2"), asst(4, "m2", "a2 so far")),
+            asst(5, "m2", "and more of it"),
+            user(6, "q3"),
+            format!(
+                "{}{}{}",
+                asst(7, "m3", "a3"),
+                user(8, "q4"),
+                asst(9, "m4", "a4")
+            ),
+        ];
+        // No capture; one ending at a closed turn; one ending at a turn that
+        // is open when first asked and closes later; one naming a turn the
+        // window reads only later; one it never reads.
+        for after in [
+            None,
+            Some(tid(2)),
+            Some(tid(4)),
+            Some(tid(6)),
+            Some("t-deadbeef0000".to_string()),
+        ] {
+            let after = after.as_deref();
+            let mut e = Entry::new("s1");
+            let mut held = Vec::new();
+            let mut cursor: Option<String> = None;
+            for (i, step) in steps.iter().enumerate() {
+                e.ingest(step);
+                let part = e.compose_since(after, cursor.as_deref());
+                accumulate(&mut held, &part);
+                let whole = e.compose(after);
+                let want = serde_json::to_value(&*whole).unwrap();
+                assert_eq!(
+                    serde_json::Value::Array(held.clone()),
+                    want["turns"],
+                    "{after:?} step {i}"
+                );
+                assert_eq!(part.gap, whole.gap, "{after:?} step {i}");
+                cursor = part.cursor.clone();
+                // Asked again with no new bytes: told so, with no turn.
+                let idle = e.compose_since(after, cursor.as_deref());
+                assert!(idle.unchanged && idle.turns.is_empty());
+                assert_eq!(idle.gap, whole.gap);
+                assert_eq!(idle.cursor, cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn a_delta_carries_the_turns_closed_since_and_the_open_one() {
+        let mut e = Entry::new("s1");
+        e.ingest(&format!(
+            "{}{}{}",
+            user(1, "question 1"),
+            asst(2, "m1", "answer 1"),
+            user(3, "question 2")
+        ));
+        let a = e.compose(None);
+        e.ingest(&format!(
+            "{}{}{}",
+            asst(4, "m2", "a2"),
+            user(5, "q3"),
+            asst(6, "m3", "a3 so far")
+        ));
+        let b = e.compose_since(None, a.cursor.as_deref());
+        assert!(b.delta && !b.unchanged);
+        assert_eq!(
+            ids(&b),
+            vec![
+                (tid(4), false, true),
+                (tid(5), false, true),
+                (tid(6), true, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_caller_keeps_every_turn_when_the_window_trims_the_one_the_capture_ended_at() {
+        let mut e = Entry::new("s1");
+        e.ingest(&format!("{}{}", user(1, "q"), asst(2, "m0", "a")));
+        // The capture ended at turn 1; turn 2 is the open one.
+        let after = tid(1);
+        let after = Some(after.as_str());
+        let first = e.compose(after);
+        let mut held = Vec::new();
+        accumulate(&mut held, &first);
+        let mut cursor = first.cursor.clone();
+        let pairs = RETAIN_TURNS as u32;
+        for step in 0..8 {
+            let mut doc = String::new();
+            for n in (step * pairs / 8 + 1)..=((step + 1) * pairs / 8) {
+                doc.push_str(&user(n * 2 + 1, "q"));
+                doc.push_str(&asst(n * 2 + 2, &format!("m{n}"), "a"));
+            }
+            e.ingest(&doc);
+            let part = e.compose_since(after, cursor.as_deref());
+            assert!(part.delta && !part.gap, "step {step}");
+            accumulate(&mut held, &part);
+            cursor = part.cursor.clone();
+        }
+        let got: Vec<&str> = held.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        let want: Vec<String> = (2..=pairs * 2 + 2).map(tid).collect();
+        assert_eq!(got, want, "every turn once, in order");
+        assert!(e.compose(after).gap, "the window itself lost the join");
+        // A caller that missed trimmed turns cannot be caught up by a delta.
+        let late = e.compose_since(after, first.cursor.as_deref());
+        assert!(!late.delta && !late.unchanged && late.gap);
+    }
+
+    #[test]
+    fn a_cursor_of_another_window_or_capture_gets_the_whole_answer() {
+        let doc = format!("{}{}", user(1, "q"), asst(2, "m", "a"));
+        let mut e = Entry::new("s1");
+        e.ingest(&doc);
+        let old = e.compose(None).cursor.clone();
+        let whole = |a: &TailAnswer| !a.unchanged && !a.delta && !a.turns.is_empty();
+        // A rewritten transcript: the same bytes, but nothing says so.
+        e.reset_state();
+        e.ingest(&doc);
+        assert!(whole(&e.compose_since(None, old.as_deref())));
+        // Another process, or a slot built again after an eviction.
+        let mut fresh = Entry::new("s1");
+        fresh.ingest(&doc);
+        assert!(whole(&fresh.compose_since(None, old.as_deref())));
+        // The daemon learned the capture's newest turn in between.
+        let now = e.compose(None).cursor.clone();
+        let joined = e.compose_since(Some(tid(1).as_str()), now.as_deref());
+        assert!(whole(&joined));
+        assert_eq!(ids(&joined), vec![(tid(2), true, true)]);
+        // Not one of ours.
+        for bad in ["", "1.2.3", "1.2.3.4.-", "zz.1.1.0.-", "1.1.1.0.-.9"] {
+            assert!(whole(&e.compose_since(None, Some(bad))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_tail_turn_leaves_out_the_raw_input_and_keeps_the_body_whole() {
+        let body = "ab cd.".repeat(crate::routes::sessions_lean::LEAN_RAW_CAP);
+        let mut e = Entry::new("s1");
+        e.ingest(&format!(
+            "{{\"type\":\"assistant\",\"uuid\":\"{}\",\"timestamp\":\"2026-05-27T08:00:01Z\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu1\",\"name\":\"Bash\",\"input\":{{\"command\":\"echo hi\"}}}}]}}}}\n\
+             {{\"type\":\"user\",\"uuid\":\"{}\",\"timestamp\":\"2026-05-27T08:00:02Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"tu1\",\"content\":\"{body}\"}}]}}}}\n",
+            uu(1),
+            uu(2)
+        ));
+        let v = serde_json::to_value(&*e.compose(None)).unwrap();
+        let turn = &v["turns"][0];
+        let call = &turn["items"][0];
+        assert_eq!(call["item"], "ToolCall", "{turn}");
+        assert!(call.get("input_view").is_none());
+        assert!(call["result"]["raw"].as_str().unwrap().contains(&body));
+        assert!(call["result"].get("raw_truncated").is_none());
+        assert_eq!(turn["raw_lines"], serde_json::json!([]));
+        assert_eq!(turn["provisional"], true);
+        assert_eq!(turn["stable"], true);
     }
 
     #[test]

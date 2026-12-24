@@ -111,6 +111,11 @@ export interface ReseededResult {
   altUnsupported: boolean;
 }
 
+/** One attempt: what it fed, or why it cannot stand. */
+type AttemptResult =
+  | { ok: Omit<ReseededResult, 'attempts' | 'quiescent'>; reason?: undefined }
+  | { ok?: undefined; reason: string };
+
 export interface ReseedStats {
   totalAttempts: number;
   reseedCalls: number;
@@ -497,7 +502,7 @@ export class Reseeder {
     pane: string,
     active: { pane: string; queue: Uint8Array[]; interleaved: boolean; aResolved: boolean; bResolved: boolean; closed: boolean },
     opts?: ReseedOpts,
-  ): Promise<{ ok?: Omit<ReseededResult, 'attempts' | 'quiescent'>; reason?: string }> {
+  ): Promise<AttemptResult> {
     const twin = opts?.twin ?? this.twin;
     const from = `-${opts?.history ?? ''}`;
     const aCmd = `display-message -p -t ${pane} 'A #{history_size} #{cursor_x} #{cursor_y}'`;

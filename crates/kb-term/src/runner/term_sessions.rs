@@ -151,6 +151,7 @@ mod tests {
             unresponsive: false,
             ended: None,
             memory: None,
+            meta: None,
         }
     }
 

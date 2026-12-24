@@ -77,6 +77,7 @@ vi.mock("@xterm/xterm", () => ({
             return l ? { translateToString: () => l.text, isWrapped: l.wrapped } : undefined;
           },
         },
+        normal: { length: b.lines.length || b.length },
       };
     }
     hasSelection(): boolean {
@@ -103,6 +104,7 @@ vi.mock("@xterm/xterm", () => ({
     onTitleChange(cb: (t: string) => void): void {
       this.titleCbs.push(cb);
     }
+    blur(): void {}
     scrollLines(): void {}
     constructor(o: {
       cols: number;
@@ -238,27 +240,30 @@ const sessionStart = vi.fn();
 const kickMock = vi.fn();
 const sendInputMock = vi.fn();
 const setHiddenMock = vi.fn();
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: SessionOpts) {
-      lastSession = o;
-    }
-    start = sessionStart;
-    dispose(): void {}
-    kick(): void {
-      kickMock();
-    }
-    sendInput(d: string): boolean {
-      sendInputMock(d);
-      return true;
-    }
-    block(): void {}
-    setHidden(h: boolean): void {
-      setHiddenMock(h);
-    }
-    rejoinFull(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: SessionOpts) {
+        super();
+        lastSession = o;
+      }
+      start(): void {
+        sessionStart();
+      }
+      kick(): void {
+        kickMock();
+      }
+      sendInput(d: string): boolean {
+        sendInputMock(d);
+        return true;
+      }
+      setHidden(h: boolean): void {
+        setHiddenMock(h);
+      }
+    },
+  };
+});
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", async (orig) => ({
@@ -313,9 +318,11 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
+import { offerFind, takeFind } from "./findOffer";
 import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
@@ -337,6 +344,8 @@ const PROFILE = {
 };
 
 beforeEach(() => {
+  // A test that failed while it unmounted never reached its own clear; its terminal is not this test's.
+  clearPool();
   window.localStorage.clear();
   terms.length = 0;
   lastSession = null;
@@ -375,6 +384,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
@@ -1070,6 +1080,21 @@ describe("Jump to latest", () => {
 });
 
 describe("find", () => {
+  it("SEARCH: opens with the text a search hit handed to this terminal, and only then", async () => {
+    offerFind("ffff0000", "needle");
+    await mountPanel();
+    expect(q("kb-term-find-input")).toBeNull();
+    expect(takeFind("ffff0000")).toBe("needle");
+    act(() => root!.unmount());
+    host!.remove();
+
+    offerFind("abcd1234", "needle");
+    await mountPanel();
+    const input = q("kb-term-find-input") as HTMLInputElement;
+    expect(input.value).toBe("needle");
+    expect(takeFind("abcd1234")).toBeNull();
+  });
+
   it("a new query starts from the first match, not from the previous hit", async () => {
     await mountPanel();
     const term = await profile();
@@ -1235,6 +1260,8 @@ describe("full screen", () => {
     const onClose = vi.fn();
     let sentWhenClosed = -1;
 
+    // The presses on Close are not awaited: the wait for the inline box is a timer, which on a slow machine would be over
+    // before the next line.
     async function mountClosable(): Promise<void> {
       sentWhenClosed = -1;
       onClose.mockReset();
@@ -1269,7 +1296,7 @@ describe("full screen", () => {
       await enterFull();
       // The page's box again, as soon as full screen is left.
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Not closed in the click: the inline box has to be measured first.
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
@@ -1286,9 +1313,9 @@ describe("full screen", () => {
       await mountClosable();
       await enterFull();
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Full screen is off now; the close is waiting for the inline box.
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1306,7 +1333,7 @@ describe("full screen", () => {
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
       const before = rig.calls.length;
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1318,7 +1345,7 @@ describe("full screen", () => {
       await enterFull();
       act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -2162,6 +2189,8 @@ describe("BHEAD: the header", () => {
     expect(term.paste).toHaveBeenCalledTimes(1);
     act(() => root!.unmount());
     host!.remove();
+    // Not even once the terminal was let go of and is opened from nothing.
+    clearPool();
     terms.length = 0;
     const again = await mountWith({ initialInput: "once" });
     act(() => lastSession!.callbacks.onState(LIVE));
@@ -2387,6 +2416,7 @@ describe("BA11Y: accessibility", () => {
     pressRow("kb-term-screen-reader");
     act(() => root?.unmount());
     host?.remove();
+    clearPool();
     terms.length = 0;
     await mountPanel();
     const again = await profile();

@@ -19,8 +19,10 @@ export function railMarkName(m: {
   project: string;
   asks: boolean;
   finished: boolean;
+  /** One of two terminals on the page, and not the active one (that one is the current page). */
+  onPage?: boolean;
 }): string {
-  return `${m.title}, ${RUN_LABEL[m.run]}, ${m.project}${m.asks ? ", asks for you" : ""}${m.finished ? ", finished" : ""}`;
+  return `${m.title}, ${RUN_LABEL[m.run]}, ${m.project}${m.asks ? ", asks for you" : ""}${m.finished ? ", finished" : ""}${m.onPage ? ", on this page" : ""}`;
 }
 
 /**

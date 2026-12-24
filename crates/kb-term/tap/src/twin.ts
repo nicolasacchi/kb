@@ -39,7 +39,7 @@ type U11Ctor = new () => unknown;
 interface TerminalLike {
   cols: number;
   rows: number;
-  unicode: { versions: string[] | undefined; activeVersion: string };
+  unicode: { readonly versions: readonly string[] | undefined; activeVersion: string };
   loadAddon(addon: unknown): void;
   onData(cb: () => void): void;
   write(data: Uint8Array | string, cb?: () => void): void;
@@ -48,6 +48,7 @@ interface TerminalLike {
   dispose(): void;
   _core: unknown;
   buffer: unknown;
+  modes: unknown;
 }
 interface SerializeOpts {
   scrollback?: number;
@@ -90,7 +91,8 @@ function writeOnce(term: TerminalLike, piece: Uint8Array): Promise<void> {
 
 export function makeTwin(cols: number, rows: number, opts?: MakeTwinOpts): Twin {
   const variant = opts?.variant ?? 'graphemes';
-  const term = new headless.Terminal({ cols, rows, ...TWIN_OPTS });
+  // The public typings leave `_core` out; the internals section reads it.
+  const term: TerminalLike = new headless.Terminal({ cols, rows, ...TWIN_OPTS }) as headless.Terminal & { _core: unknown };
   let dropped = 0;
   let activeVersion: string;
   // Error-path dispose must never mask the real throw: a stub/test addon
@@ -105,7 +107,7 @@ export function makeTwin(cols: number, rows: number, opts?: MakeTwinOpts): Twin 
   if (variant === 'graphemes') {
     const Ctor = opts?.graphemesAddonForTest ?? UnicodeGraphemesAddon;
     term.loadAddon(new Ctor());
-    const versions = (term.unicode.versions ?? []) as string[];
+    const versions = term.unicode.versions ?? [];
     const found = versions.find((k) => /grapheme/i.test(String(k)));
     if (!found) {
       disposeBestEffort();

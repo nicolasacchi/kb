@@ -1039,6 +1039,7 @@ exit 0
             unresponsive: false,
             ended: None,
             memory: None,
+            meta: None,
         };
         assert!(adopt_pausing(&host.runner, &entry).await);
         let rec = records::read_exit(&host.id_dir()).unwrap();

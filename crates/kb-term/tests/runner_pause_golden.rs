@@ -230,6 +230,7 @@ fn list_rows_match_session_entry_serialisation() {
             unresponsive: info.unresponsive,
             ended: info.ended.clone(),
             memory: info.memory.clone(),
+            meta: info.meta.clone(),
         };
         assert_eq!(
             &serde_json::to_value(&entry).unwrap(),
