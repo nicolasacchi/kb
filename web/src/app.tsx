@@ -29,6 +29,7 @@ import NotifyHost from "./terminal/notify/NotifyHost";
 import PushHost from "./terminal/push/PushHost";
 import { PulseHost } from "./terminal/pulse/PulseHost";
 import { SeenMarks } from "./terminal/review/SeenMarks";
+import { LookedSync } from "./terminal/LookedSync";
 import { PeekHost } from "./terminal/peek";
 import ConfirmProvider from "./components/ConfirmProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -606,6 +607,11 @@ export default function App() {
       {!safe && (
         <HostBoundary label="seen-marks">
           <SeenMarks />
+        </HostBoundary>
+      )}
+      {!safe && (
+        <HostBoundary label="looked-sync">
+          <LookedSync />
         </HostBoundary>
       )}
       {!safe && (

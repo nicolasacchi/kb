@@ -47,7 +47,7 @@ export function toReview(rows: readonly HubRow[], looks: Looks, marks: TermMarks
   return out.sort(byFinish);
 }
 
-/** How many terminals have finished a turn and are not listed because this browser never saw them. */
+/** How many terminals have finished a turn and are not listed because no browser ever looked at them. */
 export function neverLooked(rows: readonly HubRow[], looks: Looks, listed: readonly ReviewItem[]): number {
   const ids = new Set(listed.map((i) => i.row.term.id));
   return rows.filter((r) => r.term.session_id && !looks.has(r.term.session_id) && !ids.has(r.term.id) && finishedSince(r.run, r.live, 0) !== null).length;

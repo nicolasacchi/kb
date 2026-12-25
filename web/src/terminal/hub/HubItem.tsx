@@ -73,7 +73,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   const live = run !== "ended";
   const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
   const ended = relativeAge(finished, now);
-  const news = finished === null ? null : `finished ${ended === "now" ? "just now" : `${ended} ago`}, not looked at here since`;
+  const news = finished === null ? null : `finished ${ended === "now" ? "just now" : `${ended} ago`}, not looked at since`;
   return (
     <li
       className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}${answering ? " kb-hub__item--asks" : ""}`}

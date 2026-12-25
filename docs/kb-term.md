@@ -1333,8 +1333,8 @@ the spot. The turn that ended first comes first. No terminal id has an underscor
 so the address is never a terminal's.
 
 - **Which ones.** The rule is that of the row's "finished 12m ago, not looked at
-  here since" (see [New since you looked](#new-since-you-looked)): the look is this
-  browser's. A terminal that was never looked at in this browser is there only when
+  since" (see [New since you looked](#new-since-you-looked)): a look on any of your
+  devices. A terminal that was never looked at from a browser is there only when
   this page load saw its turn end, which is when the Terminals page marks it as
   finished; the empty page says how many others there are. One that asks something
   is no card: a line on top says how many ask, and leads to them on the Terminals
@@ -2524,17 +2524,24 @@ its own.
   minute. Once you have been at the end and stay away for longer, or touch
   nothing for more than six minutes, the next visit begins from there. If you
   never reached the end, the line is there again. A reload begins a new visit.
-- **The first time** a session is looked at in this browser there is no line and
-  no number. A session linked by its folder only is a guess and has neither.
+- **The first time** a session is looked at there is no line and no number. A
+  session linked by its folder only is a guess and has neither.
 - **The Terminals page** says it on the row of a terminal whose turn ended after
-  you last looked: "finished 12m ago, not looked at here since". "Here" is this
-  browser: a look on the phone or in a local attach is not known to it. That is
-  all the row knows: how many turns or files it was would take a read of the
-  conversation for every row, so no number is shown.
-- **What is kept**, in this browser only: per session the moment and the id of
-  the last turn you saw, for the 200 sessions looked at most recently
-  (`kb-term-looked`). No text, and nothing is sent to the daemon. A turn's time
-  is the harness's clock, the look is this device's.
+  you last looked: "finished 12m ago, not looked at since". That is all the row
+  knows: how many turns or files it was would take a read of the conversation for
+  every row, so no number is shown.
+- **The same on every device.** What you looked at on the computer is looked at on
+  the phone, and the other way round: the row, the line, the number of
+  [To review](#to-review) and the "finished" mark follow within seconds. The later
+  look counts. **Undo** after **Seen** is one for every device too, unless you
+  really looked in between. A look in a local attach is not known.
+- **What is kept**: per session the moment and the id of the last turn you saw, for
+  the 200 sessions looked at most recently. No text. The daemon has it
+  (`term-looked.json`, schema `kb-term-looked/1`, in a backup) and each browser a
+  copy (`kb-term-looked`) with the names of those it could not send yet
+  (`kb-term-looked-unsent`): they go with the next one. The first time, what a
+  browser had before is put together with what the daemon has. A turn's time is the
+  harness's clock, the look is the device's.
 
 #### Preferences of the reader
 

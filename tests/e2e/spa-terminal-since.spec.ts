@@ -119,7 +119,7 @@ test.describe("new since you looked, desktop", () => {
     await finishNow(page);
     view.grow(2);
     await announceCapture(request);
-    await expect(page.locator(id("hub-since"))).toHaveText(/^finished .+, not looked at here since$/, { timeout: 30_000 });
+    await expect(page.locator(id("hub-since"))).toHaveText(/^finished .+, not looked at since$/, { timeout: 30_000 });
     await stayAway(page);
     await back();
     await expectLine(page, TURNS, 2);
@@ -157,7 +157,7 @@ test.describe("new since you looked, phone", () => {
     await finishNow(page);
     view.grow(14, new Date().toISOString());
     const news = page.locator(id("hub-since"));
-    await expect(news).toHaveText(/^finished .+, not looked at here since$/, { timeout: 30_000 });
+    await expect(news).toHaveText(/^finished .+, not looked at since$/, { timeout: 30_000 });
     const box = (await news.boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(390);
 
