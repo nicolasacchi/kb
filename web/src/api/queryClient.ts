@@ -833,6 +833,8 @@ export function startSseInvalidationBridge(): () => void {
     const known = queryClient.getQueryData<{ rev: number }>(["term", "looked"]);
     if (known === undefined || known.rev !== p.rev) invalidate(["term", "looked"]);
   });
+  // The quiet hours changed on some device (payload is the rev only); they are read with the push devices.
+  on("term.quiet", () => invalidate(["term", "push"]));
   // PQUI — a project's prompt queue changed (payload {project, rev}). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares
   // revisions. A payload without a string project invalidates every queue.

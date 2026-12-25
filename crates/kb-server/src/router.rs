@@ -572,6 +572,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // The devices that get push messages (same tier, same gate).
         .route("/term-push", get(terminal::push::list))
         .route("/term-push", post(terminal::push::add))
+        .route("/term-push/quiet", put(terminal::push::set_quiet))
         .route("/term-push/{id}", delete(terminal::push::delete))
         .route("/term-push/{id}/test", post(terminal::push::test))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate

@@ -24,6 +24,8 @@ import { setExtraAttention } from "../../hooks/useDocumentTitle";
 import { finishedUnseenCount } from "./attentionCount";
 import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
 import { PauseNotifier } from "../pause/usePauseNotifications";
+import { QuietReader } from "../push/QuietReader";
+import { mayRing } from "../push/quietHours";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -135,7 +137,8 @@ export default function NotifyHost(): ReactElement | null {
         openTerminal(navRef.current, e.termId);
       };
       toast.info(text, { label: eventLabel(e), onClick: go });
-      if (wantOs) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
+      const question = e.kind === "summary" ? e.asks > 0 : e.kind === "asks";
+      if (wantOs && mayRing(question)) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
     }
 
     const context = contextStep(
@@ -159,12 +162,18 @@ export default function NotifyHost(): ReactElement | null {
         openTerminal(navRef.current, one);
       };
       toast.info(text, one !== null && viewed.has(one) ? undefined : { label: contextLabel(group), onClick: go });
-      if (wantOs) osNotify(contextTag(group), text, one, go);
+      if (wantOs && mayRing(false)) osNotify(contextTag(group), text, one, go);
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
 
-  return hasQueryClient && admitted ? <PauseNotifier settled={settled} terms={terms} live={live} /> : null;
+  if (!hasQueryClient || !admitted) return null;
+  return (
+    <>
+      <PauseNotifier settled={settled} terms={terms} live={live} />
+      {getNotifyPref() ? <QuietReader /> : null}
+    </>
+  );
 }
 
 function legacyId(pathname: string): string | null {

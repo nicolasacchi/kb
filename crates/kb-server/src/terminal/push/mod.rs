@@ -15,11 +15,18 @@
 //! * [`SETTLE`] passes between the event and the message, and the session is
 //!   looked at again: a question answered meanwhile at the desk is no message.
 //! * Nothing is sent, and nothing is dialled, before a device was registered.
+//! * In the operator's quiet hours ([`quiet`]) a device is told nothing. What
+//!   came in is kept, by its ids, for one message at their end.
 //!
-//! Routes (`/api/term-push[/{id}[/test]]`, beside `/api/term-launches`) are
-//! terminal-tier routes: every handler runs [`gate`] or [`gate_read`] first.
+//! [`say`] is the one way to a device, for this module and for any other part
+//! of the daemon that has something to tell the operator.
+//!
+//! Routes (`/api/term-push[/{id}[/test]]` and `/api/term-push/quiet`, beside
+//! `/api/term-launches`) are terminal-tier routes: every handler runs [`gate`]
+//! or [`gate_read`] first.
 
 pub(crate) mod crypto;
+pub(crate) mod quiet;
 pub(crate) mod send;
 pub(crate) mod store;
 
@@ -33,23 +40,33 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use kb_core::paths::KbPaths;
-use kb_core::sessions::live::LiveState;
+use kb_core::sessions::live::{Holder, LiveState};
 use kb_core::terminal_pause::wire::TermEndReason;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant, MissedTickBehavior};
 
 use super::gate::{gate, gate_read};
-use super::prompts::{bad_request, no_store, parse_body, problem};
+use super::prompts::{
+    bad_request, no_store, parse_body, parse_if_match, problem, stale_problem, with_etag, IfMatch,
+    ERR_PRECONDITION_REQUIRED,
+};
 use super::wire::{RunnerReply, RunnerRequest};
+use crate::live_registry::LiveRow;
 use crate::middleware::Identity;
+use crate::routes::terms::TermItem;
 use crate::state::KbHandles;
 use crypto::Sender;
+use quiet::{Digest, Facts, Held, Stand, Step};
 use send::{Delivery, Outcome, Reach};
-use store::{Book, Device, NewDevice, StoreError};
+use store::{Device, NewDevice, Settled, StoreError};
 
 /// How long an event has to last before a device is told.
 const SETTLE: Duration = Duration::from_secs(8);
+/// How often it is looked whether somebody's quiet hours are over. Also the
+/// time a session has after a start of the daemon to be heard of again.
+const WAKE_EVERY: Duration = Duration::from_secs(60);
 /// A question of a session never seen before is news only when it is this
 /// young: after a restart the daemon learns again of questions that wait.
 const FRESH_SECS: i64 = 60;
@@ -74,6 +91,11 @@ pub(crate) const ERR_PUSH_NOT_FOUND: &str = "urn:kb:errors:push-device-not-found
 pub(crate) const ERR_PUSH_CORRUPT: &str = "urn:kb:errors:push-corrupt";
 /// `urn:kb:errors:push-io` — the file could not be read or written (500).
 pub(crate) const ERR_PUSH_IO: &str = "urn:kb:errors:push-io";
+/// `urn:kb:errors:bad-quiet-hours` — the hours are not two different quarters
+/// of an hour of a day (400).
+pub(crate) const ERR_BAD_QUIET: &str = "urn:kb:errors:bad-quiet-hours";
+/// `urn:kb:errors:quiet-hours-stale` — `If-Match` named an old revision (412).
+pub(crate) const ERR_QUIET_STALE: &str = "urn:kb:errors:quiet-hours-stale";
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -88,6 +110,40 @@ pub(crate) const ERR_PUSH_IO: &str = "urn:kb:errors:push-io";
 pub struct TermPush {
     pub public_key: String,
     pub devices: Vec<TermPushDevice>,
+    pub quiet: TermPushQuiet,
+}
+
+// The quiet hours of every device, each by its own clock. `from` and `to` are
+// minutes after midnight in steps of 15; `from` later than `to` goes over
+// midnight. `questions`: a question is told all the same.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermPushQuiet {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub rev: u64,
+    pub on: bool,
+    pub from: u16,
+    pub to: u16,
+    pub questions: bool,
+}
+
+// `PUT /api/term-push/quiet` body: all of it.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TermPushQuietWrite {
+    pub on: bool,
+    pub from: u16,
+    pub to: u16,
+    pub questions: bool,
+}
+
+// The `term.quiet` SSE payload: the new revision. A client reads the hours.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Serialize)]
+pub struct TermQuietEvent {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub rev: u64,
 }
 
 // One device. Its address and keys stay with the daemon.
@@ -97,11 +153,15 @@ pub struct TermPushDevice {
     pub id: String,
     pub name: String,
     pub finished: bool,
+    // The quiet hours are not for this one.
+    pub always: bool,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub created_unix: i64,
 }
 
 // `POST` body: a `PushSubscription` and what the device wants to hear of.
+// `zone` is the browser's time zone (`Europe/Rome`); without it, or without
+// `always`, a device that is registered keeps what it had.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +171,12 @@ pub struct TermPushAdd {
     pub p256dh: String,
     pub auth: String,
     pub finished: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub zone: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub always: Option<bool>,
 }
 
 // The answer to a `POST`: the id under which this browser is registered.
@@ -140,6 +206,8 @@ pub struct TermPushTest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub status: Option<u16>,
+    // It is quiet on that device now: other messages wait.
+    pub quiet: bool,
 }
 
 /// What a device is told. The service worker (`web/public/push-sw.js`) makes
@@ -158,13 +226,57 @@ struct Message<'a> {
     project: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What a message is about. A new kind needs its sentence in the service worker
+/// and, for the end of the quiet hours, a line in [`Facts`] (is it still news)
+/// and in [`Digest`] (how it is counted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(crate) enum Kind {
     Asks,
     Finished,
     Restarted,
     Test,
+    /// The one message at the end of the quiet hours ([`Digest`]).
+    Quiet,
+    /// Kept by a later daemon: this one does not know what it was.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Kind {
+    /// Whether the device asked to hear of it.
+    fn wanted_by(self, device: &Device) -> bool {
+        self != Kind::Finished || device.finished
+    }
+
+    /// The name under which a message about no terminal takes the place of an
+    /// older one that was not delivered yet.
+    fn topic(self) -> &'static str {
+        match self {
+            Kind::Asks => "asks",
+            Kind::Finished => "finished",
+            Kind::Restarted => "restarted",
+            Kind::Test => "test",
+            Kind::Quiet => "quiet",
+            Kind::Unknown => "unknown",
+        }
+    }
+}
+
+/// Something to tell the operator ([`say`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Note {
+    pub kind: Kind,
+    /// The terminal a tap opens, and its session.
+    pub term: Option<String>,
+    pub session: Option<String>,
+    /// `None`: the name the operator knows the terminal by.
+    pub name: Option<String>,
+    pub project: String,
+    /// After a restart: how many terminals can be reopened.
+    pub count: Option<usize>,
+    /// When it happened: a later look at the session makes it no news.
+    pub at_unix: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +289,7 @@ struct News {
     kind: Kind,
     session: String,
     project: String,
+    at_unix: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +336,7 @@ impl Seen {
                 .and_then(|p| p.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            at_unix: now_unix,
         })
     }
 }
@@ -242,13 +356,14 @@ fn clip(text: &str, chars: usize) -> String {
 // The task
 // ---------------------------------------------------------------------------
 
-/// Follow the sessions and tell the registered devices. One task for the
-/// daemon's life; it ends with the shutdown watch, and what still waits then is
-/// dropped.
+/// Follow the sessions and the quiet hours and tell the registered devices. One
+/// task for the daemon's life; it ends with the shutdown watch, and what still
+/// waits then is dropped.
 pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
     let mut rx = state.bus.subscribe();
     let mut shutdown = state.shutdown.subscribe();
-    tokio::spawn(async move {
+    let clock = follow_clock(Arc::clone(&state));
+    let sessions = async move {
         let mut seen = Seen::default();
         let mut waiting = JoinSet::new();
         let mut restart_told = false;
@@ -286,7 +401,27 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
                 });
             }
         }
+    };
+    tokio::spawn(async move {
+        tokio::join!(sessions, clock);
     })
+}
+
+/// One [`wake`] after the other, never two at once.
+async fn follow_clock(state: Arc<KbHandles>) {
+    let mut shutdown = state.shutdown.subscribe();
+    let mut minute = tokio::time::interval_at(Instant::now() + WAKE_EVERY, WAKE_EVERY);
+    minute.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        let round = async {
+            minute.tick().await;
+            wake(&state).await;
+        };
+        tokio::select! {
+            _ = shutdown.wait_for(|&d| d) => break,
+            () = round => {}
+        }
+    }
 }
 
 fn now_unix() -> i64 {
@@ -301,97 +436,221 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Restarted | Kind::Test => false,
+        Kind::Restarted | Kind::Test | Kind::Quiet | Kind::Unknown => false,
     };
     holds.then_some(term)
 }
 
 async fn tell(state: &Arc<KbHandles>, news: News) {
-    if !state.config.read().await.terminal.enabled() {
-        return;
-    }
     let Some(term) = still_true(state, &news) else {
         return;
     };
-    let Ok(Ok(Some(Book { sender, devices }))) = with_file(state, store::read).await else {
+    let note = Note {
+        kind: news.kind,
+        term: Some(term),
+        session: Some(news.session),
+        name: None,
+        project: news.project,
+        count: None,
+        at_unix: news.at_unix,
+    };
+    say(state, note).await;
+}
+
+/// Tell every registered device that wants this kind. One whose quiet hours it
+/// is gets nothing: the ids, the kind and the time are kept for the message at
+/// their end, where it is left out if it is no news any more. Does nothing while
+/// the terminal tier is off or no device is registered.
+pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) {
+    if !state.config.read().await.terminal.enabled() {
+        return;
+    }
+    let Ok(Ok(Some(book))) = with_file(state, store::read).await else {
         return;
     };
-    let devices: Vec<Device> = devices
-        .into_iter()
-        .filter(|d| news.kind == Kind::Asks || d.finished)
-        .collect();
+    let (devices, quiet) = quiet::split(&book.quiet, note.kind, book.devices, now_unix());
+    if !quiet.is_empty() {
+        let held = Held {
+            kind: note.kind,
+            term: note.term.clone(),
+            session: note.session.clone(),
+            at_unix: note.at_unix,
+        };
+        // A failure is logged by the store, and is one line less in the morning.
+        let _ = change(state, move |paths| store::hold(paths, &quiet, &held)).await;
+    }
     if devices.is_empty() {
         return;
     }
+    let name = match (note.name, &note.term) {
+        (Some(name), _) => name,
+        (None, Some(term)) => {
+            let rows = rows(state);
+            let terms = listed(state).await;
+            name_of(&rows, terms.as_deref(), term, note.session.as_deref())
+        }
+        (None, None) => String::new(),
+    };
     let message = Message {
         v: 1,
-        kind: news.kind,
-        term: Some(&term),
-        count: None,
-        name: clip(&name_of(state, &term, &news.session).await, NAME_CHARS),
-        project: clip(&news.project, PROJECT_CHARS),
+        kind: note.kind,
+        term: note.term.as_deref(),
+        count: note.count,
+        name: clip(&name, NAME_CHARS),
+        project: clip(&note.project, PROJECT_CHARS),
+    };
+    let Ok(message) = serde_json::to_vec(&message) else {
+        return;
     };
     let delivery = Delivery {
-        keep_secs: match news.kind {
-            Kind::Asks => KEEP_ASK_SECS,
-            _ => KEEP_FINISHED_SECS,
+        keep_secs: match note.kind {
+            Kind::Finished => KEEP_FINISHED_SECS,
+            _ => KEEP_ASK_SECS,
         },
-        topic: &term,
+        topic: note.term.as_deref().unwrap_or(note.kind.topic()),
     };
-    post(state, &sender, devices, &message, delivery).await;
+    post(state, &book.sender, &devices, &message, delivery).await;
+}
+
+/// Look after what was kept in the quiet hours: what was answered or looked at
+/// meanwhile goes, and a device whose hours are over is told the rest, once.
+async fn wake(state: &Arc<KbHandles>) {
+    if !state.config.read().await.terminal.enabled() {
+        return;
+    }
+    let Ok(Ok(Some(book))) = with_file(state, store::read).await else {
+        return;
+    };
+    let (rule, sender) = (book.quiet, book.sender);
+    let mut devices = book.devices;
+    devices.retain(|d| !d.held.is_empty());
+    if devices.is_empty() {
+        return;
+    }
+    let now = now_unix();
+    // The runner is asked only when somebody is to be told.
+    let over = devices
+        .iter()
+        .any(|d| quiet::until(&rule, d, now).is_none());
+    let terms = if over { listed(state).await } else { None };
+    let restarted = devices
+        .iter()
+        .any(|d| d.held.iter().any(|h| h.kind == Kind::Restarted));
+    let looks = match with_file(state, super::looked::read_list).await {
+        Ok(Ok(list)) => list.looks,
+        _ => Vec::new(),
+    };
+    let rows = rows(state);
+    let facts = Facts {
+        sessions: rows
+            .iter()
+            .map(|r| (r.session_id.clone(), stand_of(r)))
+            .collect(),
+        looks: looks.into_iter().map(|l| (l.session, l.at)).collect(),
+        running: terms.as_ref().map(|terms| {
+            let running = terms.iter().filter(|t| !t.pane_dead);
+            running.map(|t| t.id.clone()).collect()
+        }),
+        reopen: if restarted { can_reopen(state) } else { 0 },
+    };
+    let mut settled = Vec::new();
+    for device in devices {
+        let (gone, until) = match quiet::step(&rule, &device, &facts, now) {
+            Step::Wait { gone, until } => {
+                if gone.is_empty() && device.quiet_until == Some(until) {
+                    continue;
+                }
+                (gone, Some(until))
+            }
+            Step::Tell(left) => {
+                let digest = Digest::of(&left, facts.reopen, |h| {
+                    let term = h.term.as_deref().unwrap_or_default();
+                    let name = name_of(&rows, terms.as_deref(), term, h.session.as_deref());
+                    clip(&name, NAME_CHARS)
+                });
+                let Ok(message) = serde_json::to_vec(&digest) else {
+                    continue;
+                };
+                let delivery = Delivery {
+                    keep_secs: KEEP_ASK_SECS,
+                    topic: Kind::Quiet.topic(),
+                };
+                let one = std::slice::from_ref(&device);
+                let sent = post(state, &sender, one, &message, delivery).await;
+                // The network may not be back yet: again in a minute.
+                if sent == [Outcome::Unreachable] {
+                    continue;
+                }
+                (device.held, None)
+            }
+            Step::Forget => (device.held, None),
+        };
+        settled.push(Settled {
+            device: device.id,
+            gone,
+            until,
+        });
+    }
+    if !settled.is_empty() {
+        let _ = change(state, move |paths| store::settle(paths, &settled)).await;
+    }
+}
+
+fn stand_of(row: &LiveRow) -> Stand {
+    Stand {
+        asks: row.blocked && row.holder != Holder::Ended,
+        rests: !row.blocked && row.holder == Holder::Human,
+    }
 }
 
 fn is_restart(payload: &serde_json::Value) -> bool {
     payload.get("reason").and_then(|r| r.as_str()) == Some(TermEndReason::HostRestart.as_str())
 }
 
-/// Every device that gets messages hears of a restart: nothing runs until
-/// somebody reopens the terminals.
-async fn tell_restarted(state: &Arc<KbHandles>) {
-    let count = super::pause::view(state)
+/// How many terminals ended with the machine and can be reopened.
+fn can_reopen(state: &KbHandles) -> usize {
+    super::pause::view(state)
         .records()
         .filter_map(|r| r.ended_wire())
         .filter(|e| e.reason == TermEndReason::HostRestart && e.resume.available)
-        .count();
+        .count()
+}
+
+/// Every device that gets messages hears of a restart: nothing runs until
+/// somebody reopens the terminals.
+async fn tell_restarted(state: &Arc<KbHandles>) {
+    let count = can_reopen(state);
     if count == 0 {
         return;
     }
-    let Ok(Ok(Some(Book { sender, devices }))) = with_file(state, store::read).await else {
-        return;
-    };
-    let message = Message {
-        v: 1,
+    let note = Note {
         kind: Kind::Restarted,
         term: None,
-        count: Some(count),
-        name: String::new(),
+        session: None,
+        name: None,
         project: String::new(),
+        count: Some(count),
+        at_unix: now_unix(),
     };
-    let delivery = Delivery {
-        keep_secs: KEEP_ASK_SECS,
-        topic: "restarted",
-    };
-    post(state, &sender, devices, &message, delivery).await;
+    say(state, note).await;
 }
 
-/// One message to each device. A device whose subscription is over is forgotten.
+/// One message to each device, and what became of each. A device whose
+/// subscription is over is forgotten.
 async fn post(
     state: &Arc<KbHandles>,
     sender: &Sender,
-    devices: Vec<Device>,
-    message: &Message<'_>,
+    devices: &[Device],
+    message: &[u8],
     delivery: Delivery<'_>,
-) {
-    let Ok(message) = serde_json::to_vec(message) else {
-        return;
-    };
+) -> Vec<Outcome> {
     let now = now_unix();
     let mut sends = Vec::with_capacity(devices.len());
-    for device in &devices {
+    for device in devices {
         sends.push(send::send(
             device,
             sender,
-            &message,
+            message,
             delivery,
             now,
             Reach::Public,
@@ -399,10 +658,10 @@ async fn post(
     }
     let sent = futures::future::join_all(sends).await;
     let gone: Vec<String> = devices
-        .into_iter()
-        .zip(sent)
-        .filter(|(_, outcome)| *outcome == Outcome::Gone)
-        .map(|(d, _)| d.id)
+        .iter()
+        .zip(&sent)
+        .filter(|(_, outcome)| **outcome == Outcome::Gone)
+        .map(|(d, _)| d.id.clone())
         .collect();
     if !gone.is_empty() {
         tracing::info!(
@@ -411,28 +670,42 @@ async fn post(
         );
         let _ = change(state, move |paths| store::remove(paths, &gone)).await;
     }
+    sent
 }
 
 /// The name the operator knows the terminal by: the label, else the session's
 /// title, else the agent.
-async fn name_of(state: &Arc<KbHandles>, term: &str, session: &str) -> String {
-    let row = state
-        .live_registry
-        .snapshot(now_unix())
+fn name_of(
+    rows: &[LiveRow],
+    terms: Option<&[TermItem]>,
+    term: &str,
+    session: Option<&str>,
+) -> String {
+    let item = terms.and_then(|terms| terms.iter().find(|t| t.id == term));
+    let label = item
+        .and_then(|t| t.extra.get("label"))
+        .and_then(|l| l.as_str())
+        .map(str::trim);
+    let row = session.and_then(|s| rows.iter().find(|r| r.session_id == s));
+    let title = row.and_then(|r| r.title.as_deref());
+    let agent = row
+        .map(|r| r.harness.as_str())
+        .or(item.and_then(|t| t.harness.as_deref()));
+    [label, title, agent]
         .into_iter()
-        .map(|(row, _, _)| row)
-        .find(|row| row.session_id == session);
-    if let Some(label) = label_of(state, term).await {
-        return label;
-    }
-    let title = row.as_ref().and_then(|r| r.title.clone());
-    let title = title.filter(|t| !t.trim().is_empty());
-    title
-        .or(row.map(|r| r.harness))
-        .unwrap_or_else(|| "A terminal".to_string())
+        .flatten()
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or("A terminal")
+        .to_string()
 }
 
-async fn label_of(state: &Arc<KbHandles>, term: &str) -> Option<String> {
+fn rows(state: &KbHandles) -> Vec<LiveRow> {
+    let all = state.live_registry.snapshot(now_unix());
+    all.into_iter().map(|(row, _, _)| row).collect()
+}
+
+/// The runner's terminals; `None` when it does not answer.
+async fn listed(state: &Arc<KbHandles>) -> Option<Vec<TermItem>> {
     let runner = {
         let cfg = state.config.read().await;
         super::runner_client::UnixRunner::new(
@@ -443,11 +716,7 @@ async fn label_of(state: &Arc<KbHandles>, term: &str) -> Option<String> {
     let Ok(RunnerReply::Ok { data }) = runner.call(&RunnerRequest::List {}).await else {
         return None;
     };
-    let item = crate::routes::terms::parse_term_items(&data)?
-        .into_iter()
-        .find(|t| t.id == term)?;
-    let label = item.extra.get("label")?.as_str()?.trim();
-    (!label.is_empty()).then(|| label.to_string())
+    crate::routes::terms::parse_term_items(&data)
 }
 
 // ---------------------------------------------------------------------------
@@ -490,6 +759,12 @@ fn refused(e: StoreError) -> Response<Body> {
         StoreError::BadDevice(why) => {
             problem(ERR_BAD_PUSH_DEVICE, StatusCode::BAD_REQUEST, "Bad Request", why)
         }
+        StoreError::BadHours(why) => {
+            problem(ERR_BAD_QUIET, StatusCode::BAD_REQUEST, "Bad Request", why)
+        }
+        StoreError::Stale(rev) => {
+            with_etag(stale_problem(ERR_QUIET_STALE, "the quiet hours", rev), rev)
+        }
         StoreError::Full => problem(
             ERR_PUSH_FULL,
             StatusCode::CONFLICT,
@@ -518,8 +793,8 @@ fn answer<T: Serialize>(status: StatusCode, body: T) -> Response<Body> {
     no_store((status, axum::Json(body)).into_response())
 }
 
-/// `GET /api/term-push` — the key to subscribe with (made at the first call)
-/// and the devices.
+/// `GET /api/term-push` — the key to subscribe with (made at the first call),
+/// the devices and the quiet hours.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -541,9 +816,11 @@ pub async fn list(
                         id: d.id,
                         name: d.name,
                         finished: d.finished,
+                        always: d.always,
                         created_unix: d.created_unix,
                     })
                     .collect(),
+                quiet: book.quiet,
             },
         ),
     }
@@ -569,9 +846,58 @@ pub async fn add(
         p256dh: new.p256dh,
         auth: new.auth,
         finished: new.finished,
+        zone: new.zone,
+        always: new.always,
     };
     match change(&state, move |paths| store::add(paths, new, now_unix())).await {
         Ok(id) => answer(StatusCode::OK, TermPushAdded { id }),
+        Err(e) => refused(e),
+    }
+}
+
+/// `PUT /api/term-push/quiet` — set the quiet hours; `If-Match` required.
+/// Answers them as they are then, with their `ETag`.
+pub async fn set_quiet(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    let seen = match parse_if_match(&headers) {
+        IfMatch::Rev(rev) => rev,
+        IfMatch::Absent => {
+            return problem(
+                ERR_PRECONDITION_REQUIRED,
+                StatusCode::PRECONDITION_REQUIRED,
+                "Precondition Required",
+                "PUT requires an `If-Match` header carrying the quiet hours' `rev`",
+            )
+        }
+        IfMatch::Malformed => return bad_request("malformed If-Match header"),
+    };
+    let new: TermPushQuietWrite = match parse_body(&body) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    // Detached, as the write itself is: a client that goes away never leaves
+    // the change made and the other pages not told.
+    let owner = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        let done = change(&owner, move |paths| store::set_quiet(paths, seen, new)).await;
+        if let Ok((quiet, true)) = &done {
+            let event = TermQuietEvent { rev: quiet.rev };
+            owner.bus.emit(
+                "term.quiet",
+                serde_json::to_value(event).unwrap_or(serde_json::Value::Null),
+            );
+        }
+        done
+    });
+    match task.await.unwrap_or(Err(StoreError::Io)) {
+        Ok((quiet, _)) => with_etag(answer(StatusCode::OK, quiet), quiet.rev),
         Err(e) => refused(e),
     }
 }
@@ -596,7 +922,8 @@ pub async fn delete(
     }
 }
 
-/// `POST /api/term-push/{id}/test` — send that device a test message now.
+/// `POST /api/term-push/{id}/test` — send that device a test message now, also
+/// in its quiet hours.
 pub async fn test(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -631,14 +958,16 @@ pub async fn test(
     };
     let delivery = Delivery {
         keep_secs: 60,
-        topic: "test",
+        topic: Kind::Test.topic(),
     };
+    let pressed = now_unix();
+    let quiet = quiet::until(&book.quiet, device, pressed).is_some();
     let outcome = send::send(
         device,
         &book.sender,
         &message,
         delivery,
-        now_unix(),
+        pressed,
         Reach::Public,
     )
     .await;
@@ -653,7 +982,12 @@ pub async fn test(
         Outcome::Refused(status) => (TermPushOutcome::Refused, Some(status)),
         Outcome::Unreachable => (TermPushOutcome::Unreachable, None),
     };
-    answer(StatusCode::OK, TermPushTest { outcome, status })
+    let tested = TermPushTest {
+        outcome,
+        status,
+        quiet,
+    };
+    answer(StatusCode::OK, tested)
 }
 
 #[cfg(test)]
@@ -734,6 +1068,27 @@ mod tests {
         ] {
             assert_eq!(seen.judge(&payload, 1), None);
         }
+    }
+
+    #[test]
+    fn a_terminal_is_named_by_its_label_then_its_title_then_its_agent() {
+        let item = |label: &str| -> TermItem {
+            serde_json::from_value(serde_json::json!({
+                "id": "t1", "harness": "claude", "label": label,
+            }))
+            .unwrap()
+        };
+        let named = |label: &str| name_of(&[], Some(&[item(label)]), "t1", Some("s1"));
+        assert_eq!(named(" My task "), "My task");
+        assert_eq!(named(" "), "claude");
+        assert_eq!(name_of(&[], None, "t1", None), "A terminal");
+    }
+
+    #[test]
+    fn the_event_says_the_revision_and_nothing_else() {
+        let v = serde_json::to_value(TermQuietEvent { rev: 3 }).unwrap();
+        let got: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(got, crate::routes::schema::TERM_QUIET_KEYS);
     }
 
     /// The whole of what leaves the host.

@@ -3709,7 +3709,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             session is bound to the
                                             terminal (never per
                                             beat).
-                                            Four more kinds, all
+                                            Five more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
@@ -3719,10 +3719,15 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             command catalogue overlay
                                             changed),
                                             `term.launches` `{rev}` (the
-                                            saved launches changed) and
+                                            saved launches changed),
                                             `term.looked` `{rev}` (a
                                             session was looked at on some
-                                            device). None carries prompt,
+                                            device) and
+                                            `term.quiet` `{rev}` (the
+                                            quiet hours of the push
+                                            devices changed; read them
+                                            with `GET /api/term-push`).
+                                            None carries prompt,
                                             catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
@@ -5417,28 +5422,56 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             `looked-corrupt` (`looked-io` when it
                                             cannot be read or written) [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
-                                            finished, created_unix}]}: what a
+                                            finished, always, created_unix}],
+                                            quiet:{rev, on, from, to,
+                                            questions}}: what a
                                             browser subscribes with (made at the
-                                            first call) and the devices that get
-                                            push messages. A device's address and
+                                            first call), the devices that get
+                                            push messages and the quiet hours of
+                                            all of them (below; `always`: this
+                                            device is left out). A device's address and
                                             keys never leave the daemon. Kept in
                                             one 0600 file (`kb-term-push/1`),
                                             not packed by backup [terminal]
 POST   /api/term-push                       {name, endpoint, p256dh, auth,
-                                            finished}: register this browser's
+                                            finished, zone?, always?}: register
+                                            this browser's
                                             `PushSubscription`, 200 {id}. The
                                             same endpoint keeps its id, so this
                                             also changes `finished` (messages at
-                                            the end of a turn too). The endpoint
+                                            the end of a turn too), `zone` (the
+                                            IANA name of its time zone, on whose
+                                            clock the quiet hours are read) and
+                                            `always`; without these two it keeps
+                                            what it had. A zone the daemon does
+                                            not know is passed over; a device
+                                            without one goes by the daemon's
+                                            clock. The endpoint
                                             must be the https address of a push
                                             service: 400 `bad-push-device`; the
                                             21st is 409 `push-devices-full`
                                             [terminal]
+PUT    /api/term-push/quiet                 {on, from, to, questions}: the quiet
+                                            hours of every device. `from` and
+                                            `to` are minutes after midnight, 0 to
+                                            1425 in steps of 15, not the same;
+                                            `from` later than `to` goes over
+                                            midnight. In them a device gets no
+                                            message, but questions where
+                                            `questions` is true, and one message
+                                            at their end. If-Match with the `rev`
+                                            is required (428 without, 412
+                                            `quiet-hours-stale` when it is old).
+                                            200 {rev, on, from, to, questions} +
+                                            ETag; the same again changes nothing.
+                                            400 `bad-quiet-hours` [terminal]
 DELETE /api/term-push/{id}                  forget a device: 204, 404
                                             `push-device-not-found` [terminal]
-POST   /api/term-push/{id}/test             send it a test message now:
+POST   /api/term-push/{id}/test             send it a test message now, also in
+                                            the quiet hours:
                                             {outcome: accepted | gone | refused |
-                                            unreachable, status?}. `gone` also
+                                            unreachable, status?, quiet}; `quiet`:
+                                            other messages to it wait. `gone` also
                                             forgets the device. An unknown schema
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every

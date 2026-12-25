@@ -58,6 +58,9 @@ getrandom = { workspace = true }
 # terminal/push — message encryption and signatures for push messages. Already
 # in the graph as the TLS provider of reqwest's rustls; only a direct edge.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+# terminal/push/quiet.rs — quiet hours on the clock of each device. Already in
+# the graph (arrow, datafusion), with its zone data; only a direct edge.
+chrono-tz = { version = "0.10", default-features = false }
 base64 = { workspace = true }
 # TS bindings for the route wire types — see the workspace dep comment
 # + `just types`.
