@@ -66,6 +66,7 @@ function Where() {
   return (
     <>
       <div data-testid="where">{l.pathname}</div>
+      <div data-testid="where-search">{l.search}</div>
       <div data-testid="where-state">{JSON.stringify(l.state)}</div>
     </>
   );
@@ -348,13 +349,17 @@ describe("Duplicate and Restart", () => {
     expect("renderer" in (launches()[0].body as object)).toBe(false);
   });
 
-  it("Restart is disabled, with the reason, when there is no session to resume", () => {
+  it("Restart without a session says so and leads to the launcher; for a shell it is disabled", () => {
+    mount(rowOf(term("d2", { pane_dead: true, harness: "shell" })));
+    openMenu();
+    expect((screen.getByTestId("hub-act-restart") as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
     mount(rowOf(term("d1", { pane_dead: true })));
     openMenu();
     const b = screen.getByTestId("hub-act-restart") as HTMLButtonElement;
-    expect(b.disabled).toBe(true);
     expect(b.textContent).toMatch(/session/);
     fireEvent.click(b);
+    expect(screen.getByTestId("where-search").textContent).toBe("?launch=1&past=1");
     expect(posts()).toEqual([]);
   });
 

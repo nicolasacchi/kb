@@ -124,7 +124,7 @@ describe("section 9.2 the ended card", () => {
     expect(pauseCopy.announce.paused).toBe("Paused to free memory, resume available");
   });
   it("a Resume failure names its typed reason", () => {
-    expect(pauseCopy.couldNotResume(pauseCopy.unavailable("no_sid"))).toBe("Could not resume: this session never reported its id");
+    expect(pauseCopy.couldNotResume(pauseCopy.unavailable("no_sid"))).toBe("Could not resume: kb does not know which session ran in it");
     expect(pauseCopy.couldNotResume(pauseCopy.cwdMissing)).toBe("Could not resume: its folder no longer exists");
     expect(pauseCopy.unavailable(null)).toBe("the reason is not known");
   });

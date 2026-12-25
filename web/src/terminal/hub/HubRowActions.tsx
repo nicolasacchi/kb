@@ -362,7 +362,7 @@ export function HubRowActions({
                   type="button"
                   className="kb-hubsheet__item"
                   data-testid="hub-act-restart"
-                  disabled={ctl.busy || !acts.restart.ok}
+                  disabled={ctl.busy || (!acts.restart.ok && acts.restart.door === null)}
                   onClick={(e) => {
                     dismiss();
                     void ctl.restart(pressOf(e));
@@ -475,7 +475,7 @@ export function HubRowActions({
               role="menuitem"
               className="kb-hubact__item"
               data-testid="hub-act-restart"
-              disabled={ctl.busy || !acts.restart.ok}
+              disabled={ctl.busy || (!acts.restart.ok && acts.restart.door === null)}
               title={acts.restart.ok ? "Resume this session in the same directory" : acts.restart.why}
               onClick={pick(ctl.restart)}
             >

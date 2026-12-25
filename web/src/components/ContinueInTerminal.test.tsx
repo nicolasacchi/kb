@@ -1,22 +1,25 @@
 // @vitest-environment jsdom
 //
-// HUBHOST — the Continue-in-terminal door: a link to the hub's launcher,
-// visible only for an admitted caller, a resumable session and no live bound
-// terminal. It never POSTs.
+// HUBHOST — the Continue-in-terminal door: a link, for an admitted caller, to
+// the terminal the session runs in or to the hub's launcher. It never POSTs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 
 const m = vi.hoisted(() => ({ identity: { terminal_admitted: true } as { terminal_admitted: boolean } | null }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => m.identity }));
 
-import { ContinueInTerminal } from "./ContinueInTerminal";
+import type { TermRow } from "../api/terms";
+import { ContinueInTerminal, OpenTermsProvider, openTerms } from "./ContinueInTerminal";
 import { ResumeInTerminal } from "./ResumeInTerminal";
 
 let fetchSpy: ReturnType<typeof vi.fn>;
+let terms: Record<string, unknown>[];
 beforeEach(() => {
   m.identity = { terminal_admitted: true };
-  fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+  terms = [];
+  fetchSpy = vi.fn(async () => new Response(JSON.stringify({ terms }), { status: 200 }));
   vi.stubGlobal("fetch", fetchSpy);
 });
 afterEach(() => {
@@ -25,77 +28,73 @@ afterEach(() => {
 });
 
 type P = React.ComponentProps<typeof ContinueInTerminal>;
-function door(over: Partial<P> = {}) {
-  const props: P = { sessionId: "sid-1", harness: "claude", cwd: "/srv/w", ...over };
+function door(session: P["session"] = { session_id: "sid-1" }) {
   return render(
     <MemoryRouter>
-      <ContinueInTerminal {...props} />
+      <ContinueInTerminal session={session} />
     </MemoryRouter>,
+  );
+}
+/** Below the page's one read of the terminals. */
+function doorBeside(session: P["session"]) {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <OpenTermsProvider>
+          <ContinueInTerminal session={session} />
+        </OpenTermsProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 const link = () => screen.queryByTestId("continue-in-terminal");
 
-describe("visibility matrix", () => {
-  it.each([
-    ["claude", true],
-    ["codex", true],
-    ["omp", true],
-    ["opencode", true],
-    ["grok", true],
-    ["kimi", false],
-  ])("harness %s -> %s", (h, shown) => {
-    door({ harness: h });
-    expect(link() !== null).toBe(shown);
-  });
-
-  it.each([
-    ["cwd ok", "/srv/w", true],
-    ["cwd missing", null, false],
-    ["cwd relative", "relative/dir", false],
-  ])("%s -> %s", (_n, cwd, shown) => {
-    door({ cwd });
-    expect(link() !== null).toBe(shown);
-  });
-
-  it("a session id that is not a plain token hides the door", () => {
-    door({ sessionId: "-bad" });
+describe("which session has a door", () => {
+  it("a session id that is not a plain token has none", () => {
+    door({ session_id: "-bad" });
     expect(link()).toBeNull();
     cleanup();
-    door({ sessionId: "a/b" });
+    door({ session_id: "a/b" });
     expect(link()).toBeNull();
   });
 
-  it("not admitted, or identity not loaded -> hidden", () => {
+  it("not admitted, or identity not loaded -> hidden, and the terminals are not read", () => {
     m.identity = { terminal_admitted: false };
-    door();
+    doorBeside({ session_id: "sid-1" });
     expect(link()).toBeNull();
     cleanup();
     m.identity = null;
-    door();
+    doorBeside({ session_id: "sid-1" });
     expect(link()).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("a live bound terminal hides it", () => {
-    door({ hasLiveTerminal: true });
-    expect(link()).toBeNull();
+  it("one that runs in a terminal leads to it", async () => {
+    terms = [{ id: "t1", session_id: "runs" }];
+    // A part of a long session runs where the session does.
+    doorBeside({ session_id: "runs-p02", segment_of: "runs" });
+    await waitFor(() => expect(link()!.getAttribute("href")).toBe("/terminals/t1"));
+    expect(link()!.textContent).toBe("Open its terminal");
+  });
+
+  it("a session does not run in a terminal that ended", () => {
+    const rows = [
+      { id: "t1", session_id: "runs" },
+      { id: "t2", session_id: "over", pane_dead: true },
+      { id: "t3", session_id: "gone", stale: true },
+      { id: "t4", session_id: null },
+    ] as TermRow[];
+    expect([...openTerms(rows)]).toEqual([["runs", "t1"]]);
   });
 });
 
 describe("the link", () => {
   it("points at the exact deep link and sends nothing on click", () => {
-    door({ sessionId: "abc.1_2-3" });
+    door({ session_id: "abc.1_2-3" });
     const a = link()!;
     expect(a.getAttribute("href")).toBe("/terminals?launch=1&resume=abc.1_2-3");
     fireEvent.click(a);
     expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it("carries no harness or cwd in the URL", () => {
-    door({ harness: "codex", cwd: "/srv/secret" });
-    const href = link()!.getAttribute("href")!;
-    expect(href).not.toContain("harness");
-    expect(href).not.toContain("cwd");
-    expect(href).not.toContain("secret");
   });
 });
 
@@ -103,7 +102,7 @@ describe("ResumeInTerminal (session page)", () => {
   const page = (over: Partial<React.ComponentProps<typeof ResumeInTerminal>> = {}) =>
     render(
       <MemoryRouter>
-        <ResumeInTerminal sessionId="sid-1" harness="claude" cwd="/srv/w" hasLiveTerminal={false} {...over} />
+        <ResumeInTerminal sessionId="sid-1" hasLiveTerminal={false} {...over} />
       </MemoryRouter>,
     );
   it("renders the door inside the Resume section and never posts", () => {

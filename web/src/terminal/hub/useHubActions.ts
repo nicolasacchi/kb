@@ -118,7 +118,10 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       guarded(async () => {
         const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
         const plan = acts.restart;
-        if (!plan.ok) return;
+        if (!plan.ok) {
+          if (plan.door !== null) navigate(plan.door);
+          return;
+        }
         const { harness, cwd } = row.term;
         if (harness === null || cwd === null) return;
         if (acts.unanswering) {
@@ -174,7 +177,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         }
         onPrefs();
       }),
-    [guarded, row, assumeEnded, confirm, qc, land, refresh, onPrefs],
+    [guarded, row, assumeEnded, confirm, qc, land, refresh, onPrefs, navigate],
   );
 
   const end = useCallback(

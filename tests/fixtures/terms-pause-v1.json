@@ -520,7 +520,7 @@
      "dirty_cwd": null,
      "resume": {
       "available": false,
-      "unavailable": "harness_unsupported",
+      "unavailable": "no_sid",
       "harness": "",
       "cwd": null,
       "renderer": null,
@@ -875,6 +875,7 @@
    "cwd_missing",
    "sid_unverified",
    "record_lost",
+   "already_open",
    "unknown"
   ]
  }

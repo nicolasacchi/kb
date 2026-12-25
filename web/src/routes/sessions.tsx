@@ -30,7 +30,7 @@ import { PageHeader } from "@kb/ui/PageHeader";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { openTermParam } from "../lib/termId";
-import { ContinueInTerminal, useContinueEligible } from "../components/ContinueInTerminal";
+import { ContinueInTerminal, OpenTermsProvider, useContinueDoor } from "../components/ContinueInTerminal";
 import { IconLink } from "../components/sessions/IconLink";
 import { MetaLine } from "../components/sessions/MetaLine";
 import { SessionProse } from "../components/sessions/SessionProse";
@@ -197,6 +197,14 @@ function TerminalsLink({ phone = false }: { phone?: boolean }) {
 // detail for the selected session (memories produced + touched
 // artifacts), lazy-loaded.
 export default function SessionsRoute() {
+  return (
+    <OpenTermsProvider>
+      <Sessions />
+    </OpenTermsProvider>
+  );
+}
+
+function Sessions() {
   const [params, setParams] = useSearchParams();
   const isMobile = useIsMobile();
   const location = useLocation();
@@ -1980,9 +1988,7 @@ export function SessionListRow({
       {/* HUBHOST — a door into the hub's launcher (a link, never a launch). It
           is a sibling of the select button, so a click never selects the row. */}
       <ContinueInTerminal
-        sessionId={row.session_id}
-        harness={row.harness}
-        cwd={row.cwd}
+        session={row}
         className="kb-ses__row-continue"
         tabIndex={tabIndex}
         onClick={(e) => e.stopPropagation()}
@@ -2022,11 +2028,7 @@ function SessionListRowPhone({
   const title = sessionRowTitle(row);
   const tabIndex = tabStop === false ? -1 : undefined;
   const presence = sessionPresence(row, now, presenceSet);
-  const canContinue = useContinueEligible({
-    session_id: row.session_id,
-    harness: row.harness,
-    cwd: row.cwd ?? undefined,
-  });
+  const door = useContinueDoor(row);
   return (
     <li
       className={`kb-ses__row kb-ses__row--phone${isSelected ? " is-selected" : ""}${husk ? " kb-ses__row--husk" : ""}`}
@@ -2085,12 +2087,12 @@ function SessionListRowPhone({
           testId="session-live-badge-link"
         />
       )}
-      {canContinue && (
+      {door !== null && (
         <IconLink
-          to={buildHubUrl({ launch: true, resume: row.session_id })}
+          to={door.to}
           className="kb-ses__row-cell kb-ses__row-continue"
           tabIndex={tabIndex}
-          label="Continue in terminal"
+          label={door.label}
           icon={<Icon.TerminalHub aria-hidden="true" />}
           testId="continue-in-terminal"
         />
@@ -2582,11 +2584,7 @@ function SessionInspector(props: {
   // group per kb).
   const recallPivotGroups = groupIdsByKb(recalls.map((r) => ({ kb: r.kb, id: r.id })));
 
-  const canContinue = useContinueEligible({
-    session_id: row.session_id,
-    harness: row.harness,
-    cwd: row.cwd ?? undefined,
-  });
+  const door = useContinueDoor(row);
 
   // PH2-SES-A - the sheet's own head and action cells (phone). `@kb/ui/Sheet` is the dialog (it carries the
   // role, the id and the accessible name), so the root is a plain div; the desktop tree is exactly as before.
@@ -2659,11 +2657,11 @@ function SessionInspector(props: {
           testId="session-open-page"
         />
         <CopySessionIdButton sessionId={row.session_id} />
-        {canContinue && (
+        {door !== null && (
           <IconLink
-            to={buildHubUrl({ launch: true, resume: row.session_id })}
+            to={door.to}
             className="kb-ses__ins-cell"
-            label="Continue in terminal"
+            label={door.label}
             icon={<Icon.TerminalHub aria-hidden="true" />}
             testId="session-sheet-terminal"
           />

@@ -53,12 +53,14 @@ const term = (e: TermEnded | undefined): TermRow => ({
 type Call = { method: string; url: string };
 let calls: Call[];
 let memory: unknown;
+let terms: TermRow[];
 let resumeReply: () => Response;
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 beforeEach(() => {
   calls = [];
   memory = null;
+  terms = [];
   resumeReply = () => json(200, {});
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
@@ -69,6 +71,7 @@ beforeEach(() => {
       const method = init?.method ?? "GET";
       calls.push({ method, url });
       if (url.endsWith("/resume") && method === "POST") return resumeReply();
+      if (url.endsWith("/api/terms")) return json(200, { terms });
       if (url.endsWith("/api/terms/memory")) return memory === null ? json(404, {}) : json(200, memory);
       if (url.endsWith("/kill") && method === "POST") return json(200, {});
       return json(404, {});
@@ -80,11 +83,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(t: TermRow, onRemoved: () => void = () => {}) {
+function mount(t: TermRow, onRemoved: () => void = () => {}, sessionId: string | null = "sid-1") {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <EndedCard term={t} name="billing" sessionId="sid-1" onRemoved={onRemoved} />
+        <EndedCard term={t} name="billing" sessionId={sessionId} onRemoved={onRemoved} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -128,7 +131,7 @@ describe("what the card says", () => {
     mount(term(ended({ reason: "exited", exit_status: 0, resume: resumeOf({ available: false, unavailable: "no_sid", cwd: "/w/alpha", resume_sid: null }) })));
     expect(screen.getByRole("heading").textContent).toBe("Session ended");
     expect(screen.queryByTestId("pause-card-resume")).toBeNull();
-    expect(screen.getByTestId("pause-card-hint").textContent).toBe("Could not resume: this session never reported its id");
+    expect(screen.getByTestId("pause-card-hint").textContent).toBe("Could not resume: kb does not know which session ran in it");
     expect(screen.getByTestId("pause-card-fresh")).toBeTruthy();
   });
 });
@@ -187,6 +190,39 @@ describe("Resume", () => {
     expect(f.getAttribute("data-kind")).toBe("cwd_missing");
     expect(f.textContent).toContain("its folder no longer exists");
     expect(screen.queryByTestId("pause-card-fresh")).toBeNull();
+    // The launcher asks for another folder.
+    expect(screen.getByTestId("pause-card-goes-on").getAttribute("href")).toBe("/terminals?launch=1&resume=sid-1");
+  });
+});
+
+describe("when Resume is not offered", () => {
+  const gone = resumeOf({ available: false, unavailable: "no_sid", harness: "", cwd: null, resume_sid: null });
+  const goesOn = () => screen.queryByTestId("pause-card-goes-on");
+
+  it("the session goes on in a new terminal", () => {
+    mount(term(ended({ reason: "exited", exit_status: 0 })));
+    expect(goesOn()!.textContent).toBe("Continue in a new terminal");
+    expect(goesOn()!.getAttribute("href")).toBe("/terminals?launch=1&resume=sid-1");
+    cleanup();
+    mount(term(ended()));
+    expect(goesOn(), "Resume is the way").toBeNull();
+  });
+
+  it("a session kb does not know can be chosen, unless a shell ran there", () => {
+    const unknown = (harness: string) => ({ ...term(ended({ reason: "oom_kill", by: "host", resume: gone })), harness, session_id: null });
+    mount(unknown(""), undefined, null);
+    expect(goesOn()!.textContent).toBe("Choose its session");
+    expect(goesOn()!.getAttribute("href")).toBe("/terminals?launch=1&past=1");
+    cleanup();
+    mount(unknown("shell"), undefined, null);
+    expect(goesOn()).toBeNull();
+  });
+
+  it("leads to the terminal its session was opened in since", async () => {
+    terms = [{ ...term(undefined), id: "t2" }];
+    mount(term(ended({ resume: resumeOf({ available: false, unavailable: "already_open", cwd: "/w/alpha" }) })));
+    await waitFor(() => expect(goesOn()!.getAttribute("href")).toBe("/terminals/t2"));
+    expect(goesOn()!.textContent).toBe("Open its terminal");
   });
 });
 

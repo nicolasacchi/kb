@@ -879,7 +879,10 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   kernel's boot id, no text of a session. It is read once per daemon start. Under
   another boot id its terminals become `ended_seen` rows (`host_restart`) of the
   pause ledger; it launches nothing. It is of this machine, so it is registered as
-  regenerable and never packed into a backup.
+  regenerable and never packed into a backup. A listed terminal that is over stays in
+  it, marked `over`, until the ledger has its end: that row and the list take from it
+  the tool, folder and session the runner cannot say any more. An `over` one is never
+  reported as lost with the machine.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`

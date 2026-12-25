@@ -927,6 +927,14 @@ pub(crate) fn is_holder_busy(f: &RunnerFail) -> bool {
 /// Resume `id` under the SAME terminal id. Idempotent: a terminal that is
 /// already live answers `already_running`.
 pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<ResumeDone, ResumeFail> {
+    let ended = opened_view(state)
+        .await
+        .get(id)
+        .is_some_and(TermRecord::is_ended);
+    if !ended && crate::terminal::open_terms::has_unsettled(state) {
+        // It ended a moment ago: the tick has not read the runner's record yet.
+        crate::terminal::pause_tick::read_ended(state).await;
+    }
     let Some(_busy) = try_busy(state, id) else {
         return Err(ResumeFail::InProgress);
     };
@@ -945,6 +953,15 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
             r.unavailable
                 .map_or("unknown", TermResumeUnavailable::as_str),
         ));
+    }
+    // Two programs on one session would write over each other.
+    let open_in = r
+        .resume_sid
+        .as_deref()
+        .and_then(|sid| state.live_registry.term_for_session(sid, now_unix()));
+    if open_in.is_some_and(|term| term != id) {
+        let why = TermResumeUnavailable::AlreadyOpen;
+        return Err(ResumeFail::Unavailable(why.as_str()));
     }
     let harness: Harness = serde_json::from_value(serde_json::json!(r.harness))
         .map_err(|_| ResumeFail::Unavailable("harness_unsupported"))?;

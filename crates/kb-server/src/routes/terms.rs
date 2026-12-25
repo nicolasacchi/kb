@@ -889,6 +889,7 @@ pub async fn list(
                     facts = Some(cap_facts(&items, cap));
                     crate::terminal::open_terms::note_items(&state, &items, &row_facts, now_unix);
                     refresh_directory(&state, &data, now_unix);
+                    crate::terminal::open_terms::fill_over(&state, &mut items, &row_facts);
                     enrich_terms(&state, &mut items, now_unix);
                     attach_session_hints(&state, &mut items, now_unix).await;
                     // The ledger opens lazily (the tick usually has); a list

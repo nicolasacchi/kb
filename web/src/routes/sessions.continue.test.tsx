@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // HUBHOST — the list row's Continue door: a link to the hub launcher that does
-// not select the row, is hidden for an unresumable row, and never POSTs.
+// not select the row, is there for every session, and never POSTs.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -78,12 +78,12 @@ describe("SessionListRow Continue door", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  it("is hidden for a kimi row, a row without cwd, and when not admitted", () => {
+  it("is there for a kimi row and a row without cwd, and hidden when not admitted", () => {
     renderRow(mk({ harness: "kimi" }));
-    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    expect(screen.getByTestId("continue-in-terminal")).toBeTruthy();
     cleanup();
     renderRow(mk({ cwd: undefined }));
-    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    expect(screen.getByTestId("continue-in-terminal")).toBeTruthy();
     cleanup();
     m.identity = { terminal_admitted: false };
     renderRow(mk());

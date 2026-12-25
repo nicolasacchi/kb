@@ -2,8 +2,8 @@
 //
 // HUBLAUNCH - the launcher dialog: nothing is POSTed before the confirm click,
 // prefill derives harness + cwd from the fetched row only, the confirm shows
-// the exact target, cwd validation agrees with the server rule, the Resume tab
-// offers only resumable rows, and the layout follows the phone predicate.
+// the exact target, cwd validation agrees with the server rule, any session can
+// be gone on with, and the layout follows the phone predicate.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -322,7 +322,7 @@ describe("suggestions", () => {
 });
 
 describe("resume tab", () => {
-  it("offers only resumable rows, then confirms the row's own harness and cwd and sends resume_sid", async () => {
+  it("offers every row with a usable id, then confirms the row's own harness and cwd and sends its session", async () => {
     resumeRows = [
       srow({ session_id: "ok-claude", harness: "claude", cwd: "/r/claude", display_name: "Claude one" }),
       srow({ session_id: "ok-codex", harness: "codex", cwd: "/r/codex", display_name: "Codex one" }),
@@ -336,13 +336,16 @@ describe("resume tab", () => {
     ];
     mount();
     fireEvent.click(screen.getByTestId("launch-tab-resume"));
-    await waitFor(() => expect(screen.getAllByTestId("launch-resume-row").length).toBe(5));
+    await waitFor(() => expect(screen.getAllByTestId("launch-resume-row").length).toBe(8));
     expect(screen.getAllByTestId("launch-resume-row").map((b) => b.getAttribute("data-sid"))).toEqual([
       "ok-claude",
       "ok-codex",
       "ok-omp",
       "ok-oc",
       "ok-grok",
+      "k",
+      "nocwd",
+      "rel",
     ]);
     expect(posts()).toHaveLength(0);
     fireEvent.click(screen.getAllByTestId("launch-resume-row")[1]);
@@ -355,6 +358,33 @@ describe("resume tab", () => {
     confirm();
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0].body).toEqual({ harness: "codex", cwd: "/r/codex", resume_sid: "ok-codex" });
+  });
+
+  it("a row without a folder is asked for one before the confirm; Back returns to the list", async () => {
+    resumeRows = [srow({ session_id: "nocwd", harness: "omp", cwd: undefined, project_slug: "alpha" })];
+    termRows = [{ id: "t1", cwd: "/srv/alpha" }];
+    mount();
+    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(await screen.findByTestId("launch-resume-row"));
+    expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
+    fireEvent.click(screen.getByTestId("launch-resume-back"));
+    fireEvent.click(screen.getByTestId("launch-resume-row"));
+    // The one a terminal of the same project runs in is proposed.
+    await waitFor(() => expect((screen.getByTestId("launch-cwd") as HTMLInputElement).value).toBe("/srv/alpha"));
+    type("alpha");
+    review();
+    expect(screen.getByTestId("launch-cwd-error")).toBeTruthy();
+    type("/srv/beta");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "omp", cwd: "/srv/beta", handoff_from: "nocwd" });
+  });
+
+  it("opens at the past sessions when asked to", async () => {
+    resumeRows = [srow()];
+    mount({ past: true });
+    expect(await screen.findByTestId("launch-resume-row")).toBeTruthy();
   });
 
   it("debounces the search and queries with q", async () => {
@@ -396,8 +426,6 @@ describe("prefill", () => {
   it.each([
     ["unknown sid (404)", undefined],
     ["fetch error", "throw" as const],
-    ["legacy kimi", detail({ harness: "kimi" })],
-    ["bad cwd", detail({ cwd: "relative" })],
   ])("%s shows an alert and offers no launch path", async (_n, d) => {
     if (d) details.sid1 = d;
     mount({ prefill: { resumeSid: "sid1" } });
@@ -409,6 +437,71 @@ describe("prefill", () => {
     expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
     expect(screen.queryByTestId("launch-confirm")).toBeNull();
     expect(posts()).toHaveLength(0);
+  });
+});
+
+describe("a session that lacks something", () => {
+  const detail = (p: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: srow({ session_id: "sid1", harness: "codex", cwd: "/p/x", display_name: "Fix it", ...p }),
+  });
+  const cwdNow = () => (screen.getByTestId("launch-cwd") as HTMLInputElement).value;
+  const open = async (): Promise<void> => {
+    mount({ prefill: { resumeSid: "sid1" } });
+    await screen.findByTestId("launch-cwd");
+  };
+
+  it("one of a tool that is not here any more goes on in Claude Code or omp, from kb's copy", async () => {
+    details.sid1 = detail({ harness: "kimi" });
+    await open();
+    expect(screen.getAllByRole("radio").map((c) => c.getAttribute("data-testid"))).toEqual(["launch-harness-claude", "launch-harness-omp"]);
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    expect(screen.getByTestId("launch-resume-how").textContent).toContain("A new session in omp");
+    review();
+    expect(screen.getByTestId("launch-confirm-harness").textContent).toBe("Harness: omp");
+    expect(screen.getByTestId("launch-confirm-from").textContent).toBe("Starts from: kb's copy of the kimi session");
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "omp", cwd: "/p/x", handoff_from: "sid1" });
+  });
+
+  it("one whose tool lost it can go on in another tool; its own is the usual one", async () => {
+    details.sid1 = detail();
+    await open();
+    expect(screen.getByTestId("launch-harness-codex").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByTestId("launch-harness-claude"));
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/p/x", handoff_from: "sid1" });
+  });
+
+  it("a part of a long session goes on as the whole", async () => {
+    details["sid1-p02"] = detail({ session_id: "sid1-p02", segment_of: "sid1", harness: "claude" });
+    mount({ prefill: { resumeSid: "sid1-p02" } });
+    await screen.findByTestId("launch-cwd");
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/p/x", handoff_from: "sid1" });
+  });
+
+  it("a folder the runner does not find is said, and the project's own is proposed", async () => {
+    details.sid1 = detail({ harness: "claude", cwd: "/tmp/worktree", project_slug: "alpha" });
+    termRows = [{ id: "t1", cwd: "/srv/alpha" }];
+    launchReply = { status: 502, body: { title: "Runner Refused", detail: "bad-request: cwd is not an existing directory" } };
+    await open();
+    expect(cwdNow()).toBe("/tmp/worktree");
+    review();
+    confirm();
+    expect((await screen.findByTestId("launch-folder-gone")).textContent).toContain("/tmp/worktree");
+    expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
+    expect(cwdNow()).toBe("/srv/alpha");
+    launchReply = { status: 200, body: { id: "t9" } };
+    review();
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].body).toEqual({ harness: "claude", cwd: "/srv/alpha", handoff_from: "sid1" });
   });
 });
 
@@ -1035,7 +1128,7 @@ describe("FSR2: the full-screen choice", () => {
     fireEvent.click(row);
     confirm();
     await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/w/a", resume_sid: "s9" });
+    expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/w/a", handoff_from: "s9" });
   });
 });
 
