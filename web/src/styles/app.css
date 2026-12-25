@@ -3089,6 +3089,14 @@ select:focus-visible,
   align-items: center;
   gap: var(--pad-3);
 }
+/* The theme list goes under its label when the two do not fit side by side. */
+.settings__field:has(> .kbc-themepicker--inline) {
+  flex-wrap: wrap;
+}
+.settings__field > .kbc-themepicker--inline {
+  flex: 1 1 280px;
+  min-width: 0;
+}
 .settings__fieldset {
   border: 0;
   margin: 0;

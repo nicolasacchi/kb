@@ -952,6 +952,9 @@ body.kb-immersive .kb-tabbar {
     flex-direction: column;
     gap: 2px;
   }
+  .cfg__kb-path {
+    max-width: 100%;
+  }
   .cfg__input {
     font-size: var(--fs-lg);
   }
