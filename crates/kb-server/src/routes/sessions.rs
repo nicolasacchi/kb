@@ -4243,12 +4243,9 @@ fn commit_files_unavailable() -> Json<CommitFilesResponse> {
         truncated: false,
     })
 }
-/// Shared tail of `commit_files` and the session card's `not_committed`
-/// lane: the touched files of one resolved commit row, when its
-/// capture-time git resolution produced the repo root and full sha to run
-/// git against. `None` marks unusable coverage (unresolved, or a
-/// resolved row whose resolution metadata is missing).
-pub(crate) async fn touched_files_for_commit(
+/// The touched files of one commit row. `None` when its capture-time git
+/// resolution did not produce the repo root and full sha to run git against.
+async fn touched_files_for_commit(
     row: &kb_core::storage::sqlite::SessionCommitRow,
 ) -> Option<(Vec<kb_core::vcs::TouchedFile>, bool)> {
     if !row.resolved {

@@ -1203,9 +1203,9 @@ async fn files_lane_counts_read_edit_write_buckets() {
 
 /// `not_committed` end-to-end: 25 resolved commits against a real git
 /// repo, the session touched the OLDEST commit's file (outside the
-/// newest-20 window, so excluded from the touched set) and the NEWEST
-/// commit's file (inside the window, so covered). Dropping the
-/// `reverse()` or the 20-cap would change this pin.
+/// newest-20 window, so excluded from the touched set) and two files of the
+/// NEWEST commit (inside the window, so covered), one of them the last of
+/// forty. Dropping the `reverse()` or the 20-cap would change this pin.
 #[tokio::test]
 async fn not_committed_window_caps_at_newest_twenty_with_caption() {
     let (_tmp, addr, paths) = boot().await;
@@ -1239,7 +1239,12 @@ async fn not_committed_window_caps_at_newest_twenty_with_caption() {
             format!("// synthetic {i}\n"),
         )
         .unwrap();
-        git(&["add", &format!("f{i:02}.rs")]);
+        if i == 24 {
+            for j in 0..40 {
+                std::fs::write(repo_dir.join(format!("many{j:02}.rs")), "// one\n").unwrap();
+            }
+        }
+        git(&["add", "."]);
         git(&["commit", "-q", "-m", &format!("c{i}")]);
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -1272,7 +1277,7 @@ async fn not_committed_window_caps_at_newest_twenty_with_caption() {
             })
             .collect();
         db.session_commits_replace("art-nc", &commits).unwrap();
-        // Oldest file (excluded by the cap) + newest file (covered).
+        // Oldest file (excluded by the cap) + files of the newest (covered).
         db.session_files_replace(
             "art-nc",
             &[
@@ -1287,6 +1292,12 @@ async fn not_committed_window_caps_at_newest_twenty_with_caption() {
                     "nc-1",
                     &repo_dir.join("f24.rs").to_string_lossy(),
                     "edit",
+                ),
+                file_row(
+                    "art-nc",
+                    "nc-1",
+                    &repo_dir.join("many39.rs").to_string_lossy(),
+                    "write",
                 ),
             ],
         )
@@ -1313,8 +1324,10 @@ async fn not_committed_window_caps_at_newest_twenty_with_caption() {
         "the oldest commit's file is NOT covered by the newest-20 window: {files:?}"
     );
     assert!(
-        !files.iter().any(|f| f.ends_with("f24.rs")),
-        "the newest commit's file IS covered: {files:?}"
+        !files
+            .iter()
+            .any(|f| f.ends_with("f24.rs") || f.ends_with("many39.rs")),
+        "the newest commit's files ARE covered: {files:?}"
     );
 }
 

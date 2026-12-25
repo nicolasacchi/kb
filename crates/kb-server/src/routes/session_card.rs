@@ -13,8 +13,7 @@
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::sessions::{
     capture_of, check_out, continued_in, lookup_session, newest_opens, resolve_readings,
-    session_chain_parts, touched_files_for_commit, widen_session_ids, Opens, ReadingRow,
-    SessionOut,
+    session_chain_parts, widen_session_ids, Opens, ReadingRow, SessionOut,
 };
 use crate::state::KbHandles;
 use axum::{
@@ -42,7 +41,6 @@ type FileRow = kb_core::storage::sqlite::SessionFileRow;
 /// `clippy::type_complexity` (same convention as `LocatedSession` in
 /// `routes/sessions.rs`).
 type ResolvedDoc = ((String, String), (String, String));
-type ResolvedTouched = (String, Vec<kb_core::vcs::TouchedFile>);
 
 const CARD_FILES_CAP: usize = 100;
 const CARD_DECISIONS_CAP: usize = 50;
@@ -1534,37 +1532,22 @@ async fn compute_not_committed(
         .collect();
     // Every non-resolved kind=commit row is unusable coverage.
     let mut unresolved: u32 = commits_total - resolved_total;
-    let mut touched: Vec<String> = Vec::new();
-    let mut futs: Vec<super::CorpusFut<'_, Option<ResolvedTouched>>> = Vec::new();
+    let mut futs: Vec<super::CorpusFut<'_, Vec<String>>> = Vec::new();
     for row in &considered {
-        let Some(repo_root) = row.repo_root.clone() else {
+        let (Some(root), Some(sha)) = (row.repo_root.as_deref(), row.sha_full.as_deref()) else {
             // A resolved row without git resolution metadata is unusable
             // coverage too.
             unresolved += 1;
             continue;
         };
+        let root = std::path::Path::new(root);
         futs.push(Box::pin(async move {
-            touched_files_for_commit(row)
-                .await
-                .map(|(files, _)| (repo_root, files))
+            let paths = kb_core::vcs::commit_paths(root, sha).await;
+            let absolute = |path| root.join(path).to_string_lossy().into_owned();
+            paths.iter().map(absolute).collect()
         }));
     }
-    let results = super::buffered_join(futs, fanout_cap).await;
-    for res in &results {
-        match res {
-            Some((root, files)) => {
-                for f in files {
-                    touched.push(
-                        std::path::Path::new(root)
-                            .join(&f.path)
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
-            None => unresolved += 1,
-        }
-    }
+    let touched = super::buffered_join(futs, fanout_cap).await.concat();
     let files = not_committed_diff(&edited, &touched);
     let commits_considered = considered.len() as u32;
     let mut caption = not_committed_caption(commits_total, commits_considered, unresolved);
