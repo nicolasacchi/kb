@@ -679,9 +679,13 @@ named as what it is ("Stopped by the out-of-memory killer").
   hub looks as before. No new SSE connection: `term.pause` and `term.memory` are two more frames on the
   shared stream, handled in the invalidation bridge (`["terms"]`, `["term","memory"]`).
 - **Words.** `paused_*` reads "Paused to free memory"; `oom_kill` is the only row that says "Stopped by the
-  out-of-memory killer" (and the only one that marks the tab bar); `signal`, `failed` and `unknown` read "Ended" and
+  out-of-memory killer" (and the only one that marks the tab bar); `host_restart` reads "Ended when the machine
+  restarted"; `signal`, `failed` and `unknown` read "Ended" and
   still offer Resume when the daemon says it is available; only a plain `exited` never does. A row whose holder
   is not answering (`unresponsive`) says "Not answering" and offers neither Resume nor Remove.
+- **After a restart of the machine** (`ended.reason` `host_restart`): the terminals that ran stand in a box of
+  their own above the projects, with Reopen all and Remove all (`RestartedGroup.tsx`, `reopenAll.ts`); see
+  [kb-term.md](kb-term.md#after-a-restart-of-the-machine).
 - **Hub.** Groups: Paused to free memory (open while any row is under 24 h old, with Resume all only while
   memory is calm), Stopped by the out-of-memory killer, Ended. A row in its warn window (`pausing.phase` `planned`) reads "Pausing in N s
   to free memory" with Keep; once the stop is under way (`pausing`) it reads "Pausing to free memory"; Keep running is also in the row menu, next to Pause to free memory (asks first when the
