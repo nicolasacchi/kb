@@ -211,7 +211,7 @@ describe("which terminals", () => {
     const working = Array.from(screen.getByTestId("review-working").querySelectorAll("li"), (li) => li.dataset.term);
     expect(working).toEqual(["old", "new"]);
     expect(screen.getByTestId("review-working").textContent).toContain("15m");
-    expect(screen.getByTestId("review-unknown").textContent).toContain("1 finished terminal was never opened in this browser");
+    expect(screen.getByTestId("review-unknown").textContent).toContain("1 finished terminal was never opened from a browser");
   });
 
   it("a failed read of the live rows is not an empty page", () => {
