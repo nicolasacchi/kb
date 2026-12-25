@@ -96,7 +96,7 @@ import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harn
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
-import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey } from "./barFocus";
+import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, phonePanelFocus } from "./barFocus";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
@@ -996,6 +996,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         slim
         onClose={leavePanel}
         ignoreEscape={terminalOwnsEscape}
+        initialFocus={phonePanelFocus()}
       >
         <PhoneTerminal
           harness={props.harness}
