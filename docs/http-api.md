@@ -2049,13 +2049,14 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             and the beat's `pid` equals the
                                             runner's pane pid — never a 400.
                                             STATREG — `event:"status"` is not a lifecycle event: it
-                                            carries an optional `status:{model?, context_pct?,
+                                            carries an optional `status:{model?, provider?, context_pct?,
                                             cost_usd?, permission_mode?, branch?}` merged per field
                                             into an EXISTING registry row (unknown session or
                                             harness mismatch -> `applied:false`; no row is created).
                                             model/branch 1..64 chars, context_pct 0..100, cost_usd
                                             0..100000, permission_mode `default|plan|accept|bypass|
-                                            other`; an invalid field is dropped, never a 400. It never
+                                            other`, provider 1..40 of `[A-Za-z0-9._-]` (who serves the
+                                            model, as omp names it); an invalid field is dropped, never a 400. It never
                                             changes holder, state or lease, is never persisted, and
                                             answers `{ok, session_id, applied, changed}`. Fires
                                             `session.status` `{session_id, harness}` only when the
@@ -2077,6 +2078,13 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             only, never a state input). The session card's `live` lane
                                             carries it as `save`, and its `text` as a sentence, only
                                             while it is `behind`.
+                                            `status.rate_limits:{five_hour?, seven_day?}`, each
+                                            `{used_pct, resets_at}` (0..100, unix seconds no further
+                                            ahead than the window is long), from Claude Code only: the
+                                            plan of its login, not a fact of the session. It is kept
+                                            apart (memory only, no session needed), never rides
+                                            `live-status` or an event, and shows in
+                                            `GET /api/usage-limits`.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).
@@ -5521,6 +5529,32 @@ POST   /api/term-push/{id}/test             send it a test message now:
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
+GET    /api/usage-limits                    how much of each plan signed in on
+                                            the host is used, and when it resets:
+                                            {checked_at, reason, plans:[{provider,
+                                            account, windows:[{window, label,
+                                            shared, used_pct, resets_at,
+                                            fetched_at, source, status}]}]}, times
+                                            in unix seconds. `provider` is omp's id;
+                                            `account` is a short mask (`ab*`), null
+                                            unless the provider has several; no
+                                            address, organisation or error text.
+                                            `window` is `5h`, `7d` or with a model
+                                            family `7d:opus` (`shared` false);
+                                            `used_pct` is 100 only when all is used;
+                                            `status` `ok|exhausted`; `source`
+                                            `omp|claude-code`. The runner asks omp at
+                                            most once in 5 minutes; Claude Code's own
+                                            two windows come with its status beats;
+                                            the newer reading of a window wins and a
+                                            window that has reset is left out.
+                                            `reason` (null when omp was read) is
+                                            `off|not-installed|timed-out|failed|
+                                            unreadable|runner-too-old|
+                                            runner-unreachable`: still a 200, with
+                                            the plans that are known. `gate_read`,
+                                            `no-store`, stored nowhere, not logged.
+                                            Shown, never scored [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:

@@ -9965,6 +9965,14 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     if is_status {
+        // The windows of the plan Claude Code runs on belong to the login, not
+        // to the session: they never enter the registry or `live-status`.
+        if let Some(status) = body.status.as_ref().filter(|_| body.harness == "claude") {
+            state
+                .terminals
+                .claude_windows
+                .note(status, chrono::Utc::now().timestamp());
+        }
         // GLANCE1 — a status beat may also carry the harness's native session
         // name as its top-level `title` (the statusLine `session_name`).
         let info = body.status.as_ref().and_then(LiveStatusInfo::from_wire);
@@ -11473,6 +11481,7 @@ mod lsc2_tests {
         r.model = Some("top".to_string());
         r.status = Some(LiveStatusInfo {
             model: Some("inner".to_string()),
+            provider: None,
             context_pct: Some(42),
             cost_usd: Some(1.5),
             permission_mode: Some(kb_core::sessions::live::PermissionMode::Accept),

@@ -472,6 +472,20 @@ a refused or malformed request never dials the runner. Its session comes only
 from the live registry's verified binding (#11), never from the client. The
 posture it carries, and exactly in what sense, is written in #11.
 
+*Plan limits addendum (2026-12-25): one more `gate_read` read.* `GET
+/api/usage-limits` (how much of each plan signed in on the host is used; runner op
+`usage_limits`) is one more `gate_read` route with the same first statement, no
+CLI verb and `Cache-Control: no-store`. The runner runs one fixed command (`omp
+usage --json --redact`, no shell, no argument from the request, at most once in 5
+minutes, bounded in time and output) and passes on figures only: account names
+(but for a mask where a provider has several), organisations and provider error
+texts are dropped before its socket. The second source, the two windows of Claude
+Code's plan on the `status` beat, arrives through the beat's own posture and is
+answered here alone, never on `live-status`. Both are in memory only, never
+logged or evented, and SURFACED, NEVER SCORED: nothing ranks or picks an agent by
+them. Every expected failure, an older runner included, is a 200 with a closed
+`reason`.
+
 *EXEC addendum (2026-12-22): one more mutation, and the first free-form input.*
 `POST /api/terms/{id}/exec` (runner op `exec`) runs ONE command line on the
 terminal's host, in the terminal's launch working directory, outside the
@@ -3225,6 +3239,14 @@ invalidate the listing prefix `["term","files",termId,"up"]` (the `up` root of
 the listing key) after a write. Turn notes (CONV3), the palette chord (CMDKEYS)
 and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
+
+*Plan limits addendum (2026-12-25).* `["term","limits"]` (`GET
+/api/usage-limits`, `web/src/terminal/limits/useUsageLimits.ts`) is a no-SSE-tie
+exception: finite `staleTime` (5 min, as often as the runner asks omp), a 5 min
+interval only while the hub's strip or the header of a terminal whose plan is
+known is mounted, none while the page is hidden, one read when it is shown again
+if the answer is stale, and a manual Refresh. The launcher reads the same key and
+never polls.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
