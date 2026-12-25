@@ -2,11 +2,16 @@
 """Deletes the Rust caches of `main` that a newer one replaced.
 
 A repository has 10 GB of Actions cache. One generation of ci.yml's Rust
-families (the `shared-key`s) takes about 7 GB, and every change of Cargo.lock
+families (the `shared-key`s) takes about 8 GB, and every change of Cargo.lock
 or of the toolchain writes a second one beside it. GitHub then evicts whatever
 was used least recently, which can be the NEW entry of a lane that ran an hour
 ago; that lane compiles from scratch in every pull request until main saves it
 again (build-fast: 413 s warm, 1700 s cold).
+
+So a run of main that writes a new generation is followed while it runs, and an
+old entry goes within a minute of its replacement. Waiting for the end of the
+run was too late: on 2026-12-25 the new `code` entry was evicted 25 minutes
+after it was saved, and code-test took 24 minutes longer in each pull request.
 
 An entry is deleted only when all of this holds:
   - its ref is refs/heads/main (pull requests save no Rust cache);
@@ -16,6 +21,9 @@ The newest entry of a family is never deleted. A branch with the older
 Cargo.lock loses its exact key and falls back to the newer entry by prefix.
 
 usage: cache-gc.py [--dry-run]    needs GH_TOKEN (actions: write) and GITHUB_REPOSITORY
+       cache-gc.py --follow RUN   the same, again and again until that `ci` run
+                                  of main ends; at once when it writes no new
+                                  generation
        cache-gc.py --self-test
 """
 import json
@@ -23,9 +31,19 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 MAIN = "refs/heads/main"
 KEY = re.compile(r"^v0-rust-(?P<family>.+)-(?P<os>[A-Za-z]+)-(?P<arch>[a-z0-9_]+)-[0-9a-f]{8}-[0-9a-f]{8}$")
+
+# What rust-cache reads for the last part of the key, and the toolchain.
+INPUTS = re.compile(r"(^|/)(Cargo\.(lock|toml)|rust-toolchain(\.toml)?)$")
+FOLLOW_EVERY = 60
+
+
+def new_generation(files):
+    """Whether a push that changes these files gives the caches new names."""
+    return any(INPUTS.search(name) for name in files)
 
 
 def superseded(entries):
@@ -52,23 +70,55 @@ def fetch(repo):
     return [entry for page in pages for entry in page["actions_caches"]]
 
 
+def changed_since_last_run(repo, run):
+    """The files that differ from the last finished `ci` run of main."""
+    query = "branch=main&event=push&status=completed&per_page=1"
+    last = json.loads(gh(f"repos/{repo}/actions/workflows/ci.yml/runs?{query}"))["workflow_runs"]
+    if not last:
+        return []
+    span = f"{last[0]['head_sha']}...{run['head_sha']}"
+    return [f["filename"] for f in json.loads(gh(f"repos/{repo}/compare/{span}"))["files"]]
+
+
+def follow(repo, ident):
+    run = json.loads(gh(f"repos/{repo}/actions/runs/{ident}"))
+    if not new_generation(changed_since_last_run(repo, run)):
+        print("cache-gc: this run keeps the names of the caches")
+        return 0
+    while run["status"] != "completed":
+        time.sleep(FOLLOW_EVERY)
+        try:
+            collect(repo, dry_run=False)
+            run = json.loads(gh(f"repos/{repo}/actions/runs/{ident}"))
+        except subprocess.CalledProcessError as error:
+            print(f"cache-gc: {error}; trying again")
+    return 0
+
+
 def main(argv):
     if argv == ["--self-test"]:
         return self_test()
-    if argv not in ([], ["--dry-run"]):
+    following = len(argv) == 2 and argv[0] == "--follow"
+    if argv not in ([], ["--dry-run"]) and not following:
         print(__doc__, file=sys.stderr)
         return 2
     repo = os.environ["GITHUB_REPOSITORY"]
+    if following:
+        return follow(repo, argv[1])
+    collect(repo, dry_run=bool(argv))
+    return 0
+
+
+def collect(repo, dry_run):
     entries = fetch(repo)
     old = superseded(entries)
     total = sum(e["size_in_bytes"] for e in entries)
     freed = sum(e["size_in_bytes"] for e in old)
     print(f"cache-gc: {len(entries)} entries, {total / 1e9:.2f} GB; {len(old)} superseded, {freed / 1e9:.2f} GB")
     for entry in old:
-        print(f"  {'would delete' if argv else 'delete'} {entry['key']} ({entry['size_in_bytes'] / 1e6:.0f} MB, {entry['created_at']})")
-        if not argv:
+        print(f"  {'would delete' if dry_run else 'delete'} {entry['key']} ({entry['size_in_bytes'] / 1e6:.0f} MB, {entry['created_at']})")
+        if not dry_run:
             gh("--method", "DELETE", f"repos/{repo}/actions/caches/{entry['id']}")
-    return 0
 
 
 def self_test():
@@ -99,7 +149,19 @@ def self_test():
         if got != want:
             failed += 1
             print(f"not ok: {name}: deletes {got}, expected {want}")
-    print(f"cache-gc self-test: {len(cases) - failed} of {len(cases)} cases ok")
+    pushes = [
+        ("a new dependency", ["Cargo.lock", "crates/kb-core/src/lib.rs"], True),
+        ("a crate's own manifest", ["crates/kb-core/Cargo.toml"], True),
+        ("a new compiler", ["rust-toolchain.toml"], True),
+        ("sources and other locks", ["crates/kb-core/src/lib.rs", "web/package-lock.json", "docs/Cargo.toml.md"], False),
+        ("nothing", [], False),
+    ]
+    for name, files, want in pushes:
+        if new_generation(files) != want:
+            failed += 1
+            print(f"not ok: {name}: a new generation {not want}, expected {want}")
+    total = len(cases) + len(pushes)
+    print(f"cache-gc self-test: {total - failed} of {total} cases ok")
     return 1 if failed else 0
 
 

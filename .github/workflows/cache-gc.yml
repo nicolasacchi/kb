@@ -2,7 +2,8 @@
 # 10 GB eviction never drops an entry the next pull request needs. The rule and
 # the reason are in scripts/ci/cache-gc.py; its self-test runs in ci-selfcheck.
 #
-# It runs after each `ci` run of main, the only writer of those caches. A
+# It runs after each `ci` run of main, the only writer of those caches, and
+# beside one that gives them new names (a changed Cargo.lock or compiler). A
 # separate workflow because deleting needs `actions: write`, which no job of
 # ci.yml has. `workflow_run` always checks out and runs the default branch's
 # code, never a pull request's.
@@ -11,7 +12,7 @@ name: cache-gc
 on:
   workflow_run:
     workflows: [ci]
-    types: [completed]
+    types: [requested, completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -26,18 +27,40 @@ defaults:
   run:
     shell: bash
 
-concurrency:
-  group: cache-gc
-  cancel-in-progress: false
-
 jobs:
+  follow:
+    name: replace the Rust caches one by one
+    if: github.event.action == 'requested' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    # The run may wait an hour for its runners. What is left at the end is the
+    # other job's.
+    timeout-minutes: 120
+    concurrency:
+      group: cache-gc-follow
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Delete each entry once its replacement is saved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: python3 -u scripts/ci/cache-gc.py --follow "$RUN"
+
   gc:
     name: delete superseded Rust caches
     # `branches: [main]` also matches a pull request from a fork whose branch
     # is called main; only a push to main writes these caches.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'completed' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: cache-gc
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: write

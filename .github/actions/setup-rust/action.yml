@@ -44,6 +44,19 @@ runs:
       with:
         toolchain: ${{ steps.channel.outputs.channel }}
         components: ${{ inputs.components }}
+    - name: Remove the Rust that came with the runner image
+      # rust-cache puts the version of every installed toolchain into the name
+      # of its entries. With the image's own among them, each image that brings
+      # a newer Rust would make every cache of the repository a miss, and while
+      # both images are in use the two sets would push each other out.
+      shell: bash
+      env:
+        CHANNEL: ${{ steps.channel.outputs.channel }}
+      run: |
+        rustup toolchain list | while read -r name _; do
+          case "$name" in "$CHANNEL"-*) ;; *) rustup toolchain uninstall "$name" ;; esac
+        done
+        rustup toolchain list
     - name: Apply the CI dev profile
       if: inputs.dev-profile != ''
       shell: bash
