@@ -38,6 +38,7 @@ pub mod pause;
 pub mod pause_rows;
 pub mod pause_tick;
 pub mod prompts;
+pub mod pulls;
 pub mod push;
 pub mod rebind;
 pub mod runner_client;

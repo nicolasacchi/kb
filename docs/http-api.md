@@ -833,6 +833,23 @@ GET  /api/kb/presence[?repo=NAME]          OL PRES2: kb's `GET /api/sessions/
                                             caption ("N edits outside
                                             configured repos", "N edits in
                                             ambiguous projects").
+GET  /api/pulls?prs=owner/name/7,…         kbc-pulls/1: how named pull requests
+                                            stand. `pulls`: {repo, number,
+                                            code_repo, title, state (`open`,
+                                            `merged`, `closed`), draft, updated_at,
+                                            checks?: {passed, failed, running,
+                                            failed_names}} (skipped checks count as
+                                            passed; the first 3 names). `unread`:
+                                            {repo, number, reason} for one that
+                                            cannot be read (no configured repo, no
+                                            credential, the forge's error), which
+                                            fails nothing else. 60 at most. An
+                                            answer is kept in memory: 30 s while
+                                            checks run, 60 s else, an hour once
+                                            merged or closed. A malformed list is a
+                                            400 that does not repeat it. On the
+                                            doc-lens CORS set: kb's terminals page
+                                            asks for it.
 GET  /api/session-card?sid=                kbc-session-card/1: one read
                                             answering "what did this session do
                                             on the code side", as four lanes:
@@ -843,9 +860,10 @@ GET  /api/session-card?sid=                kbc-session-card/1: one read
                                             verdict; 20 max), findings
                                             (per-severity authored counts),
                                             presence (file count + newest edit
-                                            age). The one kb-code route on the
-                                            credentialed doc-lens CORS set
-                                            (kb's SPA fetches it cross-origin;
+                                            age). With `/api/pulls` the one kb-code
+                                            route on the credentialed doc-lens
+                                            CORS set beside the doc lens (kb's SPA
+                                            fetches it cross-origin;
                                             kb itself never calls kb-code).
                                             Each lane `{available, caption?,
                                             ...}`: a failing lane never fails
@@ -5498,6 +5516,17 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             schema is left untouched: 500
                                             `looked-corrupt` (`looked-io` when it
                                             cannot be read or written) [terminal]
+GET    /api/term-pulls                      the pull requests the sessions in the
+                                            terminals opened: {sessions:[{session,
+                                            pulls:[{repo, number}]}]}, oldest
+                                            first, the newest 40 of each. `repo` is
+                                            `owner/name` on github.com. Read from
+                                            the captures (`gh pr create` and the
+                                            address it printed), all parts of a long
+                                            session as one; a session without any is
+                                            left out. How one stands is not here: kb
+                                            asks no forge (kb-code's `/api/pulls`
+                                            does) [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
                                             finished, always, created_unix}],
                                             quiet:{rev, on, from, to,
