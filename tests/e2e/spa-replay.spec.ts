@@ -234,6 +234,29 @@ test.describe("/replay — the session-replay reader", () => {
     expect(new URL(page.url()).searchParams.get("b")).toBe("4");
   });
 
+  // Uses the session the first test seeded, like the test below.
+  test("on a phone nothing touches the screen edge and the beats are 44 px targets", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const base = `http://127.0.0.1:${PORT}`;
+    await page.goto(`${base}/replay/mem/${SESSION_ID}`);
+    await expect(page.locator('[data-testid="replay-stage"]')).toBeVisible({ timeout: 15_000 });
+    const m = await page.evaluate(() => {
+      const parts = [".kb-replay__head", ".kb-replay__scrub", '[data-testid="replay-rail"]', '[data-testid="replay-stage"]'];
+      const boxes = parts.map((s) => document.querySelector(s)!.getBoundingClientRect());
+      const inside = [...document.querySelectorAll(".kb-replay__head > *, .kb-replay__scrub > *")].map((e) => e.getBoundingClientRect().right);
+      return {
+        left: Math.min(...boxes.map((b) => b.left)),
+        right: Math.max(...boxes.map((b) => b.right), ...inside),
+        beat: document.querySelector(".kb-replay__beat")!.getBoundingClientRect().height,
+        sideways: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(m.left).toBeGreaterThanOrEqual(12);
+    expect(m.right).toBeLessThanOrEqual(390 - 12);
+    expect(m.beat).toBeGreaterThanOrEqual(43.5);
+    expect(m.sideways).toBeLessThanOrEqual(0);
+  });
+
   test("the sessions view links into the replay", async ({ page }) => {
     const base = `http://127.0.0.1:${PORT}`;
     await page.goto(`${base}/sessions?focus=${SESSION_ID}`);

@@ -9,7 +9,7 @@ import RailsSection from "../components/rails/RailsSection";
 import { useRailsHome, useRailsOrphans } from "../hooks/useRails";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
 import { honestyLine, orphanIndex, passportFacts, sectionHeads } from "../lib/railsCards";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 /// V72-I2 — `/r/:repo/~rails`: the `rails/1` dashboard.
 ///
@@ -92,33 +92,33 @@ export default function Rails() {
 
   if (home.error) {
     return (
-      <div className="kbc-rails" id="main" data-kbc-rails>
+      <main className="kbc-rails" id="main" data-kbc-rails>
         {head}
         <p className="kbc-rails__error" data-kbc-rails-error>
           {(home.error as Error).message}
         </p>
-      </div>
+      </main>
     );
   }
 
   if (home.data && !home.data.detected) {
     return (
-      <div className="kbc-rails" id="main" data-kbc-rails data-kbc-rails-detected="false">
+      <main className="kbc-rails" id="main" data-kbc-rails data-kbc-rails-detected="false">
         {head}
         <EmptyState
           icon={<Icon.Layers />}
           title="Not a Rails application"
           hint={home.data.honesty.reason ?? "rails/1 found no Rails app in this repo."}
         />
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="kbc-rails" id="main" data-kbc-rails data-kbc-rails-detected={String(home.data?.detected ?? "")}>
+    <main className="kbc-rails" id="main" data-kbc-rails data-kbc-rails-detected={String(home.data?.detected ?? "")}>
       {head}
 
-      {home.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+      {home.isLoading && <LoadingRows rows={8} label="Loading the Rails view" />}
 
       {home.data && (
         <section className="kbc-rails__passport" data-kbc-rails-passport>
@@ -172,6 +172,6 @@ export default function Rails() {
         error={(orphans.error as Error) ?? null}
         loading={orphans.isLoading}
       />
-    </div>
+    </main>
   );
 }

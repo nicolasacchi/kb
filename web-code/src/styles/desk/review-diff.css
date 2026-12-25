@@ -134,13 +134,13 @@
   }
   :root:root .kbc-rdiff__viewed-glyph {
     pointer-events: none;
-    opacity: 0.55;
   }
   :root:root .kbc-rdiff__viewed.is-checked {
     color: var(--ok);
   }
-  :root:root .kbc-rdiff__viewed.is-checked .kbc-rdiff__viewed-glyph {
-    opacity: 1;
+  /* Viewed is a filled ground as well as a hue, so it reads without telling green from grey. */
+  :root:root .kbc-rdiff__viewed.is-checked {
+    background: color-mix(in srgb, var(--ok) 18%, transparent);
   }
   :root:root .kbc-rdiff__viewed:hover,
   :root:root .kbc-rdiff__viewed:focus-within {

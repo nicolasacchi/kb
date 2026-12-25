@@ -27,6 +27,10 @@ export interface StripeButton {
   /// now means the e2e can address a button by INTENT rather than by
   /// icon or position.
   cmd?: string;
+  /// One more line for the tooltip, for example what a second press does.
+  hint?: string;
+  /// Why the button can do nothing right now. It is then disabled and says so.
+  unavailable?: string;
   onClick: () => void;
 }
 
@@ -49,14 +53,16 @@ export function badgeText(n: number): string {
 }
 
 function StripeBtn({ b }: { b: StripeButton }) {
-  const title = b.badge && b.badge > 0 ? `${b.label} (${b.badge})` : b.label;
+  const name = b.badge && b.badge > 0 ? `${b.label} (${b.badge})` : b.label;
+  const more = b.unavailable ?? b.hint;
   return (
     <button
       type="button"
       className={"kbc-desk__stripe-btn" + (b.active ? " is-on" : "")}
       onClick={b.onClick}
-      title={title}
-      aria-label={title}
+      disabled={b.unavailable !== undefined}
+      title={more ? `${name}: ${more}` : name}
+      aria-label={name}
       aria-pressed={b.active ?? false}
       data-desk-stripe-btn={b.id}
       {...(b.cmd ? { "data-cmd": b.cmd } : {})}

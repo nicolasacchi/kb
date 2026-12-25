@@ -570,7 +570,7 @@ nearest bound.
 | `input_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause (and a draft counts) while input arrived this recently. |
 | `resume_immunity_secs` | 3600 | 300-86400 | A resumed terminal is not paused again for this long. |
 | `retention_days` | 14 | 1-365 | How long a paused or ended record stays before it is swept. |
-| `notify` | `true` | bool | Announce on the event stream when a pause is planned. |
+| `notify` | `true` | bool | Show the web app's notifications about pausing: a paused session, a stop by the out-of-memory killer, `Would pause`, and nothing idle to pause. The `term.pause` events are sent either way. |
 | `reclaim_cache` | `false` | bool | Reserved; no effect. |
 | `prekill_hook` | `false` | bool | Reserved; no effect. |
 
@@ -1430,7 +1430,7 @@ link below it is not followed out of the folder: a file it leads to outside
 |---|---|---|---|
 | `path` | path | **required** | Source folder watched + indexed for this kb. |
 | `skip_patterns` | [string] | `[]` | Glob patterns to skip during indexing (e.g. `.git`, `*.tmp`, `drafts/**`). |
-| `embedding_model` | string | none | Model name (must match a supported model). **Absent → no embedder:** the indexer skips embedding and `/api/search?mode=hybrid\|semantic` returns `400` (keyword search still works). The on-disk embedding-column width is fixed at first index; changing dims needs `kb model set --in-place` or a `kb reset`. |
+| `embedding_model` | string | none | Model name (must match a supported model). **Absent → no embedder:** the indexer skips embedding and `/api/search?mode=hybrid\|semantic` returns `400` (keyword search still works). After a start the daemon answers at once and loads its models in the background, up to a minute for a large one: until then these searches answer by keyword and say so in `degraded`. The on-disk embedding-column width is fixed at first index; changing dims needs `kb model set --in-place` or a `kb reset`. |
 | `reranker_model` | string | none | SQ4 — opt-in cross-encoder reranker name (from the reranker registry, ~1 GB model). A load failure is non-fatal (falls back to unranked hybrid/keyword results). |
 | `chunked_embeddings` | bool | `false` | SQ5 — opt-in passage/chunk embeddings into a separate `artifact_chunks` table for finer-grained semantic hits. Flipping it on needs a `kb reindex` to backfill existing artifacts. |
 | `graph_boost` | float | none | GS-track — additive post-fusion hybrid-search boost from the edge graph: `weight/60 × sqrt(in_degree)/sqrt(max_in_degree)`. Sane range `(0, 4]`; an out-of-range value warns at validate time and still applies verbatim. |

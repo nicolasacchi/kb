@@ -155,6 +155,25 @@ export function buildFolderTree(files: readonly ReviewFileRow[]): FileTreeNode[]
   return freeze(root);
 }
 
+/// A folder that holds only one folder is one row with it (`app/models`).
+/// Deep trees otherwise spend a row and an indent per step on names that
+/// offer no choice. The joined row keeps the DEEPEST folder's path, so a
+/// file's own directory still finds its row.
+export function compactFolders(nodes: readonly FileTreeNode[]): FileTreeNode[] {
+  return nodes.map((node) => {
+    if (node.kind === "file") return node;
+    let folder = node;
+    let name = node.name;
+    while (folder.children.length === 1) {
+      const only = folder.children[0];
+      if (only.kind !== "folder") break;
+      folder = only;
+      name = `${name}/${only.name}`;
+    }
+    return { ...folder, name, children: compactFolders(folder.children) };
+  });
+}
+
 export function sectionCounts(files: readonly ReviewFileRow[]): FolderCounts {
   return files.reduce((acc, f) => addCounts(acc, fileCounts(f)), emptyCounts());
 }
@@ -180,7 +199,7 @@ export function buildStatusSections(files: readonly ReviewFileRow[]): StatusSect
       label: STATUS_SECTION_LABEL[status],
       files: list,
       counts: sectionCounts(list),
-      tree: buildFolderTree(list),
+      tree: compactFolders(buildFolderTree(list)),
     });
   }
   return out;
@@ -354,7 +373,7 @@ export function buildAllFilesTree(
       open_annotations: 0,
     });
   }
-  return { tree: buildFolderTree(rows), changedPaths };
+  return { tree: compactFolders(buildFolderTree(rows)), changedPaths };
 }
 
 /// How many leaf paths one "All files" walk will ever hold. Bounds memory

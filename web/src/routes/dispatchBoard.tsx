@@ -182,10 +182,25 @@ export default function DispatchBoardRoute() {
       />
     );
   } else if (data.status === "error") {
-    body = <StateCard kind="degraded" title="Could not read dispatch" reason={data.error ?? undefined} />;
+    body = (
+      <StateCard
+        kind="degraded"
+        title="Could not read dispatch"
+        reason={data.error ?? undefined}
+        actions={[{ label: "Try again", onClick: data.retry, key: "retry" }]}
+      />
+    );
   } else {
     body = (
       <>
+        {data.refreshError && (
+          <p className="kb-dispatch__err" role="alert" data-testid="dispatch-refresh-error">
+            Dispatch could not be read again, so this may be old: {data.refreshError}{" "}
+            <button type="button" className="kb-dispatch__btn kb-dispatch__btn--quiet" onClick={data.retry}>
+              Try again
+            </button>
+          </p>
+        )}
         {!canAct && (
           <p className="kb-dispatch__readonly" role="note" data-testid="dispatch-readonly">
             {READ_ONLY_TEXT}
@@ -328,10 +343,10 @@ export default function DispatchBoardRoute() {
     <div className="kb-dispatch" data-testid="dispatch-board">
       <PageHeader
         size="title"
-        title="dispatch"
+        title="Dispatch"
         meta={
           <Link to="/sessions" className="kb-dispatch__back">
-            sessions
+            All sessions
           </Link>
         }
         lede="Who told which session to do what. A claimed sender named itself and kb did not verify it. Stopping a chain cancels only what was not yet delivered."

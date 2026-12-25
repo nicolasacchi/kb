@@ -63,11 +63,8 @@ test.describe("review room — findings, disposition, diff overlay, ask, publish
             recommendation: "e2e fixture recommendation.",
           },
           {
-            // whole_file — deliberately NOT anchored to a line (the diff
-            // overlay only ever renders LINE-anchored findings; this one
-            // exercises the Report tab + side panel instead, see
-            // `lib/reviewComments.ts`'s `indexThreads` doc on why a
-            // whole_file finding's `resolution.line` is always null).
+            // whole_file: no line to anchor to (`resolution.line` is always
+            // null), so the diff shows it above the file's hunks.
             slug: CONCERN_SLUG,
             severity: "concern",
             category: "Style",
@@ -168,6 +165,12 @@ test.describe("review room — findings, disposition, diff overlay, ask, publish
     await expect(findingThread).not.toBeVisible();
     await pickLane("all");
     await expect(findingThread).toBeVisible();
+
+    // --- a finding about a whole file is drawn too, and its link lands on it --
+    await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${reviewId}/diff?finding=${CONCERN_SLUG}`);
+    await expect(page.locator(`[data-kbc-finding-slug="${CONCERN_SLUG}"]`)).toBeInViewport({
+      timeout: 10_000,
+    });
 
     // --- back to the cockpit: ask the agent posts a General thread ---------
     await page.goto(`${BASE}/r/${REPO_NAME}/~reviews/${reviewId}`);

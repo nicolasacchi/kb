@@ -55,7 +55,16 @@ function KV({ label, children }: { label: string; children: React.ReactNode }) {
 const has = (n: number | null | undefined): n is number =>
   n !== null && n !== undefined;
 
-export default function Passport({ kb, doc }: { kb: string; doc: DocSummary }) {
+export default function Passport({
+  kb,
+  doc,
+  categoryCount,
+}: {
+  kb: string;
+  doc: DocSummary;
+  /// How many documents share the category; absent while unknown.
+  categoryCount?: number;
+}) {
   return (
     <div className="kb-pinsp__passport" data-testid="rail-passport">
       <div className="kb-pinsp__passport-line">
@@ -70,7 +79,9 @@ export default function Passport({ kb, doc }: { kb: string; doc: DocSummary }) {
             <Link
               className="kb-pinsp__kv-link"
               to={galleryUrl(kb, { category: doc.kb_category })}
-              title={`all ${doc.kb_category} artifacts`}
+              title={`all ${doc.kb_category} artifacts${
+                categoryCount === undefined ? "" : ` (${categoryCount})`
+              }`}
             >
               {doc.kb_category}
             </Link>

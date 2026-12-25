@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 /// IntersectionObserver that flips `inView` true the first time the node
 /// intersects, then disconnects. SSR / vitest (no `IntersectionObserver`)
 /// fall back to `inView: true` so callers fetch eagerly rather than hang.
-export function useInViewOnce(rootMargin = "200px 0px"): {
+///
+/// The margin is measured on the page scroller. Measured on the window it would do nothing: the scroller
+/// clips the node first, so it only counts once it is really on screen.
+export function useInViewOnce(rootMargin = "800px 0px"): {
   ref: (node: Element | null) => void;
   inView: boolean;
 } {
@@ -26,7 +29,7 @@ export function useInViewOnce(rootMargin = "200px 0px"): {
           obs.disconnect();
           observerRef.current = null;
         },
-        { rootMargin },
+        { root: node.closest(".kbc-approute"), rootMargin },
       );
       observerRef.current = obs;
       obs.observe(node);

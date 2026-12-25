@@ -63,6 +63,10 @@ export interface DrawerProps {
   /// wire type, and the host that fetched the rows is the one that knows
   /// how to render them.
   renderBody?: (setId: string) => React.ReactNode | null;
+  /// The desk's own controls (save the workspace, pick a layout). They stand in
+  /// the strip beside the result sets: floating over it, they hid the button
+  /// that opens the drawer.
+  actions?: React.ReactNode;
 }
 
 /// exact ▷ likely ▷ candidate ▷ observed ▷ (unclassed). Sourcegraph's
@@ -98,6 +102,7 @@ export default function Drawer({
   onRamp,
   overlay = false,
   renderBody,
+  actions = null,
 }: DrawerProps) {
   const tabs = drawerTabOrder(state);
   const active = activeDrawerSet(state);
@@ -156,7 +161,11 @@ export default function Drawer({
       data-desk-drawer-overlay={overlay ? "1" : "0"}
       aria-label="result sets"
     >
-      <div className="kbc-desk__drawer-bar" role="tablist" aria-label="result sets">
+      <div className="kbc-desk__drawer-bar">
+        {/* A group of toggles, not a tablist: every set carries its own pin and
+            close buttons, which a tablist may not hold. */}
+        <div className="kbc-desk__drawer-tabs" role="group" aria-label="result sets">
+        {tabs.length === 0 && <span className="kbc-desk__drawer-name">Results</span>}
         {tabs.map((s) => {
           const sel = !s.evicted && s.id === state.activeId;
           return (
@@ -173,8 +182,7 @@ export default function Drawer({
             >
               <button
                 type="button"
-                role="tab"
-                aria-selected={sel}
+                aria-pressed={sel}
                 className="kbc-desk__drawer-tab-main"
                 title={s.evicted ? `${s.title} — closed, click to reopen` : s.title}
                 onClick={() => {
@@ -214,7 +222,8 @@ export default function Drawer({
             </span>
           );
         })}
-        <span className="kbc-desk__drawer-bar-spacer" />
+        </div>
+        {actions}
         <button
           type="button"
           className="kbc-desk__drawer-toggle"

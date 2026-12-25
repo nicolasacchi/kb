@@ -24,11 +24,16 @@
 //!    across restarts. A genuinely-novel query's first embed is still
 //!    irreducible; persistence only spares repeats.
 //!
+//! **While a model loads** ([`QueryEmbedCache::model_starts`]) a query that
+//! is not cached fails at once and its route answers by keyword: the daemon
+//! serves from the moment its kbs are open, and a large model takes a minute
+//! more on a busy disk.
+//!
 //! **Boot warm-start** ([`warm_memory_query_cache`]) embeds a tiny fixed
-//! set of memory-recall probes once per model so the cold subprocess load
-//! is paid at bring-up, not on the first `/api/memory/recall`. The cache
+//! set of memory-recall probes once per model as soon as it is loaded, so
+//! the first `/api/memory/recall` does not pay for them. The cache
 //! is process-wide (keyed on model + query). This file cannot see
-//! `memory_scope`, so the per-kb filter belongs in `bring_up_kb` — do not
+//! `memory_scope`, so the per-kb filter belongs in `lib.rs` — do not
 //! warm every corpus from here.
 //!
 //! The model name is part of the cache key because two kbs with the
@@ -72,6 +77,9 @@ struct CacheKey {
 pub struct QueryEmbedCache {
     inner: Mutex<VecDeque<(CacheKey, Vec<f32>)>>,
     capacity: usize,
+    /// Models the daemon began to load at its start, each alive until it is
+    /// loaded.
+    starting: Mutex<HashMap<&'static str, Weak<()>>>,
 }
 
 /// On-disk form. `model` is stored as an owned String and re-interned to the
@@ -97,7 +105,23 @@ impl QueryEmbedCache {
         Self {
             inner: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity,
+            starting: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The daemon loads `model` until the returned value is dropped, whether
+    /// the load succeeds or not.
+    pub fn model_starts(&self, model: &'static str) -> Arc<()> {
+        let loading = Arc::new(());
+        let mut g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(model, Arc::downgrade(&loading));
+        loading
+    }
+
+    /// Whether the daemon still loads `model`.
+    pub fn is_starting(&self, model: &str) -> bool {
+        let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(model).is_some_and(|w| w.strong_count() > 0)
     }
 
     fn get(&self, key: &CacheKey) -> Option<Vec<f32>> {
@@ -289,6 +313,13 @@ pub async fn embed_query(
         });
     }
 
+    // The thread that loads the model holds the embedder lock until it is done.
+    if cache.is_starting(model) {
+        return Err(Error::Storage(format!(
+            "the embedding model {model} is still loading"
+        )));
+    }
+
     // Miss path: register in the query lane BEFORE the embedder lock the
     // `spawn_blocking` below takes. A concurrent reindex polls this counter
     // and yields the mutex between chunk mini-batches, so this embed waits
@@ -335,10 +366,8 @@ pub const MEMORY_WARM_QUERIES: &[&str] = &["test", "kb-setup verified"];
 /// Returns how many probes were embedded (0 when every probe was cached).
 /// A failure is the caller's to log; do not fail bring-up on it.
 ///
-/// This file cannot see which corpora are memory-scoped. Call from
-/// `bring_up_kb` only when `kb_section.memory_scope` is set, passing the
-/// daemon `QueryEmbedCache`. One call per distinct model is enough; a later
-/// memory kb on the same model is all cache hits.
+/// This file cannot see which corpora are memory-scoped. Call it once for each
+/// model that a kb with `memory_scope` uses, after the model is loaded.
 pub async fn warm_memory_query_cache(
     cache: &Arc<QueryEmbedCache>,
     embedder: &Arc<Mutex<Embedder>>,
@@ -414,6 +443,35 @@ mod tests {
         let c = QueryEmbedCache::new(4);
         assert!(c.is_empty());
         assert!(c.get(&key("bge-small-en-v1.5", "rust")).is_none());
+    }
+
+    /// While a model loads the thread that loads it holds the embedder, so a
+    /// query must fail and not queue. A stored vector needs no model.
+    #[test]
+    fn a_query_does_not_wait_for_a_loading_model() {
+        let c = Arc::new(QueryEmbedCache::new(4));
+        let model = "bge-small-en-v1.5";
+        let dir = tempfile::tempdir().unwrap();
+        let embedder = Embedder::deferred_ipc(model, dir.path().to_path_buf(), 19).unwrap();
+        let embedder = Arc::new(Mutex::new(embedder));
+        embedder_model_name(&embedder);
+        c.put(key(model, "known"), vec![1.0]);
+        assert!(!c.is_starting(model));
+
+        let loading = c.model_starts(model);
+        assert!(c.is_starting(model));
+        assert!(!c.is_starting("bge-large-en-v1.5"));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let held = embedder.lock().unwrap();
+        let known = rt.block_on(embed_query(&c, &embedder, "known"));
+        assert!(known.unwrap().cache_hit);
+        let new = rt.block_on(embed_query(&c, &embedder, "new"));
+        let err = new.err().unwrap().to_string();
+        assert!(err.contains("still loading"), "{err}");
+        drop(held);
+
+        drop(loading);
+        assert!(!c.is_starting(model));
     }
 
     #[test]

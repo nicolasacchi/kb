@@ -9,6 +9,9 @@
 //   `file`              — the file-scope composer
 //   `compose:<anchor>`  — the routed-anchor composer, `<anchor>` a stable
 //                         serialization of the clicked Anchor (below)
+//   `<slot>#meta`       — what a new comment carries beside its text (the
+//                         private flag, the tags), as JSON. A private note's
+//                         text must never come back without its flag.
 //   `reply:<commentId>` — a comment's reply composer. Deliberately the
 //                         SAME slot for CommentRow's inline reply box and
 //                         CommentModal's reply box: both are "the draft
@@ -157,6 +160,9 @@ export type DraftState = {
   /// Reset to "" and drop the persisted copy immediately — call on a
   /// successful submit or a confirmed discard.
   clear: () => void;
+  /// Put back a text whose submit failed after `clear()`: into the slot it was
+  /// typed in, on screen only while that slot still is. Text typed since wins.
+  restore: (v: string) => void;
 };
 
 /// `slot === null` disables persistence entirely (e.g. a composer with no
@@ -180,6 +186,8 @@ export function useDraft(
     text: string;
   } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
 
   const flush = useCallback(() => {
     if (timerRef.current) {
@@ -231,5 +239,16 @@ export function useDraft(
     if (slot !== null) clearDraft(kb, artifactId, slot);
   }, [kb, artifactId, slot]);
 
-  return { text, setText, clear };
+  const restore = useCallback(
+    (v: string) => {
+      if (slot === null || !v) return;
+      const live = hydratedKeyRef.current === `${kb}:${artifactId}:${slot}`;
+      if ((live ? textRef.current : readDraft(kb, artifactId, slot)) !== "") return;
+      writeDraft(kb, artifactId, slot, v);
+      if (live) setTextState(v);
+    },
+    [kb, artifactId, slot],
+  );
+
+  return { text, setText, clear, restore };
 }

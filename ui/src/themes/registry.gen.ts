@@ -41,7 +41,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#0e0e10",
     accent: "#8a7fff",
     ink: "#e8e6df",
-    repaired: 1,
+    repaired: 2,
   },
   {
     id: "kbc-light",
@@ -55,7 +55,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#f3f1ec",
     accent: "#6150ee",
     ink: "#1c1b19",
-    repaired: 2,
+    repaired: 3,
   },
   {
     id: "flexoki-light",
@@ -83,7 +83,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#100f0f",
     accent: "#4789c2",
     ink: "#cecdc3",
-    repaired: 7,
+    repaired: 8,
   },
   {
     id: "modus-operandi",
@@ -97,7 +97,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#ffffff",
     accent: "#0031a9",
     ink: "#000000",
-    repaired: 0,
+    repaired: 1,
   },
   {
     id: "modus-vivendi",
@@ -111,7 +111,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#000000",
     accent: "#2fafff",
     ink: "#ffffff",
-    repaired: 0,
+    repaired: 1,
   },
   {
     id: "rose-pine-dawn",
@@ -124,8 +124,8 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#faf4ed",
     accent: "#76608e",
-    ink: "#575279",
-    repaired: 23,
+    ink: "#555077",
+    repaired: 25,
   },
   {
     id: "rose-pine-moon",
@@ -167,7 +167,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#1e1e2e",
     accent: "#cba6f7",
     ink: "#cdd6f4",
-    repaired: 1,
+    repaired: 2,
   },
   {
     id: "github-light",
@@ -193,9 +193,9 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     sourceUrl: "https://github.com/primer/primitives",
     lead: false,
     bg: "#0d1117",
-    accent: "#3082f8",
+    accent: "#3284fa",
     ink: "#e6edf3",
-    repaired: 4,
+    repaired: 5,
   },
   {
     id: "github-dark-dimmed",
@@ -222,7 +222,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#e1e2e7",
     accent: "#0054b4",
-    ink: "#254ba9",
+    ink: "#1c419d",
     repaired: 29,
   },
   {
@@ -250,7 +250,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#fdf6e3",
     accent: "#627100",
-    ink: "#536169",
+    ink: "#49575f",
     repaired: 33,
   },
   {
@@ -265,7 +265,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#2d353b",
     accent: "#a7c080",
     ink: "#d3c6aa",
-    repaired: 11,
+    repaired: 12,
   },
   {
     id: "gruvbox-light",
@@ -293,7 +293,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#282828",
     accent: "#fabd2f",
     ink: "#ebdbb2",
-    repaired: 14,
+    repaired: 15,
   },
   {
     id: "nord-light",
@@ -307,7 +307,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#eceff4",
     accent: "#45648b",
     ink: "#2e3440",
-    repaired: 18,
+    repaired: 19,
   },
   {
     id: "nord",
@@ -321,7 +321,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#2e3440",
     accent: "#88c0d0",
     ink: "#d8dee9",
-    repaired: 15,
+    repaired: 16,
   },
   {
     id: "kanagawa-lotus",
@@ -334,8 +334,8 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#f2ecbc",
     accent: "#425d8f",
-    ink: "#545464",
-    repaired: 24,
+    ink: "#4c4c5c",
+    repaired: 25,
   },
   {
     id: "kanagawa-wave",
@@ -376,8 +376,8 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#282c34",
     accent: "#61afef",
-    ink: "#abb2bf",
-    repaired: 9,
+    ink: "#b4bbc8",
+    repaired: 11,
   },
   {
     id: "solarized-light",
@@ -390,7 +390,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#fdf6e3",
     accent: "#006cac",
-    ink: "#4d636a",
+    ink: "#445960",
     repaired: 28,
   },
   {
@@ -404,8 +404,8 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     lead: false,
     bg: "#002b36",
     accent: "#3f9fe8",
-    ink: "#98a9ab",
-    repaired: 28,
+    ink: "#a1b3b5",
+    repaired: 29,
   },
   {
     id: "kb-classic-dark",
@@ -419,7 +419,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#0e0e10",
     accent: "#8a7fff",
     ink: "#e8e6df",
-    repaired: 1,
+    repaired: 2,
   },
   {
     id: "kb-classic-light",
@@ -433,7 +433,7 @@ export const KBC_THEMES: readonly KbcThemeEntry[] = [
     bg: "#f3f1ec",
     accent: "#6150ee",
     ink: "#1c1b19",
-    repaired: 2,
+    repaired: 3,
   },
 ];
 

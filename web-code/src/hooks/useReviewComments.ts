@@ -272,6 +272,7 @@ export function useReviewDiffComments(
       ps: ps ?? "latest",
       byLine: indexed.byLine,
       orphansByPath: indexed.orphansByPath,
+      wholeFileByPath: indexed.wholeFileByPath,
       onCreate: (side, line, lineEnd, body, intent) =>
         createAsync({ path, side, line, lineEnd, body, intent }).then(() => undefined),
       onCreateFinding: (side, line, draft) => {

@@ -55,7 +55,7 @@ export default function KbDocsSection({
       <div
         className={`kbc-search__header${headerActive ? " is-active" : ""}`}
         data-kbc-role="header"
-        onMouseEnter={() => onHover(HEADER_ROW)}
+        onMouseMove={headerActive ? undefined : () => onHover(HEADER_ROW)}
       >
         <span className="kbc-search__header-label">{KB_DOCS_LANE_LABEL}</span>
         <span className="kbc-search__header-count">
@@ -102,7 +102,7 @@ export default function KbDocsSection({
                 data-kbc-docs-row
                 role="option"
                 aria-selected={active}
-                onMouseEnter={() => onHover(i)}
+                onMouseMove={active ? undefined : () => onHover(i)}
               >
                 {body}
               </a>

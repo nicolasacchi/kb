@@ -40,8 +40,9 @@ test.describe("chrome — repo pill + error resilience", () => {
 
   test("a nonexistent repo/file renders the honest API-error UI, not a white screen", async ({ page }) => {
     await page.goto(`${BASE}/r/does-not-exist/nope.rs`);
-    const errorHint = page.locator(".kbc-reader__hint--error");
-    await expect(errorHint).toBeVisible({ timeout: 10_000 });
+    const missing = page.locator('[data-kbc-file-state="no-repo"]');
+    await expect(missing).toBeVisible({ timeout: 10_000 });
+    await expect(missing.getByRole("link", { name: "All repos" })).toBeVisible();
     // The chrome (TopBar) survives around the error — no white screen, the
     // app shell stayed mounted.
     await expect(page.locator("[data-kbc-repopill]")).toBeVisible();

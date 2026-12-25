@@ -5,9 +5,9 @@ import { act, cleanup, render } from "@testing-library/react";
 const measure = vi.fn();
 const sizes: number[] = [];
 vi.mock("@tanstack/react-virtual", () => ({
-  useWindowVirtualizer: (o: { estimateSize: (i: number) => number }) => {
+  useVirtualizer: (o: { estimateSize: (i: number) => number }) => {
     sizes.push(o.estimateSize(0));
-    return { measure, getVirtualItems: () => [], getTotalSize: () => 0, scrollToIndex: () => {} };
+    return { measure, range: null, getVirtualItems: () => [], getTotalSize: () => 0, scrollToIndex: () => {} };
   },
 }));
 // the grid also needs a ResizeObserver (jsdom has none)

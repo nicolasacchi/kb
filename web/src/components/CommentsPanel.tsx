@@ -49,7 +49,7 @@ import { currentDaemonBase } from "../api/base";
 import { embedReviewIntoHtml, extractReviewFromHtml } from "../lib/reviewEmbed";
 import { buildCiteMarkdown } from "../lib/quote";
 import { publicView } from "../lib/publicView";
-import { stableAnchorKey, useDraft } from "../lib/drafts";
+import { stableAnchorKey, useDraft, writeDraft } from "../lib/drafts";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useReview } from "../hooks/useReview";
@@ -75,6 +75,36 @@ type Filter = "open" | "resolved" | "all";
 type ComposerMeta = { private: boolean; tags: string };
 
 const NO_META: ComposerMeta = { private: false, tags: "" };
+
+/// The composer's meta, kept with its draft (`<slot>#meta`), so a reload never
+/// brings a private note back as a public one.
+function useMetaDraft(kb: string, artifactId: string, slot: string | null) {
+  const metaSlot = slot === null ? null : `${slot}#meta`;
+  const { text, setText, clear, restore } = useDraft(kb, artifactId, metaSlot);
+  const meta = useMemo(() => parseMeta(text), [text]);
+  const setMeta = (m: ComposerMeta) => {
+    const raw = formatMeta(m);
+    setText(raw);
+    // At once, not after the typing pause: the flag must not be the part that is lost.
+    if (metaSlot !== null) writeDraft(kb, artifactId, metaSlot, raw);
+  };
+  return { meta, setMeta, clear, restore: (m: ComposerMeta) => restore(formatMeta(m)) };
+}
+
+function formatMeta(m: ComposerMeta): string {
+  return m.private || m.tags !== "" ? JSON.stringify(m) : "";
+}
+
+function parseMeta(raw: string): ComposerMeta {
+  if (raw === "") return NO_META;
+  try {
+    const v = JSON.parse(raw) as Partial<ComposerMeta> | null;
+    return { private: v?.private === true, tags: typeof v?.tags === "string" ? v.tags : "" };
+  } catch {
+    // Unreadable: the safe reading is the private one.
+    return { private: true, tags: "" };
+  }
+}
 
 /// Split a typed tag field into the raw list the daemon normalises. This is
 /// a field SPLITTER, not a slugifier: it never lowercases, never rewrites
@@ -440,21 +470,37 @@ export default function CommentsPanel({
   // keep their old names — every read site below is unchanged.
   const fileDraft = useDraft(kb, artifactId, "file");
   const draft = fileDraft.text;
-  const setDraft = fileDraft.setText;
   const composeSlot = composeAnchor
     ? `compose:${stableAnchorKey(composeAnchor)}`
     : null;
   const composeDraftStore = useDraft(kb, artifactId, composeSlot);
   const composeDraft = composeDraftStore.text;
-  const setComposeDraft = composeDraftStore.setText;
   // v0.40 TN — per-composer note meta: a lock toggle and a tag field. A
   // private comment is creatable HERE and nowhere else (no CLI verb, by
   // design — every CLI verb is agent-reachable), so both composers carry
   // the control. Two independent states, not one shared pair: the routed
   // composer is a DIFFERENT draft (a different anchor), and a note flag
   // must never ride from one to the other.
-  const [fileMeta, setFileMeta] = useState<ComposerMeta>(NO_META);
-  const [composeMeta, setComposeMeta] = useState<ComposerMeta>(NO_META);
+  const fileMetaStore = useMetaDraft(kb, artifactId, "file");
+  const fileMeta = fileMetaStore.meta;
+  const setFileMeta = fileMetaStore.setMeta;
+  const composeMetaStore = useMetaDraft(kb, artifactId, composeSlot);
+  const composeMeta = composeMetaStore.meta;
+  const setComposeMeta = composeMetaStore.setMeta;
+  // A private or tagged draft is saved again with every edit of its text, so the
+  // text can never outlive its flag (each expires on its own).
+  const setDraft = (v: string) => {
+    fileDraft.setText(v);
+    if (fileMeta !== NO_META) setFileMeta(fileMeta);
+  };
+  const setComposeDraft = (v: string) => {
+    composeDraftStore.setText(v);
+    if (composeMeta !== NO_META) setComposeMeta(composeMeta);
+  };
+  // The daemon has not answered yet: the send buttons are off.
+  const [sending, setSending] = useState(false);
+  const composeAnchorRef = useRef(composeAnchor);
+  composeAnchorRef.current = composeAnchor;
   const [exportOpen, setExportOpen] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -475,7 +521,7 @@ export default function CommentsPanel({
   // second fetch (staleTime: Infinity, the entry is already populated by
   // the parent's call). `file`/`loading`/`error`/the other mutations still
   // come from the parent as props, unchanged.
-  const { setVerdict } = useReview(kb, artifactId);
+  const { setVerdict, refetch } = useReview(kb, artifactId);
   function handleSetVerdict(v: { state: VerdictState; note?: string } | null) {
     void setVerdict(v).catch(() => toast.err("Couldn't save verdict"));
   }
@@ -519,6 +565,7 @@ export default function CommentsPanel({
   const attach = useMemo(() => ({ kb, id: artifactId }), [kb, artifactId]);
 
   const counts = useMemo(() => countByStatus(file.comments), [file.comments]);
+  const shownCount = (f: Filter) => (f === "all" ? file.comments.length : counts[f]);
   const grouped = useMemo(
     () => groupByFile(filterComments(file.comments, filter)),
     [file.comments, filter],
@@ -558,36 +605,58 @@ export default function CommentsPanel({
     body: string,
     attachmentIds?: string[],
     meta: ComposerMeta = NO_META,
-  ) {
-    const text = body.trim();
-    if (!text && !(attachmentIds && attachmentIds.length > 0)) return;
-    void onAddComment(anchor, text, {
+  ): Promise<boolean> {
+    return onAddComment(anchor, body.trim(), {
       attachmentIds,
       ...createMeta(meta),
-    }).catch(() => toast.err("Couldn't add comment"));
+    }).then(
+      () => true,
+      () => {
+        toast.err("Couldn't add the comment. It is back in the box: try again.");
+        return false;
+      },
+    );
   }
 
+  // The box empties at once; if the comment could not be added, the text, the
+  // flag and the files are still there (the files are only let go on success).
   function addFileScope() {
+    if (sending) return;
     if (!draft.trim() && fileScopeAtt.attachmentIds.length === 0) return;
-    addComment({ kind: "file" }, draft, fileScopeAtt.attachmentIds, fileMeta);
+    const [text, meta] = [draft, fileMeta];
+    setSending(true);
     fileDraft.clear();
-    fileScopeAtt.reset();
-    setFileMeta(NO_META);
+    fileMetaStore.clear();
+    void addComment({ kind: "file" }, text, fileScopeAtt.attachmentIds, meta).then((ok) => {
+      setSending(false);
+      if (ok) {
+        fileScopeAtt.reset();
+      } else {
+        fileMetaStore.restore(meta);
+        fileDraft.restore(text);
+      }
+    });
   }
 
   function addRoutedComment() {
-    if (!composeAnchor) return;
+    if (!composeAnchor || sending) return;
     if (!composeDraft.trim() && composeAtt.attachmentIds.length === 0) return;
-    addComment(
-      composeAnchor,
-      composeDraft,
-      composeAtt.attachmentIds,
-      composeMeta,
-    );
+    const [anchor, text, meta] = [composeAnchor, composeDraft, composeMeta];
+    setSending(true);
     composeDraftStore.clear();
-    composeAtt.reset();
-    setComposeMeta(NO_META);
-    onCloseCompose?.();
+    composeMetaStore.clear();
+    void addComment(anchor, text, composeAtt.attachmentIds, meta).then((ok) => {
+      setSending(false);
+      if (!ok) {
+        composeMetaStore.restore(meta);
+        composeDraftStore.restore(text);
+        return;
+      }
+      // Another place may have been chosen meanwhile: that composer stays.
+      if (composeAnchorRef.current !== anchor) return;
+      composeAtt.reset();
+      onCloseCompose?.();
+    });
   }
 
   // Discard the routed composer, confirming first if there's unsaved text.
@@ -602,6 +671,7 @@ export default function CommentsPanel({
     )
       return;
     composeDraftStore.clear();
+    composeMetaStore.clear();
     composeAtt.reset();
     onCloseCompose?.();
   }
@@ -672,11 +742,13 @@ export default function CommentsPanel({
     author: "you" | "claude",
     body: string,
     attachmentIds?: string[],
-  ) {
-    const text = body.trim();
-    if (!text && !(attachmentIds && attachmentIds.length > 0)) return;
-    void onAddReply(commentId, author, text, { attachmentIds }).catch(() =>
-      toast.err("Couldn't add reply"),
+  ): Promise<boolean> {
+    return onAddReply(commentId, author, body.trim(), { attachmentIds }).then(
+      () => true,
+      () => {
+        toast.err("Couldn't add the reply. It is back in the box: try again.");
+        return false;
+      },
     );
   }
 
@@ -703,6 +775,16 @@ export default function CommentsPanel({
   const modalComment = modalId
     ? file.comments.find((c) => c.id === modalId) ?? null
     : null;
+  // An empty list says where the comments are, else how to make one.
+  const emptyTitle = `no ${filter === "all" ? "" : `${filter} `}comments`;
+  const other: Filter = filter === "open" ? "resolved" : "open";
+  const elsewhere =
+    filter !== "all" && counts[other] > 0
+      ? { label: `Show ${other} (${counts[other]})`, onClick: () => setFilter(other), key: "other" }
+      : null;
+  const howTo = onRequestFlash
+    ? "Select some text in the page to comment on it, or write about the whole page above."
+    : "Write about the whole page above.";
   // W1.reader — same title fallback as buildClaudePrompt/buildMarkdown below.
   const docTitle = file.artifact.title || file.artifact.id;
 
@@ -723,10 +805,13 @@ export default function CommentsPanel({
                 className={`cp__filter-btn ${filter === f ? "is-active" : ""}`}
                 onClick={() => setFilter(f)}
               >
-                {f}{" "}
-                <span className="cp__filter-n">
-                  {f === "all" ? file.comments.length : counts[f]}
-                </span>
+                {f}
+                {shownCount(f) > 0 && (
+                  <>
+                    {" "}
+                    <span className="cp__filter-n">{shownCount(f)}</span>
+                  </>
+                )}
               </button>
             ))}
           </div>
@@ -767,7 +852,8 @@ export default function CommentsPanel({
               className={`cp__filter-btn ${filter === f ? "is-active" : ""}`}
               onClick={() => setFilter(f)}
             >
-              {f} ({f === "all" ? file.comments.length : counts[f]})
+              {f}
+              {shownCount(f) > 0 && ` (${shownCount(f)})`}
             </button>
           ))}
         </div>
@@ -832,7 +918,10 @@ export default function CommentsPanel({
 
       {error && (
         <div className="cp__banner cp__banner--err" role="alert">
-          {error}
+          {error}{" "}
+          <button type="button" className="cp__banner-retry" onClick={refetch}>
+            Try again
+          </button>
         </div>
       )}
       {loading &&
@@ -909,7 +998,8 @@ export default function CommentsPanel({
                   !(
                     (!composeDraft.trim() &&
                       composeAtt.attachmentIds.length === 0) ||
-                    composeAtt.uploading
+                    composeAtt.uploading ||
+                    sending
                   )
                 }
                 meta={composeMeta}
@@ -959,7 +1049,8 @@ export default function CommentsPanel({
               disabled={
                 (!composeDraft.trim() &&
                   composeAtt.attachmentIds.length === 0) ||
-                composeAtt.uploading
+                composeAtt.uploading ||
+                sending
               }
             >
               add comment
@@ -988,12 +1079,13 @@ export default function CommentsPanel({
               renderPreview={(v) => (
                 <CommentBody body={v} kb={kb} id={artifactId} />
               )}
-              sendLabel="add file-scope"
+              sendLabel="add comment"
               sendClassName="cp__file-scope-btn"
               canSend={
                 !(
                   (!draft.trim() && fileScopeAtt.attachmentIds.length === 0) ||
-                  fileScopeAtt.uploading
+                  fileScopeAtt.uploading ||
+                  sending
                 )
               }
               meta={fileMeta}
@@ -1032,10 +1124,11 @@ export default function CommentsPanel({
             onClick={addFileScope}
             disabled={
               (!draft.trim() && fileScopeAtt.attachmentIds.length === 0) ||
-              fileScopeAtt.uploading
+              fileScopeAtt.uploading ||
+              sending
             }
           >
-            add file-scope
+            add comment
           </button>
             </>
           )}
@@ -1047,12 +1140,21 @@ export default function CommentsPanel({
           (isMobile ? (
             <StateCard
               kind="empty"
-              title={`no ${filter === "all" ? "" : `${filter} `}comments`}
+              title={emptyTitle}
+              reason={elsewhere ? undefined : howTo}
+              actions={elsewhere ? [elsewhere] : undefined}
               size="inline"
             />
           ) : (
             <div className="cp__empty">
-              no {filter === "all" ? "" : filter} comments
+              <p>{emptyTitle}</p>
+              {elsewhere ? (
+                <button type="button" className="cp__empty-act" onClick={elsewhere.onClick}>
+                  {elsewhere.label}
+                </button>
+              ) : (
+                <p className="cp__empty-how">{howTo}</p>
+              )}
             </div>
           ))}
         {grouped.map(({ file: gf, label, items }) => (
@@ -1523,11 +1625,12 @@ function CommentRow({
   /// v0.40 TN — PATCH /meta with a raw tag list; resolves to the server's
   /// EFFECTIVE values, which the editor renders verbatim.
   onSaveTags: (tags: string[]) => Promise<CommentMetaResult>;
+  /// Resolves to whether the reply was added.
   onReply: (
     author: "you" | "claude",
     body: string,
     attachmentIds?: string[],
-  ) => void;
+  ) => Promise<boolean>;
   onChoose: (body: string, resolve: boolean) => void;
   onExpand: () => void;
   onOpenImage: (url: string, alt: string) => void;
@@ -1568,15 +1671,25 @@ function CommentRow({
   // v0.34 W — detach only own content (user-stamped ownership, not role).
   const canDetach = canEditComment(comment, me, operator);
 
+  const [replySending, setReplySending] = useState(false);
   const canSendReply =
     (replyBody.trim().length > 0 || replyAtt.attachmentIds.length > 0) &&
-    !replyAtt.uploading;
+    !replyAtt.uploading &&
+    !replySending;
   const sendReply = () => {
     if (!canSendReply) return;
-    onReply(replyAuthor, replyBody, replyAtt.attachmentIds);
+    const text = replyBody;
+    setReplySending(true);
     replyDraft.clear();
-    replyAtt.reset();
-    setReplyOpen(false);
+    void onReply(replyAuthor, text, replyAtt.attachmentIds).then((ok) => {
+      setReplySending(false);
+      if (!ok) {
+        replyDraft.restore(text);
+        return;
+      }
+      replyAtt.reset();
+      setReplyOpen(false);
+    });
   };
 
   // Scroll into view when this row becomes active (page marker clicked).
@@ -1891,6 +2004,15 @@ function CommentRow({
           ]}
         />
       </div>
+      )}
+      {!replyOpen && !replySending && replyBody.trim() !== "" && (
+        <button
+          type="button"
+          className="cp__unsent"
+          onClick={() => setReplyOpen(true)}
+        >
+          Unsent reply: continue
+        </button>
       )}
       {tagsOpen && (
         <div className="cp__tags-editor">

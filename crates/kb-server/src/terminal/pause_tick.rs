@@ -441,6 +441,7 @@ async fn build_facts(
             // A message that goes by itself when the agent is done is a draft
             // too, and a pause would end it unsent.
             draft_queued: draft || state.terminals.when_done.waits_for(&t.id),
+            viewed: t.viewers.is_some_and(|n| n > 0),
             keep_running: v.is_kept(&t.id),
             paused_or_pausing: planned.contains(&t.id)
                 || pause::is_busy(state, &t.id)
@@ -449,6 +450,10 @@ async fn build_facts(
             since_resume_secs: v
                 .get(&t.id)
                 .and_then(|r| r.resumed_at)
+                .map(|at| (now - at).max(0)),
+            since_refusal_secs: v
+                .get(&t.id)
+                .and_then(|r| r.refused_at)
                 .map(|at| (now - at).max(0)),
             resume_ok,
             anon_bytes: t.anon_bytes().unwrap_or(0),
@@ -605,6 +610,15 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
         }
     }
 
+    // Read before the plan: a pause that finishes in between is then already
+    // counted by the monitor when its plan is gone.
+    let already = state
+        .terminals
+        .pause
+        .planned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
     let recent = view(state).recent_policy_acts(now, policy::RATE_WINDOW_SECS);
     let (plan, ranked) = {
         let m = state
@@ -656,13 +670,6 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     else {
         return;
     };
-    let already = state
-        .terminals
-        .pause
-        .planned
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .len();
     if already > 0 {
         // One at a time: the settle gap is the point.
         return;
@@ -682,7 +689,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
                     .monitor
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .note_act(now, false);
+                    .note_act(now);
                 state.bus.emit(
                     "term.pause",
                     events::term_pause_payload(&id, "would", Some("policy"), None, None),
@@ -712,7 +719,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
                 .monitor
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .note_act(now, true);
+                .note_act(now);
             state.bus.emit(
                 "term.pause",
                 events::term_pause_payload(&id, "planned", Some("policy"), Some(deadline), None),
@@ -762,5 +769,35 @@ mod tests {
         change(&state, &slug, None, written).await.unwrap();
         let facts = build_facts(&state, &mem, now_unix(), &params).await;
         assert_eq!(vetoes(facts), [false, false]);
+    }
+
+    #[tokio::test]
+    async fn the_facts_carry_viewers_and_the_last_refused_policy_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "pause"));
+        let state = Arc::new(KbHandles::new("pause".into(), paths, chrono::Utc::now()));
+        let now = now_unix();
+        let mut refused = Row::new(Kind::PauseFailed, "refused1", now - 30);
+        refused.by = Some(TermEndedBy::Policy);
+        pause::append(&state, refused).await.unwrap();
+        let mem: MemoryReply = serde_json::from_value(serde_json::json!({"terms": [
+            {"id": "refused1", "viewers": 0},
+            {"id": "watched1", "viewers": 2},
+            {"id": "oldrun01"},
+        ]}))
+        .unwrap();
+        let facts = build_facts(&state, &mem, now, &Params::default()).await;
+        let read: Vec<_> = facts
+            .iter()
+            .map(|f| (f.id.as_str(), f.viewed, f.since_refusal_secs))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("refused1", false, Some(30)),
+                ("watched1", true, None),
+                ("oldrun01", false, None),
+            ]
+        );
     }
 }

@@ -6,8 +6,10 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
 import type { CorkboardEntry } from "../api/client";
-import EmptyState from "../components/EmptyState";
+import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { StateCard } from "@kb/ui/StateCard";
 
 // v0.10 K3 — /anchors view. Replaces the dedicated /stale-anchors
 // route (which now permanent-redirects here with ?filter=stale).
@@ -31,11 +33,10 @@ export default function AnchorsRoute() {
     <div className="anchors-view">
       <header className="anchors-view__head">
         <h1 className="anchors-view__title">Anchors</h1>
-        <nav className="anchors-view__tabs" role="tablist" aria-label="anchor filter">
+        <div className="anchors-view__tabs" role="group" aria-label="anchor filter">
           <button
             type="button"
-            role="tab"
-            aria-selected={filter === "all"}
+            aria-pressed={filter === "all"}
             className={filter === "all" ? "is-on" : ""}
             onClick={() => {
               const next = new URLSearchParams(params);
@@ -47,9 +48,8 @@ export default function AnchorsRoute() {
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={filter === "stale"}
-            className={`anchors-view__tab-stale ${filter === "stale" ? "is-on" : ""}`}
+            aria-pressed={filter === "stale"}
+            className={filter === "stale" ? "is-on" : ""}
             onClick={() => {
               const next = new URLSearchParams(params);
               next.set("filter", "stale");
@@ -58,7 +58,7 @@ export default function AnchorsRoute() {
           >
             Stale
           </button>
-        </nav>
+        </div>
       </header>
 
       {filter === "all" ? <AllPanel /> : <StalePanel />}
@@ -69,22 +69,38 @@ export default function AnchorsRoute() {
 // --- All panel — the corkboard ---------------------------------------------
 
 function AllPanel() {
-  const { anchors, loading, error, unpin } = useAnchors();
-  if (loading) return <div className="anchors-view__empty">loading…</div>;
-  if (error) return <div className="anchors-view__empty">recall failed: {error}</div>;
+  const { anchors, loading, error, pin, unpin, refresh } = useAnchors();
+  if (loading) return <LoadingRows rows={5} rowHeight="40px" label="Loading anchors" />;
+  if (error)
+    return (
+      <StateCard
+        kind="degraded"
+        title="The anchors could not be loaded"
+        reason={error}
+        actions={[{ label: "Try again", onClick: refresh }]}
+      />
+    );
   if (anchors.length === 0) {
     return (
-      <EmptyState
+      <StateCard
+        kind="empty"
         icon={<Icon.Anchor />}
-        title="no anchored artifacts yet"
-        hint="Click ⚓ on a card or in a preview's inspector to pin an artifact here for fast return."
+        title="No anchored documents yet"
+        reason="Open a document and choose Anchor in its menu: it stays here for a fast return."
       />
     );
   }
+  const remove = (a: CorkboardEntry) => {
+    void unpin(a.kb, a.artifact_id);
+    toast.ok(`Unpinned \u201c${a.title ?? a.artifact_id}\u201d`, {
+      label: "Undo",
+      onClick: () => void pin(a.kb, a.artifact_id),
+    });
+  };
   return (
     <ul className="anchors-view__list">
       {anchors.map((a) => (
-        <AnchorRow key={`${a.kb}:${a.artifact_id}`} entry={a} onUnpin={() => unpin(a.kb, a.artifact_id)} />
+        <AnchorRow key={`${a.kb}:${a.artifact_id}`} entry={a} onUnpin={() => remove(a)} />
       ))}
     </ul>
   );
@@ -100,22 +116,26 @@ function AnchorRow({
   const orphan = !entry.source_relative;
   const inner = (
     <>
-      <span className="anchors-view__kb">{entry.kb}</span>
-      <span className="anchors-view__sep">·</span>
-      <span className="anchors-view__title-text">
-        {entry.title ?? entry.artifact_id}
+      <span className="anchors-view__title-text">{entry.title ?? entry.artifact_id}</span>
+      <span className="anchors-view__meta">
+        {orphan && <span className="anchors-view__gone">no longer in the kb</span>}
+        <span className="anchors-view__kb">{entry.kb}</span>
+        {entry.folder !== undefined && entry.folder.length > 0 && (
+          <span className="anchors-view__folder" title={entry.folder}>
+            {entry.folder}
+          </span>
+        )}
+        <span className="anchors-view__age" title="anchored since">
+          {relativeAge(entry.created_at)}
+        </span>
       </span>
-      {entry.folder !== undefined && entry.folder.length > 0 && (
-        <span className="anchors-view__folder">{entry.folder}</span>
-      )}
-      <span className="anchors-view__age">{relativeAge(entry.created_at)}</span>
     </>
   );
   return (
     <li className={`anchors-view__row ${orphan ? "is-orphan" : ""}`}>
       {orphan ? (
         // Artifact left lance — the SPA can't deep-link; show the row
-        // greyed out as a tombstone so the user can clean it up.
+        // as a tombstone, in words, so the user can clean it up.
         <span className="anchors-view__row-link">{inner}</span>
       ) : (
         <Link
@@ -145,33 +165,44 @@ function AnchorRow({
 // --- Stale panel — legacy stale-comment-anchors dashboard ------------------
 
 function StalePanel() {
-  const stale = useStaleAnchors();
+  const { stale, loading, error, reload } = useStaleAnchors();
   const grouped = useMemo(() => groupByArtifact(stale), [stale]);
   if (stale.length === 0) {
+    if (loading) return <LoadingRows rows={5} rowHeight="40px" label="Loading stale anchors" />;
+    if (error)
+      return (
+        <StateCard
+          kind="degraded"
+          title="The stale anchors could not be loaded"
+          reason={error}
+          actions={[{ label: "Try again", onClick: reload }]}
+        />
+      );
     return (
-      <EmptyState
-        title="no stale anchors this session"
-        hint="This populates live as the indexer emits comment.anchor_stale events — usually right after a reindex moved or renamed a commented section."
+      <StateCard
+        kind="empty"
+        icon={<Icon.Anchor />}
+        title="No stale anchors"
+        reason="Every comment still finds the text it was written on. When a document changes and a comment loses its place, it shows up here."
       />
     );
   }
   return (
     <div className="anchors-view__stale">
       <p className="anchors-view__stale-count">
-        {stale.length} stale comment anchor{stale.length === 1 ? "" : "s"} across{" "}
-        {grouped.length} artifact{grouped.length === 1 ? "" : "s"}
+        {stale.length} comment{stale.length === 1 ? " has" : "s have"} lost {stale.length === 1 ? "its" : "their"} place
+        in {grouped.length} document{grouped.length === 1 ? "" : "s"}. Open one to see its comments.
       </p>
       <ol className="anchors-view__stale-list">
         {grouped.map(({ kb, artifactId, sourceRelative, anchors }) => {
           const inner = (
             <>
-              <span className="anchors-view__kb">{kb}</span>
-              <span className="anchors-view__sep">·</span>
-              <span className="anchors-view__title-text">
-                {sourceRelative ?? artifactId}
-              </span>
-              <span className="anchors-view__badge anchors-view__badge--warn">
-                {anchors.length} stale
+              <span className="anchors-view__title-text">{sourceRelative ?? artifactId}</span>
+              <span className="anchors-view__meta">
+                <span className="anchors-view__kb">{kb}</span>
+                <span className="anchors-view__badge anchors-view__badge--warn">
+                  {anchors.length} stale
+                </span>
               </span>
             </>
           );
@@ -179,7 +210,7 @@ function StalePanel() {
             <li key={`${kb}:${artifactId}`} className="anchors-view__row">
               {sourceRelative ? (
                 <Link
-                  to={artifactHref(kb, sourceRelative)}
+                  to={artifactHref(kb, sourceRelative, { panel: "comments" })}
                   className="anchors-view__row-link"
                 >
                   {inner}

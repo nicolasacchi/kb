@@ -19,7 +19,7 @@ test("phone: add, reply, resolve, reopen and delete (with the confirm modal) a c
   // Add.
   const body = `ph2-toolsb-${Date.now()}`;
   await panel.getByRole("textbox", { name: "file-scope comment" }).fill(body);
-  await panel.getByRole("button", { name: "add file-scope" }).click();
+  await panel.getByRole("button", { name: "add comment" }).click();
   const row = panel.locator(".cp__row", { hasText: body });
   await expect(row).toBeVisible({ timeout: 5_000 });
 

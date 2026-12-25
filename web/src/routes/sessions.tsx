@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { WorklogTabs } from "../components/nav/SectionTabs";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
@@ -16,7 +16,7 @@ import {
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { StateCard } from "@kb/ui/StateCard";
 import LiveSessionsNowBand from "../components/LiveSessionsNowBand";
-import type { PresenceLiveSet } from "../lib/sessionPresence";
+import type { PresenceLiveSet, SessionPresence } from "../lib/sessionPresence";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useNowTick } from "../hooks/useNowTick";
@@ -24,6 +24,8 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { Notice } from "@kb/ui/Notice";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
@@ -31,6 +33,10 @@ import { openTermParam } from "../lib/termId";
 import { ContinueInTerminal, useContinueEligible } from "../components/ContinueInTerminal";
 import { IconLink } from "../components/sessions/IconLink";
 import { MetaLine } from "../components/sessions/MetaLine";
+import { SessionProse } from "../components/sessions/SessionProse";
+import { useRowRoving } from "../hooks/useRowRoving";
+import { plainMarkdown } from "../lib/plainMarkdown";
+import { apartHints, apartKey, sessionApartHints } from "../lib/sessionApart";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
@@ -46,6 +52,7 @@ import {
   saveThreadAsList,
   type CommitOut,
   type DecisionOut,
+  type EvidenceVerdict,
   type ProjectOut,
   type RecollectSessionOut,
   type ResearchOut,
@@ -85,7 +92,6 @@ import {
 import {
   commitBadge,
   decisionBadge,
-  errorBadge,
   harnessGlyph,
   outcomeLine,
   substanceBadge,
@@ -264,7 +270,7 @@ export default function SessionsRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { rows, loading, loadingMore, fetching, error, loadMore, hasMore } = useSessions(
+  const { rows, loading, loadingMore, fetching, error, refresh, loadMore, hasMore } = useSessions(
     folder || undefined,
     query || undefined,
     true,
@@ -404,7 +410,6 @@ export default function SessionsRoute() {
   useDocumentTitle("Sessions");
 
   const focused = params.get("focus");
-  const selected = rows.find((r) => r.session_id === focused) ?? null;
 
   const selectFolder = (next: string) => {
     const p = new URLSearchParams(params);
@@ -436,13 +441,46 @@ export default function SessionsRoute() {
     research,
     comments,
     loading: detailLoading,
-  } = useSessionDetail(selected?.session_id ?? null);
+  } = useSessionDetail(focused);
+  // The row in the list when it is loaded. A link to an older session (the back link of its page, a thread, a
+  // search hit) names one the list has not loaded: its own record stands in, so the details still open.
+  const selected: SessionRow | null =
+    rows.find((r) => r.session_id === focused) ??
+    (detail !== null && detail.session_id === focused ? detail : null);
 
   const select = (sid: string | null) => {
     const next = new URLSearchParams(params);
     if (sid) next.set("focus", sid);
     else next.delete("focus");
     setParams(next, { replace: true });
+  };
+
+  // Desktop: closing the details gives the list its width back (below 1200px) and the keyboard its row.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const closeRail = () => {
+    const sid = focused;
+    select(null);
+    Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-session-id]") ?? [])
+      .find((el) => el.dataset.sessionId === sid)
+      ?.querySelector<HTMLElement>(".kb-ses__row-btn")
+      ?.focus();
+  };
+  const onDeskKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key !== "Escape" || e.defaultPrevented || focused === null) return;
+    // A field owns its own Escape, and a key pressed in a layer drawn elsewhere (a menu, a dialog) belongs to it.
+    const t = e.target as HTMLElement;
+    if (!e.currentTarget.contains(t) || t.closest('input, textarea, select, [role="dialog"], [role="menu"], .kb-info')) return;
+    e.preventDefault();
+    closeRail();
+  };
+
+  const clearNarrowing = () => {
+    clearTimeout(searchTimer.current ?? undefined);
+    setDraft("");
+    const p = new URLSearchParams(params);
+    for (const k of ["q", "folder", "project", "harness", "substance", "focus"]) p.delete(k);
+    saveHideSessionsTrivial(false);
+    setParams(p, { replace: true });
   };
 
   // PH2-SES-A - the mobile sheet is `@kb/ui/Sheet`, which owns the body scroll lock, Esc, scrim tap and the
@@ -500,20 +538,38 @@ export default function SessionsRoute() {
       .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
       .map(([bucket, rs]) => ({ bucket, rows: rs }));
   }, [rows]);
+  const apart = useMemo(() => sessionApartHints(rows), [rows]);
+
+  // The rows are memoised: they get handlers whose identity never changes, which reach the current ones.
+  const actsNow = useRef<RowActs>({ select, prefetch, cancelPrefetch });
+  actsNow.current = { select, prefetch, cancelPrefetch };
+  const acts = useMemo<RowActs>(
+    () => ({
+      select: (sid) => actsNow.current.select(sid),
+      prefetch: (sid) => actsNow.current.prefetch(sid),
+      cancelPrefetch: () => actsNow.current.cancelPrefetch(),
+    }),
+    [],
+  );
 
   const activeProject = project
     ? projects.find((p) => p.project === project)
     : null;
 
+  // A count is printed once it is known, never a 0 that means "not read yet"; "50+" when older ones can be loaded.
+  const viewLoading =
+    view === "threads" ? threadsLoading : view === "work" ? workLoading : view === "projects" ? projectsLoading : loading;
   const countLabel = searching
     ? "searching…"
-    : view === "threads"
-      ? `${threads.length} ${threads.length === 1 ? "thread" : "threads"}`
-      : view === "work"
-        ? `${work.groups.length} ${work.groups.length === 1 ? "piece of work" : "pieces of work"}`
-        : view === "projects"
-          ? `${projects.length} ${projects.length === 1 ? "project" : "projects"}`
-          : `${rows.length} ${rows.length === 1 ? "session" : "sessions"}`;
+    : viewLoading
+      ? "loading…"
+      : view === "threads"
+        ? `${threads.length} ${threads.length === 1 ? "thread" : "threads"}`
+        : view === "work"
+          ? `${work.groups.length} ${work.groups.length === 1 ? "piece of work" : "pieces of work"}`
+          : view === "projects"
+            ? `${projects.length} ${projects.length === 1 ? "project" : "projects"}`
+            : `${rows.length}${hasMore ? "+" : ""} ${rows.length === 1 ? "session" : "sessions"}`;
   const viewControl = (v: "list" | "threads" | "projects" | "work"): Control => ({
     id: `view-${v}`,
     label: v,
@@ -535,34 +591,23 @@ export default function SessionsRoute() {
   // no resolved project. DK-SESS-A: a phone draws it below the count line as before; a desktop folds it into the
   // meta line.
   const projectStatsEl: ReactNode = activeProject ? (
-          <div className="kb-ses__project" data-testid="sessions-project-stats">
+          <div className="kb-ses__project" data-testid="sessions-project-stats" title={rollupWords(activeProject)}>
             <strong className="kb-ses__project-name" title={activeProject.project}>
               {activeProject.label}
-            </strong>
+            </strong>{" "}
             <span className="kb-ses__project-stats">
-              {activeProject.count} sessions ·{" "}
-              {projectSpan(activeProject.earliest, activeProject.latest)} ·{" "}
-              {activeProject.edited_total} files edited ·{" "}
-              {formatTokens(activeProject.token_total)} tok
-              {commitBadge(activeProject.commit_total) && (
-                <> · {commitBadge(activeProject.commit_total)}</>
-              )}
-              {errorBadge(activeProject.error_sessions) && (
-                <> · {errorBadge(activeProject.error_sessions)}</>
-              )}
+              {rollupWords(activeProject)}
+              {activeProject.error_sessions > 0 && ` · ${activeProject.error_sessions} with errors`}
             </span>
           </div>
         ) : (
           activeFolder && (
-            <div className="kb-ses__project" data-testid="sessions-project-stats">
+            <div className="kb-ses__project" data-testid="sessions-project-stats" title={rollupWords(activeFolder)}>
               <strong className="kb-ses__project-name" title={activeFolder.folder}>
                 {activeFolder.label}
-              </strong>
+              </strong>{" "}
               <span className="kb-ses__project-stats">
-                {activeFolder.count} sessions ·{" "}
-                {projectSpan(activeFolder.earliest, activeFolder.latest)} ·{" "}
-                {activeFolder.edited_total} files edited ·{" "}
-                {formatTokens(activeFolder.token_total)} tok
+                {rollupWords(activeFolder)}
               </span>
             </div>
           )
@@ -653,9 +698,17 @@ export default function SessionsRoute() {
     }),
   }));
 
+  // `data-rail` tells the stylesheet whether the details column has something to show: in a narrow window an
+  // empty one gives its width to the list. Not `<main>`: the app shell already is the page's one main landmark.
   return (
-    <div className="kb-ses" data-testid="sessions-view">
-      <main className="kb-ses__main">
+    <div
+      ref={rootRef}
+      className="kb-ses"
+      data-testid="sessions-view"
+      data-rail={focused === null ? "empty" : "open"}
+      onKeyDown={isMobile ? undefined : onDeskKey}
+    >
+      <div className="kb-ses__main">
         {isMobile && <WorklogTabs />}
         {isMobile ? (
           <>
@@ -739,6 +792,7 @@ export default function SessionsRoute() {
               {view === "list" && rows.length > 0 && (
                 <span data-testid="sessions-presence-strip" title={PRESENCE_STRIP_TITLE}>
                   {" · "}
+                  <PresenceStripMark live={listPresenceSummary.live} active={listPresenceSummary.active} />
                   {presenceStripLabel(listPresenceSummary)}
                 </span>
               )}
@@ -834,12 +888,15 @@ export default function SessionsRoute() {
             {countLabel}
           </span>
           {view === "list" && rows.length > 0 && (
-            <span className="kb-ses__presence-strip" data-testid="sessions-presence-strip" title={PRESENCE_STRIP_TITLE}>
-              {presenceStripLabel(listPresenceSummary)}
+            <span className="kb-ses__strip">
+              <PresenceStripMark live={listPresenceSummary.live} active={listPresenceSummary.active} />
+              <span className="kb-ses__presence-strip" data-testid="sessions-presence-strip" title={PRESENCE_STRIP_TITLE}>
+                {presenceStripLabel(listPresenceSummary)}
+              </span>
             </span>
           )}
           {view !== "projects" && (
-            <SessionsActivityStrip folder={folder} project={project} onSelectFolder={selectFolder} meta />
+            <SessionsActivityStrip folder={folder} project={project} onSelectFolder={selectFolder} />
           )}
           {projectStatsEl}
         </MetaLine>
@@ -853,11 +910,26 @@ export default function SessionsRoute() {
             `folder=` link with no resolved project. */}
         {isMobile && projectStatsEl}
 
-        {error && (
-          <div className="kb-ses__empty kb-ses__empty--err">
-            failed to load: {error}
-          </div>
-        )}
+        {error &&
+          (rows.length === 0 ? (
+            <StateCard
+              kind="degraded"
+              title="Could not load the sessions"
+              reason={error}
+              actions={[{ label: "Try again", onClick: refresh, key: "sessions-retry" }]}
+            />
+          ) : (
+            <Notice
+              tone="warn"
+              actions={
+                <button type="button" className="kb-ses__more-btn" onClick={refresh}>
+                  Try again
+                </button>
+              }
+            >
+              The list could not be refreshed. It shows what was read before.
+            </Notice>
+          ))}
 
         {/* W3.C/P6 — the projects home: a card per registry entry /
             auto-project, entered via the view toggle or the project pill. */}
@@ -877,9 +949,7 @@ export default function SessionsRoute() {
             threads={threads}
             loading={threadsLoading}
             focused={focused}
-            onSelect={select}
-            onPrefetch={prefetch}
-            onCancelPrefetch={cancelPrefetch}
+            acts={acts}
             presenceSet={presenceSet}
             now={now}
           />
@@ -902,42 +972,34 @@ export default function SessionsRoute() {
               terminalAdmitted={identity?.terminal_admitted === true}
               fetchError={liveError}
             />
-            {loading && <div className="kb-ses__empty">loading…</div>}
-            {!loading && !error && rows.length === 0 && (
-              <EmptyState
-                icon={<Icon.Terminal />}
-                title="no sessions yet"
-                hint="Sessions appear once a transcript lands in a memory-scope corpus (the kb-capture Stop hook)."
-              />
-            )}
+            {loading && <LoadingRows rows={8} rowHeight={isMobile ? "56px" : "80px"} label="Loading sessions" />}
+            {!loading &&
+              !error &&
+              rows.length === 0 &&
+              (query || folder || project || harness || hideTrivial ? (
+                <EmptyState
+                  icon={<Icon.Filter />}
+                  title="no sessions match"
+                  hint="The search and the filters above leave nothing to show."
+                  action={{ label: "Clear search and filters", onClick: clearNarrowing }}
+                />
+              ) : (
+                <EmptyState
+                  icon={<Icon.Terminal />}
+                  title="no sessions yet"
+                  hint="Sessions appear once a transcript lands in a memory-scope corpus (the kb-capture Stop hook)."
+                />
+              ))}
             {!loading && rows.length > 0 && (
-              <>
-                <div className="kb-ses__buckets" aria-label="captured sessions">
-                  {bucketed.map((group) => (
-                    <section className="kb-ses__bucket" key={group.bucket}>
-                      <h3 className="kb-ses__bucket-head">
-                        {dayHeading(group.bucket)}
-                        <span className="kb-ses__bucket-count">
-                          {group.rows.length}
-                        </span>
-                      </h3>
-                      <ol className="kb-ses__list">
-                        {group.rows.map((r) => (
-                          <SessionListRow
-                            key={`${r.kb}:${r.artifact_id}`}
-                            row={r}
-                            isSelected={focused === r.session_id}
-                            onSelect={() => select(r.session_id)}
-                            onPrefetch={() => prefetch(r.session_id)}
-                            onCancelPrefetch={cancelPrefetch}
-                            presenceSet={presenceSet}
-                            now={now}
-                          />
-                        ))}
-                      </ol>
-                    </section>
-                  ))}
-                </div>
+              <SessionBuckets
+                groups={bucketed}
+                apart={apart}
+                focused={focused}
+                acts={acts}
+                presenceSet={presenceSet}
+                now={now}
+              >
+                {/* Inside the scroller, after the last row: outside it, the button took a band off every screen. */}
                 {hasMore && (
                   <div className="kb-ses__more">
                     <button
@@ -951,7 +1013,7 @@ export default function SessionsRoute() {
                     </button>
                   </div>
                 )}
-              </>
+              </SessionBuckets>
             )}
             {/* P5 — two-lane search, lane B: "in content — ranked". Only past
                 the 3-char gate; labelled distinctly from lane A above so a
@@ -967,14 +1029,13 @@ export default function SessionsRoute() {
             )}
           </>
         )}
-      </main>
+      </div>
 
-      {/* S2 — desktop DOM byte-identical to pre-W3 (this <aside> renders
-          unconditionally, same as before); on mobile it is REPLACED by the
+      {/* S2 — the details column of a desktop; on mobile it is REPLACED by the
           bottom sheet below (a fixed-position sibling, not this column). */}
       {!isMobile && (
         <aside className="kb-ses__rail" aria-label="session details">
-          {!selected && (
+          {!selected && focused === null && (
             <StateCard
               kind="empty"
               size="inline"
@@ -982,6 +1043,23 @@ export default function SessionsRoute() {
               reason="Select a session to see its produced memories and touched artifacts."
             />
           )}
+          {!selected &&
+            focused !== null &&
+            (loading || detailLoading ? (
+              <LoadingRows rows={6} rowHeight="var(--row-h, 44px)" label="Loading session details" />
+            ) : (
+              <StateCard
+                kind="empty"
+                size="inline"
+                title="No details for this session"
+                reason="kb has no capture of it. A session that just started gets one at the end of its first turn."
+                actions={[
+                  { label: "Open its page", href: `/sessions/${encodeURIComponent(focused)}` },
+                  { label: "Close", onClick: closeRail },
+                ]}
+                renderLink={(href, children) => <Link to={href}>{children}</Link>}
+              />
+            ))}
           {selected && (
             <SessionInspector
               row={selected}
@@ -995,6 +1073,7 @@ export default function SessionsRoute() {
               research={research}
               comments={comments}
               loading={detailLoading}
+              onClose={closeRail}
             />
           )}
         </aside>
@@ -1062,7 +1141,7 @@ function ProjectsHomeView({
   presenceSet: PresenceLiveSet;
   now: number;
 }) {
-  if (loading) return <div className="kb-ses__empty">loading…</div>;
+  if (loading) return <LoadingRows rows={6} rowHeight="80px" label="Loading projects" />;
   if (projects.length === 0) {
     return (
       <EmptyState
@@ -1076,6 +1155,7 @@ function ProjectsHomeView({
     <div className="kb-ses__projects" aria-label="projects home" data-testid="sessions-projects-home">
       {projects.map((p) => {
         const harnessEntries = Object.entries(p.harness_mix).sort((a, b) => b[1] - a[1]);
+        const work = workWords(p);
         return (
           <div key={p.project} className="kb-ses__project-card">
             {/* W6 (moonshots M4) — the ledger toggle below is a SIBLING of
@@ -1090,13 +1170,14 @@ function ProjectsHomeView({
               data-testid="session-project-card"
             >
               <span className="kb-ses__project-card-head">
-                <strong>{p.label}</strong>
-                <span className={`kb-ses__project-card-src kb-ses__project-card-src--${p.source}`}>
-                  {p.source === "registry" ? "declared" : "auto"}
-                </span>
+                <strong title={p.label}>{p.label}</strong>
+                {/* Almost every project is found by itself: only one named in kb.toml is worth a word. */}
+                {p.source === "registry" && (
+                  <span className="kb-ses__project-card-src kb-ses__project-card-src--registry">declared</span>
+                )}
               </span>
               <span className="kb-ses__project-card-stats">
-                {p.count} sessions · {projectSpan(p.earliest, p.latest)}
+                {spanWords(p)}
                 {/* LF-1/S2 — project card presence strip: reuse the same presenceSummary
                     logic for live/active counts from project-scoped sessions. */}
                 {(() => {
@@ -1107,22 +1188,20 @@ function ProjectsHomeView({
                     : "";
                 })()}
               </span>
-              <span className="kb-ses__project-card-stats">
-                {commitBadge(p.commit_total) && <span>{commitBadge(p.commit_total)}</span>}
-                {errorBadge(p.error_sessions) && (
-                  <span title={`${p.error_sessions} sessions with errors`}>
-                    {errorBadge(p.error_sessions)}
-                  </span>
-                )}
-                {p.edited_total} files edited · {formatTokens(p.token_total)} tok
-              </span>
-              {harnessEntries.length > 0 && (
+              {work && <span className="kb-ses__project-card-stats">{work}</span>}
+              {(harnessEntries.length > 0 || p.error_sessions > 0) && (
                 <span className="kb-ses__project-card-harness">
                   {harnessEntries.map(([h, n]) => (
-                    <span key={h} title={`${h}: ${n}`}>
-                      {harnessGlyph(h)} {n}
+                    <span key={h}>
+                      {harnessGlyph(h)} {h}
+                      {harnessEntries.length > 1 ? ` ${n}` : ""}
                     </span>
                   ))}
+                  {p.error_sessions > 0 && (
+                    <span className="kb-ses__project-card-errors">
+                      <Icon.Warn aria-hidden="true" width={12} height={12} /> {p.error_sessions} with errors
+                    </span>
+                  )}
                 </span>
               )}
             </Link>
@@ -1163,12 +1242,21 @@ function ProjectLedgerSection({ project }: { project: string }) {
         data-testid="project-ledger-toggle"
         onClick={() => setExpanded((v) => !v)}
       >
-        {expanded ? "▾" : "▸"} ledger · last {LEDGER_DAYS}d
+        <Icon.Chevron aria-hidden="true" className="kb-ses__project-ledger-chev" />
+        ledger · last {LEDGER_DAYS} days
       </button>
       {expanded && (
         <div className="kb-ses__project-ledger-body" data-testid="project-ledger-body">
-          {query.isLoading && <span className="kb-ses__empty">loading…</span>}
-          {!query.isLoading && activeDays.length === 0 && (
+          {query.isLoading && <LoadingRows rows={2} rowHeight="var(--row-h, 44px)" label="Loading the ledger" />}
+          {query.isError && (
+            <span className="kb-ses__empty" role="alert">
+              could not read the ledger{" "}
+              <button type="button" className="kb-ses__more-btn" onClick={() => void query.refetch()}>
+                try again
+              </button>
+            </span>
+          )}
+          {!query.isLoading && !query.isError && activeDays.length === 0 && (
             <span className="kb-ses__empty">no captures this week</span>
           )}
           {activeDays.length > 0 && (
@@ -1182,7 +1270,7 @@ function ProjectLedgerSection({ project }: { project: string }) {
                         key={s.sid}
                         to={sessionsWorklogUrl(s.sid, project)}
                         className="kb-ses__project-ledger-session"
-                        title={s.outcome ?? s.display_name}
+                        title={s.outcome ? `${s.display_name}: ${plainMarkdown(s.outcome)}` : s.display_name}
                       >
                         {s.display_name}
                       </Link>
@@ -1222,14 +1310,27 @@ function DeepSearchResults({
   focused: string | null;
   onSelect: (sid: string) => void;
 }) {
+  const apart = useMemo(
+    () =>
+      apartHints(
+        hits.map((h) => ({
+          id: h.session_id,
+          name: h.display_name,
+          folder: h.folder,
+          prompt: h.first_user_prompt,
+          outcome: h.outcome,
+        })),
+      ),
+    [hits],
+  );
   if (!loading && hits.length === 0) return null;
   return (
     <section className="kb-ses__deep" aria-label="in content — ranked" data-testid="sessions-deep-search">
-      <h3 className="kb-ses__deep-head">in content — ranked</h3>
-      {loading && <div className="kb-ses__empty">searching…</div>}
+      <h2 className="kb-ses__deep-head">in content — ranked</h2>
+      {loading && <LoadingRows rows={3} rowHeight="80px" label="Searching inside the sessions" />}
       {!loading && (
         <ol className="kb-ses__list">
-          {hits.map((h) => (
+          {hits.map((h, i) => (
             <li
               key={`${h.kb}:${h.session_id}`}
               className={`kb-ses__row${focused === h.session_id ? " is-selected" : ""}`}
@@ -1241,18 +1342,25 @@ function DeepSearchResults({
                 onClick={() => onSelect(h.session_id)}
               >
                 <span className="kb-ses__row-line1">
-                  <span className="kb-ses__row-name">{h.display_name}</span>
+                  <RowHint text={apart[i] ?? null} />
+                  <span className="kb-ses__row-name" title={h.display_name}>
+                    {h.display_name}
+                  </span>
                   {h.stale && <span className="kb-ses__row-stale">stale</span>}
                 </span>
                 {h.summary && (
-                  <span className="kb-ses__row-preview">{h.summary}</span>
+                  <span className="kb-ses__row-preview">{plainMarkdown(h.summary)}</span>
                 )}
                 <span className="kb-ses__row-stats">
-                  {h.folder && <span className="kb-ses__row-folder">{h.folder}</span>}
-                  <span title="match score">score {h.score.toFixed(2)}</span>
-                  <span>{h.age_days}d ago</span>
-                  {commitBadge(h.commit_count) && <span>{commitBadge(h.commit_count)}</span>}
-                  {errorBadge(h.error_count) && <span>{errorBadge(h.error_count)}</span>}
+                  {[
+                    h.folder && h.folder !== apart[i] ? h.folder : null,
+                    `score ${h.score.toFixed(2)}`,
+                    `${h.age_days}d ago`,
+                    h.commit_count > 0 ? `${h.commit_count} ${h.commit_count === 1 ? "commit" : "commits"}` : null,
+                    h.error_count > 0 ? `${h.error_count} ${h.error_count === 1 ? "error" : "errors"}` : null,
+                  ]
+                    .filter((s) => s !== null)
+                    .join(" · ")}
                 </span>
               </button>
             </li>
@@ -1282,14 +1390,12 @@ function SessionsActivityStrip({
   project,
   onSelectFolder,
   inline = false,
-  meta = false,
 }: {
   folder: string;
   project: string;
   onSelectFolder: (folder: string) => void;
-  /// DK-SESS-A - desktop: one span for the meta line (stages joined by the line's own `·`, the top-folder filter button kept).
-  meta?: boolean;
-  /// PH2-SES-A - phone: plain spans for the one count line (no block, no filter button: the folder filter lives in the sheet).
+  /// PH2-SES-A - phone: plain spans for the one count line (no block, no filter button: the folder filter lives in
+  /// the sheet). Otherwise one span for the desktop meta line, with the top-folder filter button.
   inline?: boolean;
 }) {
   const funnelQuery = useQuery({
@@ -1315,7 +1421,8 @@ function SessionsActivityStrip({
     staleTime: Infinity,
   });
 
-  const stages = funnelQuery.data?.stages ?? [];
+  // A stage nothing reached says nothing.
+  const stages = (funnelQuery.data?.stages ?? []).filter((s) => s.sessions > 0);
   const rollupFolders = rollupQuery.data ?? [];
   const researchTopics = rollupFolders.reduce((n, f) => n + f.queries.length, 0);
   const topFolder =
@@ -1328,40 +1435,6 @@ function SessionsActivityStrip({
       : null;
 
   if (stages.length === 0 && researchTopics === 0) return null;
-
-  if (meta) {
-    return (
-      <span className="kb-ses__funnel kb-ses__funnel--meta" data-testid="sessions-funnel">
-        {stages.map((s, i) => (
-          <span key={s.stage} className="kb-ses__funnel-stage">
-            {i > 0 && <span className="kb-ses__funnel-sep">·</span>}
-            <b>{s.sessions.toLocaleString()}</b> {s.stage}
-          </span>
-        ))}
-        {researchTopics > 0 && (
-          <span className="kb-ses__funnel-stage">
-            {stages.length > 0 && <span className="kb-ses__funnel-sep">·</span>}
-            <b>{researchTopics.toLocaleString()}</b> {researchTopics === 1 ? "research topic" : "research topics"}
-            {topFolder && (
-              <>
-                {" "}
-                (top:{" "}
-                <button
-                  type="button"
-                  className="kb-ses__funnel-link"
-                  onClick={() => onSelectFolder(topFolder.folder)}
-                  title={`filter sessions to ${topFolder.folder}`}
-                >
-                  {topFolder.label}
-                </button>
-                )
-              </>
-            )}
-          </span>
-        )}
-      </span>
-    );
-  }
 
   if (inline) {
     return (
@@ -1383,8 +1456,13 @@ function SessionsActivityStrip({
     );
   }
 
+  // The line never wraps (a second line would push the list down when the numbers arrive); its title has all of it.
+  const spoken = [
+    ...stages.map((s) => `${s.sessions} ${s.stage}`),
+    ...(researchTopics > 0 ? [`${researchTopics} ${researchTopics === 1 ? "research topic" : "research topics"}`] : []),
+  ].join(", ");
   return (
-    <div className="kb-ses__funnel" data-testid="sessions-funnel">
+    <span className="kb-ses__funnel kb-ses__funnel--meta" data-testid="sessions-funnel" title={spoken}>
       {stages.map((s, i) => (
         <span key={s.stage} className="kb-ses__funnel-stage">
           {i > 0 && <span className="kb-ses__funnel-sep">·</span>}
@@ -1413,7 +1491,7 @@ function SessionsActivityStrip({
           )}
         </span>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -1467,22 +1545,22 @@ function ThreadsView({
   threads,
   loading,
   focused,
-  onSelect,
-  onPrefetch,
-  onCancelPrefetch,
+  acts,
   presenceSet,
   now,
 }: {
   threads: ThreadOut[];
   loading: boolean;
   focused: string | null;
-  onSelect: (sid: string) => void;
-  onPrefetch: (sid: string) => void;
-  onCancelPrefetch: () => void;
+  acts: RowActs;
   presenceSet: PresenceLiveSet;
   now: number;
 }) {
-  if (loading) return <div className="kb-ses__empty">loading…</div>;
+  const all = useMemo(() => threads.flatMap((t) => t.sessions), [threads]);
+  const ids = useMemo(() => all.map((r) => r.session_id), [all]);
+  const apart = useMemo(() => sessionApartHints(all), [all]);
+  const { stop, listProps } = useRowRoving(ids, focused);
+  if (loading) return <LoadingRows rows={8} rowHeight="80px" label="Loading threads" />;
   if (threads.length === 0)
     return (
       <EmptyState
@@ -1492,14 +1570,14 @@ function ThreadsView({
       />
     );
   return (
-    <div className="kb-ses__threads" aria-label="narrative threads">
+    <div className="kb-ses__threads" aria-label="narrative threads" {...listProps}>
       {threads.map((t) => (
         <section
           className="kb-ses__thread"
           key={`${t.folder}:${t.started_at}`}
           data-testid="session-thread"
         >
-          <h3 className="kb-ses__thread-head">
+          <h2 className="kb-ses__thread-head">
             <span className="kb-ses__thread-title" title={t.folder}>
               {t.title}
             </span>
@@ -1508,16 +1586,16 @@ function ThreadsView({
               {projectSpan(t.started_at, t.ended_at)}
               <SaveThreadButton thread={t} />
             </span>
-          </h3>
+          </h2>
           <ol className="kb-ses__list">
             {t.sessions.map((r) => (
-              <SessionListRow
-                key={`${r.kb}:${r.artifact_id}`}
+              <ListRow
+                key={apartKey(r)}
                 row={r}
                 isSelected={focused === r.session_id}
-                onSelect={() => onSelect(r.session_id)}
-                onPrefetch={() => onPrefetch(r.session_id)}
-                onCancelPrefetch={onCancelPrefetch}
+                tabStop={stop === r.session_id}
+                hint={apart.get(apartKey(r)) ?? null}
+                acts={acts}
                 presenceSet={presenceSet}
                 now={now}
               />
@@ -1548,7 +1626,7 @@ export function SessionWorkView({
   work: WorkResponse;
   loading: boolean;
 }) {
-  if (loading) return <div className="kb-ses__empty">loading…</div>;
+  if (loading) return <LoadingRows rows={6} rowHeight="80px" label="Loading pieces of work" />;
   return (
     <div className="kb-ses__work" aria-label="pieces of work">
       {work.groups.length === 0 ? (
@@ -1575,7 +1653,7 @@ function WorkGroupSection({ group }: { group: WorkGroupOut }) {
   const more = group.members_total - group.members.length;
   return (
     <section className="kb-ses__work-group" data-testid="work-group">
-      <h3 className="kb-ses__work-head">
+      <h2 className="kb-ses__work-head">
         <span className="kb-ses__work-title" title={group.key}>
           {first?.title ?? first?.session_id ?? group.key}
         </span>
@@ -1584,7 +1662,7 @@ function WorkGroupSection({ group }: { group: WorkGroupOut }) {
           {group.counts.logical_sessions === 1 ? "session" : "sessions"} ·{" "}
           {group.counts.subagents} {group.counts.subagents === 1 ? "subagent" : "subagents"}
         </span>
-      </h3>
+      </h2>
       <ul className="kb-ses__work-members">
         {group.members.map((m) => (
           <li key={`${m.kb}:${m.session_id}`}>
@@ -1597,9 +1675,171 @@ function WorkGroupSection({ group }: { group: WorkGroupOut }) {
   );
 }
 
+/// What a row can ask of the page; the page keeps one object with one identity for all rows.
+type RowActs = {
+  select: (sid: string) => void;
+  prefetch: (sid: string) => void;
+  cancelPrefetch: () => void;
+};
+
+// Memoised so that moving the keyboard, selecting a row or typing in the search field redraws the rows that
+// changed and not the whole list.
+const ListRow = memo(function ListRow({
+  row,
+  isSelected,
+  tabStop,
+  hint,
+  acts,
+  presenceSet,
+  now,
+}: {
+  row: SessionRow;
+  isSelected: boolean;
+  tabStop: boolean;
+  hint: string | null;
+  acts: RowActs;
+  presenceSet: PresenceLiveSet;
+  now: number;
+}) {
+  return (
+    <SessionListRow
+      row={row}
+      isSelected={isSelected}
+      tabStop={tabStop}
+      hint={hint}
+      onSelect={() => acts.select(row.session_id)}
+      onPrefetch={() => acts.prefetch(row.session_id)}
+      onCancelPrefetch={acts.cancelPrefetch}
+      presenceSet={presenceSet}
+      now={now}
+    />
+  );
+});
+
+/// The day-by-day list. The keyboard's place in it lives here, so an arrow key never redraws the page around it.
+function SessionBuckets({
+  groups,
+  apart,
+  focused,
+  acts,
+  presenceSet,
+  now,
+  children,
+}: {
+  groups: { bucket: string; rows: SessionRow[] }[];
+  apart: ReadonlyMap<string, string>;
+  focused: string | null;
+  acts: RowActs;
+  presenceSet: PresenceLiveSet;
+  now: number;
+  children?: ReactNode;
+}) {
+  const ids = useMemo(() => groups.flatMap((g) => g.rows.map((r) => r.session_id)), [groups]);
+  const { stop, listProps } = useRowRoving(ids, focused);
+  return (
+    <div className="kb-ses__buckets" aria-label="captured sessions" {...listProps}>
+      {groups.map((group) => (
+        <section className="kb-ses__bucket" key={group.bucket}>
+          <h2 className="kb-ses__bucket-head">
+            {dayHeading(group.bucket)}
+            <span className="kb-ses__bucket-count">{group.rows.length}</span>
+          </h2>
+          <ol className="kb-ses__list">
+            {group.rows.map((r) => (
+              <ListRow
+                key={apartKey(r)}
+                row={r}
+                isSelected={focused === r.session_id}
+                tabStop={stop === r.session_id}
+                hint={apart.get(apartKey(r)) ?? null}
+                acts={acts}
+                presenceSet={presenceSet}
+                now={now}
+              />
+            ))}
+          </ol>
+        </section>
+      ))}
+      {children}
+    </div>
+  );
+}
+
+/// What tells this row apart from others that start with the same words; first on the line, where the eye runs.
+function RowHint({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <span className="kb-ses__row-hint" data-testid="session-row-hint" title={text}>
+      {text}
+    </span>
+  );
+}
+
+/// The presence of a row: a shape, and the word for it while the session is live or was just captured. An older
+/// row has the shape alone; its time says the rest.
+function RowPresence({ presence }: { presence: SessionPresence }) {
+  const word = presence.status === "idle" ? null : presence.status;
+  const mark: StateMarkState = word === "live" ? "working" : word === "active" ? "idle" : "ended";
+  return (
+    <span
+      className="kb-ses__row-presence-mark"
+      title={presence.copy}
+      data-testid="session-presence-chip"
+      data-presence-status={presence.status}
+    >
+      <StateMark state={mark} decorative={word !== null} />
+      {word && <span className="kb-ses__row-state">{word}</span>}
+    </span>
+  );
+}
+
+/// The mark of the "N live, M active" line. Still: the rows it counts are the ones that move.
+function PresenceStripMark({ live, active }: { live: number; active: number }) {
+  return (
+    <span className="kb-ses__strip-mark">
+      <StateMark state={live > 0 ? "working" : active > 0 ? "idle" : "ended"} still decorative />
+    </span>
+  );
+}
+
+/// A shape for each verdict, so a column of rows can be scanned. In the ink of the line, never a colour: the
+/// verdict is evidence and not a score.
+const VERDICT_MARK: Partial<Record<EvidenceVerdict, (p: { width: number; height: number }) => ReactNode>> = {
+  verified: (p) => <Icon.Check aria-hidden="true" {...p} />,
+  failing: (p) => <Icon.X aria-hidden="true" {...p} />,
+  unconfirmed: (p) => <Icon.Question aria-hidden="true" {...p} />,
+  stale: (p) => <Icon.Clock aria-hidden="true" {...p} />,
+  unchecked: (p) => <Icon.Minus aria-hidden="true" {...p} />,
+};
+
+function RowFacts({ row, hint }: { row: SessionRow; hint: string | null }) {
+  const meta = sessionMetaParts(row, hint);
+  // OL IDEA3 — the verdict, in words, after the facts: was the code checked
+  // after its last edit. Surfaced, never scored: it changes no order, no
+  // filter, no colour.
+  const evidence = rowEvidence(row.evidence);
+  if (meta.length === 0 && !evidence) return null;
+  return (
+    <span className="kb-ses__row-stats" title={row.cwd ?? row.kb}>
+      {meta.join(" · ")}
+      {evidence && (
+        <>
+          {meta.length > 0 ? " · " : ""}
+          <span className="kb-ses__row-verdict">{VERDICT_MARK[evidence.verdict]?.({ width: 12, height: 12 })}</span>
+          <span data-testid="session-row-evidence" data-verdict={evidence.verdict} title={evidence.title}>
+            {evidence.phrase}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
 export function SessionListRow({
   row,
   isSelected,
+  tabStop,
+  hint = null,
   onSelect,
   onPrefetch,
   onCancelPrefetch,
@@ -1608,6 +1848,10 @@ export function SessionListRow({
 }: {
   row: SessionRow;
   isSelected: boolean;
+  /// False for a row of a list whose one Tab stop is another row; absent for a row on its own.
+  tabStop?: boolean;
+  /// The text that tells this row apart from others with the same start.
+  hint?: string | null;
   onSelect: () => void;
   onPrefetch: () => void;
   onCancelPrefetch: () => void;
@@ -1621,6 +1865,8 @@ export function SessionListRow({
       <SessionListRowPhone
         row={row}
         isSelected={isSelected}
+        tabStop={tabStop}
+        hint={hint}
         onSelect={onSelect}
         onPrefetch={onPrefetch}
         onCancelPrefetch={onCancelPrefetch}
@@ -1639,18 +1885,13 @@ export function SessionListRow({
   const preview = outcomeLine(row.outcome, row.first_user_prompt);
   const husk = substanceBadge(row.substance);
   const title = sessionRowTitle(row);
-  const meta = sessionMetaParts(row);
-  // OL IDEA3 — the verdict, in words, after the facts: was the code checked
-  // after its last edit. Surfaced, never scored: it changes no order, no
-  // filter, no colour.
-  const evidence = rowEvidence(row.evidence);
+  const tabIndex = tabStop === false ? -1 : undefined;
   // W5/R9b/LF-1 — derived staleness/presence dot: Tier 0 is a static,
   // honestly-labelled chip; W7 upgrades to Tier 1 (writer-activity
   // EVIDENCE, `presenceSet` from `GET /api/sessions/presence`) when the
   // row's `session_id` is in the live set — ONLY Tier 1 gets the pulsing
   // dot (LF-1: "the pulse is reserved for evidence of a writer").
   const presence = sessionPresence(row, now, presenceSet);
-  const mark: StateMarkState = presence.status === "live" ? "working" : presence.status === "active" ? "idle" : "ended";
   return (
     <li
       className={`kb-ses__row${isSelected ? " is-selected" : ""}${husk ? " kb-ses__row--husk" : ""}`}
@@ -1662,6 +1903,7 @@ export function SessionListRow({
       <button
         type="button"
         className="kb-ses__row-btn"
+        tabIndex={tabIndex}
         onClick={onSelect}
         aria-pressed={isSelected}
       >
@@ -1669,6 +1911,7 @@ export function SessionListRow({
             quiet facts line. The chip vocabulary (sessionChips.ts) lives on
             in the inspector and the gallery card; the row spells its facts. */}
         <span className="kb-ses__row-line1">
+          <RowHint text={hint} />
           <span
             className={`kb-ses__row-name${title.isPromptFallback ? " kb-ses__row-name--prompt" : ""}`}
             title={row.first_user_prompt}
@@ -1689,6 +1932,7 @@ export function SessionListRow({
               <Link
                 to={`/sessions/${encodeURIComponent(row.session_id)}#sec-children`}
                 className="kb-ses__row-subagents"
+                tabIndex={tabIndex}
                 data-testid="session-subagents-chip"
                 title="open this session's subagents"
                 // The chip lives inside the row <button>: stop the click
@@ -1703,21 +1947,15 @@ export function SessionListRow({
                 recently captured `idle`, older `ended`, the same mapping the phone row uses. Only a live row
                 pulses (LF-1: the pulse is reserved for evidence of a writer; the mark's `working` core is the
                 one that breathes). */}
-            <span
-              className="kb-ses__row-presence-mark"
-              title={presence.copy}
-              data-testid="session-presence-chip"
-              data-presence-status={presence.status}
-            >
-              <StateMark state={mark} />
-            </span>
+            <RowPresence presence={presence} />
             {/* LF-2 - Follow: a link to the session artifact with ?follow=1. Revealed on row hover, focus-within
-                and the cursor row (always visible on a coarse pointer); it stays in the DOM and in the tab order
-                at rest. The click must not also select the row. */}
+                and the cursor row (always visible on a coarse pointer); it stays in the DOM at rest, and Tab
+                reaches it from its row. The click must not also select the row. */}
             {presence.status === "live" && (
               <Link
                 to={artifactHref(row.kb, row.source_relative, { follow: true })}
                 className="kb-ses__row-presence-link kb-ses__row-follow"
+                tabIndex={tabIndex}
                 data-testid="session-live-badge-link"
                 aria-label="follow live session"
                 title="follow live session"
@@ -1734,26 +1972,10 @@ export function SessionListRow({
         {preview && (preview.isOutcome || !title.isPromptFallback) && (
           <span className="kb-ses__row-preview">
             {preview.isOutcome && <span className="kb-ses__row-outcome-mark">» </span>}
-            {preview.text}
+            {preview.isOutcome ? plainMarkdown(preview.text) : preview.text}
           </span>
         )}
-        {(meta.length > 0 || evidence) && (
-          <span className="kb-ses__row-stats" title={row.cwd ?? row.kb}>
-            {meta.join(" · ")}
-            {evidence && (
-              <>
-                {meta.length > 0 ? " · " : ""}
-                <span
-                  data-testid="session-row-evidence"
-                  data-verdict={evidence.verdict}
-                  title={evidence.title}
-                >
-                  {evidence.phrase}
-                </span>
-              </>
-            )}
-          </span>
-        )}
+        <RowFacts row={row} hint={hint} />
       </button>
       {/* HUBHOST — a door into the hub's launcher (a link, never a launch). It
           is a sibling of the select button, so a click never selects the row. */}
@@ -1762,6 +1984,7 @@ export function SessionListRow({
         harness={row.harness}
         cwd={row.cwd}
         className="kb-ses__row-continue"
+        tabIndex={tabIndex}
         onClick={(e) => e.stopPropagation()}
       />
     </li>
@@ -1777,6 +2000,8 @@ export function SessionListRow({
 function SessionListRowPhone({
   row,
   isSelected,
+  tabStop,
+  hint,
   onSelect,
   onPrefetch,
   onCancelPrefetch,
@@ -1785,6 +2010,8 @@ function SessionListRowPhone({
 }: {
   row: SessionRow;
   isSelected: boolean;
+  tabStop?: boolean;
+  hint: string | null;
   onSelect: () => void;
   onPrefetch: () => void;
   onCancelPrefetch: () => void;
@@ -1793,11 +2020,8 @@ function SessionListRowPhone({
 }) {
   const husk = substanceBadge(row.substance);
   const title = sessionRowTitle(row);
-  const meta = sessionMetaParts(row);
-  const evidence = rowEvidence(row.evidence);
+  const tabIndex = tabStop === false ? -1 : undefined;
   const presence = sessionPresence(row, now, presenceSet);
-  const mark: StateMarkState =
-    presence.status === "live" ? "working" : presence.status === "active" ? "idle" : "ended";
   const canContinue = useContinueEligible({
     session_id: row.session_id,
     harness: row.harness,
@@ -1811,8 +2035,15 @@ function SessionListRowPhone({
       onMouseEnter={onPrefetch}
       onMouseLeave={onCancelPrefetch}
     >
-      <button type="button" className="kb-ses__row-btn" onClick={onSelect} aria-pressed={isSelected}>
+      <button
+        type="button"
+        className="kb-ses__row-btn"
+        tabIndex={tabIndex}
+        onClick={onSelect}
+        aria-pressed={isSelected}
+      >
         <span className="kb-ses__row-line1">
+          <RowHint text={hint} />
           <span
             className={`kb-ses__row-name${title.isPromptFallback ? " kb-ses__row-name--prompt" : ""}`}
             title={row.first_user_prompt}
@@ -1824,34 +2055,16 @@ function SessionListRowPhone({
               {husk}
             </span>
           )}
-          <span
-            className="kb-ses__row-presence-mark"
-            title={presence.copy}
-            data-testid="session-presence-chip"
-            data-presence-status={presence.status}
-          >
-            <StateMark state={mark} />
-          </span>
+          <RowPresence presence={presence} />
           <span className="kb-ses__row-time">{formatStarted(row.started_at)}</span>
         </span>
-        {(meta.length > 0 || evidence) && (
-          <span className="kb-ses__row-stats" title={row.cwd ?? row.kb}>
-            {meta.join(" · ")}
-            {evidence && (
-              <>
-                {meta.length > 0 ? " · " : ""}
-                <span data-testid="session-row-evidence" data-verdict={evidence.verdict} title={evidence.title}>
-                  {evidence.phrase}
-                </span>
-              </>
-            )}
-          </span>
-        )}
+        <RowFacts row={row} hint={hint} />
       </button>
       {row.child_count > 0 && (
         <Link
           to={`/sessions/${encodeURIComponent(row.session_id)}#sec-children`}
           className="kb-ses__row-cell kb-ses__row-subagents"
+          tabIndex={tabIndex}
           data-testid="session-subagents-chip"
           aria-label={`${row.child_count} subagents`}
           title="open this session's subagents"
@@ -1866,6 +2079,7 @@ function SessionListRowPhone({
         <IconLink
           to={artifactHref(row.kb, row.source_relative, { follow: true })}
           className="kb-ses__row-cell kb-ses__row-presence-link"
+          tabIndex={tabIndex}
           label="follow live session"
           icon={<Icon.Record aria-hidden="true" />}
           testId="session-live-badge-link"
@@ -1875,6 +2089,7 @@ function SessionListRowPhone({
         <IconLink
           to={buildHubUrl({ launch: true, resume: row.session_id })}
           className="kb-ses__row-cell kb-ses__row-continue"
+          tabIndex={tabIndex}
           label="Continue in terminal"
           icon={<Icon.TerminalHub aria-hidden="true" />}
           testId="continue-in-terminal"
@@ -1884,16 +2099,14 @@ function SessionListRowPhone({
   );
 }
 
-// A4/A6 — the file-activity manifest. In-corpus files link to the artifact;
+// A4/A6 — the file-activity manifest (nothing for a session that touched no file). In-corpus files link to the artifact;
 // out-of-corpus files (no kb mount) show the plain path with a copy button.
 // Noise (build dirs, lockfiles) is folded behind a "show N more".
 function FilesTouchedSection({
   files,
-  loading,
   sessionEndedAt,
 }: {
   files: SessionFileOut[];
-  loading: boolean;
   // CT-F6 — the session's own end instant (`SessionRow.ended_at`, already
   // on the wire). Each in-corpus touch gets an "as it stood" link to that
   // artifact AT this moment, so a session's file list reads as the corpus
@@ -1912,16 +2125,11 @@ function FilesTouchedSection({
       .filter((f) => f.in_corpus && f.kb && f.target_artifact_id)
       .map((f) => ({ kb: f.kb as string, id: f.target_artifact_id as string })),
   );
+  if (files.length === 0) return null;
   return (
     <section className="kb-ses__ins-section">
       <h3>Files touched</h3>
-      {loading && <p className="kb-ses__ins-loading">loading…</p>}
-      {!loading && files.length === 0 && (
-        <p className="kb-ses__ins-empty">
-          none — this session didn't read or edit any files
-        </p>
-      )}
-      {!loading && pivotGroups.length > 0 && (
+      {pivotGroups.length > 0 && (
         <div className="kb-ses__pivot-row" data-testid="session-files-gallery-pivot">
           {pivotGroups.map((g) => (
             <IdsGalleryChip
@@ -1938,7 +2146,7 @@ function FilesTouchedSection({
           ))}
         </div>
       )}
-      {!loading && edited.length > 0 && (
+      {edited.length > 0 && (
         <>
           <p className="kb-ses__ins-grouplabel">edited / created ({edited.length})</p>
           <ul className="kb-ses__ins-list kb-ses__files">
@@ -1946,7 +2154,7 @@ function FilesTouchedSection({
           </ul>
         </>
       )}
-      {!loading && read.length > 0 && (
+      {read.length > 0 && (
         <>
           <p className="kb-ses__ins-grouplabel">read ({read.length})</p>
           <ul className="kb-ses__ins-list kb-ses__files">
@@ -2073,14 +2281,17 @@ function DecisionsSection({
 export function CommitsSection({
   commits,
   loading,
+  heading = true,
 }: {
   commits: Array<{ kind: string; sha?: string; subject?: string }>;
   loading: boolean;
+  /// False where the section around it already says "Commits" and the count.
+  heading?: boolean;
 }) {
   if (loading || commits.length === 0) return null;
   return (
     <section className="kb-ses__ins-section">
-      <h3>Commits · {commits.length}</h3>
+      {heading && <h3>Commits · {commits.length}</h3>}
       <ul className="kb-ses__ins-list kb-ses__commits">
         {commits.map((c, i) => (
           <li key={i} className="kb-ses__commit">
@@ -2330,9 +2541,11 @@ function SessionInspector(props: {
   loading: boolean;
   // S2 — mobile bottom-sheet mode (the v0.23 asSheet precedent). `false`/
   // absent (desktop) keeps the exact pre-W3 DOM (plain `<div>`, no dialog
-  // semantics) — e2e at 1280×720 sees a byte-identical tree.
+  // semantics).
   asSheet?: boolean;
   onMobileClose?: () => void;
+  /// Desktop: close the details column (the phone's sheet has `onMobileClose`).
+  onClose?: () => void;
 }) {
   const {
     row,
@@ -2348,12 +2561,22 @@ function SessionInspector(props: {
     loading,
     asSheet = false,
     onMobileClose,
+    onClose,
   } = props;
   const location = useLocation();
   const transcriptHref = `/a/${encodeURIComponent(row.kb)}/${row.source_relative
     .split("/")
     .map(encodeURIComponent)
     .join("/")}`;
+  // Named in one line at the end, instead of a heading and a sentence each.
+  const nothing = [
+    memories.length === 0 ? "memories produced" : null,
+    recalls.length === 0 ? "memories recalled" : null,
+    decisions.length === 0 ? "decisions" : null,
+    commits.length === 0 ? "commits" : null,
+    files.length === 0 ? "files touched" : null,
+    readings.length === 0 ? "documents read" : null,
+  ].filter((s) => s !== null);
   // CT-B3 — the memories THIS session's kb-recall hook pulled in, pivoted
   // into the gallery the same way as the files-touched chip above (one
   // group per kb).
@@ -2461,7 +2684,18 @@ function SessionInspector(props: {
       ) : (
         <>
       <header className="kb-ses__ins-head">
-        <h2>{sessionDisplayName(row)}</h2>
+        <div className="kb-ses__ins-titlerow">
+          <h2>{sessionDisplayName(row)}</h2>
+          {onClose && (
+            <IconBtn
+              label="close session details"
+              icon={<Icon.X aria-hidden="true" />}
+              testId="session-rail-close"
+              className="kb-ses__ins-close"
+              onClick={onClose}
+            />
+          )}
+        </div>
         <p className="kb-ses__ins-sub">
           {formatStarted(row.started_at)} · {row.message_count} messages
           {row.files_edited_count > 0 &&
@@ -2560,19 +2794,21 @@ function SessionInspector(props: {
           the stacked sections) rather than only-mobile-first — the closure
           reads as valuable enough to lead with everywhere, and a single
           render path is one fewer thing to drift; see the W3 build report. */}
-      <OutcomeSection outcome={row.outcome} />
+      <OutcomeSection
+        outcome={row.outcome}
+        kb={row.kb}
+        fullHref={artifactHref(row.kb, row.source_relative, { turn: "end" })}
+      />
 
       <ChecksSection row={row} detail={detail} />
 
-      <section className="kb-ses__ins-section">
-        <h3>Memories produced</h3>
-        {loading && <p className="kb-ses__ins-loading">loading…</p>}
-        {!loading && memories.length === 0 && (
-          <p className="kb-ses__ins-empty">
-            none — this session didn't produce any agent-curated memories
-          </p>
-        )}
-        {!loading && memories.length > 0 && (
+      {loading ? (
+        <LoadingRows rows={6} rowHeight="var(--row-h, 44px)" label="Loading session details" />
+      ) : (
+        <>
+      {memories.length > 0 && (
+        <section className="kb-ses__ins-section">
+          <h3>Memories produced</h3>
           <ul className="kb-ses__ins-list">
             {memories.map((m) => (
               <li key={`${m.kb}:${m.id}`}>
@@ -2588,22 +2824,16 @@ function SessionInspector(props: {
               </li>
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* MI-W4.2c — the PULL side of "Memories produced" above: what this
           session's kb-recall hook actually injected. The write side and
           the pull side of one conversation, finally together. */}
+      {recalls.length > 0 && (
       <section className="kb-ses__ins-section">
         <h3>Memories recalled</h3>
-        {loading && <p className="kb-ses__ins-loading">loading…</p>}
-        {!loading && recalls.length === 0 && (
-          <p className="kb-ses__ins-empty">
-            none — the kb-recall hook never injected anything into this
-            session
-          </p>
-        )}
-        {!loading && recallPivotGroups.length > 0 && (
+        {recallPivotGroups.length > 0 && (
           <div className="kb-ses__pivot-row" data-testid="session-recalls-gallery-pivot">
             {recallPivotGroups.map((g) => (
               <IdsGalleryChip
@@ -2620,7 +2850,6 @@ function SessionInspector(props: {
             ))}
           </div>
         )}
-        {!loading && recalls.length > 0 && (
           <ul className="kb-ses__ins-list" data-testid="session-recalls-list">
             {recalls.map((r, i) => (
               <li key={`${r.kb}:${r.id}:${i}`}>
@@ -2640,8 +2869,8 @@ function SessionInspector(props: {
               </li>
             ))}
           </ul>
-        )}
       </section>
+      )}
 
       {/* S9 — the decisions log: every steering moment (AskUserQuestion
           answer / plan approval) in order. */}
@@ -2654,11 +2883,7 @@ function SessionInspector(props: {
 
       {/* A4/A6 — the file-activity manifest: edited/created files first
           (linked when in a corpus), then reads, then out-of-corpus paths. */}
-      <FilesTouchedSection
-        files={files}
-        loading={loading}
-        sessionEndedAt={row.ended_at}
-      />
+      <FilesTouchedSection files={files} sessionEndedAt={row.ended_at} />
 
       {/* S10 — a deterministic "resume context" hand-off (LLM-free). */}
       <ResumeSection
@@ -2669,15 +2894,9 @@ function SessionInspector(props: {
         detail={detail}
       />
 
-      <section className="kb-ses__ins-section">
-        <h3>Read during session</h3>
-        {loading && <p className="kb-ses__ins-loading">loading…</p>}
-        {!loading && readings.length === 0 && (
-          <p className="kb-ses__ins-empty">
-            none — nothing was opened in the reader during this window
-          </p>
-        )}
-        {!loading && readings.length > 0 && (
+      {readings.length > 0 && (
+        <section className="kb-ses__ins-section">
+          <h3>Read during session</h3>
           <ul className="kb-ses__ins-list">
             {readings.map((r) => (
               <li key={`${r.kb}:${r.artifact_id}`}>
@@ -2699,13 +2918,21 @@ function SessionInspector(props: {
               </li>
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+      )}
 
       {detail?.memory_ids && detail.memory_ids.length > memories.length && (
         <p className="kb-ses__ins-note">
           (showing top {memories.length} of {detail.memory_ids.length})
         </p>
+      )}
+
+      {nothing.length > 0 && (
+        <p className="kb-ses__ins-nothing" data-testid="session-nothing-recorded">
+          Nothing recorded for: {nothing.join(", ")}.
+        </p>
+      )}
+        </>
       )}
     </div>
   );
@@ -2740,12 +2967,20 @@ function CopySessionIdButton({ sessionId }: { sessionId: string }) {
 // `first_user_prompt`). Hidden when absent (a pre-backfill row, or a husk
 // with no closing prose) — the row-level `»`-prefixed preview already
 // degrades visibly in that case.
-function OutcomeSection({ outcome }: { outcome: string | null | undefined }) {
+function OutcomeSection({
+  outcome,
+  kb,
+  fullHref,
+}: {
+  outcome: string | null | undefined;
+  kb: string;
+  fullHref: string;
+}) {
   if (!outcome || !outcome.trim()) return null;
   return (
     <section className="kb-ses__ins-section kb-ses__ins-outcome" data-testid="session-outcome">
       <h3>Outcome</h3>
-      <p className="kb-ses__ins-outcome-text">{outcome}</p>
+      <SessionProse text={outcome} className="kb-ses__prose" kb={kb} fullHref={fullHref} />
     </section>
   );
 }
@@ -2836,6 +3071,31 @@ function projectSpan(earliest: number, latest: number): string {
     });
   if (!earliest || earliest === latest) return fmt(latest);
   return `${fmt(earliest)} – ${fmt(latest)}`;
+}
+
+type Rollup = Pick<ProjectOut, "count" | "earliest" | "latest" | "edited_total" | "token_total"> & {
+  commit_total?: number;
+};
+
+/** "26 sessions · Jun 12 – Jun 25". */
+function spanWords(p: Rollup): string {
+  return `${p.count} ${p.count === 1 ? "session" : "sessions"} · ${projectSpan(p.earliest, p.latest)}`;
+}
+
+/** "56 files edited · 3 commits · 1.7M tokens"; what is zero is left out, so it can be "". */
+function workWords(p: Rollup): string {
+  const commits = p.commit_total ?? 0;
+  return [
+    p.edited_total > 0 ? `${p.edited_total} ${p.edited_total === 1 ? "file" : "files"} edited` : null,
+    commits > 0 ? `${commits} ${commits === 1 ? "commit" : "commits"}` : null,
+    p.token_total > 0 ? `${formatTokens(p.token_total)} tokens` : null,
+  ]
+    .filter((s) => s !== null)
+    .join(" · ");
+}
+
+function rollupWords(p: Rollup): string {
+  return [spanWords(p), workWords(p)].filter((s) => s !== "").join(" · ");
 }
 
 function formatTokens(n: number): string {

@@ -24,6 +24,11 @@
     height: 45dvh;
   }
 
+  /* The sheet itself takes the focus when it opens; the ring belongs to its controls. */
+  :root:root .kb-pinsp[role="dialog"]:focus {
+    outline: none;
+  }
+
   /* The rail is a 44 px icon instrument. */
   :root:root .kb-pinsp__icons {
     padding: 0;
@@ -42,12 +47,22 @@
     -webkit-touch-callout: none;
     user-select: none;
   }
+  /* The count clears the glyph: above it and at its side. */
+  :root:root .kb-pinsp__itab-badge {
+    top: calc(var(--pad-2h) * -1);
+    left: calc(100% - 2px);
+  }
   :root:root .kb-pinsp__rail-cap {
     flex: none;
     padding: 0 var(--pad-3);
     font-size: var(--fs-xs);
     line-height: 1.4;
     color: var(--ink-mute);
+  }
+
+  /* Room by padding, not by flex: the summary keeps its triangle. */
+  :root:root .kb-pinsp__details > summary {
+    padding-block: var(--pad-2h);
   }
 
   /* Contents leads About: topics rows are 44 px targets. */

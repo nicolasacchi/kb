@@ -3461,7 +3461,8 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
 PUT    /api/terms/{id}/keep                 Pin: the policy never pauses this
                                             terminal. 204. [terminal]
 DELETE /api/terms/{id}/keep                 Unpin. 204. [terminal]
-GET    /api/terms/memory                    The pause policy's view: `{mode, state
+GET    /api/terms/memory                    The pause policy's view: `{mode,
+                                            notify, state
                                             (calm|rising|tight), brake,
                                             nothing_idle, psi_full_avg10,
                                             swap_pct, mem_available_bytes,

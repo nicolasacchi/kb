@@ -2,6 +2,7 @@
 import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import DaemonStatus from "./DaemonStatus";
 
 type Tick = (payload: Record<string, unknown>) => void;
@@ -59,7 +60,7 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
   it("opens a popover with name, counts and warnings; Escape closes it", async () => {
     render(<DaemonStatus warnings={["build stamp drift"]} />);
     // a warning flips the label off "idle" (never hue-only)
-    fireEvent.click(await screen.findByRole("button", { name: /warn/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /1 environment warning/ }));
     const pop = screen.getByRole("dialog", { name: "daemon status" });
     await waitFor(() => expect(pop.textContent).toContain("1,234 artifacts · 2 kbs"));
     expect(pop.textContent).toContain("kb-test");
@@ -91,20 +92,46 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
     const pop = screen.getByRole("dialog", { name: "daemon status" });
     expect(pop.textContent).toContain("127.0.0.1:4001");
     expect(pop.textContent).toContain("127.0.0.1:4002");
-    expect(pop.textContent).toContain("2e");
-    expect(pop.textContent).toContain("3✎");
+    expect(pop.textContent).toContain("2 errors");
+    expect(pop.textContent).toContain("1 running");
+    expect(pop.textContent).toContain("3 comments");
     expect(pop.textContent).toContain("fleet metrics");
     expect(pop.textContent).toContain("req/s");
   });
 
-  it("open errors flip the label off idle, and the button names the environment warnings", async () => {
+  it("one cause: the word says what is wrong, not just that something is", async () => {
+    const { rerender } = render(<DaemonStatus warnings={["a", "b"]} />);
+    const btn = await screen.findByRole("button", { name: /2 environment warnings/ });
+    expect(btn.textContent).toBe("2 warnings");
+    rerender(<DaemonStatus warnings={["a"]} />);
+    expect(btn.textContent).toBe("1 warning");
+  });
+
+  it("several causes: the word counts them, name and tooltip list them", async () => {
     fleet.status.openErrors = 1;
     render(<DaemonStatus warnings={["a", "b"]} />);
     const btn = await screen.findByRole("button", { name: /2 environment warnings/ });
-    expect(btn.textContent).toContain("warn");
+    expect(btn.textContent).toBe("2 problems");
+    for (const said of [btn.getAttribute("aria-label"), btn.getAttribute("title")]) {
+      expect(said).toContain("1 error while indexing, 2 environment warnings");
+    }
   });
 
-  it("still follows metrics.tick: request rate -> active, embedder degraded -> warn", async () => {
+  it("open errors lead to the page that lists them", async () => {
+    fleet.status.openErrors = 3;
+    render(
+      <MemoryRouter>
+        <DaemonStatus warnings={[]} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /3 errors/ }));
+    const link = screen.getByRole("link", { name: "See them" });
+    expect(link.getAttribute("href")).toBe("/settings#errors");
+    fireEvent.click(link);
+    expect(screen.queryByRole("dialog", { name: "daemon status" })).toBeNull();
+  });
+
+  it("still follows metrics.tick: request rate -> active, embedder degraded -> limited search", async () => {
     render(<DaemonStatus warnings={[]} />);
     expect(h.tick).not.toBeNull();
     act(() => h.tick!({ requests_last_sec: 3 }));
@@ -113,7 +140,7 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
     expect(screen.getByRole("dialog").textContent).toContain("active · 3/s");
     act(() => h.tick!({ requests_last_sec: 0, embedder_degraded: true }));
     expect(screen.getByRole("dialog").textContent).toContain("embedder degraded");
-    expect(screen.getByRole("button", { name: /warn/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /limited search/ })).toBeTruthy();
   });
 
   it("says offline once the stats probe fails", async () => {
