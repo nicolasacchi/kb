@@ -3,7 +3,8 @@
 //! over-fetches per corpus, then re-ranks globally by
 //! `rank-position × salience × recency-decay` (`kb_core::memory::rerank`),
 //! dropping superseded/forgotten memories. This is the only endpoint that
-//! spans corpora; `kb recall` and the SPA `/memory` view both call it.
+//! spans corpora; `kb recall` and the SPA `/memory` view both call it. With
+//! `sort=` or `cursor=` it lists every memory page by page instead (`list`).
 
 use crate::middleware::error_to_problem_json;
 use crate::state::{KbContext, KbHandles};
@@ -15,7 +16,9 @@ use axum::{
     Json,
 };
 use kb_core::docs_query::DocRow;
-use kb_core::memory::{rerank_with_policy_scored, DecayPolicy, RecallHit, DEFAULT_SALIENCE};
+use kb_core::memory::{
+    rerank_with_policy_scored, DecayPolicy, RecallHit, Scored, DEFAULT_SALIENCE,
+};
 use kb_core::storage::lance::{DocSummary, RowFilter};
 use kb_core::storage::sqlite::{CodeRefRow, ServedRecallRow};
 use kb_core::types::KbName;
@@ -24,6 +27,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+
+mod list;
 
 const DEFAULT_LIMIT: usize = 5;
 const MAX_LIMIT: usize = 50;
@@ -713,6 +718,112 @@ pub(crate) fn in_scope(scope: &str, project: Option<&str>, name: &KbName, ctx: &
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn check_scope(scope: &str) -> Result<(), Response<Body>> {
+    if matches!(scope, "all" | "global" | "project") {
+        return Ok(());
+    }
+    Err(error_to_problem_json(&kb_core::Error::BadRequest(format!(
+        "unsupported scope {scope:?}; expected one of: all, global, project"
+    ))))
+}
+
+/// The two link filters of a request, `for_kb` and `visible_to` (see
+/// [`Params`]). A memory must pass both.
+struct LinkFilter<'a> {
+    for_kb: Option<&'a str>,
+    visible_to: Option<HashSet<String>>,
+}
+
+impl<'a> LinkFilter<'a> {
+    fn of(params: &'a Params) -> Self {
+        Self {
+            // L7 normalise: empty string == None (the SPA passes empty when
+            // there's no kb context).
+            for_kb: params
+                .for_kb
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            // CT-B2 — `visible_to` csv → a HashSet, parsed ONCE up front (never
+            // per-hit). Deliberately NOT unified with `for_kb`'s normalization
+            // above: `for_kb` treats an absent/empty string as "no filter";
+            // `visible_to` treats an absent PARAM as "no filter" but a present,
+            // syntactically-empty csv as an (unreachable in practice — callers
+            // only ever send a non-empty csv, see kb-cli's `resolve_recall_wire`)
+            // empty allowlist. The `Option` itself carries the absent/present
+            // distinction; only the per-entry tokens are trimmed and emptied
+            // tokens dropped.
+            visible_to: params.visible_to.as_deref().map(|csv| {
+                csv.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }),
+        }
+    }
+
+    /// `links` is the memory's link set, `None` when it has no link rows.
+    fn admits(&self, links: Option<&HashSet<String>>) -> bool {
+        // L7 — per-id visibility filter. When `for_kb` is set, drop hits
+        // whose link set contains neither `*` nor the target kb. Memories
+        // with NO link rows at all (race: indexed after L4 backfill ran,
+        // before L3 seeded them) are treated as invisible — the seeded
+        // tombstone guarantees this window is one-write wide.
+        if let Some(target) = self.for_kb {
+            if !links.is_some_and(|set| set.contains("*") || set.contains(target)) {
+                return false;
+            }
+        }
+        // CT-B2 — `visible_to`: the INVERSE-default sibling of the
+        // `for_kb` filter above. A hit with NO link rows at all is visible
+        // everywhere (unlinked memories are the shared commons); a hit with a
+        // non-empty link set is visible only when it carries `*` or
+        // intersects `visible_to`.
+        match (&self.visible_to, links) {
+            (Some(allowed), Some(set)) => {
+                set.is_empty() || set.contains("*") || !set.is_disjoint(allowed)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// One stored memory as the scorer takes it, at `rank` in its corpus.
+fn recall_hit(kb: &str, ds: DocSummary, rank: usize, pinned: bool) -> RecallHit {
+    RecallHit {
+        kb: kb.to_string(),
+        id: ds.id,
+        title: ds.title,
+        path: ds.path,
+        rank,
+        salience: ds.kb_salience,
+        decay: ds.kb_decay,
+        // RA3 — decay basis = write-time `kb-created` (stable across
+        // reindex), falling back to file mtime for pre-RA3 memories.
+        mtime_unix: ds.created_unix.or(ds.mtime_unix),
+        status: ds.kb_status,
+        pinned,
+        session_id: ds.kb_session,
+        summary: ds.kb_summary,
+        memory_type: ds.kb_memory_type,
+        source: ds.kb_source,
+        author: ds.kb_author,
+        source_kb: ds.kb_source_kb,
+        source_artifact: ds.kb_source_artifact,
+        source_anchor: ds.kb_source_anchor,
+        // MI-W2.1 — the raw search-engine score, when this corpus's
+        // query arm produced one (`None` on the list_docs timeline
+        // path). MI-W2.2's fields are filled in by the caller, ONLY
+        // when scoring_v2 is on (an extra fan-out the default-off
+        // path skips entirely).
+        score: ds.score,
+        recall_count: 0,
+        last_recalled_at: None,
+    }
+}
+
 /// A3-5 — the named degradation for a corpus that has an embedder yet was
 /// answered from BM25 alone (lane `recall.vector`, class says why). `None`
 /// when the vector path ran.
@@ -728,7 +839,15 @@ pub async fn recall(
     Extension(identity): Extension<crate::middleware::Identity>,
     Query(mut params): Query<Params>,
     Query(served): Query<ServedSessionQuery>,
+    Query(asked): Query<list::ListQuery>,
 ) -> Response<Body> {
+    if asked.is_list() {
+        // A person reads a list; nothing was served to a session.
+        return match list::page(&state, &identity, &params, &asked).await {
+            Ok(out) => Json(out).into_response(),
+            Err(resp) => resp,
+        };
+    }
     // `session` is not a field of [`Params`]: `routes::context` builds that
     // struct literally, and an in-process compose has no recalling session.
     // Absent / blank `session=` is today's response, degraded included.
@@ -926,12 +1045,7 @@ pub(crate) async fn recall_compose(
     identity: crate::middleware::Identity,
     params: Params,
 ) -> Result<RecallResponse, Response<Body>> {
-    if !matches!(params.scope.as_str(), "all" | "global" | "project") {
-        return Err(error_to_problem_json(&kb_core::Error::BadRequest(format!(
-            "unsupported scope {:?}; expected one of: all, global, project",
-            params.scope
-        ))));
-    }
+    check_scope(&params.scope)?;
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let user = identity.user.clone();
     // Over-fetch per corpus so a high-salience hit ranked low in a busy
@@ -1042,32 +1156,10 @@ pub(crate) async fn recall_compose(
     let mut pinned_unknown: HashSet<String> = HashSet::new();
     // L7 — per-id link set, accumulated across corpora. Keyed on the
     // hit's path-based artifact id (unique across the daemon). Used
-    // both for the inline `for_kb` post-filter inside the per-corpus
+    // both for the inline link filter inside the per-corpus
     // loop AND for projecting link info onto the final response.
     let mut links_by_id: HashMap<String, HashSet<String>> = HashMap::new();
-    // L7 normalise: empty string == None (the SPA passes empty when
-    // there's no kb context).
-    let for_kb = params
-        .for_kb
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    // CT-B2 — `visible_to` csv → a HashSet, parsed ONCE up front (never
-    // per-hit). Deliberately NOT unified with `for_kb`'s normalization
-    // above: `for_kb` treats an absent/empty string as "no filter";
-    // `visible_to` treats an absent PARAM as "no filter" but a present,
-    // syntactically-empty csv as an (unreachable in practice — callers
-    // only ever send a non-empty csv, see kb-cli's `resolve_recall_wire`)
-    // empty allowlist. The `Option` itself carries the absent/present
-    // distinction; only the per-entry tokens are trimmed and emptied
-    // tokens dropped.
-    let visible_to: Option<HashSet<String>> = params.visible_to.as_deref().map(|csv| {
-        csv.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    });
+    let link_filter = LinkFilter::of(&params);
     // v0.13 — per-kb decay-policy override; falls back to the daemon
     // cell. Applied INLINE during fan-out (not later in rerank) so each
     // hit gets the right per-corpus threshold. rerank_with_policy is
@@ -1328,73 +1420,18 @@ pub(crate) async fn recall_compose(
             if floor_applies && !pinned && ds.kb_salience.unwrap_or(DEFAULT_SALIENCE) <= floor {
                 continue;
             }
-            // L7 — per-id visibility filter. When `for_kb` is set, drop hits
-            // whose link set contains neither `*` nor the target kb. Memories
-            // with NO link rows at all (race: indexed after L4 backfill ran,
-            // before L3 seeded them) are treated as invisible — the seeded
-            // tombstone guarantees this window is one-write wide.
-            if let Some(target) = for_kb {
-                let visible = links_by_id
-                    .get(&ds.id)
-                    .map(|set| set.contains("*") || set.contains(target))
-                    .unwrap_or(false);
-                if !visible {
-                    continue;
-                }
-            }
-            // CT-B2 — `visible_to`: the INVERSE-default sibling of the
-            // `for_kb` filter above, at the same loop position (so the
-            // post-filter survivor set feeding scoring_v2_relevance
-            // normalization, invariant #10, is consistent between the
-            // two). A hit with NO link rows at all is visible everywhere
-            // (unlinked memories are the shared commons); a hit with a
-            // non-empty link set is visible only when it carries `*` or
-            // intersects `visible_to`. Composes with `for_kb` — a hit
-            // must survive BOTH filters (AND), never OR'd together.
-            if let Some(allowed) = &visible_to {
-                let visible = links_by_id
-                    .get(&ds.id)
-                    .map(|set| set.is_empty() || set.contains("*") || !set.is_disjoint(allowed))
-                    .unwrap_or(true);
-                if !visible {
-                    continue;
-                }
+            // Before scoring, so the post-filter survivor set feeding
+            // scoring_v2_relevance normalization (invariant #10) is the same
+            // for both link filters.
+            if !link_filter.admits(links_by_id.get(&ds.id)) {
+                continue;
             }
             // CT-C3 — record the failed-outcome marker BEFORE `ds.id` moves
             // into the scoring hit below; the hit itself never carries it.
             if kb_core::memory::has_failed_outcome_tag(&ds.tags) {
                 failed_outcome_ids.insert((kb_str.clone(), ds.id.clone()));
             }
-            all_hits.push(RecallHit {
-                kb: kb_str.clone(),
-                id: ds.id,
-                title: ds.title,
-                path: ds.path,
-                rank,
-                salience: ds.kb_salience,
-                decay: ds.kb_decay,
-                // RA3 — decay basis = write-time `kb-created` (stable across
-                // reindex), falling back to file mtime for pre-RA3 memories.
-                mtime_unix: ds.created_unix.or(ds.mtime_unix),
-                status: ds.kb_status,
-                pinned,
-                session_id: ds.kb_session,
-                summary: ds.kb_summary,
-                memory_type: ds.kb_memory_type,
-                source: ds.kb_source,
-                author: ds.kb_author,
-                source_kb: ds.kb_source_kb,
-                source_artifact: ds.kb_source_artifact,
-                source_anchor: ds.kb_source_anchor,
-                // MI-W2.1 — the raw search-engine score, when this corpus's
-                // query arm produced one (`None` on the list_docs timeline
-                // path). MI-W2.2's fields are filled in just below, ONLY
-                // when scoring_v2 is on (an extra fan-out the default-off
-                // path skips entirely).
-                score: ds.score,
-                recall_count: 0,
-                last_recalled_at: None,
-            });
+            all_hits.push(recall_hit(&kb_str, ds, rank, pinned));
         }
     }
 
@@ -1415,7 +1452,7 @@ pub(crate) async fn recall_compose(
                 .or_default()
                 .push(h.id.clone());
         }
-        let stats = fetch_recall_stats(&state, &ids_by_kb).await;
+        let stats = fetch_recall_stats(&state, &ids_by_kb, None).await;
         // CT-C5 — `used_count` (the tuple's 3rd slot) is deliberately
         // discarded here: `kb_core::memory::RecallHit` (the SCORING struct,
         // distinct from this route's own wire `RecallResult`) has no such
@@ -1501,7 +1538,34 @@ pub(crate) async fn recall_compose(
     }
     let ms = started.elapsed().as_millis() as u64;
 
-    let mut hits: Vec<RecallResult> = scored
+    let mut hits = project_hits(scored, &source_paths, &pinned_by_kb, &links_by_id);
+    enrich_page(
+        &state,
+        &mut hits,
+        &user,
+        params.with_weekly,
+        now_unix,
+        &failed_outcome_ids,
+    )
+    .await;
+
+    Ok(RecallResponse {
+        hits,
+        ms,
+        degraded,
+        dedup_removed,
+    })
+}
+
+/// The wire rows of `scored`, in its order. What [`enrich_page`] reads is left
+/// at its default here.
+fn project_hits(
+    scored: Vec<Scored>,
+    source_paths: &HashMap<String, PathBuf>,
+    pinned_by_kb: &HashMap<String, HashSet<String>>,
+    links_by_id: &HashMap<String, HashSet<String>>,
+) -> Vec<RecallResult> {
+    scored
         .into_iter()
         .map(|s| {
             let source_relative = source_paths
@@ -1570,20 +1634,29 @@ pub(crate) async fn recall_compose(
                 drift_open: 0,
             }
         })
-        .collect();
+        .collect()
+}
 
-    // Display-only extras over the RETURNED page, after ranking: none of them
-    // can move or drop a hit. Each pass writes its own fields, so they run
-    // together and are applied in any order. (Runs after the `ms` capture,
-    // which measures search latency.)
-    //
-    // The recall ledger lives with the RECALLING session's kb, not the
-    // memory's own, so its two passes ask the session corpora; the others ask
-    // each hit's own corpus. The weekly histogram is opt-in: the per-turn
-    // recall hook never pays for it.
+/// Display-only extras over the RETURNED page, after ranking: none of them
+/// can move or drop a hit. Each pass writes its own fields, so they run
+/// together and are applied in any order. (Runs after the `ms` capture,
+/// which measures search latency.)
+///
+/// The recall ledger lives with the RECALLING session's kb, not the
+/// memory's own, so its two passes ask the session corpora; the others ask
+/// each hit's own corpus. The weekly histogram is opt-in: the per-turn
+/// recall hook never pays for it.
+async fn enrich_page(
+    state: &KbHandles,
+    hits: &mut [RecallResult],
+    user: &str,
+    with_weekly: bool,
+    now_unix: i64,
+    failed_outcome_ids: &HashSet<(String, String)>,
+) {
     let mut ids_by_hit_kb: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
-    for h in &hits {
+    for h in hits.iter() {
         ids_by_hit_kb
             .entry(h.kb.clone())
             .or_default()
@@ -1597,12 +1670,12 @@ pub(crate) async fn recall_compose(
     };
     let (marks, code_hints, reading, recall_stats, weekly) = tokio::join!(
         marks,
-        fetch_code_hints(&state, &ids_by_hit_kb),
-        fetch_reading(&state, &ids_by_hit_kb, &user),
-        fetch_recall_stats(&state, &ids_by_hit_kb),
+        fetch_code_hints(state, &ids_by_hit_kb),
+        fetch_reading(state, &ids_by_hit_kb, user),
+        fetch_recall_stats(state, &ids_by_hit_kb, None),
         async {
-            if params.with_weekly {
-                fetch_recall_weekly(&state, &ids_by_hit_kb, now_unix).await
+            if with_weekly {
+                fetch_recall_weekly(state, &ids_by_hit_kb, now_unix).await
             } else {
                 HashMap::new()
             }
@@ -1612,12 +1685,12 @@ pub(crate) async fn recall_compose(
         tracing::warn!(error = %e, "recall: review marks task failed; hits surface without marks");
         ReviewMarks::default()
     });
-    apply_flagged(&mut hits, &marks.flagged);
-    apply_drift_open(&mut hits, &marks.drift_open);
-    apply_warns(&mut hits, &failed_outcome_ids);
-    apply_code_hints(&mut hits, &code_hints);
-    apply_recall_stats(&mut hits, &recall_stats);
-    for h in &mut hits {
+    apply_flagged(hits, &marks.flagged);
+    apply_drift_open(hits, &marks.drift_open);
+    apply_warns(hits, failed_outcome_ids);
+    apply_code_hints(hits, &code_hints);
+    apply_recall_stats(hits, &recall_stats);
+    for h in hits.iter_mut() {
         let key = (h.kb.clone(), h.id.clone());
         if let Some((pct, last_section, last_at)) = reading.get(&key) {
             h.read_pct = Some(*pct);
@@ -1628,13 +1701,6 @@ pub(crate) async fn recall_compose(
             h.recall_weekly = w.clone();
         }
     }
-
-    Ok(RecallResponse {
-        hits,
-        ms,
-        degraded,
-        dedup_removed,
-    })
 }
 
 /// Shared recall-usage fan-out: for every `(hit_kb, ids)` pair, sum
@@ -1645,10 +1711,12 @@ pub(crate) async fn recall_compose(
 /// `scoring_v2_stability`, which reads ONLY `count`/`last_recalled_at` —
 /// `used_count` rides along in the tuple but that call site discards it,
 /// never touching the scorer, CT-C5) and MI-W1.3's unconditional post-rerank
-/// display enrichment (which surfaces all three).
+/// display enrichment (which surfaces all three). `until_unix` leaves out
+/// later recalls.
 async fn fetch_recall_stats(
     state: &KbHandles,
     ids_by_kb: &std::collections::BTreeMap<String, Vec<String>>,
+    until_unix: Option<i64>,
 ) -> HashMap<(String, String), (u32, Option<i64>, u32)> {
     let mut futs: Vec<
         super::CorpusFut<'_, (String, Vec<kb_core::storage::sqlite::MemoryRecallCount>)>,
@@ -1660,7 +1728,7 @@ async fn fetch_recall_stats(
             futs.push(Box::pin(async move {
                 let parts = ctx2
                     .storage
-                    .memory_recalls_counts_for_ids(Some(hit_kb.clone()), ids)
+                    .memory_recalls_counts_for_ids(Some(hit_kb.clone()), ids, until_unix)
                     .await
                     .unwrap_or_else(|e| {
                         tracing::warn!(kb = %kb2, error = %e, "memory_recalls_counts_for_ids failed");
@@ -2121,7 +2189,7 @@ async fn census_recall_stats(
         let target_kb = target_kb.clone();
         futs.push(Box::pin(async move {
             ctx2.storage
-                .memory_recalls_counts_for_ids(Some(target_kb), ids)
+                .memory_recalls_counts_for_ids(Some(target_kb), ids, None)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(kb = %kb2, error = %e, "memory_recalls_counts_for_ids failed");
@@ -3724,7 +3792,7 @@ pub async fn triage(
             recallable(rows).map(|d| d.id.clone()).collect(),
         );
     }
-    let recall_stats = fetch_recall_stats(&state, &ids_by_kb).await;
+    let recall_stats = fetch_recall_stats(&state, &ids_by_kb, None).await;
 
     let mut candidates: Vec<kb_core::triage::TriageCandidate> = Vec::new();
     let mut source_relative_by_id: HashMap<(String, String), String> = HashMap::new();

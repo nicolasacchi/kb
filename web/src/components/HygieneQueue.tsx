@@ -18,6 +18,7 @@ import {
 } from "../api/client";
 import { MEMORY_TRIAGE_KEY, useMemoryTriage } from "../hooks/useMemoryTriage";
 import { artifactHref } from "../lib/artifactHref";
+import { groupedNumber } from "../lib/numberText";
 import { useForgetMemory } from "./MemoryActions";
 
 export default function HygieneQueue() {
@@ -45,7 +46,8 @@ export default function HygieneQueue() {
       {q.isSuccess && q.data.items.length > 0 && (
         <>
           <p className="kb-mem__hygiene-scanned">
-            {q.data.scanned} memories scanned, {q.data.items.length} in the queue
+            {q.data.items.length} of the {groupedNumber(q.data.scanned)} memories in all corpora, whatever the list
+            above shows
           </p>
           <ul className="kb-mem__hygiene-list" data-testid="hygiene-queue-list">
             {q.data.items.map((it) => (

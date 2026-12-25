@@ -3793,6 +3793,16 @@ a.kb-idschip:hover {
   gap: 6px;
   margin-left: auto;
 }
+.kb-mem__orderbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-mem__tick {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+}
 .kb-mem__search {
   flex: 1;
   max-width: 280px;
@@ -3842,6 +3852,15 @@ a.kb-idschip:hover {
   top: 0;
   background: var(--bg);
   z-index: 2;
+}
+/* The rows are placed one by one: only those near the window are in the page. */
+.kb-mem__rows {
+  position: relative;
+}
+.kb-mem__vrow {
+  position: absolute;
+  left: 0;
+  width: 100%;
 }
 .kb-mem__row {
   padding: 12px 18px;
@@ -4019,7 +4038,7 @@ button.kb-mem__salnum--edit:focus-visible {
   background: var(--accent-bg);
   border-color: var(--accent-bor);
 }
-/* Under a full page: what the rows are and where the rest is. */
+/* Under the rows: the button for the next ones, or why there are no more. */
 .kb-mem__rest {
   margin: 0;
   padding: 14px 18px;
@@ -4028,10 +4047,33 @@ button.kb-mem__salnum--edit:focus-visible {
   line-height: 1.6;
   color: var(--ink-mute);
 }
-.kb-mem__rest a {
-  display: inline-block;
-  margin-right: 12px;
-  color: var(--accent-soft);
+.kb-mem__next {
+  padding: 4px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-mem__next:hover {
+  background: var(--bg-card-hi);
+}
+.kb-mem__next[aria-disabled="true"] {
+  color: var(--ink-mute);
+  cursor: default;
+}
+/* Which memories the numbers beside it were worked out from. */
+.kb-mem__basis {
+  margin: 0 0 8px;
+  max-width: 60ch;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--ink-mute);
+}
+.kb-mem__kv + .kb-mem__basis {
+  margin: 8px 0 0;
 }
 .kb-mem__tools {
   list-style: none;

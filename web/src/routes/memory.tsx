@@ -1,6 +1,8 @@
 import {
   memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,15 +11,18 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { defaultRangeExtractor, type Range as RowRange } from "@tanstack/react-virtual";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { LoadingRows } from "@kb/ui/LoadingRows";
+import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
-import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
+import { rovingIndex } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { useKbs } from "../hooks/useKbs";
-import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { useListPlace } from "../hooks/useListPlace";
+import { usePageVirtualizer } from "../hooks/usePageVirtualizer";
 import { artifactHref } from "../lib/artifactHref";
+import { pageScroller } from "../lib/pageScroller";
 import { useMemories } from "../hooks/useMemories";
 import { useMemoryPolicy } from "../hooks/useMemoryPolicy";
 import { useMemoryTriage } from "../hooks/useMemoryTriage";
@@ -25,8 +30,9 @@ import MemoryActions, { useForgetMemory } from "../components/MemoryActions";
 import MemoryLinkChips from "../components/MemoryLinkChips";
 import MemoryPromoteModal from "../components/MemoryPromoteModal";
 import DecaySparkline from "../components/DecaySparkline";
-import { isCapped, memoryCountText } from "../lib/memoryCount";
+import { isCapped, memoryBasisText, memoryCountText, type MemoryCount } from "../lib/memoryCount";
 import { anyHealth } from "../lib/memoryHealth";
+import { MEMORY_SORTS, memorySortOf, orderLoaded, type MemorySort } from "../lib/memorySort";
 import InjectionHistogram from "../components/InjectionHistogram";
 import LineageViewer from "../components/LineageViewer";
 import ProvenanceThread from "../components/ProvenanceThread";
@@ -51,7 +57,7 @@ import {
   floorState,
   floorStateLabel,
 } from "../lib/decayProjection";
-import { isAgentHotHumanCold, orderUnverifiedFirst, tensionLabel } from "../lib/attention";
+import { isAgentHotHumanCold, tensionLabel } from "../lib/attention";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { groupedNumber } from "../lib/numberText";
 import { toast } from "../lib/toast";
@@ -68,6 +74,11 @@ const ROLLUP_SIZE = 5;
 /// would squeeze the memories.
 const RAIL_NARROW_PX = 1199;
 const RAIL_PREF = "kb:mem:rail.";
+/// The next page is asked for when this many rows or fewer are left below the
+/// window: about one and a half screens.
+const NEAR_END_ROWS = 15;
+/// What an undrawn row is taken to measure; the same as `--mem-row-h`.
+const ROW_PX = { desktop: 120, phone: 150 };
 
 /// What the reader chose for the statistics column in a window this wide. A
 /// wide and a narrow window keep their own answer; null = never asked.
@@ -80,7 +91,8 @@ function readRailPref(width: "wide" | "narrow"): boolean | null {
   }
 }
 
-/// The tools under the list, 50 rows down: the statistics column jumps to them.
+/// The tools under the list. Scrolling there means loading every memory on the
+/// way, so the statistics column (on a phone, a button in the bar) jumps to them.
 const TOOLS = [
   { id: "mem-hygiene", label: "Hygiene queue" },
   { id: "mem-quadrant", label: "Salience \u00d7 recall quadrant" },
@@ -182,38 +194,47 @@ export default function Memory() {
       for (const p of ["q", "scope", "session", "kb"]) next.delete(p);
     });
   };
-  // CT-E4 — `?sort=unverified`: agent-hot-human-cold rows first. Carried in
-  // the URL like the session/kb lenses above; the ordering is applied
-  // CLIENT-side over the recall rows this view already holds (they carry
-  // both signals — recall_count + read_pct — and the recall endpoint's
-  // score order stays the tie-break within/after the bucket, matching the
-  // census route's own default-order tie-break). The server-side twin is
-  // GET /api/memory/census?sort=unverified, the API/CLI surface for the
-  // same drift meter.
-  const unverifiedSort = params.get("sort") === "unverified";
-  const toggleUnverifiedSort = () =>
-    patchParams((next) => {
-      if (unverifiedSort) next.delete("sort");
-      else next.set("sort", "unverified");
+  const sort = memorySortOf(params.get("sort"));
+  const setSort = (next: MemorySort) =>
+    patchParams((p) => {
+      if (next === "strongest") p.delete("sort");
+      else p.set("sort", next);
     });
-  const { hits, loading, refreshing, error, refresh } = useMemories(
-    scope,
-    urlQ,
-    sessionId,
-    forKb,
-  );
-  // A phone scrolls the page, a desktop the list's own column.
+  const {
+    hits,
+    total,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    hasMore,
+    loadingMore,
+    moreError,
+    loadMore,
+    missing,
+  } = useMemories(scope, urlQ, sessionId, forKb, sort);
   const { pathname, search } = useLocation();
-  const mainRef = useRef<HTMLDivElement | null>(null);
-  useScrollRestoration(pathname + search, [], { ref: mainRef, ready: !loading && !refreshing });
-  // CT-E4 — the ROW LIST honours ?sort=unverified; the aggregations
-  // (histogram, corpus stats, quadrant scatter, scope overlap) stay on
-  // `hits` — they're order-insensitive, and reordering them would only
-  // churn their memos.
+  const address = pathname + search;
+  // A phone scrolls the page, a desktop the list's own column. State and not a
+  // ref: the rows are drawn once it is known what they scroll in.
+  const [main, setMain] = useState<HTMLDivElement | null>(null);
+  const scroller = useCallback(() => (isMobile ? pageScroller() : main), [isMobile, main]);
+  // The daemon orders the list. A search and a session come whole and in an
+  // order of their own, so those are sorted here. The aggregations (histogram,
+  // quadrant scatter, scope overlap) read `hits`: order means nothing to them.
+  const listed = !urlQ && !sessionId;
   const orderedHits = useMemo(
-    () => (unverifiedSort ? orderUnverifiedFirst(hits) : hits),
-    [hits, unverifiedSort],
+    () => (listed ? hits : orderLoaded(hits, sort)),
+    [hits, listed, sort],
   );
+  // After a jump to the tools under the list, reaching its end must not load
+  // more: the rows would push away what the reader jumped to. The button under
+  // the list, or another address, turns it on again.
+  const [restingAt, setRestingAt] = useState<string | null>(null);
+  const jump = (id: string) => {
+    setRestingAt(address);
+    jumpTo(id);
+  };
   useDocumentTitle("Memory");
 
   // Local pin overlay so the toggle reflects immediately while the
@@ -295,24 +316,6 @@ export default function Memory() {
     [refresh],
   );
 
-  // The list is one tab stop: arrows move between the memories, Tab goes on
-  // through the controls of the one that has the focus.
-  const [focusKey, setFocusKey] = useState<string | null>(null);
-  const rowKeys = useMemo(() => orderedHits.map((h) => `${h.kb}:${h.id}`), [orderedHits]);
-  const stopKey = rovingStop(rowKeys, focusKey, null);
-  const onListFocus = (e: FocusEvent<HTMLElement>) => {
-    const key = (e.target as HTMLElement).closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
-    if (key) setFocusKey(key);
-  };
-  const onListKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const titles = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".kb-mem__title"));
-    const next = rovingIndex(e.key, titles.indexOf(e.target as HTMLElement), titles.length);
-    if (next === null) return;
-    e.preventDefault();
-    titles[next]?.focus();
-  };
-
   // The statistics column: beside the list in a wide window, closed at first in
   // a narrow one, always under the list on a phone.
   const railWidth = useIsMobile(RAIL_NARROW_PX) ? "narrow" : "wide";
@@ -350,17 +353,13 @@ export default function Memory() {
     () => hits.filter((h) => pinOverlay[`${h.kb}:${h.id}`] ?? !!h.pinned).length,
     [hits, pinOverlay],
   );
-  // The hygiene scan has already counted every memory of every corpus. That is
-  // the total of this list only while nothing narrows it.
+  // The hygiene scan counts every memory on disk, also the ones no agent can
+  // get any more; the list holds only what recall may return.
   const everyMemory = triage.data?.scanned ?? null;
   const narrowed = scope !== "all" || !!urlQ || !!sessionId || !!forKb;
-  const capped = isCapped(hits.length, !!sessionId);
-  const countText = memoryCountText({
-    shown: hits.length,
-    total: narrowed ? null : everyMemory,
-    query: sessionId ? "" : urlQ,
-    fromSession: !!sessionId,
-  });
+  const count: MemoryCount = { shown: hits.length, total, query: urlQ, fromSession: !!sessionId };
+  const countText = memoryCountText(count);
+  const basis = memoryBasisText(count);
   // Until the first answer the tools under the list wait, or the rows would
   // push them out of the reader's sight.
   const settled = !loading;
@@ -379,7 +378,7 @@ export default function Memory() {
   return (
     <div className={`kb-mem ${railOpen ? "" : "kb-mem--norail"}`} data-testid="memory-view">
       {/* Not `<main>`: the app shell already is the page's one main landmark. */}
-      <div className="kb-mem__main" ref={mainRef}>
+      <div className="kb-mem__main" ref={setMain}>
         <div className="kb-mem__head">
           <h1>Memory</h1>
           <div className="kb-mem__head-meta">
@@ -452,14 +451,13 @@ export default function Memory() {
                   } else setSearchOpen(true);
                 }}
               />
+              <SortMenu sort={sort} onSort={setSort} phone />
               <IconBtn
-                label="unverified first"
-                icon={<Icon.Sort aria-hidden="true" />}
-                testId="memory-sort-unverified"
-                className={`kb-triage-ibtn ${unverifiedSort ? "is-on" : ""}`}
-                aria-pressed={unverifiedSort}
-                titleText={UNVERIFIED_TITLE}
-                onClick={toggleUnverifiedSort}
+                label="tools and statistics under the list"
+                icon={<Icon.Panel aria-hidden="true" />}
+                testId="memory-tools-jump"
+                className="kb-triage-ibtn"
+                onClick={() => jump(document.getElementById("mem-quadrant") ? "mem-quadrant" : "mem-hygiene")}
               />
             </div>
             {filterShown && (
@@ -483,16 +481,7 @@ export default function Memory() {
               aria-label="filter memories"
               onChange={(e) => setQ(e.target.value)}
             />
-            <button
-              type="button"
-              className={`kb-mem__sortbtn ${unverifiedSort ? "is-on" : ""}`}
-              data-testid="memory-sort-unverified"
-              aria-pressed={unverifiedSort}
-              onClick={toggleUnverifiedSort}
-              title={UNVERIFIED_TITLE}
-            >
-              unverified first
-            </button>
+            <SortMenu sort={sort} onSort={setSort} />
             <button
               type="button"
               className="kb-mem__sortbtn kb-mem__railbtn"
@@ -514,6 +503,14 @@ export default function Memory() {
             reason={error}
             actions={[{ label: "Try again", onClick: refresh }]}
           />
+        )}
+        {missing.length > 0 && (
+          <p className="kb-mem__rest" role="status" data-testid="memory-missing">
+            Some memories are missing here: {missing.join(", ")} did not answer.{" "}
+            <button type="button" className="kb-mem__next" onClick={refresh}>
+              Try again
+            </button>
+          </p>
         )}
         {!error && loading && (
           <LoadingRows rows={8} rowHeight="var(--mem-row-h)" label="Loading memories" />
@@ -547,39 +544,64 @@ export default function Memory() {
                 <span />
               </div>
             )}
-            <div
-              role="list"
-              aria-label="memories"
-              aria-busy={refreshing}
-              onFocus={onListFocus}
-              onKeyDown={onListKeyDown}
-            >
-              {orderedHits.map((h) => {
-                const key = `${h.kb}:${h.id}`;
-                return (
+            {(isMobile || main) && (
+              <MemoryList
+                rows={orderedHits}
+                address={address}
+                phone={isMobile}
+                scroller={scroller}
+                refreshing={refreshing}
+                hasMore={hasMore && !moreError}
+                autoLoad={restingAt !== address}
+                loadMore={loadMore}
+                drawRow={(h, key, isStop) => (
                   <MemoryRow
-                    key={key}
                     h={h}
                     pinned={pinOverlay[key] ?? !!h.pinned}
                     salience={salienceOverlay[key] ?? h.salience}
                     salienceError={salienceError?.key === key ? salienceError.text : null}
                     commonDecayK={commonDecayK}
                     showHealth={showHealth}
-                    isStop={key === stopKey}
+                    isStop={isStop}
                     actions={actions}
                   />
-                );
-              })}
-            </div>
-            {capped && !refreshing && <CorpusLinks shown={hits.length} scope={scope} />}
+                )}
+              />
+            )}
+            {!refreshing && hasMore && (
+              <p className="kb-mem__rest">
+                {moreError && (
+                  <span role="alert">The next memories could not be loaded: {moreError} </span>
+                )}
+                <button
+                  type="button"
+                  className="kb-mem__next"
+                  data-testid="memory-more-rows"
+                  aria-disabled={loadingMore}
+                  onClick={() => {
+                    setRestingAt(null);
+                    loadMore();
+                  }}
+                >
+                  {loadingMore ? "Loading more memories\u2026" : moreError ? "Try again" : "Show more memories"}
+                </button>
+              </p>
+            )}
+            {!refreshing && isCapped(count) && (
+              <p className="kb-mem__rest" data-testid="memory-rest">
+                These are the {hits.length} best matches. The filter looks through all memories: one more word
+                narrows it.
+              </p>
+            )}
           </>
         )}
 
         {/* MI-W4.2b — the salience × recall quadrant scatter reflects
             whatever's currently in scope/filtered (the SAME `hits` the
-            table above renders), so a filtered view's scatter matches the
-            filtered table. Renders its own empty state when `hits` is
-            empty — no extra conditional needed here.
+            table above renders: the loaded rows, which `basis` says), so a
+            filtered view's scatter matches the filtered table. Renders its
+            own empty state when `hits` is empty — no extra conditional
+            needed here.
             FIX2 — gated on `triage.data` because its classification
             thresholds are wire-supplied (no hardcoded TS fallback to fall
             back to); this is the SAME fetch `HygieneQueue` fires below, so
@@ -595,6 +617,7 @@ export default function Memory() {
               recallCount: h.recall_count,
               lastRecalledAt: h.last_recalled_at ?? null,
             }))}
+            basis={basis}
             nowUnix={nowUnix}
             highSalienceThreshold={triage.data.high_salience_threshold}
             dormantDays={triage.data.dormant_days}
@@ -615,7 +638,7 @@ export default function Memory() {
             the SAME `hits` the table above renders (no new route) — a
             filtered view's overlay matches the filtered table, same
             posture as the quadrant scatter above. */}
-        {settled && <ScopeOverlapUpset hits={hits} onPivotKb={pivotToKb} />}
+        {settled && <ScopeOverlapUpset hits={hits} basis={basis} onPivotKb={pivotToKb} />}
       </div>
 
       {promoting && (
@@ -656,6 +679,8 @@ export default function Memory() {
       {railOpen && (
         <DecayRail
           everyMemory={everyMemory}
+          listed={total ?? hits.length}
+          basis={basis}
           loading={loading}
           pinned={pinnedCount}
           bins={bins}
@@ -663,13 +688,194 @@ export default function Memory() {
           hits={hits}
           queued={triage.data?.items.length ?? null}
           showTools={!isMobile}
+          onJump={jump}
         />
       )}
     </div>
   );
 }
 
-const UNVERIFIED_TITLE = "first the memories agents keep getting and you have never opened";
+/// The rows. Only those near the window are in the page; the list is as tall as
+/// if all of them were. Its next page is asked for a little before the end.
+function MemoryList({
+  rows,
+  address,
+  phone,
+  scroller,
+  refreshing,
+  hasMore,
+  autoLoad,
+  loadMore,
+  drawRow,
+}: {
+  rows: RecallHit[];
+  address: string;
+  phone: boolean;
+  scroller: () => HTMLElement | null;
+  /** The rows are those of the filter before this one. */
+  refreshing: boolean;
+  hasMore: boolean;
+  autoLoad: boolean;
+  loadMore: () => void;
+  drawRow: (h: RecallHit, key: string, isStop: boolean) => ReactNode;
+}) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const rowKeys = useMemo(() => rows.map((h) => `${h.kb}:${h.id}`), [rows]);
+  // The list is one tab stop: arrows move between the memories, Tab goes on
+  // through the controls of the one that has the focus.
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const focusAt = useMemo(() => (focusKey === null ? -1 : rowKeys.indexOf(focusKey)), [rowKeys, focusKey]);
+  // The row with the focus stays in the page wherever the reader scrolls, or
+  // the keyboard would lose its place.
+  const rangeExtractor = useCallback(
+    (range: RowRange) => {
+      const drawn = defaultRangeExtractor(range);
+      return focusAt < 0 || drawn.includes(focusAt) ? drawn : [...drawn, focusAt].sort((a, b) => a - b);
+    },
+    [focusAt],
+  );
+  const getItemKey = useCallback((index: number) => rowKeys[index], [rowKeys]);
+  const { virtualizer, scrollMargin } = usePageVirtualizer({
+    count: rows.length,
+    estimateSize: () => (phone ? ROW_PX.phone : ROW_PX.desktop),
+    overscan: 6,
+    listRef,
+    scroller,
+    getItemKey,
+    rangeExtractor,
+  });
+  useListPlace({
+    slot: address,
+    ready: !refreshing,
+    rowKeys,
+    virtualizer,
+    listRef,
+    scroller,
+    hasMore,
+    loadMore,
+  });
+
+  const items = virtualizer.getVirtualItems();
+  const inView = virtualizer.range;
+  const stopAt = focusAt >= 0 ? focusAt : (inView?.startIndex ?? 0);
+  const nearEnd = inView !== null && rows.length - 1 - inView.endIndex <= NEAR_END_ROWS;
+  useEffect(() => {
+    if (nearEnd && hasMore && autoLoad) loadMore();
+  }, [nearEnd, hasMore, autoLoad, loadMore]);
+
+  // An arrow may lead to a row that is not in the page yet: it is drawn first,
+  // because it has the focus, and takes the keyboard then.
+  const goTo = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (goTo.current === null || goTo.current !== focusKey) return;
+    goTo.current = null;
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${focusAt}"] .kb-mem__title`)?.focus();
+  }, [focusKey, focusAt]);
+  const onFocus = (e: FocusEvent<HTMLElement>) => {
+    const key = (e.target as HTMLElement).closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+    if (key) setFocusKey(key);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as HTMLElement;
+    if (!target.classList.contains("kb-mem__title")) return;
+    const at = rowKeys.indexOf(target.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey ?? "");
+    const next = rovingIndex(e.key, at, rows.length);
+    if (next === null) return;
+    e.preventDefault();
+    goTo.current = rowKeys[next];
+    setFocusKey(rowKeys[next]);
+  };
+
+  return (
+    <div
+      ref={listRef}
+      className="kb-mem__rows"
+      role="list"
+      aria-label="memories"
+      aria-busy={refreshing}
+      style={{ height: virtualizer.getTotalSize() }}
+      onFocus={onFocus}
+      onKeyDown={onKeyDown}
+    >
+      {items.map((item) => (
+        // Placed with `top`, not a transform: that would put a row's open menu
+        // under the rows after it.
+        <div
+          key={rowKeys[item.index]}
+          ref={virtualizer.measureElement}
+          className="kb-mem__vrow"
+          data-index={item.index}
+          role="listitem"
+          aria-posinset={item.index + 1}
+          aria-setsize={hasMore ? -1 : rows.length}
+          style={{ top: item.start - scrollMargin }}
+        >
+          {drawRow(rows[item.index], rowKeys[item.index], item.index === stopAt)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SortMenu({
+  sort,
+  onSort,
+  phone = false,
+}: {
+  sort: MemorySort;
+  onSort: (next: MemorySort) => void;
+  phone?: boolean;
+}) {
+  const label = MEMORY_SORTS.find((s) => s.id === sort)?.label ?? sort;
+  const items: MenuItem[] = MEMORY_SORTS.map((s) => {
+    const attrs: Record<string, string> = {
+      role: "menuitemradio",
+      "aria-checked": String(s.id === sort),
+      "data-testid": `memory-sort-${s.id}`,
+    };
+    if (s.id === "unverified") attrs.title = "first the memories agents keep getting and you have never opened";
+    return {
+      id: s.id,
+      label: s.label,
+      icon: <span className="kb-mem__tick">{s.id === sort && <Icon.Check aria-hidden="true" />}</span>,
+      attrs,
+      onSelect: () => onSort(s.id),
+    };
+  });
+  return (
+    <Menu
+      fixed
+      align="end"
+      surfaceLabel="order of the memories"
+      items={items}
+      trigger={
+        phone
+          ? {
+              label: `order: ${label}`,
+              icon: <Icon.Sort aria-hidden="true" />,
+              testId: "memory-sort",
+              className: `kb-triage-ibtn ${sort === "strongest" ? "" : "is-on"}`,
+            }
+          : ({ toggle, ref, triggerId, aria }) => (
+              <button
+                ref={ref}
+                id={triggerId}
+                type="button"
+                className={`kb-mem__sortbtn kb-mem__orderbtn ${sort === "strongest" ? "" : "is-on"}`}
+                data-testid="memory-sort"
+                title="order of the memories"
+                onClick={toggle}
+                {...aria}
+              >
+                <Icon.Sort aria-hidden="true" />
+                {label}
+              </button>
+            )
+      }
+    />
+  );
+}
 
 function ScopeButtons({ scope, onPick }: { scope: MemoryScope; onPick: (s: MemoryScope) => void }) {
   return (
@@ -687,29 +893,6 @@ function ScopeButtons({ scope, onPick }: { scope: MemoryScope; onPick: (s: Memor
         </button>
       ))}
     </div>
-  );
-}
-
-/** Under a full page: what the rows above are, and where the rest is. */
-function CorpusLinks({ shown, scope }: { shown: number; scope: MemoryScope }) {
-  const corpora = (useKbs().data ?? []).filter(
-    (k) => k.memory_scope && (scope === "all" || k.memory_scope === scope),
-  );
-  return (
-    <p className="kb-mem__rest" data-testid="memory-rest">
-      These are the {shown} memories that rank highest. The filter looks through all of them.
-      {corpora.length > 0 && (
-        <>
-          {" "}
-          To browse a whole corpus, open it in the Library:{" "}
-          {corpora.map((k) => (
-            <Link key={k.name} to={`/?kb=${encodeURIComponent(k.name)}`}>
-              {k.name}
-            </Link>
-          ))}
-        </>
-      )}
-    </p>
   );
 }
 
@@ -760,7 +943,6 @@ const MemoryRow = memo(function MemoryRow({
   return (
     <div
       className={`kb-mem__row ${pinned ? "pinned" : ""} ${showHealth ? "" : "kb-mem__row--nohealth"}`}
-      role="listitem"
       data-testid="memory-item"
       data-id={h.id}
       data-row-key={`${h.kb}:${h.id}`}
@@ -1138,6 +1320,8 @@ function SalienceEdit({
 
 function DecayRail({
   everyMemory,
+  listed,
+  basis,
   loading,
   pinned,
   bins,
@@ -1145,9 +1329,14 @@ function DecayRail({
   hits,
   queued,
   showTools,
+  onJump,
 }: {
   /** Every memory in every corpus; null until the hygiene scan has answered. */
   everyMemory: number | null;
+  /** How many the whole list holds, loaded or not. */
+  listed: number;
+  /** Which rows the panels below were worked out from. */
+  basis: string;
   loading: boolean;
   pinned: number;
   bins: number[];
@@ -1156,6 +1345,7 @@ function DecayRail({
   /** How many memories wait in the hygiene queue; null until known. */
   queued: number | null;
   showTools: boolean;
+  onJump: (id: string) => void;
 }) {
   // MI-W4.1 — hoisted from a component-local fetch to the shared
   // `useMemoryPolicy` hook so every `DecaySparkline`'s floor line reads
@@ -1199,10 +1389,15 @@ function DecayRail({
   return (
     <aside className="kb-mem__rail" id="kb-mem-rail" aria-label="memory stats">
       <section className="kb-mem__panel">
-        <h2>Corpus</h2>
+        <h2>How many</h2>
         <KV label="in all corpora">{everyMemory === null ? "\u2026" : groupedNumber(everyMemory)}</KV>
-        <KV label="in this list">{loading ? "\u2026" : hits.length}</KV>
-        <KV label="pinned in this list">{loading ? "\u2026" : pinned}</KV>
+        <KV label="in this list">{loading ? "\u2026" : groupedNumber(listed)}</KV>
+        <KV label="loaded so far">{loading ? "\u2026" : groupedNumber(hits.length)}</KV>
+        <KV label="pinned, of the loaded">{loading ? "\u2026" : groupedNumber(pinned)}</KV>
+        <p className="kb-mem__basis">
+          All corpora counts forgotten, replaced and faint memories too. Agents do not get those, and this list leaves
+          them out.
+        </p>
       </section>
 
       {showTools && (
@@ -1211,7 +1406,7 @@ function DecayRail({
           <ul className="kb-mem__tools">
             {TOOLS.map((t) => (
               <li key={t.id}>
-                <button type="button" onClick={() => jumpTo(t.id)}>
+                <button type="button" onClick={() => onJump(t.id)}>
                   {t.label}
                   {t.id === "mem-hygiene" && !!queued && <b>{queued}</b>}
                 </button>
@@ -1222,7 +1417,8 @@ function DecayRail({
       )}
 
       <section className="kb-mem__panel">
-        <h2>Salience of this list</h2>
+        <h2>Salience</h2>
+        {!loading && <p className="kb-mem__basis">{basis}</p>}
         <div className="kb-mem__distro">
           {bins.map((c, i) => (
             <span
@@ -1268,6 +1464,7 @@ function DecayRail({
       {/* Last: the only panel whose height depends on the answer, so nothing moves when it comes. */}
       <section className="kb-mem__panel" data-testid="decay-rollup">
         <h2>Fastest-decaying scores</h2>
+        {rollup.length > 0 && <p className="kb-mem__basis">{basis}</p>}
         {rollup.length === 0 ? (
           <p className="kb-mem__rollup-empty">
             {sameRate ? `None stands out: every ${sameRate}.` : loading ? "" : "no memories in view."}

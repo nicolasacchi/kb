@@ -1,8 +1,9 @@
-import { useCallback } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   fetchMemoryCommittedIn,
   fetchMemoryLineage,
+  fetchMemoryList,
   fetchMemoryRecalledBy,
   fetchRecall,
   type MemoryCommittedInRow,
@@ -10,8 +11,10 @@ import {
   type MemoryScope,
   type RecallHit,
 } from "../api/client";
+import type { DegradedLane } from "../api/generated/DegradedLane";
 import { fetchSessionMemories } from "../api/sessions";
 import { RECALL_CAP } from "../lib/memoryCount";
+import type { MemorySort } from "../lib/memorySort";
 
 // TQ3: recall results live under ["memories", params]; the SSE bridge
 // (api/queryClient.ts) invalidates the ["memories"] prefix on every
@@ -27,28 +30,51 @@ export type UseMemories = {
   refreshing: boolean;
   error: string | null;
   refresh: () => void;
+  /** How many memories the whole list holds; null for a search and a session, which come whole. */
+  total: number | null;
+  hasMore: boolean;
+  loadingMore: boolean;
+  /** Why the next page did not come. The rows before it stay. */
+  moreError: string | null;
+  loadMore: () => void;
+  /** The corpora that did not answer, so their memories are missing. */
+  missing: string[];
 };
 
-const EMPTY: RecallHit[] = [];
+const NONE: string[] = [];
+
+type Page = { hits: RecallHit[]; total: number | null; next: string | null; missing: string[] };
+
+/// A corpus that answered from keywords alone is in `degraded` too, under
+/// another lane: nothing of it is missing.
+function missingIn(degraded: DegradedLane[] | undefined): string[] {
+  return (degraded ?? []).filter((d) => d.lane === "recall").map((d) => d.kb);
+}
 
 /// Cross-corpus memory list for the /memory view.
 ///
-/// Three modes:
-/// - **default** (`sessionId` absent): /api/memory/recall, scope/q honoured.
+/// Three sources:
+/// - **the list** (no `q`, no `sessionId`): every memory of `scope`, page by
+///   page, in the daemon's `sort`.
+/// - **a search** (`q`): one recall over all of them, best match first.
 /// - **session lens** (`sessionId` present): /api/sessions/{sid}/memories,
 ///   scope+q ignored — the view shows only the memories that originated
 ///   in that Claude Code conversation.
-/// - **per-kb filter** (`forKb` present): /api/memory/recall?for_kb=...,
-///   only memories whose V0010 link set contains `*` (global) or `forKb`.
-///   Compatible with scope/q.
+/// The last two come whole and in their own order; the caller sorts them.
+/// `forKb` narrows the first two to memories whose V0010 link set contains `*`
+/// (global) or `forKb`.
+///
+/// A refetch re-reads every loaded page, each with the cursor of the fresh page
+/// before it, so the pages always belong to one another.
 export function useMemories(
   scope: MemoryScope,
   q: string,
-  sessionId?: string | null,
-  forKb?: string | null,
+  sessionId: string | null,
+  forKb: string | null,
+  sort: MemorySort,
 ): UseMemories {
   const queryClient = useQueryClient();
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: [
       "memories",
       {
@@ -56,12 +82,15 @@ export function useMemories(
         q: q || undefined,
         sessionId: sessionId ?? undefined,
         forKb: forKb ?? undefined,
+        sort: q || sessionId ? undefined : sort,
       },
     ] as const,
-    queryFn: async ({ signal }) => {
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: Page) => last.next,
+    queryFn: async ({ pageParam, signal }): Promise<Page> => {
       if (sessionId) {
         const memories = await fetchSessionMemories(sessionId, signal);
-        return memories.map(
+        const hits = memories.map(
           (m): RecallHit => ({
             id: m.id,
             kb: m.kb,
@@ -88,10 +117,18 @@ export function useMemories(
             recall_weekly: [],
           }),
         );
+        return { hits, total: null, next: null, missing: NONE };
+      }
+      if (!q) {
+        const r = await fetchMemoryList(
+          { scope, sort, forKb: forKb ?? undefined, cursor: pageParam, limit: RECALL_CAP },
+          signal,
+        );
+        return { hits: r.hits, total: r.total, next: r.next_cursor ?? null, missing: missingIn(r.degraded) };
       }
       const r = await fetchRecall(
         {
-          q: q || undefined,
+          q,
           scope,
           limit: RECALL_CAP,
           forKb: forKb ?? undefined,
@@ -103,7 +140,7 @@ export function useMemories(
         },
         signal,
       );
-      return r.hits;
+      return { hits: r.hits, total: null, next: null, missing: missingIn(r.degraded) };
     },
     // A filter change keeps the old rows until the new ones are here, so
     // typing never empties the page and moves everything under the list.
@@ -115,12 +152,39 @@ export function useMemories(
     [queryClient],
   );
 
+  // A row whose place changed between two pages (a new salience) can come twice.
+  const hits = useMemo(() => {
+    const seen = new Set<string>();
+    return (query.data?.pages ?? [])
+      .flatMap((p) => p.hits)
+      .filter((h) => {
+        const key = `${h.kb}:${h.id}`;
+        return !seen.has(key) && !!seen.add(key);
+      });
+  }, [query.data]);
+  const missing = useMemo(
+    () => [...new Set((query.data?.pages ?? []).flatMap((p) => p.missing))],
+    [query.data],
+  );
+
+  const { hasNextPage, isFetching, fetchNextPage, isFetchNextPageError } = query;
+  const loadMore = useCallback(() => {
+    if (hasNextPage && !isFetching) void fetchNextPage();
+  }, [hasNextPage, isFetching, fetchNextPage]);
+
+  const error = query.error ? String(query.error) : null;
   return {
-    hits: query.data ?? EMPTY,
+    hits,
     loading: query.isPending,
     refreshing: query.isPlaceholderData,
-    error: query.error ? String(query.error) : null,
+    error: isFetchNextPageError ? null : error,
     refresh,
+    total: query.data?.pages.at(-1)?.total ?? null,
+    hasMore: hasNextPage,
+    loadingMore: query.isFetchingNextPage,
+    moreError: isFetchNextPageError ? error : null,
+    loadMore,
+    missing,
   };
 }
 

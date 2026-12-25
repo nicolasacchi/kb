@@ -17,6 +17,7 @@ mod events_filters;
 mod exclusions;
 mod git_binding;
 mod links_suggest;
+mod memory_list;
 mod recall_dedup;
 mod session_brief;
 mod session_card;

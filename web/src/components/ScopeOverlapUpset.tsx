@@ -6,9 +6,9 @@
 // UpSet reads at any set count.
 //
 // Pure client-side aggregation over whatever `hits` the /memory page
-// already has loaded (`lib/scopeOverlap.ts`) — no new route. Clicking a
-// row pivots the list via the SAME `?kb=` `forKb` lens `routes/memory.tsx`
-// already exposes (`onPivotKb`).
+// already has loaded (`lib/scopeOverlap.ts`; `basis` says which) — no new
+// route. Clicking a row pivots the list via the SAME `?kb=` `forKb` lens
+// `routes/memory.tsx` already exposes (`onPivotKb`).
 
 import { useMemo } from "react";
 import {
@@ -20,9 +20,12 @@ import {
 
 export default function ScopeOverlapUpset({
   hits,
+  basis,
   onPivotKb,
 }: {
   hits: ScopeOverlapInput[];
+  /** Which memories were counted, in words. */
+  basis?: string;
   onPivotKb: (kb: string) => void;
 }) {
   const rows = useMemo(() => aggregateScopeOverlap(hits), [hits]);
@@ -38,6 +41,7 @@ export default function ScopeOverlapUpset({
       aria-label="cross-kb scope overlap"
     >
       <h2 className="kb-scopeup__title">scope overlap</h2>
+      {basis && rows.length > 0 && <p className="kb-mem__basis">{basis}</p>}
       {rows.length === 0 ? (
         <p className="kb-scopeup__empty" data-testid="scope-overlap-empty">
           no memories to summarise yet.
