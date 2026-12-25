@@ -9137,12 +9137,9 @@ fn reconcile_comment_target(
     (kb, artifact_id, comment_id)
 }
 
-// Match kb-server: pin lance scanner warnings to ERROR so the `kb daemon`
-// (in-process server) log isn't drowned by the lance 4.0.0
-// `_score`/`_distance` autoprojection deprecation warns. Shared with
-// `commands::daemon::run`, whose L1 layered init (stderr + ndjson file)
-// must keep stderr behavior identical to every other verb.
-pub(crate) const STDERR_DEFAULT_FILTER: &str = "warn,kb=info,lance::dataset::scanner=error";
+// Shared with `commands::daemon::run`, whose L1 layered init (stderr +
+// ndjson file) must keep stderr behavior identical to every other verb.
+pub(crate) const STDERR_DEFAULT_FILTER: &str = "warn,kb=info";
 
 fn init_tracing() {
     use tracing_subscriber::{prelude::*, EnvFilter};
