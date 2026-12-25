@@ -135,7 +135,7 @@
 .kb-dispatch__btn--approve {
   border-color: var(--accent);
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
 }
 .kb-dispatch__btn--pause.is-on,
 .kb-dispatch__btn.is-on {

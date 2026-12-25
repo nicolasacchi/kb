@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRamp } from "../nav/ramp";
 import { useMatch, useNavigate } from "react-router";
+import { inertBehind } from "@kb/ui/inertBehind";
 import { LoadingRows } from "@kb/ui/LoadingRows";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { Icon } from "./iconSet";
@@ -98,6 +99,7 @@ function useVisualViewportHeight(enabled: boolean): number | null {
 export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
   const isMobile = useIsMobile();
   const vvh = useVisualViewportHeight(isMobile);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<Element | null>(null);
   const giveFocusBackRef = useRef(false);
   const dismiss = () => {
@@ -202,7 +204,11 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
     // StrictMode runs this twice; the second time the input itself has focus.
     if (document.activeElement !== inputRef.current) openerRef.current = document.activeElement;
     inputRef.current?.focus();
+    // The box is drawn beside the page (app.tsx), so what is behind it are the elements next to it.
+    const box = boxRef.current;
+    const release = box?.parentElement ? inertBehind(box, box.parentElement, ".kbc-toasts") : null;
     return () => {
+      release?.();
       const opener = openerRef.current;
       if (!giveFocusBackRef.current || !(opener instanceof HTMLElement) || !opener.isConnected) return;
       // A command may have put the focus somewhere on purpose: only a focus
@@ -352,6 +358,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
 
   return (
     <div
+      ref={boxRef}
       className="kbc-omnibox-backdrop"
       role="presentation"
       style={isMobile && vvh !== null ? ({ "--kbc-omni-vvh": `${vvh}px` } as React.CSSProperties) : undefined}

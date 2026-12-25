@@ -117,6 +117,30 @@
   gap: 4px;
 }
 
+/* A prefix is a filter button and part of a branch name: its own case, and a ground of the theme (a button
+ * without one takes the browser's grey, on which the count could not be read in dark). */
+.kbc-bviews__prefixes .kbc-chip {
+  border: 1px solid var(--rule);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
+.kbc-bviews__prefixes .kbc-chip:hover {
+  background: var(--bg-card-hi);
+}
+.kbc-bviews__prefixes .kbc-chip--on {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.kbc-bfact__badges .kbc-chip {
+  background: var(--bg-card-hi);
+  color: var(--ink-mute);
+}
+
 .kbc-bviews__diag {
   margin: 0;
   color: var(--warn, var(--ink-mute));

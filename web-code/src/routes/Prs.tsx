@@ -104,11 +104,11 @@ export default function Prs() {
   // one: a reader must see where they are while it loads, and an error must
   // not strand them without the other tabs.
   const withTabs = (body: ReactNode) => (
-    <div className="kbc-prs" id="main">
+    <main className="kbc-prs" id="main">
       <ReviewTabs />
       <PageHeader title="Pull requests" />
       {body}
-    </div>
+    </main>
   );
 
   if (prs.isLoading) {

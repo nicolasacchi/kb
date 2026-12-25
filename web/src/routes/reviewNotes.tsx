@@ -4,7 +4,6 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useKbs } from "../hooks/useKbs";
 import { useReviewNotes } from "../hooks/useReviewNotes";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
-import { useScrollerRestoration } from "../hooks/useScrollerRestoration";
 import { anchorLabel } from "../lib/commentFmt";
 import { plainMarkdown } from "../lib/plainMarkdown";
 import { buildCiteUrl } from "../lib/quote";
@@ -95,11 +94,10 @@ export default function ReviewNotesRoute() {
   const groups = useMemo(() => groupByArtifact(notes), [notes]);
 
   // Opening a note leaves the page: Back finds the same row. A phone scrolls
-  // the window, a desktop this element.
+  // the page, a desktop this element.
   const { pathname, search } = useLocation();
   const pageRef = useRef<HTMLDivElement | null>(null);
-  useScrollRestoration(pathname + search);
-  useScrollerRestoration(pageRef, pathname + search, !loading);
+  useScrollRestoration(pathname + search, [], { ref: pageRef, ready: !loading });
 
   // One writer for the whole filter bar: the URL is the single source of
   // truth, so a chip click, the kb select, the status tabs and the search

@@ -56,11 +56,11 @@ export default function Branches() {
   // The tabs and the heading ride the loading and error states too, so the
   // reader sees where they are and a failed load does not strand them.
   const withTabs = (body: ReactNode) => (
-    <div className="kbc-branches" id="main">
+    <main className="kbc-branches" id="main">
       <ReviewTabs />
       <PageHeader title="Branches" />
       {body}
-    </div>
+    </main>
   );
   if (branches.isLoading) {
     return withTabs(<LoadingRows rows={8} rowHeight="64px" label="Loading branches" />);

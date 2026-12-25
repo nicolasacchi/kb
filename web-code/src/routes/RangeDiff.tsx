@@ -73,7 +73,7 @@ export default function RangeDiff() {
   }, [data]);
 
   return (
-    <div className="kbc-rangediff" id="main">
+    <main className="kbc-rangediff" id="main">
       <ReviewTabs />
       <PageHeader
         title="Range-diff"
@@ -153,6 +153,6 @@ export default function RangeDiff() {
           </>
         )
       ) : null}
-    </div>
+    </main>
   );
 }

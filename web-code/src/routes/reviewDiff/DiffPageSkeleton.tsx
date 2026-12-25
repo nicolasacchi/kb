@@ -8,7 +8,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 export default function DiffPageSkeleton({ backHref, title }: { backHref: string; title: string | null }) {
   const isMobile = useIsMobile();
   return (
-    <div className="kbc-rdiff" id="main">
+    <main className="kbc-rdiff" id="main">
       <div className={"kbc-rdiff__toolbar" + (isMobile ? " kbc-rdiff__toolbar--phone" : "")}>
         <Link to={backHref} className="kbc-rdiff__back" aria-label="Review" title="Back to the review">
           <Icon.ArrowLeft aria-hidden="true" />
@@ -16,6 +16,6 @@ export default function DiffPageSkeleton({ backHref, title }: { backHref: string
         <h1 className="kbc-rdiff__title">{title ?? "Review"}</h1>
       </div>
       <LoadingRows rows={12} rowHeight="44px" label="Loading the changes" />
-    </div>
+    </main>
   );
 }

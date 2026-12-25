@@ -519,12 +519,14 @@ a.kbc-home-card__head:hover {
   color: var(--ink-mute);
   font-size: 11px;
 }
+/* A link inside a phrase ("13 ahead"): the line says so, the colour alone does not. */
 .kbc-home-card__chip a {
   color: var(--accent-soft);
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .kbc-home-card__chip a:hover {
-  text-decoration: underline;
+  color: var(--ink);
 }
 
 .kbc-home-card__skeleton {

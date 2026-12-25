@@ -220,8 +220,8 @@
     min-height: var(--touch-min);
   }
   :root:root .kbc-review__tabrow .kbc-review-sheet-toggle__badge {
-    top: var(--pad-1);
-    right: var(--pad-1);
+    top: -1px;
+    right: 0;
     min-width: var(--pad-3);
     height: var(--pad-3);
     font-size: var(--fs-xs);

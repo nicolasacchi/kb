@@ -1,7 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, type RefObject } from "react";
 import { pageScroller } from "../lib/pageScroller";
 
 const PREFIX = "kb:scroll:";
+// The slot of a page's own scrolling element (`inner` below). Not the page's
+// slot: one URL scrolls the page on a phone and the element on a desktop.
+const INNER_PREFIX = "kb:scroll-in:";
 // Bound the post-mount restore retry so it can NEVER become an idle loop
 // (architecture invariant §2 in spirit): once the document is tall enough we
 // restore and stop; if the content never grows we give up after ~1s of frames.
@@ -39,6 +42,53 @@ export function normalizeScrollKey(
   return qs ? `${path}?${qs}` : path;
 }
 
+interface Scroller {
+  target: EventTarget;
+  offset(): number;
+  room(): number;
+  scrollTo(y: number): void;
+}
+
+/// `el`, or the window where there is no page scroller (a test without the shell).
+function scrollerOf(el: HTMLElement | null): Scroller {
+  return el
+    ? {
+        target: el,
+        offset: () => el.scrollTop,
+        room: () => el.scrollHeight - el.clientHeight,
+        scrollTo: (y) => {
+          el.scrollTop = y;
+        },
+      }
+    : {
+        target: window,
+        offset: () => window.scrollY,
+        room: () => document.documentElement.scrollHeight - window.innerHeight,
+        scrollTo: (y) => window.scrollTo(0, y),
+      };
+}
+
+/// Writes the scroller's offset to `slot` when the page goes away. `y` is
+/// remembered as it moves: by the time the cleanup runs the element may be gone.
+/// `moved` is the `dirty` guard: an offset nobody scrolled to is never stored.
+function keepOffset(scroller: Scroller, slot: string, moved: boolean): () => void {
+  let y = scroller.offset();
+  const onScroll = () => {
+    y = scroller.offset();
+    moved = true;
+  };
+  const persist = () => {
+    if (moved) sessionStorage.setItem(slot, String(Math.round(y)));
+  };
+  scroller.target.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("pagehide", persist);
+  return () => {
+    scroller.target.removeEventListener("scroll", onScroll);
+    window.removeEventListener("pagehide", persist);
+    persist();
+  };
+}
+
 // Per-tab scroll restoration keyed on the full URL (path + query). A page
 // scrolls as a whole, in the shell's `.view` (lib/pageScroller.ts), so a single
 // offset is the whole story. We:
@@ -59,37 +109,29 @@ export function normalizeScrollKey(
 // `normalizeScrollKey`), so a param that toggles ephemeral UI on top of a
 // stable scrollable view (e.g. `/sessions?focus=`, which opens the mobile
 // bottom sheet) doesn't fragment one scroll position into N slots.
+//
+// `inner` (optional): an element of the page that scrolls INSTEAD of the page
+// in a wide window (/memory, /review-notes). Its offset is kept beside the
+// page's. `ready` says its rows are drawn: until then it is too short to reach
+// the stored offset, and what it reports must not be stored either.
 export function useScrollRestoration(
   key: string,
   ephemeralParams: readonly string[] = EMPTY_EPHEMERAL,
+  inner?: { ref: RefObject<HTMLElement | null>; ready: boolean },
 ) {
-  const yRef = useRef(0);
-  const dirtyRef = useRef(false);
   const normalizedKey = normalizeScrollKey(key, ephemeralParams);
 
   useEffect(() => {
-    const storeKey = PREFIX + normalizedKey;
-    const page = pageScroller();
-    const offset = () => (page ? page.scrollTop : window.scrollY);
-    const room = () =>
-      page
-        ? page.scrollHeight - page.clientHeight
-        : document.documentElement.scrollHeight - window.innerHeight;
-    const scrollTo = (y: number) => {
-      if (page) page.scrollTop = y;
-      else window.scrollTo(0, y);
-    };
-    yRef.current = offset();
-    dirtyRef.current = false;
+    const slot = PREFIX + normalizedKey;
+    const page = scrollerOf(pageScroller());
 
     let raf = 0;
-    const saved = sessionStorage.getItem(storeKey);
-    const target = saved === null ? NaN : Number(saved);
+    const target = Number(sessionStorage.getItem(slot));
     if (Number.isFinite(target) && target > 0) {
       let frames = 0;
       const tryRestore = () => {
-        if (room() >= target || frames++ >= MAX_RESTORE_FRAMES) {
-          scrollTo(target); // fires `scroll` → flips dirty
+        if (page.room() >= target || frames++ >= MAX_RESTORE_FRAMES) {
+          page.scrollTo(target); // fires `scroll` → flips dirty
         } else {
           raf = requestAnimationFrame(tryRestore);
         }
@@ -97,29 +139,26 @@ export function useScrollRestoration(
       raf = requestAnimationFrame(tryRestore);
     }
 
-    const onScroll = () => {
-      yRef.current = offset();
-      dirtyRef.current = true;
-    };
-    const persist = () => {
-      if (dirtyRef.current) {
-        sessionStorage.setItem(storeKey, String(Math.round(yRef.current)));
-      }
-    };
-
-    const source: EventTarget = page ?? window;
-    source.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("pagehide", persist);
-
+    const release = keepOffset(page, slot, false);
     return () => {
       cancelAnimationFrame(raf);
-      source.removeEventListener("scroll", onScroll);
-      window.removeEventListener("pagehide", persist);
-      persist();
+      release();
     };
     // `normalizedKey` (a plain string) is the correct dependency — it already
     // reflects both `key` and the CONTENTS of `ephemeralParams`, so a caller
     // passing a fresh array literal each render doesn't retrigger this effect
     // unless the normalized key actually changed.
   }, [normalizedKey]);
+
+  const innerRef = inner?.ref;
+  const innerReady = inner?.ready ?? false;
+  useLayoutEffect(() => {
+    const el = innerRef?.current;
+    if (!el || !innerReady) return;
+    const slot = INNER_PREFIX + normalizedKey;
+    const saved = Number(sessionStorage.getItem(slot));
+    if (saved > 0 && el.scrollTop === 0) el.scrollTop = saved;
+    // A place kept across a change of filter counts as scrolled to.
+    return keepOffset(scrollerOf(el), slot, el.scrollTop > 0);
+  }, [innerRef, innerReady, normalizedKey]);
 }

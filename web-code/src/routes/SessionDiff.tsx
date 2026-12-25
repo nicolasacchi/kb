@@ -29,16 +29,16 @@ export default function SessionDiff() {
 
   if (isLoading) {
     return (
-      <div className="kbc-sessiondiff" id="main">
+      <main className="kbc-sessiondiff" id="main">
         <LoadingRows rows={8} rowHeight="44px" label="Loading the session" />
-      </div>
+      </main>
     );
   }
   if (isError && isMobile) {
     // PH2-CFIND - a short refusal card; the long explanation sits behind a disclosure so the first screen
     // is not a paragraph that overflows a 360 px column.
     return (
-      <div className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
+      <main id="main" className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
         <StateCard
           kind="refused"
           title="Session diff is unavailable"
@@ -51,21 +51,21 @@ export default function SessionDiff() {
             LOOPBACK-ONLY: it only works when kb-code is reached at 127.0.0.1.
           </p>
         </details>
-      </div>
+      </main>
     );
   }
   if (isError) {
     return (
-      <div className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
+      <main id="main" className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
         Session diff is unavailable{error instanceof Error ? `: ${error.message}` : ""}. This view is
         LOOPBACK-ONLY: it only works when kb-code is reached at 127.0.0.1.
-      </div>
+      </main>
     );
   }
   if (!data) return null;
 
   return (
-    <div className="kbc-sessiondiff" id="main">
+    <main className="kbc-sessiondiff" id="main">
       <PageHeader
         title={isMobile ? (data.display_name ?? "Session diff") : (data.display_name ?? data.session_id)}
         actions={
@@ -160,6 +160,6 @@ export default function SessionDiff() {
           );
         })}
       </div>
-    </div>
+    </main>
   );
 }

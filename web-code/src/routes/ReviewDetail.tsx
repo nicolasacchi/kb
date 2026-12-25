@@ -635,7 +635,7 @@ export default function ReviewDetail() {
 
   if (!idOk) {
     return (
-      <div className="kbc-review" id="main">
+      <main className="kbc-review" id="main">
         <StateCard
           kind="empty"
           title="No such review"
@@ -643,12 +643,12 @@ export default function ReviewDetail() {
           actions={[{ label: "All reviews", href: reviewsUrl(repo), key: "reviews" }]}
           renderLink={(href, children) => <Link to={href}>{children}</Link>}
         />
-      </div>
+      </main>
     );
   }
   if (reviewQ.isLoading) {
     return (
-      <div className="kbc-review" id="main">
+      <main className="kbc-review" id="main">
         <div className="kbc-review__head">
           <div className="kbc-review__head-row">
             <Link to={reviewsUrl(repo)} className="kbc-review__back" aria-label="Reviews" title="Reviews">
@@ -658,12 +658,12 @@ export default function ReviewDetail() {
           </div>
         </div>
         <LoadingRows rows={10} rowHeight="44px" label="Loading the review" />
-      </div>
+      </main>
     );
   }
   if (reviewQ.error || !review) {
     return (
-      <div className="kbc-review" id="main">
+      <main className="kbc-review" id="main">
         <StateCard
           kind="degraded"
           title="This review did not load"
@@ -674,7 +674,7 @@ export default function ReviewDetail() {
           ]}
           renderLink={(href, children) => <Link to={href}>{children}</Link>}
         />
-      </div>
+      </main>
     );
   }
 
@@ -834,7 +834,7 @@ export default function ReviewDetail() {
   );
 
   return (
-    <div
+    <main
       className={
         "kbc-review" +
         (isMobile && sheetOpen ? " kbc-review--sheet-open" : "") +
@@ -995,6 +995,6 @@ export default function ReviewDetail() {
           onClose={closePublishPreview}
         />
       )}
-    </div>
+    </main>
   );
 }

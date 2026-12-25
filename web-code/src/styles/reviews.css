@@ -575,7 +575,7 @@
   border-radius: var(--radius-pill);
   border: 1px solid var(--accent-bor);
   /* Neutral accent tint — attention intensity, not a shame gradient. */
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
 }
 .kbc-review__risk-sum::-webkit-details-marker {
@@ -1662,7 +1662,7 @@ a.kbc-review__action {
 .kbc-rthreads__filter.is-active {
   border-color: var(--accent);
   color: var(--accent-soft);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--accent-bg);
 }
 
 .kbc-rthreads__row {
@@ -2164,8 +2164,10 @@ span.kbc-diff__impact-chip {
 }
 .kbc-rmap {
   position: sticky;
-  top: var(--topbar-h);
-  max-height: calc(100vh - var(--topbar-h));
+  /* Under the review toolbar as tall as it is now: two rows in a narrow window. With one row's height the head of
+   * the column, and its close button, lay under the second. The rest of the height is the app's own bar. */
+  top: var(--rdiff-stick-top, var(--topbar-h));
+  max-height: calc(100vh - var(--topbar-h) - var(--rdiff-stick-top, var(--topbar-h)));
   overflow: auto;
   padding: var(--pad-2);
   border-right: 1px solid var(--rule);

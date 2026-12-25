@@ -137,7 +137,7 @@ export default function Compare() {
     : undefined;
 
   return (
-    <div className="kbc-compare" id="main">
+    <main className="kbc-compare" id="main">
       <ReviewTabs />
       <PageHeader title="Compare" lede="Commits and file changes between two branches, tags or commits." />
       <form className="kbc-compare__head" onSubmit={onSubmit}>
@@ -375,6 +375,6 @@ export default function Compare() {
           {prNumber !== null && <PrCommentsStrip repo={repo} number={prNumber} atRef={toParam} />}
         </div>
       ) : null}
-    </div>
+    </main>
   );
 }

@@ -166,7 +166,7 @@ export default function Lens() {
   const truncated = truncationCaption(lens.data);
 
   return (
-    <div className="kbc-lens" data-kbc-lens>
+    <main className="kbc-lens" id="main" data-kbc-lens>
       <Scorecard
         kb={kb}
         docId={docId}
@@ -236,6 +236,6 @@ export default function Lens() {
       {lens.error && (
         <div className="kbc-reader__hint kbc-reader__hint--error">{(lens.error as Error).message}</div>
       )}
-    </div>
+    </main>
   );
 }

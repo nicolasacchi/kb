@@ -105,7 +105,7 @@ export default function RecallQuadrantScatter({
   if (rows.length === 0) {
     return (
       <section className="kb-mem__quadrant" id="mem-quadrant" tabIndex={-1} data-testid="recall-quadrant">
-        <h4>Salience × recall quadrant</h4>
+        <h2>Salience × recall quadrant</h2>
         <p className="kb-mem__quadrant-empty">no memories to plot.</p>
       </section>
     );
@@ -113,7 +113,7 @@ export default function RecallQuadrantScatter({
 
   return (
     <section className="kb-mem__quadrant" id="mem-quadrant" tabIndex={-1} data-testid="recall-quadrant">
-      <h4>Salience × recall quadrant</h4>
+      <h2>Salience × recall quadrant</h2>
       <svg
         className="kb-mem__quadrant-svg"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}

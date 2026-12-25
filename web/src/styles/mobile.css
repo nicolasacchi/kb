@@ -652,7 +652,8 @@ body.kb-immersive .kb-folio-colophon {
   text-decoration: none;
   cursor: pointer;
 }
-.kb-tabbar__tab svg {
+/* The tab's own glyph only: a badge draws its mark at the mark's size. */
+.kb-tabbar__tab > svg {
   width: 20px;
   height: 20px;
 }

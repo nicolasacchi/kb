@@ -17,7 +17,6 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useKbs } from "../hooks/useKbs";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
-import { useScrollerRestoration } from "../hooks/useScrollerRestoration";
 import { artifactHref } from "../lib/artifactHref";
 import { useMemories } from "../hooks/useMemories";
 import { useMemoryPolicy } from "../hooks/useMemoryPolicy";
@@ -203,11 +202,10 @@ export default function Memory() {
     sessionId,
     forKb,
   );
-  // A phone scrolls the window, a desktop the list's own column.
+  // A phone scrolls the page, a desktop the list's own column.
   const { pathname, search } = useLocation();
-  const mainRef = useRef<HTMLElement | null>(null);
-  useScrollRestoration(pathname + search);
-  useScrollerRestoration(mainRef, pathname + search, !loading && !refreshing);
+  const mainRef = useRef<HTMLDivElement | null>(null);
+  useScrollRestoration(pathname + search, [], { ref: mainRef, ready: !loading && !refreshing });
   // CT-E4 — the ROW LIST honours ?sort=unverified; the aggregations
   // (histogram, corpus stats, quadrant scatter, scope overlap) stay on
   // `hits` — they're order-insensitive, and reordering them would only
@@ -380,7 +378,8 @@ export default function Memory() {
 
   return (
     <div className={`kb-mem ${railOpen ? "" : "kb-mem--norail"}`} data-testid="memory-view">
-      <main className="kb-mem__main" ref={mainRef}>
+      {/* Not `<main>`: the app shell already is the page's one main landmark. */}
+      <div className="kb-mem__main" ref={mainRef}>
         <div className="kb-mem__head">
           <h1>Memory</h1>
           <div className="kb-mem__head-meta">
@@ -617,7 +616,7 @@ export default function Memory() {
             filtered view's overlay matches the filtered table, same
             posture as the quadrant scatter above. */}
         {settled && <ScopeOverlapUpset hits={hits} onPivotKb={pivotToKb} />}
-      </main>
+      </div>
 
       {promoting && (
         <MemoryPromoteModal
@@ -1198,7 +1197,7 @@ function DecayRail({
   return (
     <aside className="kb-mem__rail" id="kb-mem-rail" aria-label="memory stats">
       <section className="kb-mem__panel">
-        <h4>Corpus</h4>
+        <h2>Corpus</h2>
         <KV label="in all corpora">{everyMemory === null ? "\u2026" : groupedNumber(everyMemory)}</KV>
         <KV label="in this list">{loading ? "\u2026" : hits.length}</KV>
         <KV label="pinned in this list">{loading ? "\u2026" : pinned}</KV>
@@ -1206,7 +1205,7 @@ function DecayRail({
 
       {showTools && (
         <nav className="kb-mem__panel" aria-label="tools under the list">
-          <h4>Under the list</h4>
+          <h2>Under the list</h2>
           <ul className="kb-mem__tools">
             {TOOLS.map((t) => (
               <li key={t.id}>
@@ -1221,7 +1220,7 @@ function DecayRail({
       )}
 
       <section className="kb-mem__panel">
-        <h4>Salience of this list</h4>
+        <h2>Salience of this list</h2>
         <div className="kb-mem__distro">
           {bins.map((c, i) => (
             <span
@@ -1239,7 +1238,7 @@ function DecayRail({
       </section>
 
       <section className="kb-mem__decay">
-        <h5>Decay policy</h5>
+        <h2>Decay policy</h2>
         <p>
           Memories below the policy threshold drop from recall on the
           next pass. Pinned memories never decay regardless of policy.
@@ -1266,7 +1265,7 @@ function DecayRail({
 
       {/* Last: the only panel whose height depends on the answer, so nothing moves when it comes. */}
       <section className="kb-mem__panel" data-testid="decay-rollup">
-        <h4>Fastest-decaying scores</h4>
+        <h2>Fastest-decaying scores</h2>
         {rollup.length === 0 ? (
           <p className="kb-mem__rollup-empty">
             {sameRate ? `None stands out: every ${sameRate}.` : loading ? "" : "no memories in view."}

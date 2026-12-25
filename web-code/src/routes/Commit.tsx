@@ -29,10 +29,10 @@ export default function Commit() {
 
   if (isLoading) {
     return (
-      <div className="kbc-commit" id="main">
+      <main className="kbc-commit" id="main">
         <PageHeader title={`Commit ${shortSha(sha)}`} titleClassName="kbc-commit__subject" />
         <LoadingRows rows={8} rowHeight="32px" label="Loading the commit" />
-      </div>
+      </main>
     );
   }
   if (error) {
@@ -40,7 +40,7 @@ export default function Commit() {
     // been indexed yet) — worth an EmptyState with a next step, distinct
     // from a transient network/500 failure, which can be tried again.
     return (
-      <div className="kbc-commit" id="main">
+      <main className="kbc-commit" id="main">
         {error instanceof ApiError && error.status === 404 ? (
           <EmptyState
             icon={<Icon.Folder />}
@@ -56,7 +56,7 @@ export default function Commit() {
             actions={[{ label: "Try again", key: "retry-commit", onClick: () => void refetch() }]}
           />
         )}
-      </div>
+      </main>
     );
   }
   if (!data) return null;
@@ -70,7 +70,7 @@ export default function Commit() {
   }
 
   return (
-    <div className="kbc-commit" id="main">
+    <main className="kbc-commit" id="main">
       <PageHeader title={data.subject} titleClassName="kbc-commit__subject" />
       {/* V80-R5 — the sha/author/committer facts as a shared `MetaLine`
           (was a hand-rolled `.kbc-commit__meta` flex row at 12px, the
@@ -162,6 +162,6 @@ export default function Commit() {
           />
         ))}
       </section>
-    </div>
+    </main>
   );
 }

@@ -3751,7 +3751,7 @@ select:focus-visible,
   padding: 1px 5px;
   border-radius: 3px;
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -3765,7 +3765,7 @@ select:focus-visible,
 /* The row-action buttons carrying the tag editor / note toggle, pressed. */
 .cp__row-actions button.is-active {
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
   border-color: var(--accent);
 }
 .cp__tags-editor {

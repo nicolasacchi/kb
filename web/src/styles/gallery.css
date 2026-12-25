@@ -1254,15 +1254,6 @@ body,
   place-items: center;
   padding: var(--pad-3);
 }
-.kb-notfound .kb-statecard__action {
-  padding: 0;
-}
-.kb-notfound .kb-statecard__action a {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--touch-min);
-  padding: 0 var(--pad-3);
-}
 .kb-notfound__path {
   overflow-wrap: anywhere;
 }

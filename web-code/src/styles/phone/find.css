@@ -181,9 +181,6 @@
   :root:root .kbc-searchpage__body {
     margin-top: 0;
   }
-  :root:root .kbc-searchpage .kb-statecard__action {
-    min-height: var(--touch-min);
-  }
   /* Touch has no hover or cursor, so the active-row accent (a keyboard cursor) is not painted. */
   @media (pointer: coarse) {
     :root:root .kbc-search__row.is-active,
@@ -345,6 +342,58 @@
   }
   :root:root .kbc-bfact__cta {
     min-height: var(--touch-min);
+  }
+  /* The branch name shares its line with the star, so it is as tall. A review link stays a chip among chips; a
+     finger gets the room above and below it, where nothing else can be pressed. */
+  :root:root .kbc-bfact__name {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-bfact__badges a.kbc-chip {
+    position: relative;
+  }
+  :root:root .kbc-bfact__badges a.kbc-chip::after {
+    content: "";
+    position: absolute;
+    inset: calc((22px - var(--touch-min)) / 2) 0;
+  }
+  /* The sha copies itself. The margin takes back what the button adds to the line. */
+  :root:root .kbc-commit__sha {
+    min-height: var(--touch-min);
+    margin-block: calc((26px - var(--touch-min)) / 2);
+  }
+
+  /* ── Browser: the four panes one under another, each as tall as what it holds up to most of the screen, and
+     the page scrolls. Two by two they are 190px wide. The keys in the lede do not exist here. */
+  :root:root .kbc-browser {
+    height: auto;
+    min-height: 100%;
+  }
+  :root:root .kbc-browser .kbc-page-head__lede {
+    display: none;
+  }
+  :root:root .kbc-browser__filter,
+  :root:root .kbc-browser__row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-browser__filter {
+    font-size: var(--fs-input);
+  }
+  :root:root .kbc-browser__tab {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0 var(--pad-2);
+  }
+  :root:root .kbc-browser__panes {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    overflow: visible;
+  }
+  :root:root .kbc-browser__pane {
+    max-height: 70vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
   }
   /* Suggested: a closed disclosure whose summary is a 44 px target. The ranked row is two lines: the name and
      the icon CTA on line 1, the chips and counts below. */

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { inertBehind } from "@kb/ui/inertBehind";
 
 // What a layer over the page owes the keyboard: the page behind it cannot be reached (`inert`), and closing it gives
 // the focus back to what opened it. For layers that render inside the app shell (`.app`); a native `<dialog>` and the
@@ -17,10 +18,9 @@ export function useModalLayer(layer: RefObject<HTMLElement | null>): void {
     if (!own || !shell) return;
     const from = window.location.href;
     const back = opener.current;
-    const behind = [...shell.children].filter((el) => !el.contains(own) && !el.matches(LIVE) && !el.hasAttribute("inert"));
-    for (const el of behind) el.setAttribute("inert", "");
+    const release = inertBehind(own, shell, LIVE);
     return () => {
-      for (const el of behind) el.removeAttribute("inert");
+      release();
       // A layer that led to another page has nothing to go back to.
       if (window.location.href !== from) return;
       const held = document.activeElement;

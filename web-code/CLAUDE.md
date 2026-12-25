@@ -2225,7 +2225,8 @@ described the pre-OL shape.
   `PageHeader.test.ts`.
 - **A page's root is `<main id="main">`**, in its loading and failed states too:
   the skip link and a screen reader land there. Landmarks inside it (Canvas's and
-  Recipes' `complementary`, Home's named region) nest under `main` in the golden.
+  Recipes' `complementary`, Home's named region) nest under `main` in the golden;
+  a `<footer>` inside it is no landmark at all.
 - **New repo-less / repo routes:** `/r/:repo/~collections` and `/~settings`
   (`settingsUrl()`, golden in `codeUrl.test.ts`, in the location round-trip
   table). Both have hand-authored ARIA goldens (`regions-routes.ts`; these are not

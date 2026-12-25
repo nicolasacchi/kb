@@ -116,7 +116,7 @@
   font-size: var(--fs-xs);
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
   border: 1px solid var(--accent-bor);
 }

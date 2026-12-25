@@ -30,7 +30,7 @@ export default function HygieneQueue() {
 
   return (
     <section className="kb-mem__hygiene" id="mem-hygiene" tabIndex={-1} data-testid="hygiene-queue">
-      <h4>Hygiene queue</h4>
+      <h2>Hygiene queue</h2>
       {q.isPending && <LoadingRows rows={3} rowHeight="92px" label="Loading the hygiene queue" />}
       {q.isError && (
         <p className="kb-mem__hygiene-err" role="alert">

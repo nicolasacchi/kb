@@ -40,22 +40,7 @@
   background: transparent;
   color: var(--ink-mute);
 }
-.kbc-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  /* V80-R0 — this is the app's one shared chip primitive (see the
-   * file-header note above: promote-when-needed). Numeric badges/chips
-   * elsewhere are per-page; this base gets tabular figures so any chip
-   * built on it never jitters when its digits change. */
-  font-variant-numeric: tabular-nums;
-}
+/* The chip itself is in page.css: the Branches page draws it without this sheet. */
 .kbc-chip--draft {
   background: color-mix(in srgb, var(--warn) 16%, transparent);
   color: var(--warn);

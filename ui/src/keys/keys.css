@@ -123,6 +123,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--pad-2);
   margin-bottom: 10px;
 }
 .kbc-kbdhelp__head h2 {
@@ -258,4 +259,50 @@
   border-top: 1px solid var(--rule);
   color: var(--ink-mute);
   font-size: var(--fs-sm);
+}
+
+/* Phone: the whole width, a key column as wide as the usual key and no wider (a longer chord pushes its own
+ * text), the profile switch on a line of its own under the title, and controls a finger can hit. */
+@media (max-width: 860px) {
+  .kbc-kbdhelp {
+    width: calc(100vw - 2 * var(--pad-2));
+    max-height: calc(100vh - 2 * var(--pad-4));
+    max-height: calc(100dvh - 2 * var(--pad-4));
+    padding: var(--pad-2) var(--pad-3) var(--pad-3);
+  }
+  .kbc-kbdhelp__head {
+    flex-wrap: wrap;
+  }
+  .kbc-kbdhelp__head h2 {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .kbc-kbdhelp__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    margin-right: calc(-1 * var(--pad-2));
+  }
+  .kbc-kbdhelp__preset {
+    order: 1;
+    flex: 1 1 100%;
+    margin: 0;
+  }
+  .kbc-kbdhelp__preset select {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  .kbc-kbdhelp__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kbc-kbdhelp__row dt {
+    flex: 0 0 auto;
+    min-width: 72px;
+  }
+  .kbc-kbdhelp__row dd {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }

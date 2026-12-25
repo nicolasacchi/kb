@@ -101,6 +101,12 @@
     border: 0;
     border-radius: 0;
   }
+  /* The count stands in the top corner of the cell, above the glyph: half outside it (the wide window's place) it
+     was cut by the bar above and by the screen edge. */
+  :root:root .kbc-panechrome--phone .kbc-inspector-toggle__badge {
+    top: 0;
+    right: 2px;
+  }
   /* the toolbar inside the pane header: icon cells only */
   :root:root .kbc-panechrome--phone .kbc-reader-toolbar {
     flex: none;
@@ -137,7 +143,6 @@
   :root:root .kbc-reader-start .kbc-empty--view {
     min-height: 0;
   }
-  :root:root .kbc-reader-start .kbc-empty__action,
   :root:root .kbc-reader-start__row {
     min-height: var(--touch-min);
   }

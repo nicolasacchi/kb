@@ -1067,7 +1067,7 @@ a.kbc-inspector__citedby-title:hover {
   color: var(--warn);
 }
 .kbc-intent-chip--tour-stop {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
 }
 /* flag-for-agent is an INSTRUCTION TO THE AGENT, not a passive note — the
@@ -1202,7 +1202,7 @@ a.kbc-inspector__citedby-title:hover {
 .kbc-annotations__review-chip {
   padding: 0 6px;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
   font-size: 10px;
   text-decoration: none;

@@ -148,14 +148,12 @@
   :root:root .kb-scopeup__row {
     min-height: var(--touch-min);
   }
-  /* The chips stay as small as the line they sit in; a finger gets 44 px of them. */
+  /* The chips stay as small as the line they sit in; a finger gets 44 px of them. The margin takes back what the
+     button adds, so the row is as tall as before. */
   :root:root .kb-mem__links-trigger {
-    position: relative;
-  }
-  :root:root .kb-mem__links-trigger::after {
-    content: "";
-    position: absolute;
-    inset: -9px 0;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    margin-block: calc((27px - var(--touch-min)) / 2);
   }
   /* The link editor opens under the memory's text, not under the chips: they may stand at the right edge. */
   :root:root .kb-mem__titlecell {

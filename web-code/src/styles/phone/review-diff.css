@@ -251,6 +251,22 @@
     min-width: var(--touch-min);
   }
 
+  /* The report link is as tall as the buttons beside it. The slug stays a small label in the thread's head; a
+   * finger gets the room above and below it, where nothing else can be pressed. */
+  :root:root .kbc-rthread__view-in-report {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-rthread__slug {
+    position: relative;
+  }
+  :root:root .kbc-rthread__slug::after {
+    content: "";
+    position: absolute;
+    inset: calc((22px - var(--touch-min)) / 2) 0;
+  }
+
   /* --- Drafts tray: less padding, 44 px buttons (the Sheet conversion is
    *     deferred) -------------------------------------------------------- */
   :root:root .kbc-drafts {

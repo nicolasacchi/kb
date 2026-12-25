@@ -137,9 +137,9 @@ describe("kb-code's built-in palette (tokens.css)", () => {
 });
 
 describe("the decorative ink", () => {
-  it("paints no text in ui/", () => {
-    const sheets = fs.readdirSync(new URL("../", import.meta.url), { recursive: true }).filter((f) => f.endsWith(".css"));
+  it.each(["../", "../../../web/src/", "../../../web-code/src/"])("paints no text in %s", (dir) => {
+    const sheets = fs.readdirSync(new URL(dir, import.meta.url), { recursive: true }).filter((f) => f.endsWith(".css"));
     expect(sheets.length).toBeGreaterThan(10);
-    for (const f of sheets) expect(read(`../${f}`), f).not.toMatch(/(?:^|[\s;{])color:\s*var\(--ink-faint/);
+    for (const f of sheets) expect(read(`${dir}${f}`), f).not.toMatch(/(?:^|[\s;{])color:\s*var\(--ink-faint/);
   });
 });

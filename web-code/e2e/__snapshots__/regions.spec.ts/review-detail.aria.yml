@@ -1,2 +1,3 @@
 - banner
-- complementary
+- main:
+  - complementary

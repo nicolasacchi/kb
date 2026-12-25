@@ -90,7 +90,7 @@ export default function Reviews() {
   );
 
   return (
-    <div className="kbc-reviews" id="main">
+    <main className="kbc-reviews" id="main">
       {/* DK-CODEREV-A - desktop: the family tabs and Start review share ONE row, under a 20 px title; the
           all-PRs link is gone (the PRs tab above is the same door). A phone keeps its own header. */}
       <ReviewTabs
@@ -219,7 +219,7 @@ export default function Reviews() {
           }}
         />
       )}
-    </div>
+    </main>
   );
 }
 

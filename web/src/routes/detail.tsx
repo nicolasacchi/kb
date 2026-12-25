@@ -218,7 +218,7 @@ export default function Detail() {
   // THE SCOPE RULING: only an ARTIFACT may occupy a pane — no search pane, no
   // gallery pane, no list pane. The general "any view in any pane" version
   // collides with four singletons (`useScrollRestoration` keys on
-  // pathname+search and assumes WINDOW scroll — #31; `useRovingCursor` owns
+  // pathname+search and assumes the page's one scroller — #31; `useRovingCursor` owns
   // ONE unscoped window keydown listener; `useDocumentTitle`/`lastGalleryUrl`
   // are app singletons; every route view sits behind a `React.lazy` boundary
   // that exists to keep CodeMirror/the atlas out of first paint).
@@ -551,7 +551,7 @@ export default function Detail() {
   //                  from" for the next navigation, with its resolved title.
   //
   // The stack is per-tab sessionStorage; nothing here touches the URL (#35)
-  // or the scroll-restoration slots (#31 — that hook owns WINDOW scroll on
+  // or the scroll-restoration slots (#31 — that hook owns the page's scroll on
   // the gallery/search; this is the artifact IFRAME's offset, a different
   // axis entirely).
   const flowEntries = useSyncExternalStore(

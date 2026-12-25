@@ -1697,9 +1697,9 @@ export default function ReviewDiff() {
   const roomLink = { label: "Open the review", href: reviewUrl(repo, id), key: "room" };
   if (!idOk) {
     return (
-      <div id="main">
+      <main id="main">
         <StateCard kind="empty" title="No such review" reason="The number in this link is not a review number." />
-      </div>
+      </main>
     );
   }
   if (loading) {
@@ -1708,7 +1708,7 @@ export default function ReviewDiff() {
   const failed = (reviewQ.error ?? filesQ.error) as Error | null;
   if (failed || !review) {
     return (
-      <div id="main">
+      <main id="main">
         <StateCard
           kind="degraded"
           title="This review did not load"
@@ -1726,12 +1726,12 @@ export default function ReviewDiff() {
           ]}
           renderLink={(href, children) => <Link to={href}>{children}</Link>}
         />
-      </div>
+      </main>
     );
   }
   if (!baseSha || !tipSha) {
     return (
-      <div id="main">
+      <main id="main">
         <StateCard
           kind="empty"
           title="Nothing to compare yet"
@@ -1739,7 +1739,7 @@ export default function ReviewDiff() {
           actions={[roomLink]}
           renderLink={(href, children) => <Link to={href}>{children}</Link>}
         />
-      </div>
+      </main>
     );
   }
 
@@ -1755,7 +1755,7 @@ export default function ReviewDiff() {
       : null;
 
   return (
-    <div
+    <main
       ref={rootRef}
       className={
         "kbc-rdiff" +
@@ -1894,6 +1894,6 @@ export default function ReviewDiff() {
         allTree={allFilesUnion?.tree}
         changedPaths={allFilesUnion?.changedPaths}
       />
-    </div>
+    </main>
   );
 }

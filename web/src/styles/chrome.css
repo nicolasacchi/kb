@@ -4079,7 +4079,7 @@ button.kb-mem__salnum--edit:focus-visible {
   flex-direction: column;
   gap: 18px;
 }
-.kb-mem__panel h4 {
+.kb-mem__panel h2 {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   letter-spacing: 0.16em;
@@ -4131,7 +4131,7 @@ button.kb-mem__salnum--edit:focus-visible {
   border-radius: var(--radius-md);
   background: var(--bg);
 }
-.kb-mem__decay h5 {
+.kb-mem__decay h2 {
   margin: 0 0 8px;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -4395,7 +4395,7 @@ button.kb-mem__salnum--edit:focus-visible {
   padding-top: 16px;
   border-top: 1px solid var(--rule);
 }
-.kb-mem__simulator h4 {
+.kb-mem__simulator h2 {
   margin: 0 0 8px;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -4452,7 +4452,7 @@ button.kb-mem__salnum--edit:focus-visible {
   padding-top: 16px;
   border-top: 1px solid var(--rule);
 }
-.kb-mem__quadrant h4 {
+.kb-mem__quadrant h2 {
   margin: 0 0 8px;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -4518,7 +4518,7 @@ button.kb-mem__salnum--edit:focus-visible {
   padding-top: 16px;
   border-top: 1px solid var(--rule);
 }
-.kb-mem__hygiene h4 {
+.kb-mem__hygiene h2 {
   margin: 0 0 8px;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -5820,9 +5820,9 @@ a.proposal-row__chip:hover {
   color: var(--accent-soft);
 }
 .proposal-row__chip--salience {
-  border-color: color-mix(in oklab, var(--accent) 50%, var(--rule));
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg-panel));
-  color: var(--accent);
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--accent-soft);
 }
 /* MI-W3.2a — visible ahead of Approve/Reject: approving this proposal
    retires an existing memory, and a reviewer must see that before acting. */
@@ -6212,9 +6212,9 @@ a.proposal-row__chip:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border-color: color-mix(in oklab, var(--accent) 50%, var(--rule));
-  background: color-mix(in oklab, var(--accent) 14%, var(--bg-panel));
-  color: var(--accent);
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--accent-soft);
 }
 .kb-mem__chip--empty {
   color: var(--ink-dim);
@@ -6292,9 +6292,9 @@ a.proposal-row__chip:hover {
   cursor: progress;
 }
 .kb-mem__links-actions button.is-primary {
-  border-color: color-mix(in oklab, var(--accent) 60%, var(--rule));
-  background: color-mix(in oklab, var(--accent) 20%, var(--bg-card));
-  color: var(--accent);
+  border-color: var(--accent-bor);
+  background: var(--accent-bg);
+  color: var(--accent-soft);
 }
 .kb-side__memlink {
   display: block;
@@ -6435,7 +6435,6 @@ a.proposal-row__chip:hover {
 .kb-pinsp__sess-pill-n {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  opacity: 0.8;
 }
 .kb-pinsp__sess-head {
   display: flex;
@@ -7185,7 +7184,6 @@ a.proposal-row__chip:hover {
 .kb-pinsp__coderef-repo-n {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  opacity: 0.8;
 }
 .kb-pinsp__coderef-dirty-dot {
   width: 6px;

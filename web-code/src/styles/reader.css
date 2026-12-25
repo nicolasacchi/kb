@@ -373,7 +373,7 @@
  * DEFAULT repo, not a hard pick — dim it + dotted underline, mirroring kb's
  * own `.kb-ws--unscoped` (root CLAUDE.md invariant #33). */
 .kbc-repopill--unscoped {
-  opacity: 0.72;
+  color: var(--ink-mute);
 }
 .kbc-repopill--unscoped .kbc-repopill-name {
   font-weight: 400;
@@ -966,8 +966,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: default;
-  color: var(--ink-mute);
-  opacity: 0.85;
+  color: var(--ink-dim);
 }
 .kbc-tree__row--picked {
   background: var(--accent-bg);
@@ -983,7 +982,7 @@
   padding: 0 3px;
 }
 .kbc-tree__trust--candidate {
-  opacity: 0.7;
+  color: var(--ink-dim);
   border-style: dashed;
 }
 .kbc-tree__matchcount {
@@ -1445,6 +1444,11 @@
   flex: 0 0 14px;
   color: var(--ink-dim);
   user-select: none;
+}
+/* On an added or removed line the number and the sign stand on the tint, where the quiet inks fall below 4.5:1. */
+:is(.kbc-diff__line--add, .kbc-diff__line--remove)
+  :is(.kbc-diff__gutter-old, .kbc-diff__gutter-new, .kbc-diff__marker):not(:hover) {
+  color: color-mix(in oklab, var(--ink) 40%, var(--ink-mute));
 }
 .kbc-diff__text {
   white-space: pre-wrap;
@@ -2271,7 +2275,7 @@
 
 /* V3.1-H3a — hierarchy class badge middle tier + tree chrome */
 .kbc-peek__badge--likely {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
 }
 .kbc-hier {
@@ -2298,7 +2302,6 @@
   font-family: var(--font-mono);
   font-size: 0.85em;
   color: var(--ink-dim);
-  opacity: 0.75;
   margin-right: 2px;
   pointer-events: none;
   user-select: none;
@@ -2391,7 +2394,6 @@
 }
 .kbc-ws-chip.is-active .kbc-ws-chip__dir {
   color: var(--accent-soft);
-  opacity: 0.7;
 }
 .kbc-ws-chip__base {
   color: inherit;
@@ -2869,7 +2871,7 @@
 }
 .kbc-claims__scope {
   flex: 1;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2936,8 +2938,8 @@
   color: var(--warn);
 }
 .kbc-claim__ladder--unanchored {
-  border: 1px dashed var(--ink-faint);
-  color: var(--ink-faint);
+  border: 1px dashed var(--ink-dim);
+  color: var(--ink-mute);
 }
 .kbc-claim__detail {
   padding: 4px 0 4px 4px;
@@ -2951,7 +2953,7 @@
 .kbc-claim__drift,
 .kbc-claim__unanchored {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin: 4px 0;
 }
 .kbc-claim__drift {
@@ -2984,7 +2986,7 @@
 }
 .kbc-claim__meta {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin-top: 4px;
 }
 

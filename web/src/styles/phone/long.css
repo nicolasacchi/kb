@@ -75,6 +75,10 @@
     min-height: var(--touch-min);
     align-items: center;
   }
+  /* Room by padding, not by flex: the summary keeps its triangle. */
+  :root:root details.settings__hint > summary {
+    padding-block: var(--pad-2h);
+  }
   /* A flex input keeps its intrinsic width (size=20) as a floor and pushes
      the row past a 360px viewport. */
   :root:root .cfg__form,
