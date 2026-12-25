@@ -5,10 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import { MemoryRouter } from "react-router";
 
-vi.mock("../hooks/useOmniSearch", () => ({
-  useOmniSearch: () => ({ sections: [], queryEcho: "", loading: false, error: null, response: null }),
+// The same object at every render, as the real hooks give: an effect reads the sections.
+const answers = vi.hoisted(() => ({
+  search: { sections: [], queryEcho: "", loading: false, error: null, response: null },
+  docs: { active: false, loading: false, response: null },
 }));
-vi.mock("../hooks/useKbDocs", () => ({ useKbDocs: () => ({ active: false, loading: false, response: null }) }));
+vi.mock("../hooks/useOmniSearch", () => ({ useOmniSearch: () => answers.search }));
+vi.mock("../hooks/useKbDocs", () => ({ useKbDocs: () => answers.docs }));
 vi.mock("../hooks/useReviews", () => ({ useReviewFiles: () => ({ data: undefined }) }));
 vi.mock("../hooks/useValidatedCurrentReview", () => ({
   useValidatedCurrentReview: () => ({ current: null, reviewId: undefined }),
