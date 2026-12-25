@@ -574,6 +574,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))
+        // The pull requests the sessions in the terminals opened (same tier).
+        .route("/term-pulls", get(terminal::pulls::list))
         // The devices that get push messages (same tier, same gate).
         .route("/term-push", get(terminal::push::list))
         .route("/term-push", post(terminal::push::add))

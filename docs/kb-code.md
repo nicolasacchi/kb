@@ -230,6 +230,7 @@ a verb gives it a meaning of its own.
 | `kb-code timeline` | List the commits that ever touched `PATH:LINE`. | `GET /api/blame/timeline` |  |
 | `kb-code join` | Resolve which session produced a commit. | `GET /api/join/commit` |  |
 | `kb-code session-card` | Print what one session did on the code side. | `GET /api/session-card` |  |
+| `kb-code pulls` | Print how pull requests stand (open, merged or closed, and their checks), each given as `owner/name/number`. | `GET /api/pulls` |  |
 | `kb-code why` | Say which session produced a line, or which sessions dominate a file, with the confidence of the join. | `GET /api/why` |  |
 | `kb-code story` | Print a file's or one symbol's session timeline, oldest first. | `GET /api/story` |  |
 | `kb-code provenance-report` | Measure the commit-to-session join over recent commits: counts by confidence and path, and trailer coverage by week. | `GET /api/provenance-report` |  |
@@ -2774,11 +2775,24 @@ state and verdict, findings as a per-severity count of what the session
 authored, and presence as a file count plus the newest edit age. The
 optional `?repo=` filter scopes the commits and reviews lanes (including
 the doc-authored half of reviews); findings and presence are session-scoped
-only and ignore the filter. It is the
-one addition to the credentialed doc-lens CORS set (the five doc-lens routes
-plus this one); the `/api/kb/*` relays above stay off that set.
+only and ignore the filter. With
+`GET /api/pulls` it is the only addition to the credentialed doc-lens CORS set
+(the five doc-lens routes plus these two); the `/api/kb/*` relays above stay off
+that set.
 `kb-code session-card <SID>` renders the same card on the CLI (`--json` for
 the wire body).
+
+**Pull requests by project.** `GET /api/pulls?prs=owner/name/7,owner/name/9`
+(`kbc-pulls/1`, `crates/kb-code-server/src/pull_status.rs`) tells of each named pull
+request whether it is open, merged or closed, and of an open one how many checks
+passed, failed and still run, with the names of the first three that failed. kb's
+Terminals page asks it for the ones its agents opened, so they are named by the
+project on GitHub and not by a repo name of this daemon. Only projects of configured
+repos are read, each with that repo's credential; the project is the review store's,
+else the `origin`'s. One that cannot be read is listed under `unread` with the reason.
+Answers are kept in memory (30 s while checks run, 60 s otherwise, an hour once it is
+merged or closed), so more open pages do not ask GitHub more often. It carries no path,
+no description and no code. `kb-code pulls owner/name/7 …` prints the same.
 
 **Theme family follows kb.** kb stores `theme_family` in its `ui` settings
 (`PATCH /api/settings`). `GET /api/kb/ui` relays `{theme, theme_family}` with
@@ -2805,9 +2819,9 @@ polls it every 15 s while the tab is visible. Nothing is cached or persisted.
 "q" in kb-code", linking to `{code_url}/search?q=` in a new tab when the
 active kb has a `[kb.*] code_url`, and nothing when it does not. kb does not
 query kb-code from the browser for code search: the credentialed doc-lens
-CORS set is the doc-lens read routes plus `/api/session-card` (the one
-addition, itself carrying only counts, shas and review ids/titles — no
-paths, no text), on purpose (any loopback origin passes the CORS
+CORS set is the doc-lens read routes plus `/api/session-card` (which carries
+only counts, shas and review ids/titles — no paths, no text) and `/api/pulls`
+(titles, numbers and states of pull requests), on purpose (any loopback origin passes the CORS
 predicate, so adding the code search route would hand repository contents to
 every page open in the operator's browser), and `/api/kb/search`,
 `/api/kb/ui` and `/api/kb/presence` are asserted absent from it in
