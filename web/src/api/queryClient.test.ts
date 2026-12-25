@@ -181,6 +181,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     ["sessions", "conversation"],
     ["sessions", "files"],
     ["sessions", "commits"],
+    ["term", "pulls"],
     ["sessions"],
     ["sessions", "projects"],
     ["sessions", "funnel"],
