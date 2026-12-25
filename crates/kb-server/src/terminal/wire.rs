@@ -494,6 +494,11 @@ pub enum RunnerRequest {
     /// answers a [`TermSessionEntry`] array. An older runner answers
     /// `bad-request` (unknown variant `term_sessions`).
     TermSessions {},
+    /// How much of each plan signed in on the host is used; the runner
+    /// answers what `terminal::usage_limits` reads as `HostReading`. It asks
+    /// omp at most once in five minutes. An older runner answers
+    /// `bad-request` (unknown variant `usage_limits`).
+    UsageLimits {},
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE); the runner answers [`FsTailData`]. Claude and omp
     /// (OMPTAIL): the lines are the harness's own, so an omp session's are
@@ -1141,6 +1146,10 @@ mod tests {
             (
                 "req_fs_recent",
                 include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
+            ),
+            (
+                "req_usage_limits",
+                include_str!("../../../kb-term/tests/golden/req_usage_limits.json"),
             ),
             (
                 "req_fs_tail",

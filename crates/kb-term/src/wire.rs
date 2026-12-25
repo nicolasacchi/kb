@@ -1034,6 +1034,14 @@ pub enum Request {
     /// READ-ONLY, no arguments. An older runner answers `bad-request`
     /// (unknown variant `term_sessions`).
     TermSessions {},
+    /// How much of each plan signed in on this host is used, and when it
+    /// resets. The runner runs one fixed command (`omp usage --json
+    /// --redact`), at most once in five minutes however many ask, and
+    /// answers [`UsageLimitsData`]. READ-ONLY, no arguments. A host without
+    /// omp, a command that fails and the off switch are states of an `ok`
+    /// reply. An older runner answers `bad-request` (unknown variant
+    /// `usage_limits`).
+    UsageLimits {},
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE): the Conversation tail's source. Claude and omp (OMPTAIL).
     /// The runner resolves
@@ -1171,6 +1179,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_diff",
     "fs_recent",
     "term_sessions",
+    "usage_limits",
     "fs_tail",
     "exec",
     "typed",
@@ -1393,6 +1402,79 @@ pub struct FsLsData {
     /// directory (symlinks, fifos, sockets, devices) or their name cannot
     /// be represented (not UTF-8, control characters).
     pub skipped: u32,
+}
+
+/// How the last reading of the plans ended (`usage_limits`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageLimitsState {
+    /// omp answered and its answer was read.
+    Ok,
+    /// Switched off in the runner's own options.
+    Off,
+    /// No omp program on this host.
+    NotInstalled,
+    /// omp did not finish in time.
+    TimedOut,
+    /// omp could not be started, or ended with an error.
+    Failed,
+    /// omp's answer is not one this runner can read (an omp of another
+    /// version, or far too much text).
+    Unreadable,
+}
+
+/// Whether a plan window still lets requests through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageWindowStatus {
+    /// Requests go through.
+    Ok,
+    /// Used up until it resets.
+    Exhausted,
+}
+
+/// One window of a plan (`usage_limits`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindowRow {
+    /// Short name of the window (`5h`, `7d`), with the model family after a
+    /// colon when it counts only that one (`7d:opus`).
+    pub window: String,
+    /// omp's words for it.
+    pub label: String,
+    /// Counts for the whole plan, not for one model family only.
+    pub shared: bool,
+    /// Whole percent used; 100 only when all of it is used.
+    pub used_pct: Option<u8>,
+    /// When it resets (unix seconds), if omp knows.
+    pub resets_unix: Option<i64>,
+    /// Whether it still lets requests through.
+    pub status: UsageWindowStatus,
+}
+
+/// One signed-in account of a provider (`usage_limits`). It says nothing
+/// about who the account belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsagePlanRow {
+    /// omp's provider id (`anthropic`, `openai-codex`, ...).
+    pub provider: String,
+    /// omp's own mask of the account, only when the provider has several.
+    pub account: Option<String>,
+    /// When omp asked the provider (unix seconds).
+    pub fetched_unix: Option<i64>,
+    /// The windows, in omp's order. Never empty.
+    pub limits: Vec<UsageWindowRow>,
+}
+
+/// Success payload for `usage_limits`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitsData {
+    /// How the last reading ended.
+    pub state: UsageLimitsState,
+    /// When that was (unix seconds); `null` when nothing was run.
+    pub checked_unix: Option<i64>,
+    /// The plans of the last reading that worked: after a failed one they
+    /// are older than `checked_unix`.
+    pub providers: Vec<UsagePlanRow>,
 }
 
 /// One terminal of a `term_sessions` reply (DISPREBIND).

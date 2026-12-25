@@ -276,6 +276,29 @@ st="$(last_status)"
 [ "$(printf '%s' "$st" | jq -r '.context_pct')" = 0 ] && [ "$(printf '%s' "$st" | jq -r '.cost_usd')" = 0 ] \
   && ok "a real 0 for context and cost is kept" || bad "real zeros: $st"
 
+# the windows of a subscription plan: only the documented rate_limits paths, whole percent
+: >"$SHIM_LOG"
+tee_call "$(fixture claude-statusline-plan.json s-plan)" KB_STATUS_NOW=1000
+wait_count 1
+want='{"five_hour":{"used_pct":24,"resets_at":1800003600},"seven_day":{"used_pct":41,"resets_at":1800400000}}'
+[ "$(last_status | jq -cS '.rate_limits')" = "$(printf '%s' "$want" | jq -cS .)" ] \
+  && ok "rate_limits carries both plan windows" || bad "plan windows: $(last_status)"
+# plan <sid> <jq edit> - the rate_limits a changed payload sends (null: none)
+plan() {
+  : >"$SHIM_LOG"
+  tee_call "$(fixture claude-statusline-plan.json "$1" | jq -c "$2")" KB_STATUS_NOW=1000
+  wait_count 1
+  last_status | jq -c '.rate_limits'
+}
+got="$(plan s-plan-part '.rate_limits.five_hour.used_percentage=null | .rate_limits.seven_day.used_percentage=99.7')"
+[ "$got" = '{"seven_day":{"used_pct":99,"resets_at":1800400000}}' ] \
+  && ok "a window without a figure is omitted, and 99.7 is not 100" || bad "partial plan windows: $got"
+got="$(plan s-plan-bad '.rate_limits.five_hour.used_percentage=101 | .rate_limits.seven_day.resets_at="soon"')"
+[ "$got" = null ] && ok "windows out of range send no rate_limits at all" || bad "bad plan windows: $got"
+got="$(plan s-plan-full '.rate_limits={five_hour:{used_percentage:100,resets_at:1800003600}}')"
+[ "$got" = '{"five_hour":{"used_pct":100,"resets_at":1800003600}}' ] \
+  && ok "a used-up window is 100" || bad "full plan window: $got"
+
 # --- 7. throttle / dedupe ---------------------------------------------------------
 : >"$SHIM_LOG"
 j="$(fixture status-full.json s-dedupe)"

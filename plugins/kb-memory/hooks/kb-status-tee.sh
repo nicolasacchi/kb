@@ -10,7 +10,7 @@
 #      going straight through and its exit code returned unchanged -- the
 #      visible status line is whatever the wrapped command prints, nothing else;
 #   3. then forks ONE detached background job that derives the status object
-#      (model, context %, cost, git branch) and hands it to
+#      (model, context %, cost, git branch, plan windows) and hands it to
 #      `kb-beat.sh <harness> status`, which owns the floor/dedupe marker and the
 #      curl. Nothing in step 3 can delay, alter or fail the visible line. A
 #      status line is redrawn far more often than it changes, so the job stops
@@ -25,7 +25,9 @@
 #
 # The field paths are the documented statusLine payload (model.display_name /
 # model.id, context_window.used_percentage, cost.total_cost_usd,
-# workspace.current_dir / cwd). The permission mode is NOT a statusLine field;
+# workspace.current_dir / cwd, and for a subscription after its first answer
+# rate_limits.five_hour / .seven_day {used_percentage, resets_at}). The
+# permission mode is NOT a statusLine field;
 # kb-beat.sh sends it from the prompt / turn_end hook input. An absent, null,
 # non-numeric or out-of-range field is omitted, never null-, zero- or
 # clamp-filled (used_percentage is documented as null early in a session).
@@ -75,13 +77,23 @@ _tee_dir="${BASH_SOURCE[0]%/*}"
     def pct: num | if . != null and . >= 0 and . <= 100 then round else null end;
     def usd: num | if . != null and . >= 0 then ((. * 100 | round) / 100) else null end;
     def str: if type == "string" and . != "" then . else null end;
+    # 100 only when all of it is used: 99.6 is not.
+    def win: if type != "object" then null
+      else (.used_percentage | num) as $u | (.resets_at | num) as $r
+        | if $u != null and $r != null and $u >= 0 and $u <= 100
+          then {used_pct: (if $u == 100 then 100 else ([$u | round, 99] | min) end), resets_at: ($r | floor)}
+          else null end end;
     def get(f): try f catch null;
     { session_id: get(.session_id | str),
       title: (if $content == 1 then get(.session_name | str) else null end),
       cwd: get((.workspace.current_dir // .cwd) | str),
       status: ({ model: get((.model | if type == "object" then (.display_name // .id) else . end) | str),
                  context_pct: get(.context_window.used_percentage | pct),
-                 cost_usd: get(.cost.total_cost_usd | usd) }
+                 cost_usd: get(.cost.total_cost_usd | usd),
+                 rate_limits: get(.rate_limits
+                   | {five_hour: (.five_hour | win), seven_day: (.seven_day | win)}
+                   | with_entries(select(.value != null))
+                   | if length > 0 then . else null end) }
                | with_entries(select(.value != null))) }
     | select(.session_id != null)
     | tojson, .session_id, (.cwd // "")' 2>/dev/null)" || exit 0

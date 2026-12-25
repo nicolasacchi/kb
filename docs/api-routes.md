@@ -340,7 +340,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/{id}/viewer-close` | `routes::terms::viewer_close` |
 | GET | `/api/terms/{id}/ws` | `terminal::ws::upgrade` |
 | GET | `/api/turn` | `routes::turn::get` |
+| GET | `/api/usage-limits` | `terminal::usage_limits::get` |
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_333 routes._
+_334 routes._

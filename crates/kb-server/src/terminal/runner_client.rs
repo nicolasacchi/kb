@@ -130,6 +130,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::FsTail { .. } => Duration::from_secs(30),
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
+        // The runner gives omp 20 s.
+        RunnerRequest::UsageLimits {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
         RunnerRequest::Memory { .. } | RunnerRequest::Ended {} => Duration::from_secs(30),
         // stop grace plus the runner's own polls
@@ -1039,6 +1041,10 @@ mod tests {
         assert_eq!(op_budget(&tail, base), Duration::from_secs(30));
         assert_eq!(
             op_budget(&RunnerRequest::TermSessions {}, base),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            op_budget(&RunnerRequest::UsageLimits {}, base),
             Duration::from_secs(30)
         );
         // A longer configured base is never shortened.

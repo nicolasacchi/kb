@@ -133,9 +133,11 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
   const name = own || harness;
   const model = chips.find((c) => c.id === "model")?.label;
   // The second line: what the name does not already say. Without a name or a project the name IS the harness.
-  // A session that is no longer saved says so there, in the model's place: the chips are a tap away.
+  // A session that is no longer saved, or whose plan is nearly or wholly used, says so there, in the model's
+  // place: the chips are a tap away.
   const unsaved = chips.find((c) => c.id === "save")?.label;
-  const line = [own ? harness : null, unsaved ?? model ?? null].filter((x): x is string => !!x).join(" · ");
+  const limit = chips.find((c) => c.id === "limit")?.label;
+  const line = [own ? harness : null, unsaved ?? limit ?? model ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
   const mark = markFor(phase, needsYou, working, run);
   return (

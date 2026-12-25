@@ -1100,6 +1100,15 @@ moves it up the order and puts a pin beside its name.
   (dead and stale alike, one tier) newest start first. Filters (project, harness,
   needs-you) live in the URL. A row
   opens `/terminals/:id`.
+- **Plan limits.** One line under the tally says how much of each plan signed in
+  on the host is used: the plan's fullest window with a bar, the percentage in
+  words and when it resets. **All limits** opens every window, each with the time
+  its figure was read, and **Refresh**. From 80% on a plan is "nearly full", and
+  one that lets nothing more through is "used up"; each state has its own mark,
+  colour and word. An allowance of one model family is listed there but does not
+  stand for the plan. The launcher shows the line of the chosen agent's plan
+  (Claude and Codex; omp's depends on the model). See [Plan
+  limits](#plan-limits) for where the figures come from.
 - **A row** has up to three lines. The first is the terminal's name (see [Run
   state and names](#run-state-and-names)), a pin when it is pinned, and the
   harness. The second is the run badge (mark, word, time in state), the
@@ -1406,7 +1415,8 @@ session page's Terminal section is only a door to it.
   fallback (see [Run state and names](#run-state-and-names)), then harness and
   project (muted when the name leads), the state, the program's own title (left
   out when it says the same as the name), the
-  **status chips** (model, context %, cost, permission mode, branch; each absent
+  **status chips** (model, context %, cost, permission mode, branch, in front of
+  them the plan's limit from 80% on; each absent
   field is an absent chip), a caption and an **icon toolbar**. The chips are
   the single home of status and come from the typed `status` beat through
   `live-status` only.
@@ -4599,6 +4609,39 @@ mismatched pin.
 - **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
   Nerd Fonts symbols table under MIT. The licence texts are in
   `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.
+
+## Plan limits
+
+`GET /api/usage-limits` answers from two sources; the newer reading of a window
+wins, and a window whose reset time has passed is left out.
+
+- **omp, for every provider.** The runner's `usage_limits` op runs `omp usage
+  --json --redact` on the host: a fixed argv, no shell, nothing from the caller,
+  in `/`, with the environment a pane gets. Only when a page asks, at most once in
+  5 minutes (a failure counts), one run for everybody who asks meanwhile, 20 s and
+  256 KiB at most, after which its process group is killed. The runner copies the
+  provider, the windows, their percentages and reset times out of omp's report and
+  drops the rest there: no address, organisation or error text crosses its socket.
+  Several accounts of one provider are told apart by omp's own mask (`ab*`), or a
+  number. After a run that failed the last figures stay, with their time.
+- **Claude Code's status line.** With `kb-status-tee.sh` set up, every answer of a
+  Claude session on a subscription brings the five-hour and the seven-day window
+  of its plan on the `status` beat. Within one window only a higher figure counts,
+  because an idle session draws old numbers again. If omp knows several Claude
+  accounts, these figures stand apart as "Claude Code": nothing says whose they
+  are. kb cannot tell two Claude Code logins on one host apart either; the window
+  that resets later is shown.
+
+`kb-termd --usage-limits false` (or `KB_TERM_USAGE_LIMITS=false` in the unit's
+drop-in) never runs omp; `--omp-bin` (`KB_TERM_OMP_BIN`) names the program when it
+is not on the runner's `PATH`. No omp, an omp that fails and an older runner show
+as "not available" with the reason. An omp from before the `usage` command is not
+recognised in advance: switch the reading off on such a host.
+
+A terminal's header has a chip from 80% on when the plan of its session is known:
+Claude, Codex, and omp once its status names the provider of its model. Used up,
+the chip says so with the time it resets. The figures are held in memory only and
+nothing uses them to order or choose an agent.
 
 ## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
 

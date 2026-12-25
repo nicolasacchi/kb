@@ -84,6 +84,12 @@ pub struct RunnerConfig {
     pub proc_root: PathBuf,
     /// The cgroup-v2 mount (BPH-S1; tests point it at a fixture tree).
     pub cgroup_root: PathBuf,
+    /// Whether `usage_limits` may run omp to read how much of each plan is
+    /// used.
+    pub usage_limits: bool,
+    /// The omp program `usage_limits` runs; `None` looks it up as a launch
+    /// does (`PATH`, then `~/.local/bin`).
+    pub omp_bin: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -146,6 +152,18 @@ struct Cli {
     /// Enter gate: max wait (ms).
     #[arg(long, default_value_t = 5000)]
     enter_max_wait_ms: u64,
+    /// Read how much of each plan is used by running `omp usage` (false: never).
+    #[arg(
+        long,
+        env = "KB_TERM_USAGE_LIMITS",
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolishValueParser::new(),
+        default_value = "true"
+    )]
+    usage_limits: bool,
+    /// The omp program `omp usage` is run with (default: looked up on PATH).
+    #[arg(long, env = "KB_TERM_OMP_BIN")]
+    omp_bin: Option<PathBuf>,
     /// Print the runner RPC ops this binary answers, one per line, and exit.
     #[arg(long)]
     ops: bool,
@@ -206,6 +224,8 @@ impl RunnerConfig {
             allow_verbatim_probe: false,
             proc_root: PathBuf::from("/proc"),
             cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            usage_limits: cli.usage_limits,
+            omp_bin: cli.omp_bin,
         }
     }
 
@@ -236,6 +256,8 @@ impl RunnerConfig {
             allow_verbatim_probe: false,
             proc_root: PathBuf::from("/proc"),
             cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            usage_limits: true,
+            omp_bin: None,
         }
     }
     /// The responder profile for the anchor and every hidden client.
@@ -269,6 +291,19 @@ mod tests {
         assert!(cli.ops);
         let plain = Cli::try_parse_from(["kb-termd"]).expect("bare parse");
         assert!(!plain.ops, "--ops is opt-in");
+    }
+
+    #[test]
+    fn usage_limits_are_on_by_default_and_have_an_off_switch_and_a_program_path() {
+        let plain = Cli::try_parse_from(["kb-termd"]).expect("bare parse");
+        assert!(plain.usage_limits && plain.omp_bin.is_none());
+        for word in ["false", "0", "off", "no"] {
+            let off = Cli::try_parse_from(["kb-termd", "--usage-limits", word]).expect(word);
+            assert!(!off.usage_limits, "{word}");
+        }
+        assert!(Cli::try_parse_from(["kb-termd", "--usage-limits", "maybe"]).is_err());
+        let with = Cli::try_parse_from(["kb-termd", "--omp-bin", "/opt/omp"]).expect("path");
+        assert_eq!(with.omp_bin, Some(PathBuf::from("/opt/omp")));
     }
 
     #[test]

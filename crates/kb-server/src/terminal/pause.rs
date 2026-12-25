@@ -235,6 +235,13 @@ pub(crate) fn view(state: &KbHandles) -> Folded {
         .unwrap_or_default()
 }
 
+/// [`view`] for a request that acts on one terminal: the ledger is opened when
+/// the first tick after a start has not done it yet, or a paused terminal would
+/// be answered as one nobody knows.
+pub(crate) async fn opened_view(state: &Arc<KbHandles>) -> Folded {
+    ledger(state).await.map(|l| l.view()).unwrap_or_default()
+}
+
 /// Whether the pause ledger holds a record of any terminal (false before it
 /// was ever opened).
 pub(crate) fn knows_a_terminal(state: &KbHandles) -> bool {
@@ -702,7 +709,8 @@ pub(crate) async fn begin_pause(
             detail: "this session could not be resumed afterwards",
         });
     }
-    if view(state)
+    if opened_view(state)
+        .await
         .get(id)
         .is_some_and(|r| matches!(r.phase, Phase::Paused | Phase::Ended))
     {
@@ -922,7 +930,7 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
     let Some(_busy) = try_busy(state, id) else {
         return Err(ResumeFail::InProgress);
     };
-    let rec = view(state).get(id).cloned();
+    let rec = opened_view(state).await.get(id).cloned();
     let Some(rec) = rec else {
         return Err(ResumeFail::NotFound);
     };

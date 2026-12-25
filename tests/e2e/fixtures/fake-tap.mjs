@@ -459,6 +459,14 @@ export async function installFakeTerminal(page, opts = {}) {
       }),
     });
   });
+  // The header of a terminal reads the limits of its plan: faked as switched off, so nothing is drawn.
+  await page.route("**/api/usage-limits", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ checked_at: null, reason: "off", plans: [] }),
+    }),
+  );
   await page.route("**/api/terms/*/ticket", (route) => {
     stats.tickets += 1;
     stats.ticketRequests.push({

@@ -679,6 +679,12 @@ async fn dispatch_inner<S: Supervisor>(
             .await?;
             Ok(serde_json::to_value(&out).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // How much of each plan is used. Every outcome is an `ok` reply with
+        // a state; the command, its limits and its reuse are the module's.
+        Request::UsageLimits {} => {
+            let data = runner.usage_limits.answer(&runner.cfg).await;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // TAILCORE: the Conversation tail's host-side read. Claude and omp
         // (OMPTAIL); the path is derived from the session id and cwd and
         // opened beneath the harness's transcript folder, never taken from

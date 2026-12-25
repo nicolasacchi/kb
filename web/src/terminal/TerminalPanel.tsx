@@ -92,6 +92,8 @@ import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
+import { withLimitChip } from "./limits/limitsModel";
+import { useLimitChip } from "./limits/useUsageLimits";
 import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
@@ -282,7 +284,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
   // FSR2: a fullscreen terminal (from the terminal list, never from bytes) leads the row with its renderer chip.
   const renderer = termRow?.renderer;
-  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer, props.harness), [liveStatus, renderer, props.harness]);
+  const limit = useLimitChip(props.harness, liveStatus?.provider);
+  const chips = useMemo(
+    () => withLimitChip(withRendererChip(statusChips(liveStatus), renderer, props.harness), limit),
+    [liveStatus, renderer, props.harness, limit],
+  );
   const agentOnAlt = agentOnAltScreen(props.harness, renderer);
   // FSR2: full screen, and the prompt is not at the bottom for the Conversation view to leave visible.
   const convOff = renderer === "fullscreen" && !agentOnAlt ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {};

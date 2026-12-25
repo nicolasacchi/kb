@@ -13,11 +13,13 @@ import { agentName, harnessCaps } from "./harnessCaps";
 
 export interface StatusChip {
   /** Stable key + `data-chip` attribute. */
-  id: "save" | "model" | "context" | "cost" | "mode" | "branch" | "renderer";
+  id: "save" | "limit" | "model" | "context" | "cost" | "mode" | "branch" | "renderer";
   /** Plain text, never HTML (rendered as a React text child). */
   label: string;
   /** What the chip is, where it came from, and how fresh it can be. */
   title: string;
+  /** The `limit` chip's state (limits/limitsModel.ts): the stylesheet gives each its own mark. */
+  level?: "nearly" | "used-up";
 }
 
 const SOURCE =

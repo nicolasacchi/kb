@@ -502,6 +502,35 @@
   color: var(--warn);
 }
 
+/* The plan of the session is nearly or wholly used. The words say which; the mark is a triangle, then a
+ * square. The sentence with the reset time needs more room than a value. */
+.kb-term__schip--limit {
+  max-width: 28em;
+  color: var(--ink);
+}
+
+.kb-term__schip--limit::before {
+  content: "";
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-right: 0.4em;
+  background: var(--warn);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.kb-term__schip--limit[data-level="used-up"]::before {
+  background: var(--err);
+  clip-path: none;
+}
+
+@media (forced-colors: active) {
+  .kb-term__schip--limit::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
 .kb-term__actions {
   display: inline-flex;
   align-items: center;

@@ -44,7 +44,7 @@ const ENVELOPE = ['env_ssc_text', 'env_ssc_binary', 'env_control'];
 // Control + request/response/session goldens land with merged units; the
 // shared dir is asserted in full so both language mirrors pin the same set.
 const CONTROL = ['ctrl_viewer_open', 'ctrl_viewer_close', 'ctrl_typed', 'ctrl_stats'];
-const REQUEST = ['req_list', 'req_launch', 'req_kill', 'req_resize', 'req_ping', 'req_paste', 'req_enter', 'req_keys', 'req_history', 'req_read', 'req_take_size', 'req_media', 'req_grid', 'req_release_size', 'req_viewer_close', 'req_viewer_open', 'req_stream', 'req_stream_resume', 'req_upload', 'req_upload_begin', 'req_upload_append', 'req_upload_commit', 'req_upload_abort', 'req_fs_ls', 'req_fs_get', 'req_fs_diff', 'req_fs_recent', 'req_term_sessions', 'req_fs_tail', 'req_fs_tail_window', 'req_fs_ls_browse', 'req_fs_get_browse', 'req_typed', 'req_exec', 'req_exec_timeout', 'req_exists', 'req_set_meta', 'req_set_meta_pin', 'req_search', 'req_stream_history', 'req_stream_profile'];
+const REQUEST = ['req_list', 'req_launch', 'req_kill', 'req_resize', 'req_ping', 'req_paste', 'req_enter', 'req_keys', 'req_history', 'req_read', 'req_take_size', 'req_media', 'req_grid', 'req_release_size', 'req_viewer_close', 'req_viewer_open', 'req_stream', 'req_stream_resume', 'req_upload', 'req_upload_begin', 'req_upload_append', 'req_upload_commit', 'req_upload_abort', 'req_fs_ls', 'req_fs_get', 'req_fs_diff', 'req_fs_recent', 'req_term_sessions', 'req_usage_limits', 'req_fs_tail', 'req_fs_tail_window', 'req_fs_ls_browse', 'req_fs_get_browse', 'req_typed', 'req_exec', 'req_exec_timeout', 'req_exists', 'req_set_meta', 'req_set_meta_pin', 'req_search', 'req_stream_history', 'req_stream_profile'];
 
 test('wire_server_goldens_roundtrip_byte_identical', () => {
   for (const name of SERVER) {
@@ -87,7 +87,7 @@ test('wire_envelope_split_frame_needs_all_bytes', () => {
 
 test('wire_golden_directory_is_complete', () => {
   const actual = readdirSync(GOLDEN).sort();
-  const expected = [...SERVER.map((n) => `${n}.json`), ...CLIENT.map((n) => `${n}.json`), ...CONTROL.map((n) => `${n}.json`), ...REQUEST.map((n) => `${n}.json`), 'resp_ok.json', 'resp_list.json', 'resp_err.json', 'session_info.json', 'upload_data.json', 'file_data.json', 'fs_ls_data.json', 'fs_get_data.json', 'fs_diff_data.json', 'fs_recent_data.json', 'term_sessions_data.json', 'fs_tail_data.json', 'exec_data.json', 'exec_data_timed_out.json', 'exists_data.json', 'search_data.json', 'session_info_meta.json', 'meta_data.json', ...ENVELOPE.map((n) => `${n}.hex`)].sort();
+  const expected = [...SERVER.map((n) => `${n}.json`), ...CLIENT.map((n) => `${n}.json`), ...CONTROL.map((n) => `${n}.json`), ...REQUEST.map((n) => `${n}.json`), 'resp_ok.json', 'resp_list.json', 'resp_err.json', 'session_info.json', 'upload_data.json', 'file_data.json', 'fs_ls_data.json', 'fs_get_data.json', 'fs_diff_data.json', 'fs_recent_data.json', 'term_sessions_data.json', 'usage_limits_data.json', 'fs_tail_data.json', 'exec_data.json', 'exec_data_timed_out.json', 'exists_data.json', 'search_data.json', 'session_info_meta.json', 'meta_data.json', ...ENVELOPE.map((n) => `${n}.hex`)].sort();
   expect(actual).toEqual(expected);
 });
 
