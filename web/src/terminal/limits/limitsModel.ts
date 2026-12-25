@@ -26,9 +26,13 @@ const PLAN_NAMES: Readonly<Record<string, string>> = {
   cursor: "Cursor",
 };
 
+export function providerName(provider: string): string {
+  const known = Object.prototype.hasOwnProperty.call(PLAN_NAMES, provider);
+  return known ? PLAN_NAMES[provider] : provider;
+}
+
 export function planName(plan: UsagePlan): string {
-  const known = Object.prototype.hasOwnProperty.call(PLAN_NAMES, plan.provider);
-  const name = known ? PLAN_NAMES[plan.provider] : plan.provider;
+  const name = providerName(plan.provider);
   return plan.account === null ? name : `${name} (${plan.account})`;
 }
 
@@ -66,7 +70,7 @@ export function leadingWindow(plan: UsagePlan, now: number, shared = false): Usa
   return best;
 }
 
-const clock = (d: Date): string => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+export const clock = (d: Date): string => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const day = (d: Date): string => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 const sameDay = (a: Date, b: Date): boolean => a.toDateString() === b.toDateString();
 

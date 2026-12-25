@@ -2897,7 +2897,8 @@ or switched off.
   across a stale read is raised once, when the terminal answers again.
   The optional system Notification (tab hidden)
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
-  when another terminal needs me** switch in Settings > Terminal. System
+  when another terminal needs me** switch in Settings > Terminal, and does not come
+  in the [quiet hours](#quiet-hours). System
   notifications use the `Notification` constructor only where it works: with no
   `Notification` API, or on Android Chrome (constructor throws) while
   [push messages](#push-messages) are off and there is no service worker, the
@@ -2985,6 +2986,42 @@ me**, off by default and set on each device.
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
+
+#### Quiet hours
+
+**Quiet hours** in Settings > Terminal, off by default: from one time of day to
+another, in steps of a quarter of an hour, also over midnight, the same every day.
+Set on one device, they count on all of them.
+
+- **In these hours** a device gets no message, not even a silent one. Notifications
+  that an open page raises follow the same hours; toasts, badges, the title of the
+  tab and all that is drawn inside the page stay as they are.
+- **Which clock.** Each device's own. The browser says its time zone when it is
+  registered and again when kb is opened in another one; summer time is followed.
+  A device registered before this was kept goes by the daemon's clock until kb is
+  opened on it again. An end that the clock skips in spring is the moment it goes
+  on; one that it shows twice in autumn is the first.
+- **When they end** one message says what came in: "While it was quiet: 3 finished,
+  1 asks you something", with up to three names. It counts terminals, not turns.
+  A question that was answered, a terminal that was looked at since on any device,
+  one whose agent works again and one that was closed are left out; when nothing is
+  left, nothing is sent. A tap opens [To review](#to-review), or the terminal when
+  it is only one.
+- **When it cannot be sent then**, because the daemon is down or the network is
+  away, it goes out as soon as it can, up to three hours late. After that it is
+  dropped.
+- **Questions ring also at night** lets questions through; the end of a turn waits.
+- **This device always rings** leaves one device out of the quiet hours. It is
+  ticked on that device.
+- **Send a test** works in the quiet hours too, and says that it is quiet.
+- **What is kept** of the things that wait: per device the kind, the time and the
+  ids of the terminal and its session, at most 200, in the same private file. No
+  name and no text. A restart of the daemon keeps them. Whether something is still
+  news is looked at once a minute; a question answered in the last minute before a
+  restart of the daemon can be counted all the same.
+- **An older daemon** passes over the quiet hours and sends at any hour. When it
+  writes the file, because a device was added or removed, they are off again
+  afterwards; the devices stay.
 
 ### Files and Keep in kb
 
@@ -3280,7 +3317,9 @@ browser-local preferences described above: the phone direct-typing checkbox
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
-a short list of other safe Alt chords, or Off). Nothing in it is sent to the daemon.
+a short list of other safe Alt chords, or Off). None of these is sent to the daemon.
+Below them are the [push messages](#push-messages) and the [quiet hours](#quiet-hours),
+which the daemon keeps.
 
 ## Security model
 
@@ -4694,6 +4733,28 @@ A terminal's header has a chip from 80% on when the plan of its session is known
 Claude, Codex, and omp once its status names the provider of its model. Used up,
 the chip says so with the time it resets. The figures are held in memory only and
 nothing uses them to order or choose an agent.
+
+### Who used it
+
+"Who used it" on the strip of the Terminals page (and beside each plan under "All
+limits") shows the tokens of the last 5 hours or 7 days by session and by project
+(`GET /api/usage-by-session`). kb counts tokens, the plan counts its own way: the
+shares are a guide, and neither figure is turned into the other.
+
+- **Where they come from.** When a session is captured, at the end of a turn, kb
+  sums the usage its messages carry in steps of ten minutes, per model and
+  provider, and stores the sums with the session. A session that has run for days
+  is cut by the time of its messages. Subagents count to their session, once.
+- **Which plan.** omp names the provider of every answer, and its capture hook
+  passes it on: with an older hook, omp's tokens are under "All plans" only.
+  Claude Code counts as Claude, Codex as Codex.
+- **What is not in them**, and the panel says so: the turn under way, agents that
+  report no usage (Grok, OpenCode) or none with a time (Codex reports one sum per
+  session), turns that were cleared or taken back, calls an agent makes on the
+  side (titles, compaction). A session that was forked repeats what it copied.
+- **After the upgrade** the captures of the last eight days are counted once in
+  the background, one file at a time with a pause. Until then they are "not
+  counted yet".
 
 ## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
 

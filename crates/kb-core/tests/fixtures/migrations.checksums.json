@@ -258,5 +258,10 @@
     "version": 52,
     "name": "reading_places",
     "checksum": "2407279255166301202"
+  },
+  {
+    "version": 53,
+    "name": "session_usage",
+    "checksum": "11271454520133069713"
   }
 ]

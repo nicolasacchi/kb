@@ -82,6 +82,8 @@ const TODO_STATUS_CHARS: usize = 32;
 const INTENTS_CAP: usize = 4096;
 /// Response ids remembered (oldest forgotten first).
 const RESPONSES_CAP: usize = 16_384;
+/// A longer provider id is not one.
+const PROVIDER_CHARS: usize = 40;
 /// The model of a line when no `model_change` was seen.
 const FALLBACK_MODEL: &str = "omp";
 
@@ -527,6 +529,11 @@ impl OmpTailTranslator {
         hopt(&mut hu, "completed_at", m.get("completedAt"));
         if let Some(reason) = m.get("stopReason").and_then(Value::as_str) {
             put(&mut hu, "stop_reason", Value::from(reason));
+        }
+        if let Some(provider) = m.get("provider").and_then(Value::as_str) {
+            if (1..=PROVIDER_CHARS).contains(&provider.chars().count()) {
+                put(&mut hu, "provider", Value::from(provider));
+            }
         }
         let mut ctx = Map::new();
         for (key, source) in CONTEXT_KEYS {
@@ -1803,6 +1810,7 @@ mod tests {
     fn metered(text: &str) -> Value {
         json!({
             "role": "assistant",
+            "provider": "prov",
             "model": MODEL,
             "content": [{"type": "text", "text": text}],
             "usage": {
@@ -1844,6 +1852,7 @@ mod tests {
                 "cost": {"input": 0.25, "total": 0.5},
                 "duration_ms": 1200,
                 "stop_reason": "stop",
+                "provider": "prov",
                 "context": {"prompt_tokens": 130},
             })
         );

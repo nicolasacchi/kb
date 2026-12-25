@@ -876,7 +876,9 @@ pub struct LiveStatusInfo {
     pub save: Option<SaveNote>,
 }
 
-fn status_text(t: &str) -> Option<String> {
+/// A one-line name (a model, a branch): trimmed, 1..=[`STATUS_TEXT_MAX_CHARS`]
+/// characters, no control character.
+pub(crate) fn status_text(t: &str) -> Option<String> {
     let t = t.trim();
     let n = t.chars().count();
     if n == 0 || n > STATUS_TEXT_MAX_CHARS || t.chars().any(char::is_control) {
@@ -887,7 +889,7 @@ fn status_text(t: &str) -> Option<String> {
 }
 
 /// A provider id: 1..=40 characters of `[A-Za-z0-9._-]`.
-fn status_provider(t: &str) -> Option<String> {
+pub fn status_provider(t: &str) -> Option<String> {
     let ok = (1..=40).contains(&t.len())
         && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
