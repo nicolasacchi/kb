@@ -1,0 +1,142 @@
+/* The plan limits: the strip of the Terminals page and the line of the launch dialog. Tokens only.
+   Words carry the state; the mark's shape, the bar and the colour repeat it. */
+.kb-limits {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  font-size: var(--fs-sm);
+}
+/* One fixed height in every state, so an answer that arrives moves nothing below it. */
+.kb-limits__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 var(--pad-1) 0 var(--pad-3);
+}
+.kb-limits__line,
+.kb-limits__row > .kb-limits__note {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-limits__line {
+  display: flex;
+  gap: var(--pad-4);
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+}
+.kb-limits__line > li {
+  flex: none;
+}
+.kb-limits__note {
+  color: var(--ink-mute);
+}
+/* A reason is read to its end: on a narrow screen it takes a second line. */
+.kb-limits[data-state="unavailable"] .kb-limits__row {
+  height: auto;
+  min-height: 40px;
+}
+.kb-limits__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-limits__btn[aria-disabled] {
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-limits__chev.is-open {
+  transform: rotate(90deg);
+}
+.kb-limits__all {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  padding: var(--pad-3);
+  border-top: 1px solid var(--rule);
+}
+.kb-limits__plan {
+  margin: 0 0 var(--pad-1);
+  font-size: var(--fs-sm);
+}
+.kb-limits__windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-limits__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-limits__windows .kb-limit {
+  flex-wrap: wrap;
+}
+
+.kb-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  color: var(--ink);
+}
+.kb-limit__mark {
+  display: inline-flex;
+  color: var(--ink-mute);
+}
+.kb-limit[data-level="nearly"] .kb-limit__mark {
+  color: var(--warn);
+}
+.kb-limit[data-level="used-up"] .kb-limit__mark {
+  color: var(--err);
+}
+.kb-limit__name {
+  font-weight: 600;
+}
+.kb-limit__bar {
+  flex: none;
+  width: 64px;
+}
+.kb-limit__more {
+  color: var(--ink-mute);
+}
+
+/* The launch dialog: the line is there for every agent, empty for one whose plan is not known. */
+.kb-limits__launch {
+  margin: 0;
+  min-height: calc(var(--fs-sm) * var(--lh-tight));
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+.kb-limits__launch .kb-limit {
+  flex-wrap: wrap;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-limits__row {
+    height: calc(var(--touch-min) + 2px);
+  }
+  .kb-limits__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-limits__launch {
+    min-height: calc(var(--fs-sm) * var(--lh-tight) * 2);
+  }
+}

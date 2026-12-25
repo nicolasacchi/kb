@@ -8,7 +8,7 @@ import type { SaveNote } from "./SaveNote";
  * context %, cost, permission mode, branch, capture outcome). In-memory only;
  * never a [`derive_state`] input and never persisted.
  */
-export type LiveStatusInfo = { model?: string, context_pct?: number, cost_usd?: number, permission_mode?: PermissionMode, branch?: string, 
+export type LiveStatusInfo = { model?: string, provider?: string, context_pct?: number, cost_usd?: number, permission_mode?: PermissionMode, branch?: string, 
 /**
  * CAPFIX: the newest capture attempt's outcome (`ok` clears a refusal).
  */
