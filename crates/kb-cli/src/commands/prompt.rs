@@ -1,4 +1,4 @@
-//! `kb prompt <id> [--kb] [--raw|--json]` — read an artifact's stored
+//! `kb prompt <id|path> [--kb] [--raw|--json]` — read an artifact's stored
 //! generation prompt (the `<template id="kb-prompt">` bundle it was
 //! authored with, 8 KiB-capped at index time). Talks to the daemon's
 //! `GET /api/kb/{kb}/artifacts/{id}/prompt`.
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::http;
 
 pub async fn run(
-    id: &str,
+    target: &str,
     kb: Option<&str>,
     raw: bool,
     json: bool,
@@ -29,12 +29,12 @@ pub async fn run(
             daemon.map(|d| format!(" at {d}")).unwrap_or_default()
         )
     })?;
-    let kb_name = http::resolve_default_kb(kb, daemon, bearer).await?;
+    let (kb_name, id) = http::resolve_artifact_target(kb, target, daemon, bearer).await?;
     let client = http::client_with_timeout_and_bearer(10, bearer)?;
     let req_url = format!(
         "{url}/api/kb/{}/artifacts/{}/prompt",
         http::encode_path_segment(&kb_name),
-        http::encode_path_segment(id),
+        http::encode_path_segment(&id),
     );
     let resp = client.get(&req_url).send().await?;
     let status = resp.status();

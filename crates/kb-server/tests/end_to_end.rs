@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The id of `fullscreen-viz.html`: a comment needs a document.
+const COMMENTED: &str = "07a5501697a0";
+
 const CANON_REL: &[&str] = &[
     "fullscreen-viz.html",
     "kitchen-sink.html",
@@ -2561,7 +2564,7 @@ async fn comments_add_creates_file_and_returns_201() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(url(addr, "/api/kb/smoke/review/aaaa11112222/comments"))
+        .post(url(addr, "/api/kb/smoke/review/07a5501697a0/comments"))
         .header("Origin", ORIGIN)
         .json(&serde_json::json!({"body":"first","anchor":{"kind":"file"},"author":"claude"}))
         .send()
@@ -2572,13 +2575,13 @@ async fn comments_add_creates_file_and_returns_201() {
     assert!(c["id"].as_str().unwrap().starts_with("c_"), "got {c}");
     assert_eq!(c["status"], "open");
     assert_eq!(c["author"], "claude");
-    assert_eq!(c["file"], "aaaa11112222");
+    assert_eq!(c["file"], "07a5501697a0");
     assert_eq!(c["fileLabel"], "main");
     assert!(c["editedAt"].is_null());
 
     // The file now exists and GET returns the one comment.
     let got: serde_json::Value = client
-        .get(url(addr, "/api/kb/smoke/review/aaaa11112222"))
+        .get(url(addr, "/api/kb/smoke/review/07a5501697a0"))
         .send()
         .await
         .unwrap()
@@ -2588,11 +2591,93 @@ async fn comments_add_creates_file_and_returns_201() {
     assert_eq!(got["comments"].as_array().unwrap().len(), 1);
 }
 
+/// Every way to start a comment file needs a document: a file under an id that
+/// no page has is never shown again.
+#[tokio::test]
+async fn an_id_without_a_document_gets_no_comment_file() {
+    let (_tmp, cfg, paths) = fixture_corpus();
+    let kb = KbName::new("smoke").unwrap();
+    // A page that was deleted keeps its comments, and they can be answered.
+    write_review(
+        &paths,
+        "smoke",
+        "0000deadbeef",
+        r#"{"id":"c_old","status":"open","file":"0000deadbeef","fileLabel":"main","anchor":{"kind":"file"},"author":"you","body":"old","createdAt":"2026-05-14T10:00:00Z","editedAt":null,"replies":[]}"#,
+    );
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
+        .await
+        .expect("serve");
+    common::wait_docs_listed(addr, "smoke", 4).await;
+    let client = reqwest::Client::new();
+    let comment = serde_json::json!({"body": "x", "anchor": {"kind": "file"}, "author": "you"});
+    let mut op = comment.clone();
+    op["op"] = "add_comment".into();
+    let post = |id: &'static str, route: &'static str, body: serde_json::Value| {
+        let req = client.post(url(addr, &format!("/api/kb/smoke/review/{id}/{route}")));
+        async move {
+            let resp = req.json(&body).send().await.unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        }
+    };
+    for id in ["ffffffffffff", "fullscreen-viz.html"] {
+        for (route, body) in [
+            ("comments", comment.clone()),
+            ("apply", serde_json::json!({ "ops": [op.clone()] })),
+            ("verdict", serde_json::json!({"state": "approve"})),
+        ] {
+            let (status, text) = post(id, route, body).await;
+            assert_eq!(status, 404, "{route}: {text}");
+            assert!(text.contains(&format!("no artifact {id}")), "{text}");
+        }
+        let part = reqwest::multipart::Part::bytes(png_fixture()).file_name("a.png");
+        let resp = client
+            .post(url(addr, &format!("/api/kb/smoke/review/{id}/attachments")))
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404);
+        assert!(!paths.kb_review_file(&kb, id).exists());
+    }
+    assert_eq!(
+        post("0000deadbeef", "comments", comment.clone()).await.0,
+        201
+    );
+    assert_eq!(post(COMMENTED, "comments", comment).await.0, 201);
+}
+
+/// "No such document" and "nothing known about it" are different answers.
+#[tokio::test]
+async fn similar_and_reading_know_an_unknown_document() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let get = |path: String| {
+        let req = client.get(url(addr, &path));
+        async move {
+            let resp = req.send().await.unwrap();
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap();
+            (status, body)
+        }
+    };
+    for (route, known) in [("similar", "no-embedding"), ("reading", "")] {
+        let at = |id: &str| match route {
+            "similar" => format!("/api/kb/smoke/atlas/similar/{id}"),
+            _ => format!("/api/kb/smoke/artifacts/{id}/reading"),
+        };
+        let (status, body) = get(at("ffffffffffff")).await;
+        assert_eq!(status, 404, "{route}: {body}");
+        let (status, body) = get(at(COMMENTED)).await;
+        assert_eq!(status, 200, "{route}: {body}");
+        assert_eq!(body["reason"].as_str().unwrap_or(""), known, "{route}");
+    }
+}
+
 #[tokio::test]
 async fn comments_apply_batch_is_atomic_and_creates_file() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/ba7cafe11111";
+    let base = "/api/kb/smoke/review/07a5501697a0";
 
     // Empty batch is a 400 (catches a misfire).
     let resp = client
@@ -2782,7 +2867,7 @@ async fn comments_add_records_history_row() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
     let c: serde_json::Value = client
-        .post(url(addr, "/api/kb/smoke/review/a1b2c3d4e5f6/comments"))
+        .post(url(addr, "/api/kb/smoke/review/07a5501697a0/comments"))
         .header("Origin", ORIGIN)
         .json(&serde_json::json!({"body":"x","anchor":{"kind":"file"},"author":"you"}))
         .send()
@@ -2803,7 +2888,7 @@ async fn comments_add_records_history_row() {
     let entries = body["entries"].as_array().expect("entries array");
     let row = entries
         .iter()
-        .find(|e| e["artifact_id"] == "a1b2c3d4e5f6" && e["comment_id"] == cid.as_str())
+        .find(|e| e["artifact_id"] == "07a5501697a0" && e["comment_id"] == cid.as_str())
         .expect("comment history row exists");
     assert_eq!(row["kind"], "comment");
 }
@@ -2812,7 +2897,7 @@ async fn comments_add_records_history_row() {
 async fn comments_lifecycle_add_reply_resolve_unresolve() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/bbbb11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -2885,7 +2970,7 @@ async fn comments_reply_on_missing_file_returns_404() {
 async fn comments_resolve_missing_comment_returns_404() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/cccc11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -2909,7 +2994,7 @@ async fn comments_resolve_missing_comment_returns_404() {
 async fn comments_edit_comment_and_reply_set_edited_at() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/dddd11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -2973,7 +3058,7 @@ async fn comments_edit_comment_and_reply_set_edited_at() {
 async fn comments_edit_reply_missing_rid_returns_404() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/eeee11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -3003,7 +3088,7 @@ async fn comments_edit_reply_missing_rid_returns_404() {
 async fn comments_delete_comment_and_reply() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/ffff11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -3068,7 +3153,7 @@ async fn comments_set_anchor_repoints_and_404_on_missing() {
     // R9 — `PATCH …/comments/{cid}/anchor` re-points a comment's anchor.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/abcabc123123";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     // Start with a whole-file anchor.
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
@@ -3208,7 +3293,7 @@ async fn comments_set_anchor_prunes_stale_sidecar() {
 async fn comments_resolve_all_and_unresolve_all() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/1234aabbccdd";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     for i in 0..3 {
         client
             .post(url(addr, &format!("{base}/comments")))
@@ -3244,7 +3329,7 @@ async fn comments_resolve_all_and_unresolve_all() {
 async fn comments_list_reviews_status_and_author_filters() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/5678aabbccdd";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -3355,7 +3440,7 @@ async fn comments_concurrent_adds_no_lost_updates() {
     // a burst of concurrent adds and assert all of them survive.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/conc12345678";
+    let base = "/api/kb/smoke/review/07a5501697a0";
 
     let posts = (0..8).map(|i| {
         let client = client.clone();
@@ -3402,7 +3487,7 @@ async fn comments_resolve_does_not_record_history() {
     // it, then confirm the count is still exactly one.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/hist98765432";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let c: serde_json::Value = client
         .post(url(addr, &format!("{base}/comments")))
         .header("Origin", ORIGIN)
@@ -3420,7 +3505,7 @@ async fn comments_resolve_does_not_record_history() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|e| e["artifact_id"] == "hist98765432" && e["comment_id"] == cid.as_str())
+            .filter(|e| e["artifact_id"] == "07a5501697a0" && e["comment_id"] == cid.as_str())
             .count()
     };
 
@@ -3522,7 +3607,7 @@ async fn add_comment_at(
 async fn private_comment_absent_from_reviews_unless_visibility_all() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/viz11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let (public_id, _) = add_comment_at(&client, addr, base, "public one", false).await;
     let (private_id, created) = add_comment_at(&client, addr, base, "note body", true).await;
     // The flag round-trips on the created document — the write edge accepted
@@ -3531,7 +3616,7 @@ async fn private_comment_absent_from_reviews_unless_visibility_all() {
 
     // 1. No param ⇒ public only. The note is invisible.
     let rows: serde_json::Value = client
-        .get(url(addr, "/api/kb/smoke/reviews?artifact_id=viz11112222"))
+        .get(url(addr, "/api/kb/smoke/reviews?artifact_id=07a5501697a0"))
         .send()
         .await
         .unwrap()
@@ -3550,7 +3635,7 @@ async fn private_comment_absent_from_reviews_unless_visibility_all() {
     let rows: serde_json::Value = client
         .get(url(
             addr,
-            "/api/kb/smoke/reviews?artifact_id=viz11112222&visibility=all",
+            "/api/kb/smoke/reviews?artifact_id=07a5501697a0&visibility=all",
         ))
         .send()
         .await
@@ -3571,7 +3656,7 @@ async fn private_comment_absent_from_reviews_unless_visibility_all() {
     let resp = client
         .get(url(
             addr,
-            "/api/kb/smoke/reviews?artifact_id=viz11112222&visibility=bogus",
+            "/api/kb/smoke/reviews?artifact_id=07a5501697a0&visibility=bogus",
         ))
         .send()
         .await
@@ -3586,7 +3671,7 @@ async fn private_comment_absent_from_review_get_unless_visibility_all() {
     // document, so a missed filter would inline the note's body verbatim.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/get1111222233";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     add_comment_at(&client, addr, base, "public one", false).await;
     add_comment_at(&client, addr, base, "the secret note", true).await;
 
@@ -3632,7 +3717,7 @@ async fn import_refusal_does_not_disclose_a_private_note() {
     // a comment no agent may see. The guard now keys off the PUBLIC count.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let notes_art = "importguardnotes";
+    let notes_art = COMMENTED;
     let notes_base = &format!("/api/kb/smoke/review/{notes_art}");
     let (note_id, created) = add_comment_at(&client, addr, notes_base, "operator note", true).await;
     // The payload IS the sidecar: one private comment, echoed back from the
@@ -3684,9 +3769,9 @@ async fn import_refusal_does_not_disclose_a_private_note() {
 
     // 3. Contrast: the guard still refuses a sidecar holding a PUBLIC
     // comment, and the number it reports counts public comments only — one
-    // private note alongside must not turn "1" into "2". Ids here carry no
-    // digits, so the first number in the message IS the count.
-    let pub_art = "importguardpublic";
+    // private note alongside must not turn "1" into "2". The id
+    // is taken out, so the first number in the message IS the count.
+    let pub_art = "f6ca38281ff7"; // kitchen-sink.html
     let pub_base = &format!("/api/kb/smoke/review/{pub_art}");
     add_comment_at(&client, addr, pub_base, "public one", false).await;
     add_comment_at(&client, addr, pub_base, "hidden note", true).await;
@@ -3710,6 +3795,7 @@ async fn import_refusal_does_not_disclose_a_private_note() {
     let problem: serde_json::Value = resp.json().await.unwrap();
     let detail = problem["detail"].as_str().expect("problem detail");
     let n: usize = detail
+        .replace(pub_art, "")
         .split(|c: char| !c.is_ascii_digit())
         .find_map(|w| w.parse().ok())
         .unwrap_or_else(|| panic!("no count in the refusal: {detail}"));
@@ -3726,7 +3812,7 @@ async fn import_without_the_note_preserves_private_notes_with_and_without_force(
     // silently destroyed the operator's notes. The write is now a merge.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "importmergenotes";
+    let art = COMMENTED;
     let base = &format!("/api/kb/smoke/review/{art}");
     let (note_id, _) = add_comment_at(&client, addr, base, "keep this note", true).await;
     let empty = serde_json::json!({
@@ -3770,7 +3856,7 @@ async fn import_without_the_note_preserves_private_notes_with_and_without_force(
 async fn import_reusing_another_users_note_id_is_owner_gated() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "importownergate1";
+    let art = "07a5501697a0";
     let base = format!("/api/kb/smoke/review/{art}");
     let resp = client
         .post(url(addr, &format!("{base}/comments")))
@@ -3862,7 +3948,7 @@ async fn patch_comment_meta_normalises_and_reports_effective_values() {
     use futures::StreamExt;
     let (_tmp, addr, paths) = boot_with_paths().await;
     let client = reqwest::Client::new();
-    let art = "meta1111222233";
+    let art = "07a5501697a0";
     let base = &format!("/api/kb/smoke/review/{art}");
     let (cid, _) = add_comment_at(&client, addr, base, "tag me", false).await;
     let meta = format!("{base}/comments/{cid}/meta");
@@ -3936,7 +4022,7 @@ async fn patch_comment_meta_normalises_and_reports_effective_values() {
 async fn patch_comment_meta_rejects_over_limit_and_empty_patch() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/lim1111222233";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let (cid, _) = add_comment_at(&client, addr, base, "x", false).await;
     let meta = format!("{base}/comments/{cid}/meta");
 
@@ -4070,7 +4156,7 @@ fn comments_updated_frames(body: &str, artifact_id: &str) -> Vec<serde_json::Val
 async fn flipping_a_comment_private_removes_its_history_row() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "ledg1111222233";
+    let art = "07a5501697a0";
     let base = &format!("/api/kb/smoke/review/{art}");
     let (cid, _) = add_comment_at(&client, addr, base, "a public remark", false).await;
 
@@ -4117,7 +4203,7 @@ async fn flipping_a_comment_private_removes_its_history_row() {
 async fn flipping_a_comment_private_through_apply_removes_its_history_row() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "ledg44445556";
+    let art = "07a5501697a0";
     let base = &format!("/api/kb/smoke/review/{art}");
     let (cid, _) = add_comment_at(&client, addr, base, "a public remark", false).await;
 
@@ -4155,7 +4241,7 @@ async fn flipping_a_comment_private_through_apply_removes_its_history_row() {
 async fn keep_refuses_a_private_note_without_writing_a_proposal() {
     let (_tmp, addr, paths) = boot_with_paths().await;
     let client = reqwest::Client::new();
-    let art = "keep1111222233";
+    let art = "07a5501697a0";
     let base = &format!("/api/kb/smoke/review/{art}");
     let (cid, _) = add_comment_at(&client, addr, base, "a note, not a task", true).await;
 
@@ -4213,9 +4299,11 @@ async fn keep_refuses_a_private_note_without_writing_a_proposal() {
 
 #[tokio::test]
 async fn keep_memory_refuses_a_private_note() {
-    let (tmp, addr) = boot_memory_corpora(&[], &[]).await;
+    let doc = "<html><head><title>Doc</title></head><body><p>text</p></body></html>";
+    let (tmp, addr) = boot_memory_corpora(&[], &[("doc.html", doc.to_string())]).await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/projmem/review/kmem1111222233";
+    wait_for_doc(&client, addr, "projmem", |_| true).await;
+    let base = "/api/kb/projmem/review/a53313998951";
     let (cid, _) = add_comment_at(&client, addr, base, "a note, not a memory", true).await;
 
     let resp = client
@@ -4250,7 +4338,7 @@ async fn comments_updated_counts_exclude_private() {
     use futures::StreamExt;
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "cnt111122223344";
+    let art = "07a5501697a0";
     let base = &format!("/api/kb/smoke/review/{art}");
     add_comment_at(&client, addr, base, "public one", false).await;
     add_comment_at(&client, addr, base, "a private note", true).await;
@@ -4292,7 +4380,7 @@ async fn comments_updated_counts_exclude_private() {
 async fn review_notes_index_filters_and_counts() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/rn1111222233";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let (a, _) = add_comment_at(&client, addr, base, "first note", true).await;
     let (b, _) = add_comment_at(&client, addr, base, "second note", true).await;
     // A PUBLIC comment on the same artifact must never appear here, however
@@ -4428,7 +4516,7 @@ async fn review_notes_index_has_no_visibility_escape_hatch() {
     // does not exist, and asking for it must not widen the result.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/rnvis11112222";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     add_comment_at(&client, addr, base, "a note", true).await;
     add_comment_at(&client, addr, base, "a public comment", false).await;
     let body: serde_json::Value = client
@@ -4452,7 +4540,7 @@ async fn inbox_omits_private_comments() {
     // pinning it here is what makes the other two safe by construction.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/inb1111222233";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     add_comment_at(&client, addr, base, "public open question", false).await;
     add_comment_at(&client, addr, base, "a private note", true).await;
 
@@ -4486,27 +4574,13 @@ async fn annotator_payload_omits_private_comments() {
     // `web/src/scripts/annotate.ts` gains zero bytes for this feature.
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    // Resolve the artifact id the subdomain handler will use.
-    let probe = client
-        .get(url(addr, "/"))
-        .header("Host", "kitchen-sink.artifacts.localhost")
-        .send()
-        .await
-        .unwrap();
-    let art = probe
-        .headers()
-        .get("x-kb-artifact-id")
-        .and_then(|v| v.to_str().ok())
-        .expect("x-kb-artifact-id header")
-        .to_string();
-
-    let base = format!("/api/kb/smoke/review/{art}");
+    let base = format!("/api/kb/smoke/review/{COMMENTED}");
     add_comment_at(&client, addr, &base, "public annotation text", false).await;
     add_comment_at(&client, addr, &base, "PRIVATE ANNOTATION TEXT", true).await;
 
     let body = client
         .get(url(addr, "/?cm=on"))
-        .header("Host", "kitchen-sink.artifacts.localhost")
+        .header("Host", format!("{COMMENTED}.artifacts.localhost"))
         .send()
         .await
         .unwrap()
@@ -9979,7 +10053,7 @@ async fn history_list_returns_newest_first_and_kind_filters() {
 
     let _ = client
         .post(url(addr, "/api/kb/smoke/history/open"))
-        .json(&serde_json::json!({ "artifact_id": "aaaa11112222" }))
+        .json(&serde_json::json!({ "artifact_id": "07a5501697a0" }))
         .send()
         .await
         .unwrap();
@@ -10091,7 +10165,7 @@ async fn history_open_source_round_trips_through_list() {
 async fn multi_user_history_and_comments_are_per_user() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "deadbeef00aa";
+    let art = "07a5501697a0";
 
     // alice opens
     let resp = client
@@ -10215,7 +10289,7 @@ async fn multi_user_history_and_comments_are_per_user() {
 async fn comment_mutation_policy_owner_only_direct_and_batch() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "deadbeef00ab";
+    let art = "07a5501697a0";
 
     // bob creates a comment.
     let resp = client
@@ -18015,7 +18089,7 @@ async fn session_comments_includes_raised_during_window() {
     wait_for_session(&client, addr, past_sid).await;
 
     // Raise a comment NOW on an artifact the session never touched.
-    let aid = "deadc0de1234";
+    let aid = kb_core::ids::ArtifactId::from_path("session-20200101T000000Z-sid-raised-past.html");
     let resp = client
         .post(url(
             addr,
@@ -25940,6 +26014,18 @@ async fn matrix_fixture(
     art: &str,
 ) -> (String, String, String, String) {
     let base = format!("/api/kb/smoke/review/{art}");
+    // No document has this id: an empty comment file stands for one that was
+    // deleted, whose comments still work.
+    let empty = serde_json::json!({
+        "schema": "kb-comments/1",
+        "artifact": {"id": art, "title": "T", "kb": "smoke", "tags": [], "pages": []},
+        "generatedAt": "2026-05-14T10:00:00Z",
+        "comments": [],
+    });
+    let import = format!("{base}/import");
+    let post = reqwest::Method::POST;
+    let (s, _) = send_as(client, addr, post, &import, "alice", true, Some(empty)).await;
+    assert_eq!(s, 200, "fixture comment file");
     let mk = |private: bool| {
         serde_json::json!({
             "body": if private { "alice note" } else { "alice public" },
@@ -26208,7 +26294,7 @@ async fn batch_and_single_route_twins_agree_across_the_privacy_matrix() {
 async fn meta_owner_refusal_uses_the_not_owner_urn_on_both_paths() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "urn111122223344";
+    let art = "07a5501697a0";
     let (pc, _pr, _nc, _nr) = matrix_fixture(&client, addr, art).await;
     let base = format!("/api/kb/smoke/review/{art}");
 
@@ -26294,7 +26380,7 @@ where
 async fn note_only_mutations_emit_no_comments_updated_frame() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "quiet11112222333";
+    let art = "07a5501697a0";
     let base = format!("/api/kb/smoke/review/{art}");
 
     let frames = comments_updated_during(addr, art, || async {
@@ -26349,7 +26435,7 @@ async fn note_only_mutations_emit_no_comments_updated_frame() {
 async fn first_private_note_leaves_the_public_get_unchanged() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "first1111222233a";
+    let art = "07a5501697a0";
     let base = format!("/api/kb/smoke/review/{art}");
     let get = || async {
         let r = client.get(url(addr, &base)).send().await.unwrap();
@@ -26386,7 +26472,7 @@ async fn first_private_note_leaves_the_public_get_unchanged() {
 async fn private_note_attachments_are_gated_on_serve_and_not_publicly_cacheable() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let art = "attp1111222233a";
+    let art = "07a5501697a0";
     let base = format!("/api/kb/smoke/review/{art}");
     let (cid, _) = add_comment_at(&client, addr, &base, "has a picture", false).await;
     let (s, rep) = send_as(
@@ -26529,7 +26615,7 @@ async fn private_note_attachments_are_gated_on_serve_and_not_publicly_cacheable(
 async fn flipping_a_kept_comment_private_reports_the_surviving_memory() {
     let (_tmp, addr, paths) = boot_with_paths().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/kept11112222333";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let (kept, _) = add_comment_at(&client, addr, base, "worth remembering", false).await;
     let (plain, _) = add_comment_at(&client, addr, base, "never kept", false).await;
 
@@ -26594,7 +26680,7 @@ async fn review_notes_unknown_kb_is_404() {
 async fn meta_patch_delta_tags_merge_into_the_current_set() {
     let (_tmp, addr) = boot().await;
     let client = reqwest::Client::new();
-    let base = "/api/kb/smoke/review/delta111122223";
+    let base = "/api/kb/smoke/review/07a5501697a0";
     let (cid, _) = add_comment_at(&client, addr, base, "tag me", false).await;
     let meta = format!("{base}/comments/{cid}/meta");
     let patch = |body: serde_json::Value| {

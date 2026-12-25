@@ -465,7 +465,7 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     content under one new path. kb mv does not
                                     depend on that, and it refuses a target that
                                     exists or has comments
-kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
+kb related <id|path> [--kb NAME] [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
 kb versions <target> [--at DATE] [--kb NAME] [--json] [--daemon URL]
@@ -1038,7 +1038,7 @@ kb cat <id-or-path> [--kb NAME] [--offline] [--no-record | --record]
                                     skips it, --record also records an
                                     offline read (errors when no daemon is
                                     reachable)
-kb prompt <id> [--kb NAME] [--raw | --json] [--daemon URL]
+kb prompt <id|path> [--kb NAME] [--raw | --json] [--daemon URL]
                                     an artifact's stored generation prompt
                                     (its kb-prompt template bundle,
                                     8 KiB-capped at index time). --raw
@@ -1047,10 +1047,10 @@ kb prompt <id> [--kb NAME] [--raw | --json] [--daemon URL]
 kb read <id> [--kb NAME] [--offline] [--no-record | --record]
                                     open the artifact in $BROWSER; the
                                     history flags are `kb cat`'s
-kb related <id> --kb NAME [--depth N] [--json] [--daemon URL]
+kb related <id|path> [--kb NAME] [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
-kb similar <id> --kb NAME [--limit N] [--json] [--daemon URL]
+kb similar <id|path> [--kb NAME] [--limit N] [--json] [--daemon URL]
                                     embedding-space nearest neighbours
                                     (default 8, max 24), unlike kb
                                     related's link graph

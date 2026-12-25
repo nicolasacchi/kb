@@ -9,7 +9,7 @@ export type SimilarResponse = { neighbors: Array<SimilarOut>,
  * Honest-empty marker: `"no-embedding"` when the seed doc itself has no
  * stored embedding (never indexed with one, or a kb with no
  * `embedding_model` configured) — the caller gets a 200 with an empty
- * list and a reason, not a 404 (the doc may well exist). Absent
+ * list and a reason, not the 404 of an id no doc has. Absent
  * whenever `neighbors` came from a real vector query, even one that
  * itself found zero other docs.
  */

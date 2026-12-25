@@ -21,7 +21,7 @@ pub async fn run(
     bearer: Option<&str>,
 ) -> Result<()> {
     let url = require_daemon(daemon, bearer).await?;
-    let (kb_name, id) = resolve_target(kb, target, daemon, bearer).await?;
+    let (kb_name, id) = http::resolve_artifact_target(kb, target, daemon, bearer).await?;
     let client = http::client_with_timeout_and_bearer(10, bearer)?;
     let mut req_url = format!(
         "{url}/api/kb/{}/artifacts/{}/reading",
@@ -31,13 +31,7 @@ pub async fn run(
     if lite {
         req_url.push_str("?lite=true");
     }
-    let summary: Value = client
-        .get(&req_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let summary = http::send_json(client.get(&req_url), "reading").await?;
 
     if json {
         // Echo the daemon summary verbatim + the resolved id/kb/source,
@@ -143,59 +137,6 @@ async fn require_daemon(daemon: Option<&str>, bearer: Option<&str>) -> Result<St
             daemon.map(|d| format!(" at {d}")).unwrap_or_default()
         )
     })
-}
-
-/// Resolve `(kb?, target)` to `(kb_name, artifact_id)` via `/lookup`.
-/// Mirrors `http::resolve_artifact_target` — a 12-hex id short-circuits;
-/// a path / unique filename goes through the daemon's lookup.
-async fn resolve_target(
-    kb: Option<&str>,
-    target: &str,
-    daemon: Option<&str>,
-    bearer: Option<&str>,
-) -> Result<(String, String)> {
-    let resolved_kb = http::resolve_default_kb(kb, daemon, bearer).await?;
-    let looks_like_id = target.len() == 12 && target.chars().all(|c| c.is_ascii_hexdigit());
-    if looks_like_id {
-        return Ok((resolved_kb, target.to_string()));
-    }
-    let body = http::get_lookup(daemon, &resolved_kb, target, bearer).await?;
-    let kind = body
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    match kind {
-        "exact" | "unique_suffix" => {
-            let id = body
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("lookup response missing `id`"))?
-                .to_string();
-            Ok((resolved_kb, id))
-        }
-        "ambiguous" => {
-            let candidates = body
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .map(|a| a.as_slice())
-                .unwrap_or(&[]);
-            let mut msg = format!(
-                "{target:?} matched {} artifacts in {resolved_kb}; pick one:\n",
-                candidates.len()
-            );
-            for c in candidates {
-                let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let rel = c
-                    .get("source_relative")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?");
-                msg.push_str(&format!("  {cid}  {rel}\n"));
-            }
-            anyhow::bail!(msg)
-        }
-        "not_found" => anyhow::bail!("{target:?} matched no artifact in {resolved_kb}"),
-        other => anyhow::bail!("lookup returned unknown kind {other:?}: {body}"),
-    }
 }
 
 fn truncate(s: &str, n: usize) -> String {

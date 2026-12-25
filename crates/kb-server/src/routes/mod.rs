@@ -2,6 +2,20 @@
 
 use std::path::Path;
 
+/// `NotFound` when no document of the kb has this id.
+pub(crate) async fn require_doc(
+    ctx: &crate::state::KbContext,
+    kb: &str,
+    id: &str,
+) -> kb_core::Result<()> {
+    match ctx.storage.get_by_id(id.to_string()).await? {
+        Some(_) => Ok(()),
+        None => Err(kb_core::Error::NotFound(format!(
+            "no artifact {id} in kb {kb}"
+        ))),
+    }
+}
+
 /// Resolve the `{kb}` path segment to its [`KbContext`], or the problem+json
 /// response to return on a malformed name (400) or unknown kb (404). D2 —
 /// centralises the `KbName::new` + `kbs.get` preamble that was copy-pasted

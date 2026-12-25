@@ -526,6 +526,37 @@ fn to_value<T: Serialize>(v: &T) -> kb_core::Result<serde_json::Value> {
     serde_json::to_value(v).map_err(|e| kb_core::Error::Serde(e.to_string()))
 }
 
+/// The empty comment file for a document that has none yet, or `NotFound` when
+/// there is no such document: a file under an id that no page has would take the
+/// comment and never show it. A document that was deleted or excluded keeps the
+/// file it has, so its comments never get here.
+async fn new_review_file(
+    ctx: &KbContext,
+    kb_name: &KbName,
+    id: &str,
+) -> kb_core::Result<ReviewFile> {
+    match ctx.storage.get_by_id(id.to_string()).await? {
+        Some(doc) => Ok(ReviewFile::empty_skeleton(kb_name, id, &doc.title)),
+        None => Err(kb_core::Error::NotFound(format!(
+            "no artifact {id} in kb {kb_name} (a document written just now may not be indexed yet: \
+             try again)"
+        ))),
+    }
+}
+
+/// `NotFound` unless `id` has a comment file or is a document.
+pub(crate) async fn check_commentable(
+    state: &KbHandles,
+    ctx: &KbContext,
+    kb_name: &KbName,
+    id: &str,
+) -> kb_core::Result<()> {
+    if state.paths.kb_review_file(kb_name, id).exists() {
+        return Ok(());
+    }
+    new_review_file(ctx, kb_name, id).await.map(|_| ())
+}
+
 // --- add comment (creates the file on absence) -----------------------------
 
 /// The ledger tail of a brand-new PUBLIC comment: one `history` row and the
@@ -615,13 +646,10 @@ pub async fn add_comment(
     let path = state.paths.kb_review_file(&kb_name, &id);
     let mut file = match review::load(&path) {
         Ok(Some(f)) => f,
-        Ok(None) => {
-            // The title of a freshly-created skeleton comes from storage (it
-            // would otherwise be empty for a CLI-authored first comment).
-            let doc = ctx.storage.get_by_id(id.clone()).await.ok().flatten();
-            let title = doc.map(|d| d.title).unwrap_or_default();
-            ReviewFile::empty_skeleton(&kb_name, &id, &title)
-        }
+        Ok(None) => match new_review_file(ctx, &kb_name, &id).await {
+            Ok(f) => f,
+            Err(e) => return error_to_problem_json(&e),
+        },
         Err(e) => return error_to_problem_json(&e),
     };
     let pre = public_fingerprint(&file);
@@ -1506,23 +1534,15 @@ pub async fn apply_batch(
     let Some(ctx) = state.kbs.get(&kb_name) else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
     };
-    // Title for a fresh skeleton (a batch may open with `add_comment` on an
-    // artifact that has no review file yet).
-    let title = ctx
-        .storage
-        .get_by_id(id.clone())
-        .await
-        .ok()
-        .flatten()
-        .map(|d| d.title)
-        .unwrap_or_default();
-
     let path = state.paths.kb_review_file(&kb_name, &id);
     let lock = state.review_lock_for(&kb_name);
     let guard = lock.lock().await;
     let mut file = match review::load(&path) {
         Ok(Some(f)) => f,
-        Ok(None) => ReviewFile::empty_skeleton(&kb_name, &id, &title),
+        Ok(None) => match new_review_file(ctx, &kb_name, &id).await {
+            Ok(f) => f,
+            Err(e) => return error_to_problem_json(&e),
+        },
         Err(e) => return error_to_problem_json(&e),
     };
     // v0.34 Y1: the owner-only policy (body EDIT + DELETE + SET_META) must
@@ -2470,23 +2490,16 @@ pub async fn set_verdict(
     let Some(ctx) = state.kbs.get(&kb_name) else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
     };
-    // Title for a freshly-created skeleton (mirrors add_comment).
-    let title = ctx
-        .storage
-        .get_by_id(id.clone())
-        .await
-        .ok()
-        .flatten()
-        .map(|d| d.title)
-        .unwrap_or_default();
-
     let user = identity.user.clone();
     let path = state.paths.kb_review_file(&kb_name, &id);
     let lock = state.review_lock_for(&kb_name);
     let guard = lock.lock().await;
     let mut file = match review::load(&path) {
         Ok(Some(f)) => f,
-        Ok(None) => ReviewFile::empty_skeleton(&kb_name, &id, &title),
+        Ok(None) => match new_review_file(ctx, &kb_name, &id).await {
+            Ok(f) => f,
+            Err(e) => return error_to_problem_json(&e),
+        },
         Err(e) => return error_to_problem_json(&e),
     };
     let changed = file.set_verdict(payload.state, payload.note, Some(user.clone()));

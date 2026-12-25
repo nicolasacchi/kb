@@ -49,7 +49,8 @@ async fn resolve_target(
         (None, None) => anyhow::bail!("missing <artifact_id> (or pass --path <file>)"),
         (Some(id), None) => {
             let resolved_kb = crate::http::resolve_default_kb(kb, daemon, bearer).await?;
-            Ok((resolved_kb, id.to_string()))
+            let id = resolve_positional(&resolved_kb, id, daemon, bearer).await?;
+            Ok((resolved_kb, id))
         }
         (None, Some(p)) => {
             let resolved_kb = crate::http::resolve_default_kb(kb, daemon, bearer).await?;
@@ -94,13 +95,42 @@ async fn resolve_target(
     }
 }
 
+/// The positional of a comments verb: an artifact id, or like `--path` a
+/// source-relative path or a unique file name. Something that is not shaped
+/// like an id but has comments under that very name is taken as it is, so
+/// comments an older daemon stored under a wrong name can be read and deleted.
+async fn resolve_positional(
+    kb: &str,
+    given: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<String> {
+    if crate::http::is_hex12(given) || has_comments(kb, given, daemon, bearer).await? {
+        return Ok(given.to_string());
+    }
+    crate::http::resolve_artifact_id(kb, given, daemon, bearer).await
+}
+
+/// Does `kb` hold a public comment, open or resolved, under this id?
+async fn has_comments(
+    kb: &str,
+    id: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<bool> {
+    let rows =
+        fetch_review_rows(daemon, kb, bearer, true, None, None, false, None, Some(id)).await?;
+    Ok(!rows.is_empty())
+}
+
 /// Like [`resolve_target`], but when `--kb` is omitted, an artifact id is
 /// given (no `--path`), and >1 kbs are configured, auto-pick the UNIQUE
 /// owning kb instead of erroring. Scans **review-space** first
 /// (`/reviews?status=all&artifact_id=` — the id-space `kb comments list`
 /// prints, so a copied id resolves in the same space the verb operates in),
 /// then falls back to **doc-space** (`/docs/{id}`) for ids with no review
-/// file yet (e.g. `kb comments add`, or an id from `kb search`). 0 owners →
+/// file yet (e.g. `kb comments add`, or an id from `kb search`); a path or a
+/// file name is looked up in every kb instead. 0 owners →
 /// not-found error; 2+ → ambiguous error. The `--path` and explicit-`--kb`
 /// forms delegate verbatim to `resolve_target`.
 async fn resolve_target_auto(
@@ -117,36 +147,51 @@ async fn resolve_target_auto(
     let names = list_kb_names(daemon, bearer).await?;
     match names.len() {
         0 => anyhow::bail!("no kbs configured"),
-        1 => Ok((names.into_iter().next().unwrap(), id.to_string())),
+        1 => resolve_target(Some(&names[0]), Some(id), None, daemon, bearer).await,
         _ => {
             // Review-space scan (the id `kb comments list` prints). `status=all`
             // is required so a fully-resolved artifact still registers as owned.
             let mut owners = Vec::new();
             for k in &names {
-                let rows =
-                    fetch_review_rows(daemon, k, bearer, true, None, None, false, None, Some(id))
-                        .await?;
-                if !rows.is_empty() {
-                    owners.push(k.clone());
+                if has_comments(k, id, daemon, bearer).await? {
+                    owners.push((k.clone(), id.to_string()));
                 }
             }
             // Doc-space fallback when no kb has comments for this id yet.
             if owners.is_empty() {
                 for k in &names {
-                    if crate::http::kb_has_doc(daemon, k, id, bearer).await? {
-                        owners.push(k.clone());
+                    if !crate::http::is_hex12(id) {
+                        let hit = crate::http::get_lookup(daemon, k, id, bearer).await?;
+                        match hit["kind"].as_str() {
+                            Some("exact" | "unique_suffix") => {
+                                let found = hit["id"].as_str().unwrap_or(id);
+                                owners.push((k.clone(), found.to_string()));
+                            }
+                            // The one-kb form lists the candidates.
+                            Some("ambiguous") => {
+                                return resolve_target(Some(k), Some(id), None, daemon, bearer)
+                                    .await
+                            }
+                            _ => {}
+                        }
+                    } else if crate::http::kb_has_doc(daemon, k, id, bearer).await? {
+                        owners.push((k.clone(), id.to_string()));
                     }
                 }
             }
             match owners.len() {
-                1 => Ok((owners.pop().unwrap(), id.to_string())),
+                1 => Ok(owners.remove(0)),
                 0 => anyhow::bail!(
                     "artifact {id} not found in any of {} configured kbs — pass --kb to pick one",
                     names.len()
                 ),
                 _ => anyhow::bail!(
                     "artifact {id} exists in multiple kbs ({}); pass --kb to pick one",
-                    owners.join(", ")
+                    owners
+                        .iter()
+                        .map(|(k, _)| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             }
         }
@@ -616,6 +661,15 @@ pub async fn show(
         .json()
         .await?;
 
+    let empty = Vec::new();
+    let comments = file["comments"].as_array().unwrap_or(&empty);
+    // The daemon answers an id it has never seen like a document nobody has
+    // commented yet.
+    let bare = comments.is_empty() && file.get("verdict").is_none_or(Value::is_null);
+    if bare && !crate::http::kb_has_doc(daemon, &kb, &id, bearer).await? {
+        anyhow::bail!("no artifact {id} in kb {kb}");
+    }
+
     let title = file["artifact"]["title"].as_str().unwrap_or("");
     println!(
         "# {}  ({kb}/{id})",
@@ -632,8 +686,6 @@ pub async fn show(
             None => println!("Verdict: {state} (by {by})"),
         }
     }
-    let empty = Vec::new();
-    let comments = file["comments"].as_array().unwrap_or(&empty);
     if comments.is_empty() {
         println!("(no comments)");
         return Ok(());
@@ -2511,7 +2563,7 @@ mod tests {
                     "tags":[{"name":"wording","count":1}],"total":1}"#,
             ),
         ]);
-        // A bare id the public scan cannot see → the note index is asked who
+        // An id the public scan cannot see → the note index is asked who
         // owns it, and the id resolves.
         let owner = resolve_comment_target(None, Some("a-moved"), None, "c1", Some(&base), None)
             .await
@@ -2525,6 +2577,52 @@ mod tests {
             "fallback must ask for the metadata-only projection: {}",
             index[0]
         );
+    }
+
+    const NO_ROWS: &str = r#"{"comments":[]}"#;
+    const NO_HIT: &str = r#"{"kind":"not_found"}"#;
+
+    #[tokio::test]
+    async fn a_positional_may_be_a_file_name() {
+        let hit = r#"{"kind":"unique_suffix","id":"0123456789ab"}"#;
+        let (base, _rx) = spawn_stub_daemon(vec![
+            ("/api/kbs", 200, r#"[{"name":"canon"},{"name":"other"}]"#),
+            ("/api/kb/canon/reviews", 200, NO_ROWS),
+            ("/api/kb/other/reviews", 200, NO_ROWS),
+            ("/api/kb/canon/lookup", 200, NO_HIT),
+            ("/api/kb/other/lookup", 200, hit),
+        ]);
+        let want = ("other".to_string(), "0123456789ab".to_string());
+        for kb in [Some("other"), None] {
+            let got = resolve_target_auto(kb, Some("report.html"), None, Some(&base), None).await;
+            assert_eq!(got.unwrap(), want, "{kb:?}");
+        }
+        let got = resolve_target_auto(Some("canon"), Some("report.html"), None, Some(&base), None);
+        assert!(got.await.is_err());
+    }
+
+    /// Comments an older daemon stored under a file name stay reachable.
+    #[tokio::test]
+    async fn a_name_with_comments_of_its_own_is_taken_literally() {
+        let rows = r#"{"comments":[{"id":"c_1"}]}"#;
+        let (base, _rx) = spawn_stub_daemon(vec![
+            ("/api/kb/canon/reviews", 200, rows),
+            ("/api/kb/canon/lookup", 200, NO_HIT),
+        ]);
+        let got = resolve_target(Some("canon"), Some("a.html"), None, Some(&base), None).await;
+        assert_eq!(got.unwrap().1, "a.html");
+    }
+
+    #[tokio::test]
+    async fn show_of_an_unknown_id_is_an_error() {
+        let (base, _rx) = spawn_stub_daemon(vec![
+            ("/api/kb/canon/review/", 200, NO_ROWS),
+            ("/api/kb/canon/docs/", 404, "{}"),
+        ]);
+        let err = show(Some("canon"), Some("ffffffffffff"), None, Some(&base), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "no artifact ffffffffffff in kb canon");
     }
 
     /// The counterweight: `notes`/`tags` exist to SHOW note bodies, so they

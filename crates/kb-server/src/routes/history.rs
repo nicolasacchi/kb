@@ -801,7 +801,7 @@ pub async fn get_reading(
     Path((kb, id)): Path<(String, String)>,
     Query(q): Query<ReadingQuery>,
 ) -> Response<Body> {
-    let (_kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
+    let (kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -817,12 +817,18 @@ pub async fn get_reading(
     };
     let (sections, visits) = match ctx
         .storage
-        .reading_inputs_for_artifact(id, Some(identity.user.clone()))
+        .reading_inputs_for_artifact(id.clone(), Some(identity.user.clone()))
         .await
     {
         Ok(v) => v,
         Err(e) => return error_to_problem_json(&e),
     };
+    // What was recorded stays readable after the document is gone.
+    if place.is_none() && visits.is_empty() {
+        if let Err(e) = crate::routes::require_doc(ctx, kb_name.as_str(), &id).await {
+            return error_to_problem_json(&e);
+        }
+    }
     let summary = kb_core::reading::summarize(&sections, &visits, place.as_ref(), q.lite);
     Json(summary).into_response()
 }

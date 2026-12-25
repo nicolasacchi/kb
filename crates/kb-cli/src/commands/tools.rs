@@ -252,8 +252,8 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb ebook stories/lighthouse --kb notes --manifest       # an ebook.toml to start from",
         ),
         "desk" => Some(
-            "kb desk offer draft.md --as ticket-123 --ttl 24h\n\
-             kb desk wait --path handoff/ticket-123.md --once --timeout 900\n\
+            "kb desk offer draft.md --kb canon --as ticket-123 --ttl 24h\n\
+             kb desk wait --kb canon --path handoff/ticket-123.md --once --timeout 900\n\
              kb desk ls --all                                          # fleet-wide, * = attention\n\
              kb desk promote ticket-123 --to notes/ticket-123.md --category note",
         ),

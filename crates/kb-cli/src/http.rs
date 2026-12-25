@@ -347,6 +347,20 @@ pub async fn kb_has_doc(
     }
 }
 
+/// The flags that make a printed follow-up command reach the same corpus:
+/// ` --kb <name>`, and ` --daemon <url>` unless it is the default one. A
+/// command without `--kb` fails as soon as a second kb is configured.
+pub(crate) fn target_flags(kb: &str, daemon: Option<&str>) -> String {
+    use crate::commands::sessions_handoff::sh_quote;
+    let mut flags = format!(" --kb {}", sh_quote(kb));
+    if let Some(url) = daemon.map(|d| d.trim_end_matches('/')) {
+        if url != DEFAULT_DAEMON {
+            flags.push_str(&format!(" --daemon {}", sh_quote(url)));
+        }
+    }
+    flags
+}
+
 /// Percent-encode a URL path segment. CLI verbs build URLs by
 /// interpolating user-supplied `kb` / `artifact_id` / `src` into
 /// `format!("{base}/api/kb/{kb}/...")`. A kb name or id containing `/`,
@@ -381,48 +395,8 @@ pub async fn resolve_artifact_target(
     bearer: Option<&str>,
 ) -> Result<(String, String)> {
     let resolved_kb = resolve_default_kb(kb, daemon, bearer).await?;
-    // Heuristic: 12 hex chars with no '/' or '.' is an artifact id.
-    let looks_like_id = target.len() == 12 && target.chars().all(|c| c.is_ascii_hexdigit());
-    if looks_like_id {
-        return Ok((resolved_kb, target.to_string()));
-    }
-    let body = get_lookup(daemon, &resolved_kb, target, bearer).await?;
-    let kind = body
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    match kind {
-        "exact" | "unique_suffix" => {
-            let id = body
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("lookup response missing `id`"))?
-                .to_string();
-            Ok((resolved_kb, id))
-        }
-        "ambiguous" => {
-            let candidates = body
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .map(|a| a.as_slice())
-                .unwrap_or(&[]);
-            let mut msg = format!(
-                "{target:?} matched {} artifacts in {resolved_kb}; pick one:\n",
-                candidates.len()
-            );
-            for c in candidates {
-                let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let rel = c
-                    .get("source_relative")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?");
-                msg.push_str(&format!("  {id}  {rel}\n"));
-            }
-            anyhow::bail!(msg)
-        }
-        "not_found" => anyhow::bail!("{target:?} matched no artifact in {resolved_kb}"),
-        other => anyhow::bail!("lookup returned unknown kind {other:?}: {body}"),
-    }
+    let id = resolve_artifact_id(&resolved_kb, target, daemon, bearer).await?;
+    Ok((resolved_kb, id))
 }
 
 /// What a request that got NO HTTP status at all tells us.
@@ -551,6 +525,18 @@ impl std::error::Error for Refused {}
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn target_flags_name_the_kb_and_a_daemon_that_is_not_the_default() {
+        use super::target_flags;
+        assert_eq!(target_flags("canon", None), " --kb canon");
+        let default = Some("http://127.0.0.1:4000/");
+        assert_eq!(target_flags("canon", default), " --kb canon");
+        assert_eq!(
+            target_flags("canon", Some("http://box:4100/")),
+            " --kb canon --daemon http://box:4100"
+        );
+    }
+
     #[tokio::test]
     async fn daemon_client_does_not_follow_redirects_on_loopback() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -18,8 +18,8 @@ author, index, search, and explore artifacts — for example:
   source folder — the watcher indexes it automatically (`kb reindex --kb
   <name>` forces a full re-scan).
 - `kb find <name>` / `kb search "<query>" --kb <name>` — locate artifacts.
-- `kb similar <id>` — true nearest neighbours in the embedding space
-  (`kb related <id>` is the link-graph neighbours instead).
+- `kb similar <id|path>` — true nearest neighbours in the embedding space
+  (`kb related <id|path>` is the link-graph neighbours instead).
 - `kb comments list` — open review comments (see the `kb-comments` plugin).
 - `kb why <file>` — why is a file the way it is? The past sessions that
   touched it + the prompt/decisions/commits that produced it (episodic

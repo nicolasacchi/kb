@@ -782,7 +782,9 @@ GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             hand), words-weighted read %, active time,
                                             stop-point, and per-section
                                             read/skim/unseen + interest ranking.
-                                            ?lite omits the per-section breakdown.
+                                            ?lite omits the per-section breakdown. 404
+                                            when no doc has the id and nothing was
+                                            recorded under it.
 GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             [&scope=one|all][&limit=N][&detail=full]
                                             [&deadline_ms=N]
@@ -1070,7 +1072,8 @@ GET  /api/kb/{kb}/atlas/similar/{id}[?limit=N]
                                             W2.3a: true cosine neighbors from the
                                             ORIGINAL embedding space (in-route
                                             cosine over real vectors, self-hit
-                                            dropped; honest no-embedding shape;
+                                            dropped; honest no-embedding shape,
+                                            404 for an id no doc has;
                                             atlas coords per neighbor back the
                                             SPA's 2-D-vs-high-D honesty badge).
                                             CLI: kb similar <id>.
@@ -4267,7 +4270,10 @@ POST   /api/kb/{kb}/review/{id}/comments              add a comment → 201.
                                             `private` (v0.40 TN1/TN2), the
                                             same two fields `/meta` sets
                                             later; `private:true` creates a
-                                            private NOTE.
+                                            private NOTE. 404 when the id has
+                                            neither a document nor a comment
+                                            file; `/apply`, `/verdict` and
+                                            `/attachments` answer the same.
 PATCH  /api/kb/{kb}/review/{id}/comments/{cid}        edit a comment body
 DELETE /api/kb/{kb}/review/{id}/comments/{cid}        delete a comment
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/replies        add a reply → 201

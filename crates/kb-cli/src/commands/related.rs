@@ -1,12 +1,15 @@
-//! `kb related <id> [--depth N]` — print outbound link graph for an
+//! `kb related <id|path> [--depth N]` — print outbound link graph for an
 //! artifact. Pulls from `/api/kb/{kb}/graph/{id}?depth=N` (the v0.3
 //! F2 cross-artifact extension). Output is an ASCII tree suitable
 //! for piping into `claude code -- ...`.
 
-use anyhow::{anyhow, Context, Result};
+use crate::http::{
+    client_with_timeout_and_bearer, encode_path_segment, resolve_artifact_target, send_json,
+};
+use anyhow::Result;
 
 pub async fn run(
-    id: &str,
+    target: &str,
     kb: Option<&str>,
     depth: u32,
     daemon: Option<&str>,
@@ -16,31 +19,15 @@ pub async fn run(
     let base = daemon
         .unwrap_or("http://127.0.0.1:4000")
         .trim_end_matches('/');
-    let kb = kb.ok_or_else(|| anyhow!("--kb is required"))?;
+    let (kb, id) = &resolve_artifact_target(kb, target, daemon, bearer).await?;
     let url = format!(
         "{base}/api/kb/{}/graph/{}?depth={depth}",
-        crate::http::encode_path_segment(kb),
-        crate::http::encode_path_segment(id),
+        encode_path_segment(kb),
+        encode_path_segment(id),
     );
 
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
-    if let Some(token) = bearer {
-        let mut headers = reqwest::header::HeaderMap::new();
-        let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .context("invalid bearer header")?;
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-        builder = builder.default_headers(headers);
-    }
-    let resp: serde_json::Value = builder
-        .build()?
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("GET {url}"))?
-        .error_for_status()
-        .with_context(|| format!("GET {url}"))?
-        .json()
-        .await?;
+    let client = client_with_timeout_and_bearer(10, bearer)?;
+    let resp = send_json(client.get(&url), "related").await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&resp)?);
         return Ok(());

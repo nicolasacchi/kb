@@ -27,6 +27,20 @@ async function postComment(
   return (await r.json()) as { id: string };
 }
 
+/// An empty comment file under an id of its own. The canon pages are shared
+/// with the other specs, and a comment needs a page or a comment file.
+async function ownCommentFile(request: APIRequestContext, art: string) {
+  const r = await request.post(`${BASE}/api/kb/canon/review/${art}/import`, {
+    data: {
+      schema: "kb-comments/1",
+      artifact: { id: art, title: "", kb: "canon", tags: [], pages: [] },
+      generatedAt: "2026-05-14T10:00:00Z",
+      comments: [],
+    },
+  });
+  expect(r.status()).toBe(200);
+}
+
 /// Collect `comments.updated` payloads for `art` while `fn` runs.
 async function framesDuring(art: string, fn: () => Promise<void>) {
   const ac = new AbortController();
@@ -76,6 +90,7 @@ test.describe("private notes, operator intent and quiet events (v0.44 P2)", () =
     request,
   }) => {
     const art = "e2enotesop0002";
+    await ownCommentFile(request, art);
     const note = await postComment(request, art, "agent must not touch", true);
     const base = `${BASE}/api/kb/canon/review/${art}/comments/${note.id}`;
     // No X-Kb-Visibility header: exactly what the CLI and every agent send.
@@ -97,6 +112,7 @@ test.describe("private notes, operator intent and quiet events (v0.44 P2)", () =
   test("the first note leaves the public GET unchanged; note-only writes are quiet", async ({
     request,
   }) => {
+    await ownCommentFile(request, ART);
     const before = await request.get(`${BASE}/api/kb/canon/review/${ART}`);
     const beforeBody = await before.text();
     const beforeEtag = before.headers()["etag"] ?? null;
