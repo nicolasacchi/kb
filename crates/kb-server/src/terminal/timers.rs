@@ -31,8 +31,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, Days, LocalResult, NaiveDateTime, NaiveTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Span, Timestamp};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
@@ -68,7 +69,7 @@ impl Timers {
 }
 
 fn now_unix() -> i64 {
-    Utc::now().timestamp()
+    chrono::Utc::now().timestamp()
 }
 
 // ---------------------------------------------------------------------------
@@ -86,39 +87,47 @@ pub(super) fn check(mut timer: TermLaunchTimer) -> Result<TermLaunchTimer, &'sta
     if timer.days.is_empty() || timer.days.iter().any(|d| !(1..=7).contains(d)) {
         return Err("a timer needs days, from 1 (Monday) to 7 (Sunday)");
     }
-    if timer.zone.parse::<Tz>().is_err() {
+    if TimeZone::get(&timer.zone).is_err() {
         return Err("the time zone is not known");
     }
     Ok(timer)
 }
 
-fn clock_time(at: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(at, "%H:%M").ok()
+fn clock_time(at: &str) -> Option<Time> {
+    Time::strptime("%H:%M", at).ok()
 }
 
-/// When the clock of `zone` shows `local`. Of an hour that comes twice the first
-/// one. An hour the clocks skip: the first minute after it.
-fn at_on(zone: Tz, local: NaiveDateTime) -> Option<i64> {
-    let shows = |local: NaiveDateTime| match zone.from_local_datetime(&local) {
-        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t.timestamp()),
-        LocalResult::None => None,
-    };
-    (0..24 * 60).find_map(|minute| shows(local + chrono::Duration::minutes(minute)))
+/// The first moment at which the clock of `zone` shows `time` on `day` or, when
+/// it skips that, the moment it goes on.
+fn shown_at(zone: &TimeZone, day: Date, time: Time) -> Option<i64> {
+    let mut at = day.to_datetime(time);
+    // A zone that moved across the date line skipped a whole day.
+    for _ in 0..=24 * 60 {
+        let shown = zone.to_ambiguous_timestamp(at);
+        if !matches!(shown.offset(), AmbiguousOffset::Gap { .. }) {
+            return Some(shown.earlier().ok()?.as_second());
+        }
+        at = at.checked_add(Span::new().minutes(1)).ok()?;
+    }
+    None
 }
 
 /// The first time `timer` is due after `after`.
 fn due_after(timer: &TermLaunchTimer, after: i64) -> Option<i64> {
-    let zone: Tz = timer.zone.parse().ok()?;
+    let zone = TimeZone::get(&timer.zone).ok()?;
     let time = clock_time(&timer.at)?;
-    let today = zone.timestamp_opt(after, 0).single()?.date_naive();
-    (0..=7).find_map(|n| {
-        let day = today.checked_add_days(Days::new(n))?;
-        let number = day.weekday().number_from_monday();
-        if !timer.days.iter().any(|d| u32::from(*d) == number) {
-            return None;
+    let mut day = zone.to_datetime(Timestamp::from_second(after).ok()?).date();
+    for _ in 0..=7 {
+        let number = u8::try_from(day.weekday().to_monday_one_offset()).ok()?;
+        if timer.days.contains(&number) {
+            let due = shown_at(&zone, day, time).filter(|t| *t > after);
+            if due.is_some() {
+                return due;
+            }
         }
-        at_on(zone, day.and_time(time)).filter(|t| *t > after)
-    })
+        day = day.tomorrow().ok()?;
+    }
+    None
 }
 
 /// Up to when the due times of `item` are dealt with.
@@ -410,7 +419,7 @@ mod tests {
     }
 
     fn utc(text: &str) -> i64 {
-        text.parse::<chrono::DateTime<Utc>>().unwrap().timestamp()
+        text.parse::<Timestamp>().unwrap().as_second()
     }
 
     const EVERY_DAY: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
@@ -494,7 +503,7 @@ mod tests {
         let state = &rig.state;
         rig.answers("list", "[]");
         rig.answers("launch", &format!("{{\"id\":\"{TERM}\"}}"));
-        let at = chrono::DateTime::from_timestamp(now_unix() - ago, 0).unwrap();
+        let at = Timestamp::from_second(now_unix() - ago).unwrap();
         let add = TermLaunchAdd {
             name: "Morning".into(),
             harness: "claude".into(),
@@ -502,7 +511,7 @@ mod tests {
             renderer: None,
             prompt: Some("look at the runs".into()),
             timer: Some(TermLaunchTimer {
-                at: at.format("%H:%M").to_string(),
+                at: at.strftime("%H:%M").to_string(),
                 days: EVERY_DAY.to_vec(),
                 zone: "UTC".into(),
             }),
