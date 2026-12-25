@@ -169,6 +169,12 @@ pub struct EbookSection {
     /// so a new token needs no restart, and only its path is ever shown.
     #[serde(default)]
     pub folio_token_file: Option<PathBuf>,
+
+    /// Whose token that is: a user of `[identity]`. What this person
+    /// underlines and writes in a book comes back as their comments on the
+    /// documents. Absent = no notes come back.
+    #[serde(default)]
+    pub notes_for: Option<String>,
 }
 
 impl EbookSection {
@@ -181,6 +187,12 @@ impl EbookSection {
             return None;
         }
         Some((url, expand_tilde(token_file)))
+    }
+
+    /// Whose notes come back. `None` when nobody's do.
+    pub fn notes_user(&self) -> Option<&str> {
+        let name = self.notes_for.as_deref()?.trim();
+        (!name.is_empty()).then_some(name)
     }
 }
 
@@ -3269,6 +3281,27 @@ impl KbConfig {
                     ));
                 }
             }
+            // A comment belongs to its user, and nobody could edit or delete
+            // those of one that does not exist.
+            if let Some(name) = ebook.notes_user() {
+                let known = name == self.identity.operator
+                    || self.identity.users.iter().any(|u| u.name == name);
+                if !known {
+                    issues.push(ValidationIssue::hard(
+                        "/ebook/notes_for",
+                        format!(
+                            "`{name}` is not a user of kb; use `{}`, or a name under \
+                             [identity] users",
+                            self.identity.operator
+                        ),
+                    ));
+                } else if ebook.folio().is_none() {
+                    issues.push(ValidationIssue::warn(
+                        "/ebook/notes_for",
+                        "`notes_for` is set without a Folio; no notes come back".to_string(),
+                    ));
+                }
+            }
         }
 
         // [retention] — a 0-day window sets the cutoff to `now`, so the very
@@ -6128,6 +6161,38 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn notes_come_back_only_for_a_user_of_kb() {
+        let issues = |toml: &str| -> Vec<(String, bool)> {
+            KbConfig::from_toml_str(toml)
+                .unwrap()
+                .validate()
+                .into_iter()
+                .filter(|i| i.pointer.starts_with("/ebook"))
+                .map(|i| (i.pointer.clone(), i.is_hard()))
+                .collect()
+        };
+        let folio = "folio_url = \"https://folio.example.com\"\n\
+                     folio_token_file = \"/etc/kb/folio-token\"\n";
+        let users = "[identity]\noperator = \"serena\"\nusers = [{ name = \"elmer\" }]\n";
+        for name in ["serena", "elmer", ""] {
+            let toml = format!("{users}[ebook]\n{folio}notes_for = \"{name}\"\n");
+            assert!(issues(&toml).is_empty(), "{name}");
+        }
+        for name in ["egon", "Serena"] {
+            let toml = format!("{users}[ebook]\n{folio}notes_for = \"{name}\"\n");
+            assert_eq!(
+                issues(&toml),
+                [("/ebook/notes_for".to_string(), true)],
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            issues(&format!("{users}[ebook]\nnotes_for = \"serena\"\n")),
+            [("/ebook/notes_for".to_string(), false)]
+        );
     }
 
     #[test]

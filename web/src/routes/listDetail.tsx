@@ -15,6 +15,7 @@ import { continueTarget, entryTrailHref, nextReadToggle } from "../lib/listTrail
 import { ListProgressBar, listStatsLine } from "../components/lists/ListCard";
 import EntryRow from "../components/lists/EntryRow";
 import { useConfirm } from "../components/ConfirmProvider";
+import EbookModal from "../components/EbookModal";
 import { saveBlob } from "../lib/download";
 import { toast } from "../lib/toast";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -181,6 +182,7 @@ export default function ListDetailRoute() {
   // PH2-TRIAGE-A - phone: the rare verbs live in one More sheet (the footer and the row of text buttons are gone).
   const isMobile = useIsMobile();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [ebookOpen, setEbookOpen] = useState(false);
   useDocumentTitle(list?.title ?? null);
 
   if (!kb || !id) return <div className="empty">missing list address</div>;
@@ -351,6 +353,13 @@ export default function ListDetailRoute() {
       href: listExportUrl(kb, id, "json"),
     },
     {
+      icon: <Icon.OpenInReader />,
+      label: "Make an ebook",
+      testId: "listd-ebook",
+      attrs: { "data-kb-act": "list-ebook" },
+      onSelect: () => later(() => setEbookOpen(true)),
+    },
+    {
       icon: <Icon.Share />,
       label: shareBusy ? "Sharing\u2026" : "Share (.zip)",
       testId: "listd-share",
@@ -455,6 +464,14 @@ export default function ListDetailRoute() {
               aria-pressed={list.archived}
             >
               {list.archived ? "unarchive" : "archive"}
+            </button>
+            <button
+              type="button"
+              className="kb-list-card__act"
+              onClick={() => setEbookOpen(true)}
+              data-kb-act="list-ebook"
+            >
+              make an ebook
             </button>
             {tombstoneCount > 0 && (
               <button
@@ -587,6 +604,7 @@ export default function ListDetailRoute() {
           </button>
         </footer>
       )}
+      {ebookOpen && <EbookModal source={{ kb, list: id }} onClose={() => setEbookOpen(false)} />}
     </div>
   );
 }

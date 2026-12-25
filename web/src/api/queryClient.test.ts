@@ -155,6 +155,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["anchors"], ["anchors"]]);
   });
 
+  it.each(["ebook.sent", "ebook.failed"])("%s refreshes the sent books and an open ebook dialog", (t) => {
+    emit(t, { key: "6f1c1f0e", title: "Il faro di Elmer" });
+    expect(keys()).toEqual([["ebooks"], ["ebook"]]);
+  });
+
   it("list.updated invalidates the index plus the targeted list detail", () => {
     emit("list.updated", { kb: "demo", id: "L1" });
     expect(keys()).toEqual([["lists"], ["list", "demo", "L1"]]);

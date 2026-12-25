@@ -1019,8 +1019,7 @@ export default function Gallery() {
     )}
     {ebookOpen && activeFolder && activeKb && (
       <EbookModal
-        kb={activeKb}
-        target={`${activeFolder}/`}
+        source={{ kb: activeKb, target: `${activeFolder}/` }}
         onClose={() => setEbookOpen(false)}
       />
     )}

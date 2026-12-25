@@ -2,10 +2,18 @@
 import type { EbookPlan } from "./EbookPlan";
 
 /**
- * `GET /api/kb/{kb}/ebook/plan` response.
+ * `GET …/ebook/plan` response.
  */
 export type EbookPreview = { plan: EbookPlan, 
 /**
  * A Folio is configured, so the book can be sent.
  */
-folio: boolean, };
+folio: boolean, 
+/**
+ * kb sends it again by itself when its documents change.
+ */
+keep: boolean, 
+/**
+ * When it was last sent, in Unix seconds; `null` when it never was.
+ */
+sent: number | null, };

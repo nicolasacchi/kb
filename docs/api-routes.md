@@ -46,6 +46,12 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/dispatch/{id}/permit` | `routes::dispatch_perm::permit` |
 | POST | `/api/dispatch/{id}/report` | `routes::dispatch_claim::report` |
 | POST | `/api/dispatch/{root}/stop-chain` | `routes::dispatch_ops::stop_chain` |
+| GET | `/api/ebook` | `routes::ebook::get_collection` |
+| GET | `/api/ebook/plan` | `routes::ebook::plan_collection` |
+| POST | `/api/ebook/send` | `routes::ebook::send_collection` |
+| GET | `/api/ebooks` | `routes::ebooks::list` |
+| DELETE | `/api/ebooks/{key}` | `routes::ebooks::forget` |
+| PATCH | `/api/ebooks/{key}` | `routes::ebooks::keep` |
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |

@@ -64,20 +64,38 @@ async fn boot(folio: Option<&Fake>) -> Stack {
 }
 
 impl Stack {
-    /// Run `kb ebook faro` with `args`: whether it worked, stdout, stderr.
-    fn ebook(&self, args: &[&str]) -> (bool, Vec<u8>, String) {
+    /// Run `kb ebook` with `args`: its exit code, stdout, stderr.
+    fn kb_ebook(&self, args: &[&str]) -> (i32, Vec<u8>, String) {
         let out = Command::cargo_bin("kb")
             .unwrap()
             .env("KB_TEST_HTTP_TIMEOUT_SECS", common::http_timeout_secs())
-            .args(["ebook", "faro", "--daemon", &self.url])
+            .args(["ebook", "--daemon", &self.url])
             .args(args)
             .output()
             .unwrap();
         (
-            out.status.success(),
+            out.status.code().unwrap(),
             out.stdout,
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
+    }
+
+    /// The same for the book of `faro`: whether it worked, stdout, stderr.
+    fn ebook(&self, args: &[&str]) -> (bool, Vec<u8>, String) {
+        let (code, stdout, stderr) = self.kb_ebook(&[&["faro"], args].concat());
+        (code == 0, stdout, stderr)
+    }
+
+    async fn post(&self, route: &str, body: Value) -> Value {
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/{route}", self.url))
+            .header("X-Requested-By", "kb-cli")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{route}: {}", resp.status());
+        resp.json().await.unwrap()
     }
 
     fn ebook_ok(&self, args: &[&str]) -> Vec<u8> {
@@ -180,4 +198,112 @@ async fn a_send_without_a_folio_fails_and_names_the_setting() {
     let (ok, stdout, stderr) = st.ebook(&["--folio"]);
     assert!(!ok && stdout.is_empty());
     assert!(stderr.contains("folio_url"), "{stderr}");
+}
+
+fn taken() -> String {
+    json!({
+        "status": "created",
+        "book": { "public_id": "abc", "title": "Il faro spento", "url": PAGE },
+        "kindle": null,
+    })
+    .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keeping_a_book_is_a_word_with_the_send_or_after_it() {
+    let folio = fake(vec![("put /api/v1/library/", 201, taken())]).await;
+    let st = boot(Some(&folio)).await;
+    let (ok, _, stderr) = st.ebook(&["--keep"]);
+    assert!(!ok, "it was never sent");
+    assert!(stderr.contains("kb ebook faro --folio --keep"), "{stderr}");
+
+    let sent = String::from_utf8(st.ebook_ok(&["--folio", "--keep"])).unwrap();
+    assert!(sent.contains("again when its documents change"), "{sent}");
+    let list = |st: &Stack| {
+        let (code, stdout, stderr) = st.kb_ebook(&["--sent"]);
+        assert_eq!(code, 0, "{stderr}");
+        String::from_utf8(stdout).unwrap()
+    };
+    let text = list(&st);
+    assert!(text.starts_with("Il faro spento\n"), "{text}");
+    assert!(text.contains("libri: faro/"), "{text}");
+    assert!(text.contains("kept      yes"), "{text}");
+    let plan = String::from_utf8(st.ebook_ok(&[])).unwrap();
+    assert!(plan.contains("kept up to date"), "{plan}");
+
+    st.ebook_ok(&["--no-keep"]);
+    assert!(list(&st).contains("kept      no"));
+    assert_eq!(folio.calls().len(), 1, "no send for it");
+
+    // Not the book of the same path in another kb.
+    st.ebook_ok(&["--keep"]);
+    for name in ["faro", "Il faro spento"] {
+        let (code, _, stderr) = st.kb_ebook(&[name, "--kb", "altra", "--no-keep"]);
+        assert_eq!(code, 1, "{name}: {stderr}");
+    }
+    assert!(list(&st).contains("kept      yes"));
+
+    // A book that can no longer be made can still be stopped, by its title.
+    std::fs::write(st.tmp.path().join("corpus/faro/ebook.toml"), "titolo = 1\n").unwrap();
+    let (code, _, stderr) = st.kb_ebook(&["il faro spento", "--no-keep"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(list(&st).contains("kept      no"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_list_is_found_by_its_title() {
+    let st = boot(None).await;
+    let list = st
+        .post("kb/libri/lists", json!({ "title": "Da leggere" }))
+        .await;
+    let entries = format!("kb/libri/lists/{}/entries", list["id"].as_str().unwrap());
+    for path in ["faro/2.md", "faro/1.md"] {
+        st.post(&entries, json!({ "path": path })).await;
+    }
+    let (code, stdout, stderr) = st.kb_ebook(&["--list", "da leggere"]);
+    assert_eq!(code, 0, "{stderr}");
+    let text = String::from_utf8(stdout).unwrap();
+    assert!(text.starts_with("Da leggere\n"), "{text}");
+    let second = text.find("Il ritorno").unwrap();
+    assert!(second < text.find("La partenza").unwrap(), "{text}");
+    assert!(
+        text.contains("kb ebook --list 'da leggere' -o book.epub"),
+        "{text}"
+    );
+    let file = st.tmp.path().join("lista.epub");
+    let (code, _, stderr) = st.kb_ebook(&["--list", "Da leggere", "-o", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(std::fs::read(&file).unwrap().starts_with(b"PK"));
+
+    let (code, _, stderr) = st.kb_ebook(&["--list", "Altro"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("libri: Da leggere"), "{stderr}");
+}
+
+/// A timer runs it: nothing new is no failure, and no book.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_new_has_an_exit_code_of_its_own() {
+    let folio = fake(vec![("put /api/v1/library/", 201, taken())]).await;
+    let st = boot(Some(&folio)).await;
+    common::poll_until("both chapters are new", || async {
+        let (_, stdout, _) = st.kb_ebook(&["--new", "7d"]);
+        let text = String::from_utf8(stdout).unwrap();
+        (text.contains("La partenza") && text.contains("Il ritorno")).then_some(())
+    })
+    .await;
+    for rel in ["faro/1.md", "faro/2.md"] {
+        // A note is not for a book.
+        let note = "---\nkb-category: note\n---\n# Promemoria\n\nChiamare Egon.\n";
+        std::fs::write(st.tmp.path().join("corpus").join(rel), note).unwrap();
+    }
+    common::poll_until("nothing is new", || async {
+        let (code, _, stderr) = st.kb_ebook(&["--new", "7d", "--folio"]);
+        (code == 3).then(|| assert!(stderr.starts_with("Nothing new in libri"), "{stderr}"))
+    })
+    .await;
+    let calls = folio.calls().len();
+    let (code, stdout, _) = st.kb_ebook(&["--new", "7d", "-o", "-"]);
+    assert_eq!((code, stdout.len()), (3, 0));
+    assert_eq!(st.kb_ebook(&["--new", "ieri"]).0, 1, "a mistake is one");
+    assert_eq!(folio.calls().len(), calls);
 }

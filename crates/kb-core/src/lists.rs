@@ -451,7 +451,7 @@ pub fn section_words(html: &str, anchor: &Anchor) -> Option<u32> {
 /// `scraper::Html` (`!Send`): callers in async code must drop it before the
 /// next `.await`.
 pub fn section_words_with(
-    doc: &mut Option<scraper::Html>,
+    doc: &mut Option<crate::review::AnchorDom>,
     html: &str,
     anchor: &Anchor,
 ) -> Option<u32> {
@@ -459,7 +459,9 @@ pub fn section_words_with(
         Anchor::File => None,
         Anchor::Selection { snippet, .. } => Some(snippet.split_whitespace().count() as u32),
         Anchor::Section { id, .. } => {
-            let doc = doc.get_or_insert_with(|| scraper::Html::parse_document(html));
+            let doc = doc
+                .get_or_insert_with(|| crate::review::AnchorDom::parse(html))
+                .html();
             let target = find_node_by_id(doc, id)?;
             Some(words_from_target(doc, target))
         }
@@ -468,7 +470,9 @@ pub fn section_words_with(
             if leaf.is_empty() {
                 return None;
             }
-            let doc = doc.get_or_insert_with(|| scraper::Html::parse_document(html));
+            let doc = doc
+                .get_or_insert_with(|| crate::review::AnchorDom::parse(html))
+                .html();
             let target = find_heading_by_text(doc, leaf)?;
             Some(words_from_target(doc, target))
         }

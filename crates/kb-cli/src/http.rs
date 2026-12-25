@@ -513,14 +513,41 @@ pub async fn send_json(req: reqwest::RequestBuilder, what: &str) -> Result<serde
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     if !(200..300).contains(&status) {
-        let detail = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(str::to_string))
-            .unwrap_or(text);
-        anyhow::bail!("{what} failed: HTTP {status} — {detail}");
+        return Err(Refused::new(&format!("{what} failed: HTTP {status}"), text).into());
     }
     Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
 }
+
+/// The daemon answered, but not with a success. A caller that treats one kind
+/// of refusal as an outcome finds it with `downcast_ref`.
+#[derive(Debug)]
+pub struct Refused {
+    what: String,
+    /// The `type` of its problem+json.
+    pub problem: Option<String>,
+    /// Its sentence, or the whole answer when it is no problem+json.
+    pub detail: String,
+}
+
+impl Refused {
+    pub fn new(what: &str, body: String) -> Self {
+        let problem = serde_json::from_str::<serde_json::Value>(&body).ok();
+        let field = |key: &str| Some(problem.as_ref()?.get(key)?.as_str()?.to_string());
+        Self {
+            what: what.to_string(),
+            problem: field("type"),
+            detail: field("detail").unwrap_or(body),
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} — {}", self.what, self.detail)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 #[cfg(test)]
 pub(crate) mod tests {

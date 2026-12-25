@@ -1566,7 +1566,7 @@ impl EnrichmentHook for ListAnchorHook {
                 // anchor (the old per-entry calls parsed the same document
                 // up to twice per row). Scoped block: `scraper::Html` is
                 // !Send, so the slot must drop before the next `.await`.
-                let mut dom: Option<scraper::Html> = None;
+                let mut dom: Option<crate::review::AnchorDom> = None;
                 for row in rows {
                     let Some(json) = row.anchor_json.as_deref() else {
                         continue; // whole-artifact entries can't go stale

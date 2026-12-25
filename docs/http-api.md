@@ -382,14 +382,18 @@ GET  /api/kb/{kb}/download[?folder=<path>]  .zip of the source artifacts in
                                             folder is empty; 413 over the size /
                                             file-count cap.
 GET  /api/kb/{kb}/ebook/plan?target=<t>     what the ebook of a document or a folder
-                                            would hold: {plan, folio}. `target` is a
+                                            would hold: {plan, folio, keep, sent}.
+                                            `target` is a
                                             12-hex id, a source-relative path, a
                                             folder or a unique file name, in this
                                             order; a trailing `/` always means the
                                             folder, `/` alone the whole kb. `plan`
                                             has the title, the author, the chapters
                                             and `notes` for a person to read;
-                                            `folio` = a Folio is configured.
+                                            `folio` = a Folio is configured; `keep` =
+                                            kb sends it again by itself; `sent` =
+                                            when it was last sent, Unix seconds or
+                                            null.
 GET  /api/kb/{kb}/ebook?target=<t>          the book: application/epub+zip +
                                             Content-Disposition attachment,
                                             Cache-Control: no-store. The kb's
@@ -398,10 +402,15 @@ GET  /api/kb/{kb}/ebook?target=<t>          the book: application/epub+zip +
 GET  /api/kb/{kb}/ebook/manifest?target=<t> an `ebook.toml` to start from, as
                                             application/toml.
 POST /api/kb/{kb}/ebook/send                make the book and send it to the
-                                            configured Folio. Body: {target, kindle}.
+                                            configured Folio. A caller that hangs up
+                                            does not stop it. Body: {target, kindle,
+                                            keep?}: `keep` = send it again by itself
+                                            when its documents change; left out, that
+                                            stays as it is.
                                             Returns {status: created|updated|
                                             unchanged, title, url, kindle: null |
-                                            {status: queued|already|none, device}}.
+                                            {status: queued|already|none, device},
+                                            keep}.
                                             Errors of the four routes: 400 when the
                                             target cannot be a book, its manifest is
                                             wrong or a file name is not unique; 404
@@ -410,6 +419,38 @@ POST /api/kb/{kb}/ebook/send                make the book and send it to the
                                             502 `urn:kb:errors:folio` when Folio
                                             cannot be reached or refuses, with its
                                             reason in `detail`.
+GET  /api/ebook/plan, GET /api/ebook        the same two answers for a book from reading
+                                            lists, `?list=<kb>/<list id>` (more than one
+                                            are joined in this order), or of what is
+                                            new, `?new=<days>d[&kb=a,b]`: the documents
+                                            first seen in the last days, today included.
+                                            Nothing new = 404
+                                            `urn:kb:errors:nothing-new`.
+POST /api/ebook/send                        the same send. Body: {list: ["<kb>/<id>"],
+                                            kindle, keep?} or {new: "7d", kb: "a,b",
+                                            kindle, keep?}.
+GET  /api/ebooks                            the books that were sent, the last one first:
+                                            {books: [{key, title, url, source_label, kb,
+                                            keep, last_sent, problem: null | {text,
+                                            since, person}, notes}], notes, folio, lost}.
+                                            `key` is the plan's `identifier` without
+                                            `urn:uuid:`; `kb` is null for a book from
+                                            several; `problem.person` = it waits for
+                                            somebody, else kb tries again by itself.
+                                            Beside `books`: `notes` = notes made in Folio
+                                            come back as comments, `folio` = one is
+                                            configured, `lost` = null, or a sentence when
+                                            the list could not be read and was put aside.
+PATCH  /api/ebooks/{key}                    {keep: bool}: keep it up to date, or no
+                                            longer. Returns the book; clears `problem`,
+                                            and a kept book that was refused is tried
+                                            again.
+DELETE /api/ebooks/{key}                    kb forgets the book; Folio keeps it. 204, or
+                                            404 when kb never sent it.
+                                            SSE: `ebook.sent` {key, title, status,
+                                            by_itself}; `ebook.failed` {key, title,
+                                            detail, person} when a kept book could not be
+                                            sent again: once, not at each try.
 POST   /api/kb/{kb}/share                   publish a source-relative file/folder
                                             to a static host. Body: {target, host,
                                             gate[], public, links, update,

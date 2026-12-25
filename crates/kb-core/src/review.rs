@@ -40,6 +40,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod quote;
+pub use quote::{letters_of, locate_quote, Lookup, QuotePage};
+
 /// Schema discriminator value embedded in every file. Bump when the
 /// shape changes incompatibly so old SPAs can refuse-with-a-message.
 pub const SCHEMA: &str = "kb-comments/1";
@@ -583,38 +586,71 @@ pub fn fuzzy_resolve_anchor(html: &str, anchor: &Anchor) -> Resolution {
     fuzzy_resolve_anchor_with(&mut None, html, anchor)
 }
 
-/// [`fuzzy_resolve_anchor`] against a caller-held parsed-DOM slot, so a
-/// loop re-resolving MANY anchors of one `html` (the indexer's open-comment
-/// pass, the list-anchor enrichment hook) pays ONE `Html::parse_document`
-/// instead of one per anchor. `File` anchors never touch the slot (they
+/// One parsed page for a loop over MANY anchors, with what `Selection`
+/// anchors read of it: one parse and one walk, however many there are.
+pub struct AnchorDom {
+    html: scraper::Html,
+    texts: Texts,
+}
+
+impl AnchorDom {
+    pub fn parse(html: &str) -> Self {
+        Self {
+            html: scraper::Html::parse_document(html),
+            texts: Texts::default(),
+        }
+    }
+
+    pub fn html(&self) -> &scraper::Html {
+        &self.html
+    }
+}
+
+/// What `Selection` anchors are compared with, each part made when an anchor
+/// first needs it.
+#[derive(Default)]
+struct Texts {
+    /// The trimmed text of every block that has some.
+    blocks: std::cell::OnceCell<Vec<String>>,
+    /// The structural path of each of `blocks`.
+    paths: std::cell::OnceCell<Vec<Vec<(String, usize)>>>,
+    words: std::cell::OnceCell<QuotePage>,
+}
+
+/// [`fuzzy_resolve_anchor`] against a caller-held slot for the parsed page, so
+/// a loop re-resolving MANY anchors of one `html` (the indexer's open-comment
+/// pass, the list-anchor enrichment hook) pays for the page ONCE instead of
+/// once per anchor. `File` anchors never touch the slot (they
 /// resolve without a DOM — as before); the first DOM-needing anchor fills
 /// it. The slot holds `scraper::Html` (`!Send`): callers in async code must
 /// drop it before the next `.await`.
 pub fn fuzzy_resolve_anchor_with(
-    doc: &mut Option<scraper::Html>,
+    doc: &mut Option<AnchorDom>,
     html: &str,
     anchor: &Anchor,
 ) -> Resolution {
     if matches!(anchor, Anchor::File) {
         return Resolution::Exact("file".to_string());
     }
-    fuzzy_resolve_anchor_in(
-        doc.get_or_insert_with(|| scraper::Html::parse_document(html)),
-        anchor,
-    )
+    let dom = doc.get_or_insert_with(|| AnchorDom::parse(html));
+    resolve_in(&dom.html, &dom.texts, anchor)
 }
 
 /// [`fuzzy_resolve_anchor`] over an already-parsed document. `File` is
 /// answered without reading `doc` (kept here so all entry points share
 /// one ladder).
 pub fn fuzzy_resolve_anchor_in(doc: &scraper::Html, anchor: &Anchor) -> Resolution {
+    resolve_in(doc, &Texts::default(), anchor)
+}
+
+fn resolve_in(doc: &scraper::Html, texts: &Texts, anchor: &Anchor) -> Resolution {
     match anchor {
         Anchor::File => Resolution::Exact("file".to_string()),
         Anchor::Section { id, .. } => resolve_section_in(doc, id),
         Anchor::Chapter { path } => resolve_chapter_in(doc, path),
         Anchor::Selection {
             snippet, css_path, ..
-        } => resolve_selection_in(doc, snippet, css_path),
+        } => resolve_selection_in(doc, texts, snippet, css_path),
     }
 }
 
@@ -708,8 +744,13 @@ fn resolve_chapter_in(doc: &scraper::Html, path: &str) -> Resolution {
     }
 }
 
-/// Selection: scan visible block text for the highest Jaro-Winkler
-/// against the stored snippet, capped at `context_chars()`.
+/// Selection: a block that is the stored snippet (capped at
+/// `context_chars()`), else one that holds its words
+/// ([`QuotePage::block_holding`]: most selections are a part of a paragraph,
+/// and what is around them may change), else the block with the highest
+/// Jaro-Winkler against it. An anchor without a path is no selection on a
+/// page but a whole line of a source file (kb-code), and a line that merely
+/// has its words is another line: the second step is not for those.
 ///
 /// Duplicate-disambiguation (borrowed from redline's anchor model, adapted
 /// to kb's data): a Selection `snippet` is the *selected text only* (no
@@ -721,11 +762,16 @@ fn resolve_chapter_in(doc: &scraper::Html, path: &str) -> Resolution {
 /// `css_path` (`body > tag:nth-of-type(n) > …`). So rather than returning
 /// the first match (the pre-v0.19 behaviour, which silently bound a comment
 /// to the wrong occurrence among duplicates), we rank candidates by
-/// `(exact, jaro_winkler, structural-path similarity to css_path)` and keep
+/// `(jaro_winkler, structural-path similarity to css_path)` and keep
 /// the best. Single-match documents are unaffected — the path term only
 /// arbitrates near-ties, so the score still decides whenever it can.
-fn resolve_selection_in(doc: &scraper::Html, snippet: &str, css_path: &str) -> Resolution {
-    use scraper::Selector;
+fn resolve_selection_in(
+    doc: &scraper::Html,
+    texts: &Texts,
+    snippet: &str,
+    css_path: &str,
+) -> Resolution {
+    use scraper::{ElementRef, Selector};
     let needle: String = snippet.chars().take(context_chars()).collect();
     let needle_trim = needle.trim();
     if needle_trim.is_empty() {
@@ -733,71 +779,66 @@ fn resolve_selection_in(doc: &scraper::Html, snippet: &str, css_path: &str) -> R
     }
     let block_sel =
         Selector::parse("p, li, blockquote, td, h1, h2, h3, h4, h5, h6").expect("static selector");
-    let stored_path = parse_css_path(css_path);
-
-    // Best-so-far ranked by (is_exact, score, path_similarity). The path
-    // term is a tiebreak: it only swaps the winner when the scores are
-    // within EPS, so a clearly-better fuzzy match elsewhere still wins and
-    // an exact text match always beats a fuzzy one regardless of path.
-    let mut best_exact = false;
-    let mut best_score: f32 = 0.0;
-    let mut best_path: f32 = -1.0;
-    let mut best_text: String = String::new();
-    let mut any = false;
-
-    for el in doc.select(&block_sel) {
-        let text: String = el.text().collect();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let exact = trimmed == needle_trim;
-        let score = if exact {
-            1.0
-        } else {
-            jaro_winkler(&needle, trimmed)
-        };
-        let path_sim = if stored_path.is_empty() {
-            0.0
-        } else {
-            path_similarity(&stored_path, &structural_path(&el))
-        };
-        if !any
-            || candidate_is_better(
-                (exact, score, path_sim),
-                (best_exact, best_score, best_path),
-            )
-        {
-            any = true;
-            best_exact = exact;
-            best_score = score;
-            best_path = path_sim;
-            best_text = trimmed.to_string();
-        }
-    }
-
-    if best_exact {
+    let has_text = |el: &ElementRef| el.text().any(|text| !text.trim().is_empty());
+    let blocks = texts.blocks.get_or_init(|| {
+        doc.select(&block_sel)
+            .filter(has_text)
+            .map(|el| el.text().collect::<String>().trim().to_string())
+            .collect()
+    });
+    if blocks.iter().any(|text| text == needle_trim) {
         return Resolution::Exact(snippet.to_string());
     }
+    let stored_path = parse_css_path(css_path);
+    if !css_path.is_empty() {
+        let words = texts.words.get_or_init(|| QuotePage::of(doc));
+        if let Some(block) = words.block_holding(needle_trim, &stored_path) {
+            return Resolution::Fuzzy(block.to_string(), 1.0);
+        }
+    }
+    let paths = (!stored_path.is_empty()).then(|| {
+        texts.paths.get_or_init(|| {
+            doc.select(&block_sel)
+                .filter(has_text)
+                .map(|el| structural_path(&el))
+                .collect()
+        })
+    });
+
+    // Best-so-far ranked by (score, path_similarity). The path term is a
+    // tiebreak: it only swaps the winner when the scores are within EPS, so a
+    // clearly-better fuzzy match elsewhere still wins.
+    let mut best_score: f32 = 0.0;
+    let mut best_path: f32 = -1.0;
+    let mut best_text = "";
+    let mut any = false;
+
+    for (n, text) in blocks.iter().enumerate() {
+        let score = jaro_winkler(&needle, text);
+        let path_sim = paths.map_or(0.0, |paths| path_similarity(&stored_path, &paths[n]));
+        if !any || candidate_is_better((score, path_sim), (best_score, best_path)) {
+            any = true;
+            best_score = score;
+            best_path = path_sim;
+            best_text = text;
+        }
+    }
+
     if best_score >= fuzzy_threshold() {
-        Resolution::Fuzzy(best_text, best_score)
+        Resolution::Fuzzy(best_text.to_string(), best_score)
     } else {
         Resolution::Stale
     }
 }
 
-/// Order two Selection candidates: an exact text match beats a non-exact
-/// one; otherwise a clearly-higher Jaro-Winkler wins; a near-tie (scores
-/// within `EPS`) defers to the candidate whose structural path better
-/// matches the stored `css_path`. Returns `true` iff `new` should replace
-/// `cur`. `(exact, score, path_sim)`.
-fn candidate_is_better(new: (bool, f32, f32), cur: (bool, f32, f32)) -> bool {
+/// Order two Selection candidates: a clearly-higher Jaro-Winkler wins; a
+/// near-tie (scores within `EPS`) defers to the candidate whose structural
+/// path better matches the stored `css_path`. Returns `true` iff `new` should
+/// replace `cur`. `(score, path_sim)`.
+fn candidate_is_better(new: (f32, f32), cur: (f32, f32)) -> bool {
     const EPS: f32 = 1e-3;
-    let (ne, ns, np) = new;
-    let (ce, cs, cp) = cur;
-    if ne != ce {
-        return ne; // exact beats non-exact
-    }
+    let (ns, np) = new;
+    let (cs, cp) = cur;
     if (ns - cs).abs() > EPS {
         return ns > cs; // clearly-higher score wins
     }
@@ -3677,9 +3718,22 @@ mod tests {
         // The indexer's anchor loops thread ONE parsed-DOM slot through
         // many anchors; every answer must equal the parse-per-call form,
         // and a File anchor must not fill the slot (it needs no DOM).
-        let html = r#"<h1>Top</h1><section id="intro"><p>hello world text</p></section>"#;
+        let html = r#"<h1>Top</h1><section id="intro"><p>hello world text</p></section>
+            <p>Elmer rowed out to the tower before it was light.</p>"#;
+        let selection = |css_path: &str, snippet: &str| Anchor::Selection {
+            css_path: css_path.into(),
+            offset: 0,
+            snippet: snippet.into(),
+        };
         let anchors = [
             Anchor::File,
+            selection("body > p:nth-of-type(1)", "out to the tower before it was"),
+            selection(
+                "body > section:nth-of-type(1) > p:nth-of-type(1)",
+                "hello world text",
+            ),
+            selection("", "Elmer rowed out to the tower before it was dark."),
+            selection("body > p:nth-of-type(1)", "Egon stayed at home with a book"),
             Anchor::Section {
                 id: "intro".into(),
                 tag: Some("section".into()),

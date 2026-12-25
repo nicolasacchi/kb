@@ -302,6 +302,12 @@ impl KbPaths {
         self.state.join("term-looked.json")
     }
 
+    /// `<state>/ebooks.json` — the books sent to Folio, which of them are kept
+    /// up to date, and which comment came from which note (`kb-ebooks/1`).
+    pub fn ebooks_file(&self) -> PathBuf {
+        self.state.join("ebooks.json")
+    }
+
     /// `<state>/term-push.json` — the devices that get push messages from the
     /// terminals, with the key that signs them (`kb-term-push/1`). A secret:
     /// never packed into a backup.
@@ -582,6 +588,7 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
+            member("ebooks.json", self.ebooks_file(), Daemon, Persistent(Copy)),
             // Not packed: whoever has it can send notifications to the
             // operator's devices. After a restore a device registers again.
             member("term-push.json", self.term_push_file(), Daemon, Regenerable),

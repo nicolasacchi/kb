@@ -1,54 +1,162 @@
-//! `kb ebook <target> [-o PATH | --folio | --kindle | --manifest]`: a document
-//! or a folder as an ebook. HTTP only, like `download`: the daemon makes the
-//! book and talks to Folio.
+//! `kb ebook <target> | --list TITLE | --new 7d [-o PATH | --folio | --kindle |
+//! --manifest] [--keep | --no-keep]`: a document, a folder, reading lists or
+//! what is new, as an ebook; and `kb ebook --sent`. HTTP only, like
+//! `download`: the daemon makes the book and talks to Folio.
 //!
-//!   GET  /api/kb/{kb}/ebook/plan      (no flag: what the book would hold)
-//!   GET  /api/kb/{kb}/ebook           (-o)
-//!   GET  /api/kb/{kb}/ebook/manifest  (--manifest)
-//!   POST /api/kb/{kb}/ebook/send      (--folio, --kindle)
+//!   GET   /api/kb/{kb}/ebook/plan      (no flag: what the book would hold)
+//!   GET   /api/kb/{kb}/ebook           (-o)
+//!   GET   /api/kb/{kb}/ebook/manifest  (--manifest)
+//!   POST  /api/kb/{kb}/ebook/send      (--folio, --kindle)
+//!   the same at /api/ebook             (--list, --new)
+//!   GET   /api/ebooks                  (--sent)
+//!   PATCH /api/ebooks/{key}            (--keep, --no-keep without a send)
 
 use anyhow::{bail, Context, Result};
 use kb_core::reader_html::percent_decode;
 use reqwest::header::{HeaderMap, CONTENT_DISPOSITION};
 use serde_json::{json, Value};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::refs::thousands;
 use super::sessions_handoff::sh_quote;
 use crate::http::{
-    client_with_timeout_and_bearer, encode_path_segment, resolve_default_kb, send_json,
+    client_with_timeout_and_bearer, encode_path_segment, resolve_default_kb, send_json, Refused,
 };
 
 const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
 /// A long book takes a while to make, and Folio a while to take it.
 const TIMEOUT_SECS: u64 = 600;
+/// `--new` found nothing, so there is no book. Not an error: a timer runs this.
+const EXIT_NOTHING_NEW: i32 = 3;
+const NOTHING_NEW: &str = "urn:kb:errors:nothing-new";
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run(
-    target: &str,
-    kb: Option<&str>,
-    out: Option<&Path>,
-    folio: bool,
-    kindle: bool,
-    manifest: bool,
-    json_out: bool,
-    daemon: Option<&str>,
-    bearer: Option<&str>,
-) -> Result<()> {
+#[derive(Debug, clap::Args)]
+pub struct EbookArgs {
+    /// Artifact id, source-relative path or unique file name of a
+    /// document; or a folder. A slash at the end always means the folder.
+    #[arg(
+        required_unless_present_any = ["list", "new", "sent"],
+        conflicts_with_all = ["list", "new", "sent"]
+    )]
+    pub target: Option<String>,
+    /// A reading list, by its title or id: its documents and sections in
+    /// its order. Without `--kb`, the lists with this title of all kbs
+    /// together.
+    #[arg(long, value_name = "TITLE", conflicts_with_all = ["new", "manifest", "sent"])]
+    pub list: Option<String>,
+    /// What kb saw for the first time in the last days, today included (`7d`).
+    /// Exit code 3 when there is nothing.
+    #[arg(long, value_name = "DAYS", conflicts_with_all = ["manifest", "sent"])]
+    pub new: Option<String>,
+    /// The books sent to Folio: which are kept up to date, when they were
+    /// last sent, and what is wrong.
+    #[arg(
+        long,
+        conflicts_with_all = ["kb", "out", "folio", "kindle", "manifest", "keep", "no_keep"]
+    )]
+    pub sent: bool,
+    /// The kb of the target or of the list. With `--new` it can be several,
+    /// separated by commas.
+    #[arg(long)]
+    pub kb: Option<String>,
+    /// Write the book to this file, into this folder under the name of the
+    /// book, or to stdout with `-`.
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["folio", "kindle", "manifest", "keep", "no_keep"]
+    )]
+    pub out: Option<PathBuf>,
+    /// Send the book to Folio (`[ebook]` in the daemon's kb.toml).
+    #[arg(long, conflicts_with = "manifest")]
+    pub folio: bool,
+    /// Send the book to Folio and from there to the Kindle; `--folio`
+    /// is implied.
+    #[arg(long, conflicts_with = "manifest")]
+    pub kindle: bool,
+    /// Keep the book up to date: kb sends it again by itself when its
+    /// documents have changed. With `--folio` or `--kindle`, or alone for a
+    /// book that was sent before.
+    #[arg(long, conflicts_with_all = ["no_keep", "manifest"])]
+    pub keep: bool,
+    /// No longer keep the book up to date.
+    #[arg(long, conflicts_with = "manifest")]
+    pub no_keep: bool,
+    /// Print an `ebook.toml` to start from: the title, the author and the
+    /// chapters as they are now.
+    #[arg(long)]
+    pub manifest: bool,
+    /// Print the daemon's answer as JSON.
+    #[arg(long, conflicts_with_all = ["out", "manifest"])]
+    pub json: bool,
+    #[arg(long)]
+    pub daemon: Option<String>,
+}
+
+pub async fn run(args: EbookArgs, bearer: Option<&str>) -> Result<()> {
     // Before the book is made, not after.
-    refuse_terminal(out, std::io::stdout().is_terminal())?;
-    let kb_name = resolve_default_kb(kb, daemon, bearer).await?;
-    let base = format!(
-        "{}/api/kb/{}/ebook",
-        daemon.unwrap_or(DEFAULT_DAEMON).trim_end_matches('/'),
-        encode_path_segment(&kb_name),
-    );
-    let client = client_with_timeout_and_bearer(TIMEOUT_SECS, bearer)?;
-    let query = ("target", target);
+    refuse_terminal(args.out.as_deref(), std::io::stdout().is_terminal())?;
+    match go(&args, bearer).await {
+        Err(e) => match e.downcast_ref::<Refused>() {
+            Some(refused) if refused.problem.as_deref() == Some(NOTHING_NEW) => {
+                eprintln!("{}", refused.detail);
+                std::process::exit(EXIT_NOTHING_NEW)
+            }
+            _ => Err(e),
+        },
+        done => done,
+    }
+}
 
-    if let Some(path) = out {
-        let answer = super::download::fetch(&client, &base, Some(query)).await?;
+async fn go(args: &EbookArgs, bearer: Option<&str>) -> Result<()> {
+    let daemon = args.daemon.as_deref();
+    let client = client_with_timeout_and_bearer(TIMEOUT_SECS, bearer)?;
+    let api = format!(
+        "{}/api",
+        daemon.unwrap_or(DEFAULT_DAEMON).trim_end_matches('/')
+    );
+    let show = |answer: &Value, text: String| -> Result<()> {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(answer)?);
+        } else {
+            print!("{text}");
+        }
+        Ok(())
+    };
+    if args.sent {
+        let kept = send_json(client.get(format!("{api}/ebooks")), "sent books").await?;
+        let text = render_kept(&kept);
+        return show(&kept, text);
+    }
+
+    let keep = match (args.keep, args.no_keep) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    };
+    let sends = args.folio || args.kindle;
+    if let (Some(keep), false) = (keep, sends) {
+        let key = key_of_sent(args, &client, &api, bearer).await?;
+        let url = format!("{api}/ebooks/{}", encode_path_segment(&key));
+        let request = client.patch(url).json(&json!({ "keep": keep }));
+        let book = send_json(request, "keep the ebook up to date").await?;
+        let text = format!(
+            "{}: {}\n",
+            text(&book, "title"),
+            if keep {
+                "kb sends it again when its documents change"
+            } else {
+                "kb no longer sends it by itself"
+            }
+        );
+        return show(&book, text);
+    }
+
+    let subject = Subject::of(args, &client, &api, bearer).await?;
+    if let Some(path) = &args.out {
+        let answer = super::download::fetch(&client, &subject.url("")?, None).await?;
         let name = file_name(answer.headers());
         let book = answer.bytes().await?;
         if is_stdout(path) {
@@ -64,30 +172,175 @@ pub async fn run(
         );
         return Ok(());
     }
-    if manifest {
-        let url = format!("{base}/manifest");
-        let text = super::download::fetch_bytes(&client, &url, Some(query)).await?;
+    if args.manifest {
+        let text = super::download::fetch_bytes(&client, &subject.url("/manifest")?, None).await?;
         return super::write_stdout(&text);
     }
-
-    let (answer, text) = if folio || kindle {
-        let body = json!({ "target": target, "kindle": kindle });
-        let request = client.post(format!("{base}/send")).json(&body);
+    if sends {
+        let mut body = subject.body;
+        body["kindle"] = json!(args.kindle);
+        if let Some(keep) = keep {
+            body["keep"] = json!(keep);
+        }
+        let request = client.post(format!("{}/send", subject.base)).json(&body);
         let sent = send_json(request, "send to Folio").await?;
         let text = render_sent(&sent);
-        (sent, text)
+        show(&sent, text)
     } else {
-        let request = client.get(format!("{base}/plan")).query(&[query]);
-        let preview = send_json(request, "ebook").await?;
-        let text = render_plan(&preview, target, kb);
-        (preview, text)
-    };
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(&answer)?);
-    } else {
-        print!("{text}");
+        let preview = send_json(client.get(subject.url("/plan")?), "ebook").await?;
+        let text = render_plan(&preview, &subject.command);
+        show(&preview, text)
     }
-    Ok(())
+}
+
+/// What the book is made from, in the words of the daemon and of this command.
+struct Subject {
+    /// The routes of the book start with it.
+    base: String,
+    query: Vec<(&'static str, String)>,
+    /// The same for a send.
+    body: Value,
+    /// `kb ebook …`, to go on with.
+    command: String,
+}
+
+impl Subject {
+    async fn of(
+        args: &EbookArgs,
+        client: &reqwest::Client,
+        api: &str,
+        bearer: Option<&str>,
+    ) -> Result<Self> {
+        let mut command = "kb ebook ".to_string();
+        let kb = args.kb.as_deref();
+        let subject = if let Some(title) = &args.list {
+            command.push_str(&format!("--list {}", sh_quote(title)));
+            let lists = lists_called(title, kb, client, api).await?;
+            Self {
+                base: format!("{api}/ebook"),
+                body: json!({ "list": lists }),
+                query: lists.into_iter().map(|list| ("list", list)).collect(),
+                command,
+            }
+        } else if let Some(days) = &args.new {
+            command.push_str(&format!("--new {}", sh_quote(days)));
+            let mut query = vec![("new", days.clone())];
+            query.extend(kb.map(|kb| ("kb", kb.to_string())));
+            Self {
+                base: format!("{api}/ebook"),
+                body: json!({ "new": days, "kb": kb }),
+                query,
+                command,
+            }
+        } else {
+            let target = args.target.clone().unwrap_or_default();
+            command.push_str(&sh_quote(&target));
+            let kb = resolve_default_kb(kb, args.daemon.as_deref(), bearer).await?;
+            Self {
+                base: format!("{api}/kb/{}/ebook", encode_path_segment(&kb)),
+                body: json!({ "target": target }),
+                query: vec![("target", target)],
+                command,
+            }
+        };
+        Ok(match kb {
+            Some(kb) => Self {
+                command: format!("{} --kb {}", subject.command, sh_quote(kb)),
+                ..subject
+            },
+            None => subject,
+        })
+    }
+
+    fn url(&self, tail: &str) -> Result<String> {
+        let url = format!("{}{tail}", self.base);
+        let url = reqwest::Url::parse_with_params(&url, &self.query);
+        Ok(url.with_context(|| self.base.clone())?.into())
+    }
+}
+
+/// `<kb>/<id>` of every list with this title, or of the one with this id.
+async fn lists_called(
+    name: &str,
+    kb: Option<&str>,
+    client: &reqwest::Client,
+    api: &str,
+) -> Result<Vec<String>> {
+    let index = send_json(client.get(format!("{api}/lists")), "list index").await?;
+    let lists: Vec<&Value> = index["lists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|list| kb.is_none_or(|kb| text(list, "kb") == kb))
+        .collect();
+    let wanted = name.to_lowercase();
+    let found: Vec<String> = lists
+        .iter()
+        .filter(|l| text(l, "id") == name || text(l, "title").to_lowercase() == wanted)
+        .map(|l| format!("{}/{}", text(l, "kb"), text(l, "id")))
+        .collect();
+    if found.is_empty() {
+        let place = kb.map_or("any kb".to_string(), |kb| format!("kb {kb}"));
+        let mut why = format!("no reading list {name:?} in {place}; the lists are:\n");
+        for list in &lists {
+            why.push_str(&format!(
+                "  {}: {}\n",
+                text(list, "kb"),
+                text(list, "title")
+            ));
+        }
+        if lists.is_empty() {
+            why.push_str("  (none; make one with `kb list create <title>`)\n");
+        }
+        bail!(why)
+    }
+    Ok(found)
+}
+
+/// The key of a book that was sent. When its documents can no longer be a book
+/// (a list that is gone, a broken `ebook.toml`) its name is enough: that is the
+/// book somebody wants to stop.
+async fn key_of_sent(
+    args: &EbookArgs,
+    client: &reqwest::Client,
+    api: &str,
+    bearer: Option<&str>,
+) -> Result<String> {
+    let planned = async {
+        let subject = Subject::of(args, client, api, bearer).await?;
+        let preview = send_json(client.get(subject.url("/plan")?), "ebook").await?;
+        anyhow::Ok((preview, subject.command))
+    }
+    .await;
+    match planned {
+        Ok((preview, _)) if preview["sent"].is_number() => {
+            let key = text(&preview["plan"], "identifier");
+            Ok(key.trim_start_matches("urn:uuid:").to_string())
+        }
+        Ok((_, command)) => {
+            bail!("kb never sent this book to Folio; send it with `{command} --folio --keep`")
+        }
+        Err(e) => {
+            let kept = send_json(client.get(format!("{api}/ebooks")), "sent books").await?;
+            let name = args.target.as_deref().or(args.list.as_deref());
+            name.and_then(|name| key_by_name(&kept, name, args.kb.as_deref()))
+                .ok_or(e)
+        }
+    }
+}
+
+/// The only book with this title, or made from this path, in `kb` when one is
+/// named.
+fn key_by_name(kept: &Value, name: &str, kb: Option<&str>) -> Option<String> {
+    let wanted = name.trim_matches('/').to_lowercase();
+    let mut found = kept["books"].as_array()?.iter().filter(|book| {
+        let label = text(book, "source_label").trim_matches('/').to_lowercase();
+        let named = text(book, "title").to_lowercase() == wanted || label == wanted;
+        named && kb.is_none_or(|kb| text(book, "kb") == kb)
+    });
+    let book = found.next()?;
+    let only = found.next().is_none();
+    only.then(|| text(book, "key").to_string())
 }
 
 /// The name the daemon gives the book, for `-o <folder>`. Only a name: no
@@ -153,7 +406,7 @@ fn words(v: &Value) -> String {
 }
 
 /// The plan for a person to read, and how to go on from it.
-fn render_plan(preview: &Value, target: &str, kb: Option<&str>) -> String {
+fn render_plan(preview: &Value, again: &str) -> String {
     let plan = &preview["plan"];
     let cover = match text(plan, "cover") {
         "drawn" => "drawn from the title and the author",
@@ -168,6 +421,13 @@ fn render_plan(preview: &Value, target: &str, kb: Option<&str>) -> String {
         ("cover", cover),
     ] {
         s.push_str(&format!("  {name:<8}  {value}\n"));
+    }
+    if let Some(sent) = preview["sent"].as_i64() {
+        let kept = match preview["keep"].as_bool() {
+            Some(true) => ", kept up to date",
+            _ => "",
+        };
+        s.push_str(&format!("  sent      {}{kept}\n", when(sent)));
     }
 
     s.push_str("\nchapters:\n");
@@ -202,10 +462,6 @@ fn render_plan(preview: &Value, target: &str, kb: Option<&str>) -> String {
         }
     }
 
-    let mut again = format!("kb ebook {}", sh_quote(target));
-    if let Some(kb) = kb {
-        again.push_str(&format!(" --kb {}", sh_quote(kb)));
-    }
     let send = if preview["folio"].as_bool().unwrap_or(false) {
         format!("send it with `{again} --folio` or, for the Kindle too, `--kindle`")
     } else {
@@ -236,6 +492,63 @@ fn render_sent(sent: &Value) -> String {
         });
     }
     s.push_str(&format!("{}\n", text(sent, "url")));
+    if sent["keep"].as_bool().unwrap_or(false) {
+        s.push_str("kb sends it again when its documents change\n");
+    }
+    s
+}
+
+fn when(unix: i64) -> String {
+    let time = chrono::DateTime::from_timestamp(unix, 0).unwrap_or_default();
+    let time = time.with_timezone(&chrono::Local);
+    time.format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// The books that were sent, one block each.
+fn render_kept(kept: &Value) -> String {
+    let mut s = String::new();
+    if let Some(lost) = kept["lost"].as_str() {
+        s.push_str(&format!("{lost}\n\n"));
+    }
+    let books = kept["books"].as_array().map_or(&[][..], Vec::as_slice);
+    if books.is_empty() {
+        s.push_str("no book was sent to Folio yet; `kb ebook <target> --folio` sends one\n");
+        return s;
+    }
+    for (i, book) in books.iter().enumerate() {
+        if i > 0 {
+            s.push('\n');
+        }
+        s.push_str(&format!("{}\n", text(book, "title")));
+        let from = match book["kb"].as_str() {
+            Some(kb) => format!("{kb}: {}", text(book, "source_label")),
+            None => text(book, "source_label").to_string(),
+        };
+        let keep = if book["keep"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        };
+        let sent = when(book["last_sent"].as_i64().unwrap_or(0));
+        for (name, value) in [("from", from.as_str()), ("kept", keep), ("sent", &sent)] {
+            s.push_str(&format!("  {name:<8}  {value}\n"));
+        }
+        let problem = &book["problem"];
+        if let Some(why) = problem["text"].as_str() {
+            let since = when(problem["since"].as_i64().unwrap_or(0));
+            let next = if problem["person"].as_bool().unwrap_or(false) {
+                "it waits for you"
+            } else {
+                "kb tries again by itself"
+            };
+            s.push_str(&format!("  problem   {why} (since {since}; {next})\n"));
+        }
+        let notes = book["notes"].as_u64().unwrap_or(0);
+        if notes > 0 {
+            s.push_str(&format!("  notes     {notes} came back as comments\n"));
+        }
+        s.push_str(&format!("  {}\n", text(book, "url")));
+    }
     s
 }
 
@@ -266,7 +579,7 @@ mod tests {
     #[test]
     fn a_plan_reads_like_a_table_of_contents() {
         assert_eq!(
-            render_plan(&preview(true), "storie/il faro", Some("libri")),
+            render_plan(&preview(true), "kb ebook 'storie/il faro' --kb libri"),
             "Il faro spento\n\
              \x20 author    Serena Bianchi\n\
              \x20 language  it\n\
@@ -292,7 +605,7 @@ mod tests {
 
     #[test]
     fn a_plan_without_a_folio_says_how_to_set_one() {
-        let text = render_plan(&preview(false), "faro", None);
+        let text = render_plan(&preview(false), "kb ebook faro");
         assert!(text.contains("`kb ebook faro -o book.epub`"), "{text}");
         assert!(text.contains("folio_url"), "{text}");
         assert!(!text.contains("--folio"), "{text}");
@@ -384,15 +697,16 @@ mod tests {
     #[tokio::test]
     async fn the_target_is_sent_as_it_was_typed() {
         let (url, requests) = crate::http::tests::recording_stub("{}");
-        let daemon = Some(url.as_str());
-        let target = "storie/il faro/";
-        let kb = Some("libri");
-        run(target, kb, None, false, false, false, true, daemon, None)
-            .await
-            .unwrap();
-        run(target, kb, None, false, false, true, false, daemon, None)
-            .await
-            .unwrap();
+        for flag in ["--json", "--manifest"] {
+            let typed = ["kb", "ebook", "storie/il faro/", "--kb", "libri", flag];
+            let cli = <crate::Cli as clap::Parser>::try_parse_from(
+                typed.into_iter().chain(["--daemon", &url]),
+            );
+            let crate::Cmd::Ebook(args) = cli.unwrap().cmd else {
+                panic!("not an ebook");
+            };
+            run(args, None).await.unwrap();
+        }
         for route in ["ebook/plan", "ebook/manifest"] {
             assert_eq!(
                 requests
