@@ -279,7 +279,7 @@ export function ReviewPage(): ReactElement {
           </p>
           {unknown > 0 ? (
             <p className="kb-review__note" data-testid="review-unknown">
-              {unknown === 1 ? "1 finished terminal was" : `${unknown} finished terminals were`} never opened in this browser, so it does not know what you have seen there.
+              {unknown === 1 ? "1 finished terminal was" : `${unknown} finished terminals were`} never opened from a browser, so kb does not know what you have seen there.
             </p>
           ) : null}
           <Working rows={stillWorking(rows)} now={now} />

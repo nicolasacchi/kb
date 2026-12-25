@@ -1077,7 +1077,8 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     tarball also carries the daemon-wide state
                                     (`slates/`, `term-prompts/`,
                                     `term-commands.json`,
-                                    `term-launches.json`, `dispatch/`,
+                                    `term-launches.json`, `term-looked.json`,
+                                    `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are

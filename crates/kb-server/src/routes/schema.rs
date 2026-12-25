@@ -281,6 +281,9 @@ const V0_0_1_TYPES: &[&str] = &[
     // `{rev}` only, never a name, a folder or a prompt).
     // Emitter: `terminal::launches`.
     "term.launches",
+    // A session was looked at on some device (one event per durable change,
+    // payload `{rev}` only). Emitter: `terminal::looked`.
+    "term.looked",
 ];
 
 #[derive(Debug, Serialize)]
@@ -505,6 +508,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.prompts" => json!({"type": kind, "payload": TERM_PROMPTS_KEYS}),
         "term.commands" => json!({"type": kind, "payload": TERM_COMMANDS_KEYS}),
         "term.launches" => json!({"type": kind, "payload": TERM_LAUNCHES_KEYS}),
+        "term.looked" => json!({"type": kind, "payload": TERM_LOOKED_KEYS}),
         _ => unreachable!("contains-check above"),
     };
     Json(schema).into_response()
@@ -580,6 +584,10 @@ pub const TERM_COMMANDS_KEYS: [&str; 1] = ["rev"];
 /// else. A saved launch is operator-authored content and never rides an event;
 /// a client refetches.
 pub const TERM_LAUNCHES_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `term.looked`: the new revision, nothing else.
+/// Which session it was is in the list; a client refetches.
+pub const TERM_LOOKED_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `maintenance.backup.written`.
 pub const BACKUP_WRITTEN_KEYS: [&str; 3] = ["kb", "path", "remote"];
