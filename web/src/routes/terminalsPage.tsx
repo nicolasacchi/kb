@@ -65,6 +65,7 @@ import { markKilledSeen } from "../terminal/pause/killedSeen";
 import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
 import { canChoose } from "../terminal/many/manyModel";
@@ -588,5 +589,9 @@ export default function TerminalsPageRoute(): ReactElement {
       />
     );
   }
-  return <HubList />;
+  return (
+    <PullsProvider>
+      <HubList />
+    </PullsProvider>
+  );
 }

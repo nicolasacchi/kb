@@ -3421,12 +3421,17 @@ async fn term_launches_if_match_flow_and_bounds_over_http() {
 async fn term_looked_has_the_gate_of_the_tier() {
     let url = |addr| format!("{}/api/term-looked", base_url(addr));
     let body = "{\"looks\":[{\"session\":\"s-1\",\"at\":5,\"turn\":null}]}";
+    let pulls = |addr| format!("{}/api/term-pulls", base_url(addr));
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path(), Default::default());
     let c = client();
 
     let (off, addr) = boot(TerminalSection::default(), &fake, false).await;
-    for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+    for req in [
+        c.get(url(addr)),
+        c.post(url(addr)).body(body),
+        c.get(pulls(addr)),
+    ] {
         let req = req
             .header("Origin", origin_header(addr))
             .header("x-kb-intent", "terminal");
@@ -3440,7 +3445,11 @@ async fn term_looked_has_the_gate_of_the_tier() {
         (true, "terminal-token-refused"),
     ] {
         let (on, addr) = boot(enabled_terminal(), &fake, bearer).await;
-        for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+        for req in [
+            c.get(url(addr)),
+            c.post(url(addr)).body(body),
+            c.get(pulls(addr)),
+        ] {
             let mut req = req.header("Origin", origin_header(addr));
             if bearer {
                 req = req

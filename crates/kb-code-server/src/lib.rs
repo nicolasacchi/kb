@@ -502,6 +502,9 @@ pub mod presence;
 /// A5 — `GET /api/session-card`: the code-side session card
 /// (`kbc-session-card/1`) that kb's SPA fetches cross-origin.
 pub mod session_card;
+/// `GET /api/pulls`: how the pull requests kb's agents opened stand
+/// (`kbc-pulls/1`), fetched cross-origin by kb's terminals page.
+pub mod pull_status;
 /// V76-R4a — ts-rs export gate + the `skip_serializing_if` → `field?: T`
 /// pin. Empty in the shipping binary; tests live under `#[cfg(test)]`.
 #[cfg(test)]
@@ -1254,6 +1257,7 @@ pub async fn bind_and_spawn(
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: semantic_config,
         semantic_chunk_store,
         semantic_embedder,
@@ -1593,6 +1597,7 @@ pub(crate) async fn build_state_for_test(
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: config.semantic,
         semantic_chunk_store: None,
         semantic_embedder: None,
