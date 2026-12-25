@@ -43,9 +43,11 @@ const VETOES: readonly TermPauseVeto[] = [
   "background_running",
   "dispatch_in_flight",
   "draft_queued",
+  "viewed",
   "recently_active",
   "too_new",
   "recently_resumed",
+  "recently_refused",
   "no_resume",
   "small_gain",
   "unknown",
@@ -178,6 +180,8 @@ export function decodeTermMemory(raw: unknown): TermMemoryView | null {
   const total = nonNeg(raw.mem_total_bytes);
   return {
     mode: decodeMode(raw.mode),
+    // An older daemon does not send it: the setting's default is on.
+    notify: raw.notify !== false,
     state,
     brake: raw.brake === true,
     nothing_idle: raw.nothing_idle === true,

@@ -53,6 +53,7 @@ __pycache__/
 .grokclaude/
 .grokclaude-worktrees/
 crates/kb-core/bindings/
+crates/kb-server/bindings/
 
 # kb slate SL6 — the recall order-probe's local artefacts: the filler is the
 # first <pre> of a REAL captured session (private), the run dirs hold model

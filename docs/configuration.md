@@ -567,7 +567,7 @@ nearest bound.
 | `input_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause (and a draft counts) while input arrived this recently. |
 | `resume_immunity_secs` | 3600 | 300-86400 | A resumed terminal is not paused again for this long. |
 | `retention_days` | 14 | 1-365 | How long a paused or ended record stays before it is swept. |
-| `notify` | `true` | bool | Announce on the event stream when a pause is planned. |
+| `notify` | `true` | bool | Show the web app's notifications about pausing: a paused session, a stop by the out-of-memory killer, `Would pause`, and nothing idle to pause. The `term.pause` events are sent either way. |
 | `reclaim_cache` | `false` | bool | Reserved; no effect. |
 | `prekill_hook` | `false` | bool | Reserved; no effect. |
 

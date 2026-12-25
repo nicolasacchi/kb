@@ -9,7 +9,8 @@
 mod common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalSection, UiSection,
+    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalPauseSection, TerminalSection,
+    UiSection,
 };
 use kb_core::paths::KbPaths;
 use kb_core::terminal_pause::ledger::{Row, TermPauseLedger};
@@ -157,6 +158,14 @@ async fn boot(
     fake: &FakeRunner,
     seed: impl FnOnce(&KbPaths),
 ) -> (tempfile::TempDir, std::net::SocketAddr) {
+    boot_with(fake, seed, None).await
+}
+
+async fn boot_with(
+    fake: &FakeRunner,
+    seed: impl FnOnce(&KbPaths),
+    pause: Option<TerminalPauseSection>,
+) -> (tempfile::TempDir, std::net::SocketAddr) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();
@@ -167,6 +176,7 @@ async fn boot(
     let terminal = TerminalSection {
         enabled: Some(true),
         runner_socket: Some(fake.socket.clone()),
+        pause,
         ..Default::default()
     };
     let cfg = KbConfig {
@@ -312,24 +322,57 @@ async fn a_paused_terminal_the_runner_forgot_is_still_listed() {
 #[tokio::test]
 async fn removing_an_ended_row_writes_the_ledger_remove_row() {
     let reboot = golden("paused_after_reboot_ledger_only");
+    let ledger = reboot["ledger"].as_array().unwrap().clone();
+    for path in [
+        "/api/terms/c0ffee01/kill",
+        "/api/terms/c0ffee01/kill?only=stale",
+    ] {
+        let mut replies = HashMap::new();
+        replies.insert("list".to_string(), list_reply(&[]));
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+        let before: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        assert!(row_of(&before, "c0ffee01").is_some());
+        let resp = post(addr, path).send().await.unwrap();
+        // The runner has no such terminal: the ledger's row was all there was.
+        assert_eq!(resp.status().as_u16(), 200, "{path}");
+        let after: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        assert!(
+            row_of(&after, "c0ffee01").is_none(),
+            "the removed row must not come back: {after}"
+        );
+        let text = ledger_text(t.path());
+        assert!(text.contains("\"kind\":\"remove\""), "{text}");
+        // Now neither the runner nor the ledger knows the id.
+        let again = post(addr, path).send().await.unwrap();
+        assert_eq!(again.status().as_u16(), 404, "{path}");
+    }
+}
+
+/// `[terminal.pause] notify` reaches the SPA on the memory page.
+#[tokio::test]
+async fn the_memory_page_carries_the_notify_setting() {
     let mut replies = HashMap::new();
-    replies.insert("list".to_string(), list_reply(&[]));
+    replies.insert("memory".to_string(), runner_row("memory_reply").to_string());
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path(), replies);
-    let ledger = reboot["ledger"].as_array().unwrap().clone();
-    let (t, addr) = boot(&fake, seed_ledger(&ledger)).await;
-    let before: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
-    assert!(row_of(&before, "c0ffee01").is_some());
-    let resp = post(addr, "/api/terms/c0ffee01/kill").send().await.unwrap();
-    // The runner has no such terminal: the ledger's row was all there was.
-    assert_eq!(resp.status().as_u16(), 200);
-    let after: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
-    assert!(
-        row_of(&after, "c0ffee01").is_none(),
-        "the removed row must not come back: {after}"
-    );
-    let text = ledger_text(t.path());
-    assert!(text.contains("\"kind\":\"remove\""), "{text}");
+    for (set, want) in [(None, true), (Some(false), false)] {
+        let pause = TerminalPauseSection {
+            notify: set,
+            ..Default::default()
+        };
+        let (_t, addr) = boot_with(&fake, |_| {}, Some(pause)).await;
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/terms/memory"))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["notify"], want, "{set:?}: {body}");
+    }
 }
 
 #[tokio::test]

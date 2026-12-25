@@ -24,6 +24,7 @@ const snap = (id: string, o: Partial<PauseSnap> = {}): PauseSnap => ({
 });
 const mem = (o: Partial<TermMemoryView> = {}): TermMemoryView => ({
   mode: "dry_run",
+  notify: true,
   state: "calm",
   brake: false,
   nothing_idle: false,

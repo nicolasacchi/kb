@@ -36,6 +36,9 @@ pub const BRAKE_WINDOW_SECS: i64 = 180;
 pub const BRAKE_SECS: i64 = 1800;
 /// A terminal younger than this is never paused by the policy, in seconds.
 pub const MIN_TERM_AGE_SECS: i64 = 600;
+/// After the runner refused a policy pause of a terminal, the policy leaves
+/// that terminal alone for this long and tries the others, in seconds.
+pub const REFUSAL_COOLDOWN_SECS: i64 = 600;
 /// The window the rate cap counts over, in seconds.
 pub const RATE_WINDOW_SECS: i64 = 3600;
 
@@ -267,6 +270,7 @@ pub struct Monitor {
     calm_since: Option<i64>,
     tight_since: Option<i64>,
     last_act_at: Option<i64>,
+    last_pause_at: Option<i64>,
     unrelieved: u32,
     brake_until: i64,
 }
@@ -329,7 +333,7 @@ impl Monitor {
                     if self.state == TermMemoryState::Tight
                         && self.unrelieved >= BRAKE_AFTER_PAUSES
                         && self
-                            .last_act_at
+                            .last_pause_at
                             .is_some_and(|t| now - t >= BRAKE_WINDOW_SECS)
                     {
                         self.brake_until = now + BRAKE_SECS;
@@ -392,6 +396,15 @@ impl Monitor {
         if self.brake_active(now) {
             return Err(Hold::Brake);
         }
+        // Enough pauses for the brake: wait until `observe` has seen relief or
+        // engages it.
+        if self.unrelieved >= BRAKE_AFTER_PAUSES
+            && self
+                .last_pause_at
+                .is_some_and(|t| now - t < BRAKE_WINDOW_SECS)
+        {
+            return Err(Hold::Settling);
+        }
         if self.last_act_at.is_some_and(|t| now - t < p.settle_secs) {
             return Err(Hold::Settling);
         }
@@ -405,13 +418,17 @@ impl Monitor {
         Ok(())
     }
 
-    /// Record an act at `now`. A real pause feeds the brake streak; a
-    /// dry-run would-pause only starts the settle clock.
-    pub fn note_act(&mut self, now: i64, real: bool) {
+    /// Record that the policy chose a terminal at `now` (a planned pause or a
+    /// dry-run would-pause): starts the settle clock.
+    pub fn note_act(&mut self, now: i64) {
         self.last_act_at = Some(now);
-        if real {
-            self.unrelieved = self.unrelieved.saturating_add(1);
-        }
+    }
+
+    /// Record that a policy pause succeeded at `now`: feeds the brake streak.
+    /// A refused pause freed nothing and does not count.
+    pub fn note_pause(&mut self, now: i64) {
+        self.last_pause_at = Some(now);
+        self.unrelieved = self.unrelieved.saturating_add(1);
     }
 }
 
@@ -452,6 +469,8 @@ pub struct Facts {
     pub dispatch_in_flight: bool,
     /// A queued draft is waiting on this terminal.
     pub draft_queued: bool,
+    /// A viewer or a stream is attached (the runner would refuse the pause).
+    pub viewed: bool,
     pub keep_running: bool,
     /// Already paused or being paused.
     pub paused_or_pausing: bool,
@@ -459,6 +478,8 @@ pub struct Facts {
     pub age_secs: i64,
     /// Seconds since the last resume, if it was resumed.
     pub since_resume_secs: Option<i64>,
+    /// Seconds since the runner refused a policy pause of it, if it did.
+    pub since_refusal_secs: Option<i64>,
     /// The harness has resume args, the sid is verified and the cwd is known.
     pub resume_ok: bool,
     pub anon_bytes: u64,
@@ -515,6 +536,9 @@ pub fn evaluate(f: &Facts, p: &Params, idle_floor_secs: i64, swap_armed: bool) -
     if f.draft_queued {
         return Verdict::Vetoed(V::DraftQueued);
     }
+    if f.viewed {
+        return Verdict::Vetoed(V::Viewed);
+    }
     if f.silent_secs < idle_floor_secs {
         return Verdict::Vetoed(V::RecentlyActive);
     }
@@ -525,6 +549,11 @@ pub fn evaluate(f: &Facts, p: &Params, idle_floor_secs: i64, swap_armed: bool) -
         .is_some_and(|s| s < p.resume_immunity_secs)
     {
         return Verdict::Vetoed(V::RecentlyResumed);
+    }
+    if f.since_refusal_secs
+        .is_some_and(|s| s < REFUSAL_COOLDOWN_SECS)
+    {
+        return Verdict::Vetoed(V::RecentlyRefused);
     }
     if !f.resume_ok {
         return Verdict::Vetoed(V::NoResume);
@@ -691,10 +720,12 @@ mod tests {
             background: Background::Total(0),
             dispatch_in_flight: false,
             draft_queued: false,
+            viewed: false,
             keep_running: false,
             paused_or_pausing: false,
             age_secs: 7200,
             since_resume_secs: None,
+            since_refusal_secs: None,
             resume_ok: true,
             anon_bytes: 4 * GIB,
             swap_bytes: 0,
@@ -835,9 +866,9 @@ mod tests {
         let mut m = Monitor::new();
         m.observe(0, &tight_sample(), &params);
         m.observe(15, &tight_sample(), &params);
-        m.note_act(20, true);
-        m.note_act(70, true);
-        m.note_act(120, true);
+        m.note_pause(20);
+        m.note_pause(70);
+        m.note_pause(120);
         let o = m.observe(300, &tight_sample(), &params);
         assert!(o.brake_engaged_now);
         let blind = m.observe(301, &Sample::default(), &params);
@@ -851,9 +882,9 @@ mod tests {
         let mut m = Monitor::new();
         m.observe(0, &tight_sample(), &params);
         m.observe(15, &tight_sample(), &params);
-        m.note_act(100, true);
-        m.note_act(150, true);
-        m.note_act(200, true);
+        m.note_pause(100);
+        m.note_pause(150);
+        m.note_pause(200);
         // Inside the 180 s window: no brake yet.
         assert!(!m.observe(300, &tight_sample(), &params).brake_engaged_now);
         let o = m.observe(380, &tight_sample(), &params);
@@ -872,13 +903,13 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_acts_never_feed_the_brake() {
+    fn an_act_that_paused_nothing_never_feeds_the_brake() {
         let params = p();
         let mut m = Monitor::new();
         m.observe(0, &tight_sample(), &params);
         m.observe(15, &tight_sample(), &params);
         for t in [100, 150, 200, 250] {
-            m.note_act(t, false);
+            m.note_act(t);
         }
         assert!(!m.observe(600, &tight_sample(), &params).brake_engaged_now);
     }
@@ -904,7 +935,7 @@ mod tests {
         let calm = Monitor::new();
         assert_eq!(calm.may_act(1000, 0, &params, &[]), Err(Hold::NotTight));
         // Settle.
-        m.note_act(1000, true);
+        m.note_act(1000);
         assert_eq!(m.may_act(1030, 0, &params, &[]), Err(Hold::Settling));
         assert_eq!(m.may_act(1045, 0, &params, &[]), Ok(()));
     }
@@ -1019,6 +1050,10 @@ mod tests {
         assert_eq!(veto_of(&f), Some(V::DraftQueued));
 
         let mut f = facts("a");
+        f.viewed = true;
+        assert_eq!(veto_of(&f), Some(V::Viewed));
+
+        let mut f = facts("a");
         f.silent_secs = 1799;
         assert_eq!(veto_of(&f), Some(V::RecentlyActive));
 
@@ -1029,6 +1064,12 @@ mod tests {
         let mut f = facts("a");
         f.since_resume_secs = Some(3599);
         assert_eq!(veto_of(&f), Some(V::RecentlyResumed));
+
+        let mut f = facts("a");
+        f.since_refusal_secs = Some(REFUSAL_COOLDOWN_SECS - 1);
+        assert_eq!(veto_of(&f), Some(V::RecentlyRefused));
+        f.since_refusal_secs = Some(REFUSAL_COOLDOWN_SECS);
+        assert_eq!(veto_of(&f), None, "eligible again after the cool-down");
 
         let mut f = facts("a");
         f.resume_ok = false;
@@ -1230,6 +1271,108 @@ mod tests {
         let (plan_out, ranked) = plan(&m, 100, 0, &params, &[], &tight_sample(), &[facts("a")]);
         assert_eq!(plan_out, Plan::Hold(Hold::BootGrace));
         assert_eq!(ranked.len(), 1, "the queue is shown even while holding");
+    }
+
+    /// Runs the daemon's tick order (observe, plan, settle clock, result row)
+    /// over one hour of constant pressure. The runner refuses every id in
+    /// `refuse`; any other terminal is paused. A plan takes 25 s to finish.
+    /// Returns the planned `(second, id)` pairs and when the brake engaged.
+    fn an_hour_of_pressure(refuse: &[&str]) -> (Vec<(i64, String)>, Option<i64>) {
+        use crate::terminal_pause::ledger::{Folded, Kind, Phase, Row};
+        use crate::terminal_pause::wire::TermEndedBy;
+        let params = Params {
+            max_per_hour: 60,
+            ..p()
+        };
+        let long_ago = -10_000;
+        let mut m = Monitor::new();
+        let mut ledger = Folded::default();
+        let mut open: Option<(i64, String)> = None;
+        let mut plans = Vec::new();
+        let mut braked = None;
+        for now in (0..RATE_WINDOW_SECS).step_by(5) {
+            if let Some((_, id)) = open.take_if(|(due, _)| *due <= now) {
+                let kind = if refuse.contains(&id.as_str()) {
+                    Kind::PauseFailed
+                } else {
+                    m.note_pause(now);
+                    Kind::Pause
+                };
+                let mut row = Row::new(kind, &id, now);
+                row.by = Some(TermEndedBy::Policy);
+                ledger.apply(&row);
+            }
+            if m.observe(now, &tight_sample(), &params).brake_engaged_now {
+                braked.get_or_insert(now);
+            }
+            let all: Vec<Facts> = (0..12u64)
+                .map(|i| {
+                    let mut f = facts(&format!("t{i:02}"));
+                    // t00 always has the best score.
+                    f.anon_bytes = (20 - i) * GIB;
+                    let rec = ledger.get(&f.id);
+                    f.paused_or_pausing = rec.is_some_and(|r| r.phase != Phase::Live);
+                    f.since_refusal_secs = rec.and_then(|r| r.refused_at).map(|at| now - at);
+                    f
+                })
+                .collect();
+            let recent = ledger.recent_policy_acts(now, RATE_WINDOW_SECS);
+            if let (Plan::Pause { id, .. }, None) = (
+                plan(&m, now, long_ago, &params, &recent, &tight_sample(), &all).0,
+                &open,
+            ) {
+                m.note_act(now);
+                plans.push((now, id.clone()));
+                open = Some((now + 25, id));
+            }
+        }
+        (plans, braked)
+    }
+
+    #[test]
+    fn three_unrelieved_pauses_then_the_brake_and_no_fourth_pause() {
+        let (plans, braked) = an_hour_of_pressure(&[]);
+        let braked = braked.expect("the brake engages");
+        let before: Vec<&str> = plans
+            .iter()
+            .filter(|(at, _)| *at <= braked)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        assert_eq!(before, ["t00", "t01", "t02"], "{plans:?}");
+        // The third pause finished 25 s after it was planned.
+        assert_eq!(braked, plans[2].0 + 25 + BRAKE_WINDOW_SECS);
+        assert!(plans[3..].iter().all(|(at, _)| *at >= braked + BRAKE_SECS));
+    }
+
+    #[test]
+    fn a_refused_terminal_does_not_keep_the_others_from_being_paused() {
+        let (plans, braked) = an_hour_of_pressure(&["t00"]);
+        let first: Vec<&str> = plans.iter().take(4).map(|(_, id)| id.as_str()).collect();
+        assert_eq!(first, ["t00", "t01", "t02", "t03"], "{plans:?}");
+        // The refusal freed nothing: three real pauses follow before the brake.
+        assert!(braked.is_some_and(|at| at > plans[3].0));
+        let tries: Vec<i64> = plans
+            .iter()
+            .filter(|(_, id)| id == "t00")
+            .map(|(at, _)| *at)
+            .collect();
+        assert!(
+            tries
+                .windows(2)
+                .all(|w| w[1] - w[0] >= REFUSAL_COOLDOWN_SECS),
+            "{tries:?}"
+        );
+    }
+
+    #[test]
+    fn refusals_alone_never_engage_the_brake() {
+        let all: Vec<String> = (0..12).map(|i| format!("t{i:02}")).collect();
+        let refuse: Vec<&str> = all.iter().map(String::as_str).collect();
+        let (plans, braked) = an_hour_of_pressure(&refuse);
+        assert_eq!(braked, None);
+        let tried: std::collections::BTreeSet<&str> =
+            plans.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(tried.len(), 12, "every terminal gets its try: {plans:?}");
     }
 
     #[test]

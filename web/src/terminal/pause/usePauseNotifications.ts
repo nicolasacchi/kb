@@ -1,7 +1,8 @@
 // BPH-S3 — the pause half of the app-wide notifier (mounted by NotifyHost): toasts for a pause by policy
 // (batched), an out-of-memory kill, "nothing idle can be paused", and dry-run's "Would pause". It reads the
 // SAME `["terms"]` rows NotifyHost already holds and the shared `["term","memory"]` query; it adds no stream
-// and no fetch of its own beyond that one finite-stale read (#23/#24).
+// and no fetch of its own beyond that one finite-stale read (#23/#24). `[terminal.pause] notify = false` silences
+// them all; the snapshots still advance, so turning it on again does not replay old events.
 
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,6 +42,9 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
   const names = useRef<Map<string, string>>(new Map());
   const memState = useRef<MemNoteState>(INITIAL_MEM_NOTE_STATE);
   const { mem } = useTermMemory({ enabled: admitted });
+  const notify = mem === null || mem.notify;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
 
   const resume = (id: string): void => {
     void runResume(qc, id).then((r) => {
@@ -52,6 +56,7 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
     timer.current = null;
     const notes = foldPauseNotes(buffer.current);
     buffer.current = [];
+    if (!notifyRef.current) return;
     for (const n of notes) {
       const text = pauseNoteText(n);
       if (n.kind === "paused_many") toast.info(text, { label: pauseCopy.notifyAction.show, onClick: () => navRef.current(buildHubUrl()) });
@@ -78,7 +83,7 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
     }));
     const fresh = derivePauseNotes(prev.current, snaps);
     prev.current = snaps;
-    if (fresh.length === 0) return;
+    if (fresh.length === 0 || !notifyRef.current) return;
     buffer.current.push(...fresh);
     if (timer.current === null) timer.current = setTimeout(flush, PAUSE_BATCH_MS);
     // flush reads refs only; the effect re-runs on every row change by design.
@@ -96,6 +101,7 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
     if (!admitted || mem === null) return;
     const { state, notes } = nextMemoryNotes(memState.current, mem, Math.floor(Date.now() / 1000));
     memState.current = state;
+    if (!mem.notify) return;
     for (const n of notes) {
       if (n.kind === "nothing_idle") {
         toast.info(memNoteText(n, ""));
