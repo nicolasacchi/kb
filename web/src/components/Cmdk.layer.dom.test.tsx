@@ -2,7 +2,7 @@
 // The palette as a layer: the page behind it is out of reach, the row the arrows walk to is brought into sight and
 // named to assistive tech, and closing gives the keyboard back to what opened it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, createEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useState } from "react";
 import Cmdk from "./Cmdk";
@@ -92,7 +92,12 @@ describe("the command palette as a layer", () => {
     render(<App />);
     openIt();
     const rows = screen.getAllByRole("option");
+    // A list that scrolls under a pointer at rest sends a move without a distance.
     fireEvent.mouseMove(rows[3]);
+    expect(pointed()).not.toBe(rows[3]);
+    const move = createEvent.mouseMove(rows[3]);
+    Object.defineProperty(move, "movementY", { value: 4 });
+    fireEvent(rows[3], move);
     expect(pointed()).toBe(rows[3]);
   });
 

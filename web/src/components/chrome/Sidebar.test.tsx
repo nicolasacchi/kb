@@ -74,7 +74,7 @@ describe("Sidebar before its lists are here", () => {
     api.tags = [];
     mount();
     expect(document.body.textContent).not.toContain("no tags yet");
-    expect(document.querySelectorAll('[aria-label^="Loading "]').length).toBeGreaterThan(0);
+    expect(document.querySelectorAll(".kb-loadrows__row").length).toBeGreaterThan(0);
     // Once the daemon said so, it is said.
     await waitFor(() => expect(document.body.textContent).toContain("no tags yet"));
   });

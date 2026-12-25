@@ -432,6 +432,10 @@ export default function SessionPage() {
   );
   // The Images section reads the same cached references. On a phone they are read when the section is opened.
   const images = useSessionImageRefs(sid ?? "", !isMobile && !!card && !card.capture_pending);
+  // The section, once drawn for a session, stays: it reads the references again when it appears after a failed read, and
+  // leaving the page during that read would draw it anew at each failure, without end.
+  const [imagesShownFor, setImagesShownFor] = useState<string | null>(null);
+  if ((images.error !== null || images.refs.length > 0) && imagesShownFor !== sid) setImagesShownFor(sid ?? null);
   // FUWEBOPEN — landing on `#sec-terminal` (the Now band's "Open terminal"
   // link) must open that section and scroll to it, also on mobile where
   // sections start collapsed.
@@ -520,7 +524,7 @@ export default function SessionPage() {
       card.comments.raised_count > 0 ||
       !card.readings.available ||
       card.readings.total > 0,
-    images: isMobile || images.error !== null || images.refs.length > 0,
+    images: isMobile || imagesShownFor === sid,
   };
   const nothing = [
     has.children ? null : "subagents",
