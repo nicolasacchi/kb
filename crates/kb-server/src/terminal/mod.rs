@@ -30,6 +30,7 @@ pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod launches;
+pub mod looked;
 pub mod media;
 pub mod operator_input;
 pub mod pause;
@@ -81,6 +82,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of what was
+    /// looked at (`looked::write`), held like `prompts_lock`.
+    pub(crate) looked_lock: tokio::sync::Mutex<()>,
     /// The ONE daemon-wide lock around every load-modify-write of the devices
     /// that get push messages (`push::change`), held like `prompts_lock`.
     pub(crate) push_lock: tokio::sync::Mutex<()>,

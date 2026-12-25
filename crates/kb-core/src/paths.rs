@@ -296,6 +296,12 @@ impl KbPaths {
         self.state.join("term-launches.json")
     }
 
+    /// `<state>/term-looked.json` — when each session was last looked at, on
+    /// any device (`kb-term-looked/1`).
+    pub fn term_looked_file(&self) -> PathBuf {
+        self.state.join("term-looked.json")
+    }
+
     /// `<state>/term-push.json` — the devices that get push messages from the
     /// terminals, with the key that signs them (`kb-term-push/1`). A secret:
     /// never packed into a backup.
@@ -561,6 +567,12 @@ impl KbPaths {
             member(
                 "term-launches.json",
                 self.term_launches_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "term-looked.json",
+                self.term_looked_file(),
                 Daemon,
                 Persistent(Copy),
             ),
