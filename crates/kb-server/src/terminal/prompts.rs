@@ -81,6 +81,9 @@ pub(crate) const ERR_PROMPTS_STALE: &str = "urn:kb:errors:prompts-stale";
 pub(crate) const ERR_PROMPT_GOING_OUT: &str = "urn:kb:errors:prompt-going-out";
 /// `urn:kb:errors:prompt-not-marked` — the item does not wait to be sent (409).
 pub(crate) const ERR_PROMPT_NOT_MARKED: &str = "urn:kb:errors:prompt-not-marked";
+/// `urn:kb:errors:prompt-line-taken` — another text may stand in the input line
+/// of the terminal, so this one was not sent now (409).
+pub(crate) const ERR_PROMPT_LINE_TAKEN: &str = "urn:kb:errors:prompt-line-taken";
 /// `urn:kb:errors:precondition-required` — a PATCH without `If-Match` (428).
 pub(crate) const ERR_PRECONDITION_REQUIRED: &str = "urn:kb:errors:precondition-required";
 /// `urn:kb:errors:prompts-corrupt` — the ledger file is unreadable or has an
@@ -109,18 +112,25 @@ pub enum WhenDoneState {
 }
 
 // Why an armed item waits although no turn may be running (`asks` to
-// `earlier`, never stored), or why it ended (`closed` to `refused`).
+// `earlier`, never stored), or why it ended (`closed` to `refused`). `unsent`: a
+// line was begun in the terminal. `other-text`: a text of dispatch may stand
+// there. `helpers`: the turn is over, but the agent's own agents work on.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WhenDoneWhy {
     Asks,
     JustTyped,
+    Unsent,
+    OtherText,
+    Helpers,
     Unlinked,
     NoTurnYet,
     Unreachable,
     Earlier,
     Closed,
+    Restarted,
+    Paused,
     OtherSession,
     SessionEnded,
     TooOld,

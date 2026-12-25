@@ -227,7 +227,7 @@ fn end_bound_sessions(state: &KbHandles, id: &str, now_unix: i64) {
         state
             .terminals
             .when_done
-            .beat(&outcome.row.session_id, "end", now_unix);
+            .beat(&outcome.row.session_id, "end", now_unix, false);
         if let Some(svc) = state.dispatch_start.current() {
             svc.forget_session(&outcome.row.session_id);
         }

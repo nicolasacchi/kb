@@ -403,7 +403,13 @@ to a terminal, with one exception, *Send when done* (2026-12): a message the
 operator wrote AND marked for it goes once, at the end of a turn, into the same
 terminal and the same verified session it was marked for. Nothing else is ever
 sent by itself: no text the daemon made, no unmarked item, no second try, nothing
-while the session asks something or somebody just typed. The mark is set only
+while the session asks something or somebody just typed, and nothing into a line
+that may hold another text. For the last the relay sorts each browser `input`
+frame into "nothing that prints, one character, more, an Enter" and drops it: the
+daemon keeps one word per terminal, in memory (`terminal::operator_input`), never
+the keys. Dispatch and this sender never write into one terminal at the same time:
+each says that it is on its way before it looks for the other
+(`TargetFacts::operator_sending`, `DeliveryService::has_text_in`). The mark is set only
 through the gated routes of the queue, so no token caller, hook or agent can
 set it (`terminal::when_done`).
 

@@ -40,6 +40,11 @@
 //!   terminal is quiet or the queue TTL expires it. `clear` (the default)
 //!   never consults the signal. An Enter-only retry, an answer key, `Kill`
 //!   and `Launch` are never held.
+//! - While a message the operator marked "send when done" is going into a
+//!   terminal, nothing of ours goes there, whatever woke the act: it is held
+//!   and tried again every tick ([`TargetFacts::operator_sending`]). The other
+//!   way round that sender waits while text of ours may stand in the line
+//!   ([`DeliveryService::has_text_in`]).
 //! - A blocked target is refused (409 class), never typed into a dialog. A
 //!   busy target is HELD and retried at the target's `turn_end` beat for at
 //!   most [`QUEUE_TTL_SECS`], then expired. A retry never trusts the
@@ -203,6 +208,9 @@ pub struct TargetFacts {
     /// DRAFTQ: unix seconds of the operator's last input on this terminal
     /// (the daemon's own relay; `None` = never seen).
     pub last_operator_input_unix: Option<i64>,
+    /// The daemon is writing a message of the operator into this terminal
+    /// ("send when done"): not one key of ours may go there meanwhile.
+    pub operator_sending: bool,
 }
 
 /// The target probe seam (the live registry's `term_gate`).
@@ -425,15 +433,10 @@ impl TargetProbe for LiveProbe {
         TargetFacts {
             bound_session: g.bound,
             blocked: g.blocked,
-            // The operator's own message is on its way into this terminal and
-            // starts a turn: the Ctrl-U before a paste of ours would erase it.
-            state: if self.0.terminals.when_done.sends_to(term_id) {
-                Some(LiveState::Working)
-            } else {
-                g.state
-            },
+            state: g.state,
             last_activity_unix,
             last_operator_input_unix: self.0.terminals.operator_input.last(term_id),
+            operator_sending: self.0.terminals.when_done.sends_to(term_id),
         }
     }
 }
@@ -664,6 +667,9 @@ struct Entry {
     /// DRAFTQ: the one `held:operator-typing` ledger row of this entry was
     /// already appended (not one per tick).
     typing_noted: bool,
+    /// This entry is held only because a message of the operator was going
+    /// into its terminal, so `tick` re-attempts it every pass.
+    operator_sends: bool,
 }
 
 /// DISPSLASH: a slash command was delivered to a terminal. Memory only; no
@@ -712,6 +718,25 @@ struct Queue {
     held: BTreeMap<u64, Entry>,
     /// Every act the service currently owns (held or being attempted).
     active: HashSet<u64>,
+    /// The terminal of each act that is being attempted, from before it is
+    /// taken out of `held` until it is settled.
+    at_work: HashMap<u64, String>,
+}
+
+/// An attempt under way. Dropped before it is settled (the request that made it
+/// went away), its text may stand in the input line with nobody to follow it up.
+struct AtWork<'a> {
+    svc: &'a DeliveryService,
+    seq: u64,
+}
+
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        let mut q = self.svc.lock();
+        if let Some(term) = q.at_work.remove(&self.seq) {
+            self.svc.dirty_set().insert(term);
+        }
+    }
 }
 
 /// The raw text of an act that waits for the operator (DISP31). Memory only:
@@ -1067,7 +1092,11 @@ impl DeliveryService {
             beat_after_paste: None,
             typing_held: false,
             typing_noted: false,
+            operator_sends: false,
         };
+        if let Some(term) = Self::entry_term(&entry) {
+            self.lock().at_work.insert(act_seq, term.to_string());
+        }
         Ok(self.drive(act_seq, entry, Trigger::Submit).await)
     }
 
@@ -1098,6 +1127,7 @@ impl DeliveryService {
     /// One attempt: run, audit a finished act once, settle the queue.
     async fn drive(&self, seq: u64, e: Entry, trig: Trigger) -> SubmitOutcome {
         let audit = e.audit.clone();
+        let work = AtWork { svc: self, seq };
         let step = self.run(seq, e, trig).await;
         if let Step::Done(o) = &step {
             audit.emit(match o {
@@ -1106,11 +1136,14 @@ impl DeliveryService {
                 SubmitOutcome::Held => "held",
             });
         }
+        // `settle` takes it off, in one step with putting a held act back.
+        std::mem::forget(work);
         self.settle(seq, step)
     }
 
     fn settle(&self, seq: u64, step: Step) -> SubmitOutcome {
         let mut q = self.lock();
+        q.at_work.remove(&seq);
         match step {
             Step::Done(o) => {
                 q.active.remove(&seq);
@@ -1123,30 +1156,61 @@ impl DeliveryService {
         }
     }
 
+    /// Take the held entries that `due` names out for an attempt. Their
+    /// terminals stay known as being written to until [`Self::settle`].
+    fn take_held(&self, due: impl Fn(&Entry) -> bool) -> Vec<(u64, Entry)> {
+        let mut q = self.lock();
+        let keys: Vec<u64> = q
+            .held
+            .iter()
+            .filter(|(_, e)| due(e))
+            .map(|(k, _)| *k)
+            .collect();
+        let mut taken = Vec::with_capacity(keys.len());
+        for k in keys {
+            let Some(e) = q.held.remove(&k) else {
+                continue;
+            };
+            if let Some(term) = Self::entry_term(&e) {
+                q.at_work.insert(k, term.to_string());
+            }
+            taken.push((k, e));
+        }
+        taken
+    }
+
+    /// Whether text of this service may stand in the input line of `term`, or
+    /// may be written there at this moment: whatever goes behind it would be
+    /// sent as one message with it.
+    ///
+    /// Asked by a writer that has said before that it is on its way
+    /// ([`TargetFacts::operator_sending`]), while an attempt says so
+    /// (`at_work`) before it looks at that: of two at the same moment at least
+    /// one sees the other and waits.
+    pub fn has_text_in(&self, term: &str) -> bool {
+        let q = self.lock();
+        q.at_work.values().any(|t| t == term)
+            || q.held
+                .values()
+                .any(|e| e.pasted && Self::entry_term(e) == Some(term))
+            || self.dirty_set().contains(term)
+    }
+
+    /// The operator pressed Enter in `term`: what this service had left in its
+    /// input line went with it.
+    pub fn line_entered(&self, term: &str) {
+        self.dirty_set().remove(term);
+    }
+
     /// The beat handler's hook: retry every entry held for `session_id`, in
     /// seq order. Returns what each attempt ended in.
     pub async fn on_turn_end(&self, session_id: &str) -> Vec<(u64, SubmitOutcome)> {
         self.clear_slash_sent_for(session_id);
-        let taken: Vec<(u64, Entry)> = {
-            let mut q = self.lock();
-            let keys: Vec<u64> = q
-                .held
-                .iter()
-                .filter(|(_, e)| self.entry_bound_to(e, session_id))
-                .map(|(k, _)| *k)
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| q.held.remove(&k).map(|e| (k, e)))
-                .collect()
-        };
+        let mut taken = self.take_held(|e| self.entry_bound_to(e, session_id));
         // DISPINT: the turn that just ended is not our text being taken.
-        let taken = taken
-            .into_iter()
-            .map(|(k, mut e)| {
-                e.beat_after_paste = None;
-                (k, e)
-            })
-            .collect();
+        for (_, e) in &mut taken {
+            e.beat_after_paste = None;
+        }
         self.attempt_all(taken, Trigger::TurnEnd).await
     }
 
@@ -1179,7 +1243,6 @@ impl DeliveryService {
         if had {
             q.active.remove(&act_seq);
         }
-        drop(q);
         // DISPCLEAN: a held Enter leaves the daemon's pasted text in the
         // input line. This is sync, so it marks the terminal dirty and
         // the pre-paste Ctrl-U (DISPDRAFT) runs before the next delivery. The mark
@@ -1191,6 +1254,8 @@ impl DeliveryService {
                 }
             }
         }
+        // Not before: `has_text_in` finds the text in the one or the other.
+        drop(q);
         had
     }
 
@@ -1500,18 +1565,7 @@ impl DeliveryService {
     /// unit's background task) decides how often.
     pub async fn sweep(&self) -> Vec<(u64, SubmitOutcome)> {
         let now = self.clock.now_unix();
-        let taken: Vec<(u64, Entry)> = {
-            let mut q = self.lock();
-            let keys: Vec<u64> = q
-                .held
-                .iter()
-                .filter(|(_, e)| now - e.enq_at >= QUEUE_TTL_SECS)
-                .map(|(k, _)| *k)
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| q.held.remove(&k).map(|e| (k, e)))
-                .collect()
-        };
+        let taken = self.take_held(|e| now - e.enq_at >= QUEUE_TTL_SECS);
         self.attempt_all(taken, Trigger::Sweep).await
     }
 
@@ -1525,29 +1579,19 @@ impl DeliveryService {
             .iter()
             .map(|(t, m)| (t.clone(), m.at))
             .collect();
-        let taken: Vec<(u64, Entry)> = {
-            let mut q = self.lock();
-            let keys: Vec<u64> = q
-                .held
-                .iter()
-                .filter(|(_, e)| {
-                    (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
-                        || (matches!(e.op, Op::InterruptPaste { .. })
-                            && e.interrupted
-                            && e.beat_after_paste.is_none_or(|at| now - at >= 1))
-                        || e.busy_after_slash
-                        || e.typing_held
-                        || (e.slash_held
-                            && Self::entry_term(e).is_some_and(|t| {
-                                marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
-                            }))
-                })
-                .map(|(k, _)| *k)
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| q.held.remove(&k).map(|e| (k, e)))
-                .collect()
-        };
+        let taken = self.take_held(|e| {
+            (matches!(e.op, Op::Start { .. }) && e.launched.is_some())
+                || (matches!(e.op, Op::InterruptPaste { .. })
+                    && e.interrupted
+                    && e.beat_after_paste.is_none_or(|at| now - at >= 1))
+                || e.busy_after_slash
+                || e.typing_held
+                || e.operator_sends
+                || (e.slash_held
+                    && Self::entry_term(e).is_some_and(|t| {
+                        marks.get(t).is_none_or(|at| now - at >= SLASH_SETTLE_SECS)
+                    }))
+        });
         self.attempt_all(taken, Trigger::Tick)
             .await
             .into_iter()
@@ -1801,6 +1845,15 @@ impl DeliveryService {
     }
 
     async fn execute(&self, mut e: Entry, trig: Trigger) -> Step {
+        // Whatever woke this act: the operator's own message is on its way
+        // into the terminal, and an Esc, a Ctrl-U or a paste of ours would
+        // erase it or go with it. A kill sends no key.
+        let sending =
+            Self::entry_term(&e).is_some_and(|term| self.probe.gate(term).operator_sending);
+        e.operator_sends = sending;
+        if sending {
+            return Step::Hold(e);
+        }
         let plan = match &e.op {
             Op::Launch {
                 harness,
@@ -3135,6 +3188,7 @@ mod tests {
             beat_after_paste: None,
             typing_held: false,
             typing_noted: false,
+            operator_sends: false,
         };
         let s = format!("{op:?} {e:?}");
         assert!(!s.contains(secret), "{s}");
@@ -5869,6 +5923,70 @@ mod tests {
         r.clock.0.store(1_020, Ordering::SeqCst);
         assert_eq!(r.svc.tick().await, vec![(a, SubmitOutcome::Delivered)]);
         assert!(!r.runner.ops().contains(&"other".to_string()));
+    }
+
+    /// "Send when done": the operator's message is between its paste and its
+    /// Enter, and nothing of ours may touch the line, whatever woke the act.
+    #[tokio::test]
+    async fn nothing_goes_into_a_terminal_the_operators_message_is_going_into() {
+        let r = rig();
+        let sends = |on: bool| r.probe.0.lock().unwrap().operator_sending = on;
+        r.set_state(Some(LiveState::Working), false);
+        let a = r.send("hello");
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        let b = r.interrupt("claude", "stop");
+        sends(true);
+        assert_eq!(
+            r.svc.submit(b, interrupt_op("stop")).await.unwrap(),
+            SubmitOutcome::Held
+        );
+        r.set_state(Some(LiveState::Waiting), false);
+        let held = vec![(a, SubmitOutcome::Held), (b, SubmitOutcome::Held)];
+        assert_eq!(r.svc.on_turn_end("sess-1").await, held);
+        assert!(r.svc.tick().await.is_empty());
+        assert!(r.runner.ops().is_empty(), "{:?}", r.runner.ops());
+
+        sends(false);
+        r.svc.tick().await;
+        assert_eq!(r.state(a), "delivered", "it is tried again by itself");
+        assert_eq!(r.state(b), "delivered");
+    }
+
+    /// What the operator's own message has to wait for.
+    #[tokio::test]
+    async fn a_text_that_waits_for_its_enter_is_known_until_the_line_is_empty() {
+        let r = rig();
+        r.runner.set(enter_busy_times(1));
+        let a = r.send("hello");
+        assert!(!r.svc.has_text_in("t1"));
+        r.svc.submit(a, paste_op("hello")).await.unwrap();
+        assert!(r.svc.has_text_in("t1") && !r.svc.has_text_in("t2"));
+        assert!(r.svc.cancel(a));
+        assert!(r.svc.has_text_in("t1"), "nobody cleared the line");
+        r.svc.line_entered("t1");
+        assert!(!r.svc.has_text_in("t1"));
+
+        r.runner.set(enter_busy_times(1));
+        let b = r.send("again");
+        r.svc.submit(b, paste_op("again")).await.unwrap();
+        assert!(r.svc.has_text_in("t1"));
+        r.svc.on_turn_end("sess-1").await;
+        assert_eq!(r.state(b), "delivered");
+        assert!(!r.svc.has_text_in("t1"));
+
+        // The request goes away while its text is being written.
+        *r.runner.gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+        let c = r.send("and again");
+        tokio::select! {
+            _ = r.svc.submit(c, paste_op("and again")) => panic!("the paste is parked"),
+            _ = r.runner.entered.notified() => {}
+        }
+        assert!(r.svc.has_text_in("t1"));
+        r.svc.line_entered("t1");
+        assert!(
+            !r.svc.has_text_in("t1"),
+            "and it is not remembered for ever"
+        );
     }
 
     #[tokio::test]

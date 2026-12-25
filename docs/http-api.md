@@ -5335,6 +5335,7 @@ GET    /api/terms/media/{sha256}            stored terminal picture [terminal]
                                             `prompt-going-out` 409 (it is
                                             being sent now),
                                             `prompt-not-marked` 409,
+                                            `prompt-line-taken` 409,
                                             `precondition-required` 428,
                                             `prompts-corrupt` /
                                             `prompts-io` 500 (a ledger
@@ -5349,7 +5350,10 @@ POST   /api/term-prompts/{project}/{item}/send
                                             every other check stays. Answers the
                                             queue; the item's `when_done` says
                                             what came of it. `prompt-not-marked`
-                                            409 [terminal]
+                                            409; `prompt-line-taken` 409 while a
+                                            marked item before it, or a text of
+                                            dispatch, may stand in the input line
+                                            [terminal]
                                             `when_done` on an item: {term_id,
                                             session_id, armed_at, state, why?}.
                                             Set by `arm:"<term id>"` on POST
@@ -5357,12 +5361,20 @@ POST   /api/term-prompts/{project}/{item}/send
                                             `disarm:true`, by an edit of the
                                             text and by `done`. The terminal
                                             needs a verified session. `state`:
-                                            `armed` (waits; `why` says for
-                                            what), `sending`, `unsure` (may have
+                                            `armed` (waits; `why` says for what:
+                                            `asks`, `just-typed`, `unsent` (a
+                                            line was begun), `other-text` (of
+                                            dispatch), `helpers` (background
+                                            agents work on), `unlinked`,
+                                            `no-turn-yet`, `unreachable`,
+                                            `earlier`; absent: for the end of the
+                                            turn), `sending`, `unsure` (may have
                                             been sent; never sent again),
                                             `written` (in the input line, Enter
-                                            refused), `ended` (not sent; `why`
-                                            says the reason). A sent item is a
+                                            refused), `ended` (not sent; `why`:
+                                            `closed`, `restarted`, `paused`,
+                                            `other-session`, `session-ended`,
+                                            `too-old`, `refused`). A sent item is a
                                             done one without the mark. A file
                                             with a mark has the schema
                                             `kb-term-prompts/2`.

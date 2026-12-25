@@ -53,6 +53,9 @@ export function cannotWait(harness: string, text: string, bracketPaste: boolean 
 const WAITS: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
   asks: "Waits: the agent asks something.",
   "just-typed": "Waits: somebody just typed in the terminal.",
+  unsent: "Waits: somebody typed in the terminal and pressed no Enter since.",
+  "other-text": "Waits: a message from another agent is in the input line.",
+  helpers: "Waits: the agent has finished, but its helpers still work.",
   unlinked: "Waits: no session is linked to the terminal now.",
   "no-turn-yet": "Waits: kb has not seen the agent finish a turn yet.",
   unreachable: "Waits: the terminal does not answer.",
@@ -61,6 +64,8 @@ const WAITS: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
 
 const NOT_SENT: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
   closed: "Not sent: the terminal was closed.",
+  restarted: "Not sent: the machine restarted.",
+  paused: "Not sent: the terminal was paused.",
   "other-session": "Not sent: another session is in the terminal.",
   "session-ended": "Not sent: the session ended.",
   "too-old": "Not sent: it waited for 24 hours.",

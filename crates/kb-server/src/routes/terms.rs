@@ -52,6 +52,7 @@ use crate::terminal::launch_guard::{
     runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
+use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
@@ -618,11 +619,18 @@ async fn notify_typed(state: &Arc<KbHandles>, id: &str, viewer: Option<&str>, re
 
 /// DRAFTQ: the human composer's paste, Enter and keys are operator input
 /// (the daemon's own dispatch never goes through these routes).
-fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
-    state
-        .terminals
-        .operator_input
-        .stamp(id, chrono::Utc::now().timestamp());
+fn stamp_operator_input(state: &KbHandles, id: &str, req: &RunnerRequest) {
+    use crate::terminal::operator_input::{note, Typed};
+    let what = match req {
+        RunnerRequest::Paste { .. } => Typed::Text,
+        RunnerRequest::Enter { .. } => Typed::Enter,
+        RunnerRequest::Keys {
+            input: crate::terminal::wire::KeyInput::Named { named },
+            ..
+        } => Typed::of_keys(named),
+        _ => Typed::Nothing,
+    };
+    note(state, id, what);
 }
 
 /// DRAFTQ: the ONE call for the composer's paste, Enter and keys: the
@@ -636,7 +644,7 @@ async fn call_operator_input(
 ) -> Result<RunnerReply, Response<Body>> {
     let reply = call(state, req).await?;
     if matches!(reply, RunnerReply::Ok { .. }) {
-        stamp_operator_input(state, id);
+        stamp_operator_input(state, id, req);
     }
     Ok(reply)
 }
@@ -1341,6 +1349,7 @@ pub(crate) async fn send_unseen(
     let how = EnterHow {
         if_free: true,
         command: text.starts_with('/'),
+        no_turn: starts_no_turn(state, id, &text),
     };
     let req = RunnerRequest::Paste {
         id: id.to_string(),
@@ -1430,7 +1439,11 @@ pub async fn paste(
             return refusal;
         }
     }
-    let command = parsed.text.starts_with('/');
+    let how = EnterHow {
+        if_free: parsed.if_free,
+        command: parsed.text.starts_with('/'),
+        no_turn: starts_no_turn(&state, &id, &parsed.text),
+    };
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
@@ -1444,10 +1457,6 @@ pub async fn paste(
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             match reply {
                 RunnerReply::Ok { data } if parsed.enter => {
-                    let how = EnterHow {
-                        if_free: parsed.if_free,
-                        command,
-                    };
                     let reply = paste_then_enter(&state, &id, data, how).await;
                     no_store(axum::Json(reply).into_response())
                 }
@@ -1463,6 +1472,8 @@ struct EnterHow {
     if_free: bool,
     /// The text is a `/` command.
     command: bool,
+    /// One that no turn follows.
+    no_turn: bool,
 }
 
 /// The Enter half of a paste-with-enter: the same gates as `POST …/enter`
@@ -1528,11 +1539,14 @@ async fn paste_then_enter(
     match reply {
         Ok(RunnerReply::Ok { .. }) => {
             state.terminals.operator_input.entered(id, began);
+            if let Some(svc) = state.dispatch_start.current() {
+                svc.line_entered(id);
+            }
             // Its turn begins before any beat says so: a message that waits
             // for the end of a turn must not follow right behind it.
             let now = chrono::Utc::now().timestamp();
             if let Some(sid) = state.live_registry.term_gate(id, now).bound {
-                state.terminals.when_done.sending_into(&sid, now);
+                state.terminals.when_done.sending_into(&sid, how.no_turn);
             }
             PasteEnterReply {
                 paste: paste.clone(),
@@ -2628,6 +2642,27 @@ mod tests {
         assert_eq!(rig.say("and use the CI").await.0, StatusCode::OK);
         assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
         rig.keeps_out("term-just-typed").await;
+    }
+
+    /// A text without its Enter stands in the input line, also when it did not
+    /// come from the keyboard of a browser.
+    #[tokio::test]
+    async fn what_the_composer_leaves_in_the_line_is_known() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        let typed = &rig.state.terminals.operator_input;
+        assert_eq!(rig.say("start it in parallel").await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"), "its Enter went too");
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
+        assert_eq!(rig.press("Slash", None).await.0, StatusCode::OK);
+        assert!(typed.holds_line("abcd1234"));
+        assert_eq!(rig.press("Enter", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
+        // Of a dialog, the key that answers it is not text.
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        assert_eq!(rig.press("1", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
     }
 
     /// The runner gives no Enter to a screen that keeps moving, and the text

@@ -144,8 +144,8 @@ describe("the words", () => {
   it("every reason of a waiting and of an ended message has its own sentence", () => {
     const say = (state: WhenDone["state"], why?: WhenDone["why"]): string =>
       whenDoneNote({ term_id: "t", session_id: "s", armed_at: 1, state, ...(why !== undefined ? { why } : {}) });
-    const waits = [undefined, "asks", "just-typed", "unlinked", "no-turn-yet", "unreachable", "earlier"] as const;
-    const ended = [undefined, "closed", "other-session", "session-ended", "too-old", "refused"] as const;
+    const waits = [undefined, "asks", "just-typed", "unsent", "other-text", "helpers", "unlinked", "no-turn-yet", "unreachable", "earlier"] as const;
+    const ended = [undefined, "closed", "restarted", "paused", "other-session", "session-ended", "too-old", "refused"] as const;
     const all = [...waits.map((w) => say("armed", w)), ...ended.map((w) => say("ended", w)), say("unsure"), say("written"), say("sending")];
     expect(new Set(all).size).toBe(all.length);
   });

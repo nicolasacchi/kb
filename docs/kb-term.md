@@ -1998,14 +1998,33 @@ it is not offered: Send does the same.
   what it waits for, **Send now** and **Cancel**. It is an entry of the project's
   prompt queue (the terminal's folder names the project), so every device shows it and
   can cancel it. The terminal's row on the Terminals page says how many there are.
+- **The end of a turn** is taken as one after 3 s without a new sign of work. While the
+  agent's own helpers (background agents) still work it is not done, and the message
+  waits for the turn in which it hears from them. A background shell does not count. In
+  omp a session that was started before this version may still count a helper that is
+  done: Send now goes all the same.
 - **It waits on** while the agent asks something, for 20 s after somebody typed in the
   terminal, and while no session is linked or the terminal does not answer. The reason
-  is shown. As with *Send to several*, a text that has stood in the input line for
-  longer is not known to the daemon: the message would be added to it.
-- **Several** go in the order they were marked, one at each end of a turn.
-- **It ends unsent**, with the reason, when the terminal closes, another session is in
-  it (also after `/clear` or `/new`), the session ends, or after 24 hours. The text
-  stays in the prompt queue, and the To review page lists it.
+  is shown.
+- **It never goes into another text.** When something was typed into the terminal and no
+  Enter came after it, it waits until one comes or the agent takes a prompt, also when
+  the text was erased again: kb keeps only that something was typed, never what. It
+  waits as well while a message of another agent (dispatch) stands in the input line,
+  and dispatch leaves the terminal alone while yours goes in. Not seen is what you type
+  in a terminal of the host that is attached to it (`kb-term attach`).
+- **Send now** does not wait for the end of the turn, nor for helpers, nor for a line
+  that was begun more than 20 s ago: look at the input line first. Every other check
+  stays, and it goes behind no message that may still stand in the line.
+- **Several** go in the order they were marked, one at each end of a turn. After an omp
+  command that starts no turn (`/compact` and the like) the next one goes 20 s later;
+  omp keeps it until the compaction is done.
+- **After Esc** the message waits. Claude tells nobody that a turn ended that way, so
+  it goes at the end of the next one, or with Send now.
+- **It ends unsent**, with the reason, when the terminal closes or is paused, the
+  machine restarts, another session is in the terminal (also after `/clear` or `/new`),
+  the session ends, or after 24 hours. The text stays in the prompt queue, and the To
+  review page lists it. A terminal that is reopened does not take it up again. The
+  automatic pause leaves a terminal alone while a message waits for it.
 - **Never twice.** kb saves that a message goes out before it writes it. When the
   daemon stops at that moment, or the terminal gives no clear answer, it reads "May
   have been sent": look in the terminal and say which it was. When the text is in the

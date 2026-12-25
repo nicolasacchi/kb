@@ -10128,13 +10128,29 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     // Only a session in a terminal can have one; its claim counts too, since
     // the terminal may be bound a moment after this beat.
     let ending = if had_term_claim || outcome.row.term.is_some() {
+        // Background shells do not count: a dev server never ends.
+        let helpers = outcome.row.background.is_some_and(|b| b.agent > 0);
         state
             .terminals
             .when_done
-            .beat(&outcome.row.session_id, &body.event, now_unix)
+            .beat(&outcome.row.session_id, &body.event, at_unix, helpers)
     } else {
         None
     };
+
+    // A prompt took the input line with it. A new question takes one more key
+    // that is no text.
+    if matches!(body.event.as_str(), "prompt" | "blocked") {
+        let term = state
+            .live_registry
+            .term_for_session(&outcome.row.session_id, now_unix);
+        let typed = &state.terminals.operator_input;
+        match term {
+            Some(term) if body.event == "prompt" => typed.prompted(&term, at_unix.min(now_unix)),
+            Some(term) => typed.asked(&term),
+            None => {}
+        }
+    }
 
     // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch
     // delivery service, response-neutral and a no-op until the service has
