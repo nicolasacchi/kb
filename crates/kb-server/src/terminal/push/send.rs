@@ -27,6 +27,7 @@ pub(crate) enum Outcome {
 
 /// How long a push service keeps a message for a device that is off, and the
 /// topic under which a newer message takes the place of an undelivered one.
+#[derive(Clone, Copy)]
 pub(crate) struct Delivery<'a> {
     pub keep_secs: u32,
     pub topic: &'a str,

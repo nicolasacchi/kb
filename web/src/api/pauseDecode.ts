@@ -20,7 +20,7 @@ import type { TermPausing } from "./generated/TermPausing";
 import type { TermResume } from "./generated/TermResume";
 import type { TermResumeUnavailable } from "./generated/TermResumeUnavailable";
 
-const END_REASONS: readonly TermEndReason[] = ["exited", "paused_memory", "paused_manual", "oom_kill", "signal", "failed", "unknown"];
+const END_REASONS: readonly TermEndReason[] = ["exited", "paused_memory", "paused_manual", "oom_kill", "signal", "failed", "host_restart", "unknown"];
 const ENDED_BY: readonly TermEndedBy[] = ["policy", "operator", "host", "self_exit", "unknown"];
 const UNAVAILABLE: readonly TermResumeUnavailable[] = [
   "no_sid",

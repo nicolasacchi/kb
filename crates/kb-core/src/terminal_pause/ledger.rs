@@ -114,6 +114,12 @@ pub struct Row {
     pub renderer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_unix: Option<i64>,
+    // What the operator called it, and whether it was pinned to the top of the
+    // list. Both live in the holder and go with it, so a resume writes them back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     // When it actually ended, if that differs from `at` (an exit record read later).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_at: Option<i64>,
@@ -165,6 +171,8 @@ impl Row {
             session_id: None,
             renderer: None,
             started_unix: None,
+            label: None,
+            pinned: None,
             end_at: None,
             deadline_unix: None,
             idle_secs: None,
@@ -221,10 +229,17 @@ fn clean(mut row: Row) -> Result<Row> {
     row.harness = opt_field(row.harness.take(), FIELD_MAX_BYTES)?;
     row.session_id = opt_field(row.session_id.take(), FIELD_MAX_BYTES)?;
     row.renderer = opt_field(row.renderer.take(), FIELD_MAX_BYTES)?;
+    row.label = opt_field(row.label.take(), FIELD_MAX_BYTES)?;
     row.why = opt_field(row.why.take(), FIELD_MAX_BYTES)?;
     row.trigger = opt_field(row.trigger.take(), FIELD_MAX_BYTES)?;
     row.cwd = opt_field(row.cwd.take(), CWD_MAX_BYTES)?;
     Ok(row)
+}
+
+/// Whether [`TermPauseLedger::append`] would take the row: a folder may hold a
+/// line break, and such a row is refused whole.
+pub fn is_recordable(row: &Row) -> bool {
+    clean(row.clone()).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +271,8 @@ pub struct TermRecord {
     pub session_id: Option<String>,
     pub renderer: Option<String>,
     pub started_unix: Option<i64>,
+    pub label: Option<String>,
+    pub pinned: Option<bool>,
     pub reason: Option<TermEndReason>,
     pub by: Option<TermEndedBy>,
     // When the current phase began (the pause or the end).
@@ -285,6 +302,8 @@ impl TermRecord {
             session_id: None,
             renderer: None,
             started_unix: None,
+            label: None,
+            pinned: None,
             reason: None,
             by: None,
             at,
@@ -318,6 +337,12 @@ impl TermRecord {
         }
         if row.started_unix.is_some() {
             self.started_unix = row.started_unix;
+        }
+        if row.label.is_some() {
+            self.label = row.label.clone();
+        }
+        if row.pinned.is_some() {
+            self.pinned = row.pinned;
         }
     }
 
@@ -673,6 +698,8 @@ impl Folded {
             base.session_id = r.session_id.clone();
             base.renderer = r.renderer.clone();
             base.started_unix = r.started_unix;
+            base.label = r.label.clone();
+            base.pinned = r.pinned;
             match r.phase {
                 Phase::Planned | Phase::Paused | Phase::Ended => {
                     let mut row = base.clone();
@@ -1306,6 +1333,8 @@ mod tests {
         oom.reason = Some(TermEndReason::OomKill);
         oom.harness = Some("omp".into());
         oom.session_id = Some("s-oo".into());
+        oom.label = Some("tests".into());
+        oom.pinned = Some(true);
         l.append(oom).unwrap();
         l.append(planned("rs", 150, TermEndedBy::Operator)).unwrap();
         l.append(pause("rs", 160, TermEndedBy::Operator)).unwrap();
@@ -1328,6 +1357,8 @@ mod tests {
         }
         assert_eq!(after.get("pa").unwrap().phase, Phase::Paused);
         assert_eq!(after.get("oo").unwrap().phase, Phase::Ended);
+        assert_eq!(after.get("oo").unwrap().label.as_deref(), Some("tests"));
+        assert_eq!(after.get("oo").unwrap().pinned, Some(true));
         assert_eq!(after.get("rs").unwrap().resumed_at, Some(170));
         assert!(after.is_kept("kept"));
         assert_eq!(after.removed_at("gone"), Some(175));

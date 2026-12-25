@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # SPA-only hotfix overlay (BPH-A3). Builds the web SPA and lays it on top of an
 # image that is ALREADY deployed:
 #

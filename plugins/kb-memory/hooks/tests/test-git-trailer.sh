@@ -23,10 +23,16 @@ TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/kb-trailer-test.XXXXXX")"
 cleanup() { rm -rf "$TMPROOT"; }
 trap cleanup EXIT
 
-# Isolate marker files from the real ~/.cache/kb, and never trust the
-# ambient session env (this test itself very possibly runs inside a
-# live Claude Code or Grok session).
+# Isolate marker files from the real ~/.cache/kb and the installed
+# dispatcher copy from the real ~/.local/share, and never trust the ambient
+# session env (this test itself very possibly runs inside a live Claude Code
+# or Grok session) or the user's own git config (a global core.hooksPath
+# makes the installer refuse).
 export XDG_CACHE_HOME="$TMPROOT/xdg-cache"
+export XDG_DATA_HOME="$TMPROOT/xdg-data"
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+FARM_DIR="$XDG_DATA_HOME/kb/git-dispatch"
 unset CLAUDE_CODE_SESSION_ID
 unset GROK_SESSION_ID
 unset KB_SESSION_ID
@@ -473,6 +479,120 @@ assert_empty "uninstall clears core.hooksPath" "$after_uninstall"
 
 CLAUDE_CODE_SESSION_ID="sess-after-uninstall" git -C "$r" commit --allow-empty -m "t12 after uninstall" -q
 assert_empty "after uninstall, no trailer is stamped" "$(trailer_of "$r")"
+
+# =======================================================================
+# 12b-12h. The installer never leaves a repo whose own hooks stop running.
+# =======================================================================
+# Refusals and blocked commits are the subject here, so errexit (switched on
+# by the cases above) is off for this block.
+set +e
+
+# own_hook <repo> <name> <script-line> — an executable hook in .git/hooks.
+own_hook() {
+  local dir
+  dir="$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd)/hooks"
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\n%s\n' "$3" >"$dir/$2"
+  chmod +x "$dir/$2"
+}
+
+hooks_path_of() { git -C "$1" config --local --get core.hooksPath 2>/dev/null || true; }
+
+# assert_blocks_commit <desc> <repo> — the repo's own pre-commit (exit 1)
+# still stops a commit.
+assert_blocks_commit() {
+  local rc
+  git -C "$2" commit --allow-empty -m "must be blocked" -q >"$TMPROOT/blocked.log" 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then ok "$1"; else bad "$1 (the commit went through)"; fi
+}
+
+# 12b. A repo that ALREADY has hooks: they keep running after the install.
+r="$(new_repo)"
+own_hook "$r" pre-commit 'exit 1'
+install_repo "$r"
+assert_eq "install points at the stable copy" "$FARM_DIR" "$(hooks_path_of "$r")"
+assert_blocks_commit "an existing pre-commit still blocks after the install" "$r"
+
+# 12c. The directory the installer ran from goes away (plugin update, moved
+#      checkout): the repo's own hooks and the trailer keep working.
+mkdir -p "$TMPROOT/plugin-v1"
+cp "$INSTALLER" "$TMPROOT/plugin-v1/"
+cp -R "$DISPATCH_DIR" "$TMPROOT/plugin-v1/"
+r="$(new_repo)"
+"$TMPROOT/plugin-v1/install-git-trailer.sh" "$r" >"$TMPROOT/v1.log" 2>&1
+rm -rf "$TMPROOT/plugin-v1"
+CLAUDE_CODE_SESSION_ID="sess-v1-gone" git -C "$r" commit --allow-empty -m "t12c" -q
+assert_eq "trailer survives the removal of the installer's directory" "sess-v1-gone" "$(trailer_of "$r")"
+own_hook "$r" pre-commit 'exit 1'
+assert_blocks_commit "own pre-commit survives the removal of the installer's directory" "$r"
+
+# 12d. A repo wired to a farm that no longer exists: git runs no hook at all
+#      there. Re-running the installer repairs it, --uninstall clears it.
+r="$(new_repo)"
+own_hook "$r" pre-commit 'exit 1'
+git -C "$r" config --local core.hooksPath "$TMPROOT/gone/hooks/git-dispatch"
+"$INSTALLER" "$r" >"$TMPROOT/repair.log" 2>&1
+assert_status "installer repairs a dead dispatcher path" 0 "$?"
+assert_eq "the dead path is replaced by the stable copy" "$FARM_DIR" "$(hooks_path_of "$r")"
+assert_blocks_commit "own pre-commit runs again after the repair" "$r"
+git -C "$r" config --local core.hooksPath "$TMPROOT/gone/hooks/git-dispatch"
+"$INSTALLER" --uninstall "$r" >"$TMPROOT/dead-uninstall.log" 2>&1
+assert_status "--uninstall accepts a dead dispatcher path" 0 "$?"
+assert_empty "--uninstall clears a dead dispatcher path" "$(hooks_path_of "$r")"
+assert_blocks_commit "own pre-commit runs again after the uninstall" "$r"
+
+# 12e. A repo wired straight to a checkout's farm moves to the stable copy.
+r="$(new_repo)"
+git -C "$r" config --local core.hooksPath "$DISPATCH_DIR"
+install_repo "$r"
+assert_eq "a checkout's farm is replaced by the stable copy" "$FARM_DIR" "$(hooks_path_of "$r")"
+
+# 12f. An own hook the dispatcher has no entry for: refuse, name it, change
+#      nothing. A non-executable one is not active, so it is no obstacle.
+#      reference-transaction and post-index-change must stay without an entry:
+#      git would start the dispatcher on every ref update and index write.
+for hook in reference-transaction post-index-change post-receive; do
+  [ ! -e "$FARM_DIR/$hook" ] && ok "$hook: the dispatcher has no entry" \
+    || bad "$hook: the dispatcher has no entry"
+  r="$(new_repo)"
+  own_hook "$r" "$hook" 'exit 0'
+  "$INSTALLER" "$r" >"$TMPROOT/shadow.log" 2>&1
+  assert_status "$hook: installer refuses to shadow it" 1 "$?"
+  assert_empty "$hook: a refused repo keeps its hooks path" "$(hooks_path_of "$r")"
+  if grep -q "cannot run: $hook\$" "$TMPROOT/shadow.log"; then
+    ok "$hook: the refusal names it"
+  else
+    bad "$hook: the refusal names it (got [$(cat "$TMPROOT/shadow.log")])"
+  fi
+  chmod -x "$r/.git/hooks/$hook"
+  install_repo "$r"
+  assert_eq "$hook: a non-executable one does not block the install" "$FARM_DIR" "$(hooks_path_of "$r")"
+done
+
+# 12g. A GLOBAL core.hooksPath is shadowed by a local one: refuse.
+r="$(new_repo)"
+hooks_cfg="$TMPROOT/global-hooks-gitconfig"
+printf '[core]\n\thooksPath = %s\n' "$TMPROOT/global-hooks" >"$hooks_cfg"
+GIT_CONFIG_GLOBAL="$hooks_cfg" "$INSTALLER" "$r" >"$TMPROOT/global.log" 2>&1
+assert_status "installer refuses to shadow a global core.hooksPath" 1 "$?"
+assert_empty "no local core.hooksPath is written over a global one" "$(hooks_path_of "$r")"
+if grep -qF "$hooks_cfg" "$TMPROOT/global.log"; then
+  ok "the refusal names the config file"
+else
+  bad "the refusal names the config file (got [$(cat "$TMPROOT/global.log")])"
+fi
+
+# 12h. An existing directory that only shares the name is not ours.
+r="$(new_repo)"
+mkdir -p "$TMPROOT/foreign/git-dispatch"
+git -C "$r" config --local core.hooksPath "$TMPROOT/foreign/git-dispatch"
+"$INSTALLER" "$r" >"$TMPROOT/foreign.log" 2>&1
+assert_status "installer refuses a foreign git-dispatch directory" 1 "$?"
+"$INSTALLER" --uninstall "$r" >"$TMPROOT/foreign.log" 2>&1
+assert_status "--uninstall leaves a foreign git-dispatch directory alone" 1 "$?"
+assert_eq "the foreign path is unchanged" "$TMPROOT/foreign/git-dispatch" "$(hooks_path_of "$r")"
+set -e
 
 # =======================================================================
 # CT-F1 — the opt-in `Kb-Memory:` trailer

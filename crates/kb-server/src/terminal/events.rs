@@ -113,6 +113,7 @@ pub(crate) fn emit_ended_with_reason(
     reason: kb_core::terminal_pause::wire::TermEndReason,
     by: kb_core::terminal_pause::wire::TermEndedBy,
 ) {
+    state.terminals.pause.open.forget(id);
     state.bus.emit(
         "term.ended",
         term_ended_payload_full(id, exit_code, Some((reason, by))),
@@ -200,6 +201,7 @@ pub(crate) fn emit_created(state: &KbHandles, id: &str, harness: &str, cols: u16
 pub(crate) fn emit_ended(state: &KbHandles, id: &str, exit_code: Option<i32>) -> bool {
     let first = ended_claim(state, id);
     state.terminals.grid_browsers.forget_holder(id);
+    state.terminals.pause.open.forget(id);
     if first {
         state
             .bus
@@ -260,6 +262,7 @@ pub(crate) fn emit_state(
 /// with the state this daemon last knew. What changed is in the list, not on
 /// the event: a label is the operator's text.
 pub(crate) fn emit_row_changed(state: &KbHandles, id: &str) {
+    state.terminals.pause.open.note_change();
     let ended = state
         .terminals
         .ended

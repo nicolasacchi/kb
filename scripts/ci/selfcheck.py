@@ -64,6 +64,26 @@ without running. Every check reads committed text; nothing builds.
  18. kb-core uses its `local-embedder` feature only in the files whose tests
      embedder-test runs (check_local_embedder).
 
+ 19. in every workflow that publishes something (a release, a package, an
+     attestation; found by its grants, so a new workflow is held to it too), a
+     job that holds a write grant or the OIDC identity runs no compiler and no
+     package manager, sets none up and checks nothing out, and every checkout
+     in the file drops its credential (check_publishing).
+ 20. none of those workflows restores a cache: no cache action, no caching setup
+     step, and the pinned tmux is always rebuilt from its source. An Actions
+     cache is written by ordinary CI jobs, and a release signs what it finds.
+     They take Bun from scripts/ci/fetch-bun.sh, which compares a sha256.
+ 21. every `bun install` is `--frozen-lockfile`, and the lock file it needs is
+     committed (check_bun_lock).
+ 22. no Dockerfile names a build frontend by a movable tag, and no workflow
+     starts a BuildKit image by one (check_build_tools).
+ 23. the entries of the model digest table are complete and well formed
+     (scripts/ci/model-digests.py).
+
+SELFCHECK PENDING lines name downloads that have no committed sha256 yet, with
+the command that shows the value. They are notices, not errors: until somebody
+fills one in, nothing vouches for that download.
+
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
 import argparse
@@ -556,6 +576,149 @@ def check_dependabot_lockstep(root, errs):
             errs.append(f".github/dependabot.yml: lockstep member `{name}` ignore is narrowed by update-types/versions; the set must be ignored entirely")
 
 
+RELEASE_WF = "release.yml"
+
+# A job with one of these grants can publish something.
+PUBLISH_SCOPES = {"contents", "packages", "id-token", "attestations", "write-all"}
+# They hold `contents: write` to commit regenerated files to a branch, and the
+# tool that regenerates them (npm, cargo, a font subsetter) is their whole job.
+# Any OTHER publishing grant in them is checked like everywhere else.
+COMMITTING_WORKFLOWS = ("fonts-regen.yml", "lockfile-regen.yml")
+# Its write job checks the repository out for scripts/ghcr-gc.sh, which calls
+# the packages API and nothing else.
+CHECKOUT_BESIDE_GRANT = ("ghcr-gc.yml",)
+
+# What runs third-party code: compilers, package managers, image builds and
+# their setup actions. `docker buildx imagetools` only talks to a registry.
+BUILD_TOOL = re.compile(
+    r"(?<![\w.-])(?:cargo|rustc|npm|npx|pnpm|yarn|bun|bunx|make|pip3?|apt|apt-get|dnf)\s+[\w+-]"
+    r"|\bdocker\s+(?:buildx(?!\s+imagetools\b)|build|compose)\b"
+    r"|\buses:\s*\S*(?:setup-rust|rust-toolchain|setup-bun|setup-node|setup-buildx-action|install-action|build-push-action)\b"
+)
+# Brings the tree the build tools live in: any script of it could call one.
+CHECKOUT = re.compile(r"\buses:\s*actions/checkout\b")
+CACHE_STEP = re.compile(r"\buses:\s*\S*(?:actions/cache|rust-cache)\b|\brestore-keys:|\bcache-from\b|\btype=gha\b")
+
+
+def uncommented(text):
+    """`text` without comment lines and trailing ` # ...` comments."""
+    return "\n".join(re.sub(r"\s#\s.*$", "", line) for line in text.split("\n") if not re.match(r"^\s*#", line))
+
+
+def write_grants(block):
+    """The write scopes in a job's `permissions:` (uncommented text)."""
+    m = re.search(r"^    permissions:([^\n]*)\n((?:      [^\n]*\n)*)", block + "\n", re.M)
+    if not m:
+        return []
+    scopes = m.group(1) + "\n" + m.group(2)
+    return ["write-all"] if "write-all" in scopes else re.findall(r"([a-z-]+):\s*write\b", scopes)
+
+
+def publish_grants(name, block):
+    """The grants with which this job of workflow `name` can publish."""
+    allowed = {"contents"} if name in COMMITTING_WORKFLOWS else set()
+    return [g for g in write_grants(block) if g in PUBLISH_SCOPES - allowed]
+
+
+def check_publishing(root, errs):
+    """A job that can write does not build, and what is published comes from no
+    cache. Held for every workflow in which some job can publish: an image that
+    a deployment pulls is as good a target as a release."""
+    release_grants = 0
+    for path in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
+        name = os.path.basename(path)
+        text = uncommented(open(path, encoding="utf-8").read())
+        granted = {job: (grants, block) for job, block in jobs_of(text).items() if (grants := publish_grants(name, block))}
+        if name == RELEASE_WF:
+            release_grants = len(granted)
+        workflow_level = write_grants("    " + "\n    ".join(text.split("\njobs:", 1)[0].split("\n")))
+        if not granted and not workflow_level:
+            continue
+        if not re.search(r"^permissions:\s*\{\}\s*$", text, re.M):
+            errs.append(f"{name}: workflow-level `permissions:` is not `{{}}` (every job would inherit the grant)")
+        for job, (grants, block) in granted.items():
+            for line in block.split("\n"):
+                if re.match(r"^\s*(?:-\s+)?name:", line):
+                    continue
+                if BUILD_TOOL.search(line) or (CHECKOUT.search(line) and name not in CHECKOUT_BESIDE_GRANT):
+                    errs.append(f"{name}: job `{job}` holds {', '.join(grants)} write and runs or fetches build code: {line.strip()[:90]}")
+        for step in re.split(r"(?m)^      - ", text)[1:]:
+            m = re.search(r"\buses:\s*(\S+)", step)
+            uses = m.group(1) if m else ""
+            if CACHE_STEP.search(step):
+                errs.append(f"{name}: a step uses a cache (another CI job could have written it): {step.strip().splitlines()[0][:90]}")
+            if uses.startswith("actions/checkout@") and "persist-credentials: false" not in step and name not in CHECKOUT_BESIDE_GRANT:
+                errs.append(f"{name}: an actions/checkout step does not set `persist-credentials: false`")
+            if uses.startswith("actions/setup-node@") and "package-manager-cache: false" not in step:
+                errs.append(f"{name}: an actions/setup-node step does not set `package-manager-cache: false`")
+            if uses.startswith("oven-sh/setup-bun@") or re.search(r"\bfetch-bun\.sh\b.*--or-installed\b", step):
+                errs.append(f"{name}: takes a Bun nobody compared with a sha256; run scripts/ci/fetch-bun.sh without an option")
+            if re.search(r"(?m)^\s*(?:run:\s*)?(?:bash\s+)?scripts/ci/build-tmux\.sh\s*$", step) and 'KB_TMUX_REBUILD: "1"' not in step:
+                errs.append(f'{name}: build-tmux.sh runs without `KB_TMUX_REBUILD: "1"` (it would accept a binary it did not build)')
+    if not release_grants:
+        errs.append(f"{RELEASE_WF}: no job holds a write grant -- the check that such a job builds nothing would be vacuous")
+
+
+TAP_LOCK = "crates/kb-term/tap/bun.lock"
+BUN_INSTALL = re.compile(r"(?<![\w.-])bun\s+(?:install|i|add)\b")
+
+
+def check_bun_lock(root, errs):
+    """An install without the lock resolves packages nobody reviewed, and what
+    it resolves is compiled into kb-tap."""
+    installs = 0
+    for path in sorted(glob.glob(os.path.join(root, ".github/**/*.yml"), recursive=True)):
+        for i, line in enumerate(uncommented_lines(path), 1):
+            if re.match(r"^\s*(?:-\s+)?name:", line) or not BUN_INSTALL.search(line):
+                continue
+            installs += 1
+            if "--frozen-lockfile" not in line:
+                errs.append(f"{os.path.relpath(path, root)}:{i}: `bun install` without `--frozen-lockfile`: {line.strip()[:90]}")
+    if installs and not os.path.exists(os.path.join(root, TAP_LOCK)):
+        # Bun need not fail on a missing lock, so this does.
+        errs.append(f"{TAP_LOCK} is not there: run `bun install --lockfile-only` in {os.path.dirname(TAP_LOCK)} "
+                    "with the Bun version of its .bun-version, and commit the file")
+
+
+def uncommented_lines(path):
+    """The lines of a file, comment lines emptied, numbering kept."""
+    return ["" if re.match(r"^\s*#", line) else line for line in open(path, encoding="utf-8").read().split("\n")]
+
+
+def check_build_tools(root, errs):
+    """A Dockerfile frontend and a BuildKit image execute the build, so a
+    movable tag lets somebody else change what comes out."""
+    for path in sorted(glob.glob(os.path.join(root, "Dockerfile*"))):
+        m = re.search(r"^#\s*syntax\s*=\s*(\S+)", open(path, encoding="utf-8").read(), re.M)
+        if m and not re.search(r"@sha256:[0-9a-f]{64}$", m.group(1)):
+            errs.append(f"{os.path.basename(path)}: `# syntax={m.group(1)}` is a movable tag; drop the line (the frontend built into BuildKit is enough) or pin a digest")
+    for path in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
+        for step in re.split(r"(?m)^      - ", uncommented(open(path, encoding="utf-8").read()))[1:]:
+            if re.search(r"\buses:\s*docker/setup-buildx-action@", step) and not re.search(r"\bimage=\S+@sha256:[0-9a-f]{64}\b", step):
+                errs.append(f"{os.path.basename(path)}: setup-buildx-action starts a BuildKit image by a movable tag; use the runner's `docker build`, or pin `driver-opts: image=...@sha256:...`")
+
+
+def check_model_digests(root, errs):
+    errs += sibling("model-digests.py").table_problems(root)
+
+
+def pending(root):
+    """Downloads that have no committed sha256 yet. Notices, never errors."""
+    out = []
+    script = open(os.path.join(root, "scripts/ci/fetch-bun.sh"), encoding="utf-8").read()
+    if re.search(r'^BUN_SHA256=""$', script, re.M):
+        out.append("Bun has no committed sha256, so no release can start: `scripts/ci/fetch-bun.sh --check-pin` prints how to get it")
+    dockerfile = open(os.path.join(root, "Dockerfile"), encoding="utf-8").read()
+    baked = set(re.findall(r"\bkb model download (\S+)", dockerfile))
+    for name in sibling("model-digests.py").missing(root):
+        where = "is baked into the published image and " if name in baked else ""
+        out.append(f"model {name} {where}has no committed sha256, kb loads it unverified: "
+                   f"`python3 scripts/ci/model-digests.py print <models folder> {name} >> crates/kb-core/model-digests.toml`")
+    if re.search(r'^ARG RUST_ANALYZER_SHA256=""$', open(os.path.join(root, "Dockerfile.rust"), encoding="utf-8").read(), re.M):
+        out.append("rust-analyzer has no committed sha256, so Dockerfile.rust does not build: its header has the command")
+    return out
+
+
 LEG_MATRIX = re.compile(r"^\s+leg:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", re.M)
 # A leg name an expression compares `matrix.leg` with, either way round.
 LEG_KEY = re.compile(r"\bmatrix\.leg\s*[!=]=\s*'([^'\n]*)'|'([^'\n]*)'\s*[!=]=\s*matrix\.leg\b")
@@ -880,6 +1043,10 @@ def run(root, today):
     check_redeploy_code_stamp(root, errs)
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
+    check_publishing(root, errs)
+    check_bun_lock(root, errs)
+    check_build_tools(root, errs)
+    check_model_digests(root, errs)
     check_nextest_legs(root, errs)
     check_e2e_shards(root, errs)
     check_gate_conditions(root, errs)
@@ -896,12 +1063,19 @@ def main(argv=None):
     ap.add_argument("--root", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     a = ap.parse_args(argv)
     today = datetime.date.fromisoformat(a.today) if a.today else datetime.date.today()
-    errs = run(os.path.abspath(a.root), today)
+    root = os.path.abspath(a.root)
+    errs = run(root, today)
     for e in errs:
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI profiles: ok")
+    notices = pending(root)
+    for notice in notices:
+        # On GitHub the line becomes an annotation of the run, so that it is
+        # seen on a green one.
+        print(f"::warning title=SELFCHECK PENDING::{notice}" if os.environ.get("GITHUB_ACTIONS") == "true" else f"SELFCHECK PENDING: {notice}")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, publishing grants and caches, bun lock, build tools, model digest table, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, local-embedder files, CI profiles: ok"
+          + (f" ({len(notices)} downloads PENDING a sha256)" if notices else ""))
     return 0
 
 

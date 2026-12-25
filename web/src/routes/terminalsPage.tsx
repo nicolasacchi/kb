@@ -49,7 +49,7 @@ import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
-import { clearCompletedPlan, isEndedRow } from "../terminal/hub/hubActions";
+import { clearCompletedPlan, isEndedRow, type ClearCompletedPlan } from "../terminal/hub/hubActions";
 import { HubItem } from "../terminal/hub/HubItem";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
@@ -63,6 +63,7 @@ import { pauseCopy } from "../terminal/pause/pauseCopy";
 import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
 import { markKilledSeen } from "../terminal/pause/killedSeen";
 import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
+import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
@@ -178,10 +179,11 @@ function HubList(): ReactElement {
   // ordered list keeps its order, so the page sorts nothing itself.
   const all = useSwitchRows();
   const rows = useMemo(() => filterHub(all, filter), [all, filter]);
-  // BPH-S3: paused and out-of-memory rows have groups of their own; the project groups hold the rest.
+  // BPH-S3: paused and out-of-memory rows have groups of their own, and so do the terminals a restart
+  // of the machine took; the project groups hold the rest.
   const pauseGroups = useMemo(() => groupByPause(rows, isEndedRow), [rows]);
   const projectRows = useMemo(() => {
-    const own = new Set([...pauseGroups.paused, ...pauseGroups.killed]);
+    const own = new Set([...pauseGroups.paused, ...pauseGroups.killed, ...pauseGroups.restarted]);
     return own.size === 0 ? rows : rows.filter((r) => !own.has(r));
   }, [rows, pauseGroups]);
   const groups = useMemo(() => groupHub(projectRows), [projectRows]);
@@ -234,6 +236,7 @@ function HubList(): ReactElement {
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
   const pausedRows = pauseGroups.paused;
   const killedRows = pauseGroups.killed;
+  const restartedRows = pauseGroups.restarted;
   const killedIdKey = killedRows.map((r) => r.term.id).join(",");
   // The hub showing the killed group IS the operator seeing it: the tab bar's mark clears.
   useEffect(() => {
@@ -244,17 +247,17 @@ function HubList(): ReactElement {
   const offHint = mem !== null && mem.mode === "off";
   const itemProps = { now, phone, onBusy: markBusy };
   // Dead panes plus stale rows. A stale row is removed reap-only (BPH-A4), so one that answers after
-  // all is named and left running (see `clearCompletedPlan`). Paused and out-of-memory rows are not
-  // in it (BPH-S3): they resume, so each is removed on its own.
+  // all is named and left running (see `clearCompletedPlan`). Paused, out-of-memory and restarted rows
+  // are not in it (BPH-S3): they resume, so each is removed on its own, or its group by its own button.
   const clearPlan = clearCompletedPlan(projectRows);
   const clearable = clearPlan.targets;
-  const clearEnded = async (): Promise<void> => {
-    if (clearing || clearable.length === 0) return;
-    const targets = clearable;
+  const clearEnded = async (plan: ClearCompletedPlan): Promise<void> => {
+    const { targets } = plan;
+    if (clearing || targets.length === 0) return;
     const n = targets.length;
     setClearing(true);
     try {
-      const ok = await confirm({ title: clearPlan.title, body: clearPlan.body, confirmLabel: "Remove" });
+      const ok = await confirm({ title: plan.title, body: plan.body, confirmLabel: "Remove" });
       if (!ok) return;
       const failed: string[] = [];
       const alive: string[] = [];
@@ -453,6 +456,23 @@ function HubList(): ReactElement {
         </div>
       ) : (
         <>
+          {restartedRows.length > 0 ? (
+            <RestartedGroup
+              rows={restartedRows}
+              busy={clearing}
+              onRemoveAll={() =>
+                void clearEnded({
+                  ...clearCompletedPlan(restartedRows),
+                  title: pauseCopy.dropRestartedTitle(restartedRows.length),
+                  body: pauseCopy.dropRestartedBody,
+                })
+              }
+            >
+              {restartedRows.map((r) => (
+                <HubItem key={r.term.id} row={r} {...itemProps} />
+              ))}
+            </RestartedGroup>
+          ) : null}
           <div className="kb-hub__groups" data-testid="hub-groups">
             {groups.map((g) => (
               <HubGroupSection key={g.project} group={g} now={now} phone={phone} onBusy={markBusy} />
@@ -517,7 +537,7 @@ function HubList(): ReactElement {
                   className="kb-hub__clear"
                   data-testid="hub-clear-ended"
                   disabled={clearing}
-                  onClick={() => void clearEnded()}
+                  onClick={() => void clearEnded(clearPlan)}
                 >
                   <Icon.Trash aria-hidden="true" />
                   <span>Clear completed</span>

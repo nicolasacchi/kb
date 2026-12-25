@@ -39,6 +39,15 @@ export function formatClock(unix: number | null | undefined): string {
 
 const join = (parts: readonly string[]): string => parts.filter((p) => p !== "").join(" · ");
 
+/** A unix second as "14:20" today and "Dec 23, 14:20" on any other day; "" for 0 or a non-number. */
+export function formatWhen(unix: number | null | undefined, nowMs: number): string {
+  const clock = formatClock(unix);
+  if (clock === "" || typeof unix !== "number") return "";
+  const d = new Date(unix * 1000);
+  if (d.toDateString() === new Date(nowMs).toDateString()) return clock;
+  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${clock}`;
+}
+
 /** The typed reason a Resume was refused, in the card's words. */
 const UNAVAILABLE_WORDS: Record<TermResumeUnavailable, string> = {
   no_sid: "this session never reported its id",
@@ -64,6 +73,18 @@ export const pauseCopy = {
   resumeAllBusy: (done: number, n: number): string => `Resuming ${done} of ${n}`,
   resumeAllDone: (n: number): string => `Resumed ${n} of ${n}`,
   resumeAllPartial: (ok: number, n: number): string => `Resumed ${ok} of ${n}`,
+
+  // Terminals that ran when the machine restarted.
+  groupRestarted: (n: number): string => `Running when the machine restarted (${n})`,
+  restartNote: "Each one comes back with its conversation. A server or a build that ran inside it does not.",
+  restartedLine: (when: string): string => (when === "" ? "Ended when the machine restarted" : `Ended when the machine restarted, ${when}`),
+  reopenAll: (n: number): string => `Reopen all (${n})`,
+  reopening: (done: number, n: number): string => `Reopening ${done} of ${n}`,
+  reopened: (n: number): string => (n === 1 ? "Reopened 1 terminal" : `Reopened ${n} terminals`),
+  reopenedPartly: (ok: number, n: number, why: string): string => `Reopened ${ok} of ${n}. ${why}`,
+  dropRestarted: "Remove all",
+  dropRestartedTitle: (n: number): string => `Remove ${n} ${n === 1 ? "terminal" : "terminals"}`,
+  dropRestartedBody: "They leave this list. Their conversations stay in Sessions and can still be resumed from there.",
 
   // 9.1 Rows.
   pausedLine: (clock: string, idle: string, freed: string): string =>
@@ -124,7 +145,12 @@ export const pauseCopy = {
   stripCollapse: "Hide what would pause next",
 
   // 9.2 The ended card.
-  cardTitle: { paused: "Paused to free memory", killed: "Stopped by the out-of-memory killer", ended: "Session ended" },
+  cardTitle: {
+    paused: "Paused to free memory",
+    killed: "Stopped by the out-of-memory killer",
+    restarted: "The machine restarted",
+    ended: "Session ended",
+  },
   yourLastMessage: (text: string): string => `Your last message: "${text}"`,
   lastLine: (text: string): string => `Last line: "${text}"`,
   reasonPolicy: (idle: string, freed: string): string =>
@@ -132,6 +158,8 @@ export const pauseCopy = {
   reasonManual: (freed: string): string => `You paused it.${freed === "" ? "" : ` Freed about ${freed}.`}`,
   reasonKilled: (used: string): string =>
     `The host ran out of memory and chose this session.${used === "" ? "" : ` It was using ${used}.`}`,
+  reasonRestarted: (when: string): string =>
+    `It was running when the machine restarted${when === "" ? "" : ` (${when})`}. A server or a build that ran inside it does not come back.`,
   reasonExited: (how: string): string => `It ${how}.`,
   dirtyCwd: (cwd: string): string => `It left uncommitted changes in ${cwd}.`,
   notClean: "It did not exit cleanly; the last turn may be incomplete.",
@@ -141,6 +169,7 @@ export const pauseCopy = {
   readConversation: "Read the conversation",
   conversationBanner: "This session is paused. Resume to continue.",
   removeTitle: "Remove paused session",
+  removeTitleEnded: "Remove this terminal",
   removeBody: "This clears the entry. The conversation stays in Sessions and can still be resumed from there.",
   removeConfirm: "Remove",
   startFresh: "Start fresh here",
@@ -151,9 +180,11 @@ export const pauseCopy = {
   announce: {
     paused: "Paused to free memory, resume available",
     killed: "Stopped by the out-of-memory killer, resume available",
+    restarted: "The machine restarted",
     ended: "Session ended",
   },
   announceEndedResumable: "Session ended, resume available",
+  announceRestartedResumable: "The machine restarted, resume available",
   notAnswering: "Not answering",
   textKept: "Paused. Your text is kept. Resume to send it",
 

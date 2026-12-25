@@ -648,7 +648,7 @@ jobs:
         if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
 
       - name: Runner image id (tmux cache key)
@@ -2435,11 +2435,11 @@ jobs:
           n="$(sed -n 's/^Ran \([0-9]*\) tests\? .*/\1/p' /tmp/term-tools.log | tail -1)"
           test "${n:-0}" -ge 15
 
-      - name: Install tap dependencies (bun, exact pins)
+      - name: Install tap dependencies (bun, from bun.lock)
         if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
       - name: 'Tap pipeline tests (ci.sh: bun test + mutation + JUnit)'
         if: steps.impact.outputs.run == 'true'
         env:
@@ -2562,11 +2562,18 @@ jobs:
         if: steps.impact.outputs.run == 'true'
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
-      - name: Install tap dependencies (bun, exact pins)
+      - name: Take the Bun a release takes (checksum-verified)
+        # This job packages the archive the way release.yml does.
+        # --or-installed: while the script has no committed sha256 it keeps
+        # the Bun of the step above and says so; a wrong download still fails.
+        if: steps.impact.outputs.run == 'true'
+        run: scripts/ci/fetch-bun.sh --or-installed
+
+      - name: Install tap dependencies (bun, from bun.lock)
         if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
 
       - name: Compile the real tap (term_int_attach_real)
         if: steps.impact.outputs.run == 'true'
@@ -2859,7 +2866,7 @@ jobs:
       - name: Compile the real tap
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
           echo "KB_TAP_BIN=$RUNNER_TEMP/kb-tap" >> "$GITHUB_ENV"
 
