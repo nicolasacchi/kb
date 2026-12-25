@@ -29,10 +29,10 @@
 //! [`crate::lsp::LspClient::is_indexing`]).
 //!
 //! The one exception is [`local_callers_only`], a plain `403` before any
-//! route: there is no credential on this surface, so "bound to loopback" is
-//! the whole admission rule, and a web page whose host name was re-pointed
-//! at 127.0.0.1 is a loopback peer too. Its requests still say which name
-//! they were made to.
+//! route: there is no credential on this surface, so the address it listens on
+//! (loopback, unless `--listen` says otherwise) is the whole admission rule,
+//! and a web page whose host name was re-pointed at 127.0.0.1 is a loopback
+//! peer too. Its requests still say which name they were made to.
 
 use crate::blob;
 use crate::lsp;

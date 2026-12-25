@@ -411,7 +411,7 @@ reason = "an advice string of `kb-term doctor`"
 
 # --- term-int: pinned tmux + kb-term integration tests + release archive ----------
 # Every cargo step selects `-p kb-term`; the rest is scripts/ci/build-tmux.sh,
-# tmux-smoke.sh, package-kb-term.sh and install-kb-term.sh.
+# fetch-bun.sh, tmux-smoke.sh, package-kb-term.sh and install-kb-term.sh.
 [lane.term-int]
 unaffected_by = [
   # Crate edge: kb-term has no workspace dependency, normal or dev. No reader.
@@ -444,7 +444,7 @@ packages = ["kb-term"]
 link = "all"
 roots = [
   "crates/kb-term/",
-  "scripts/ci/build-tmux.sh", "scripts/ci/build-tmux-selftest.sh", "scripts/ci/tmux-smoke.sh", "scripts/ci/tmux-smoke-selftest.sh",
+  "scripts/ci/build-tmux.sh", "scripts/ci/build-tmux-selftest.sh", "scripts/ci/fetch-bun.sh", "scripts/ci/tmux-smoke.sh", "scripts/ci/tmux-smoke-selftest.sh",
   "scripts/package-kb-term.sh", "scripts/install-kb-term.sh", "scripts/ci/install-kb-term-selftest.sh", "scripts/ci/witness.py",
 ]
 
@@ -468,7 +468,7 @@ reason = "the installer's error message, asserted"
 
 # --- term-tap: the bun tap tests and the stdlib fixture generators ----------------
 # No cargo. python unittest over crates/kb-term/fixtures and tools, bun over
-# crates/kb-term/tap (exact npm pins, no file: dependency).
+# crates/kb-term/tap (npm packages from bun.lock, no file: dependency).
 [lane.term-tap]
 unaffected_by = [
   # no reader in any of the three trees (for every entry but e2e-root)

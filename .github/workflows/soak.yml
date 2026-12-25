@@ -401,8 +401,9 @@ jobs:
 
       - name: Compile the real tap
         run: |
+          test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
           echo "KB_TAP_BIN=$RUNNER_TEMP/kb-tap" >> "$GITHUB_ENV"
 

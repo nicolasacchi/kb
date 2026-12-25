@@ -23,6 +23,9 @@
 #   plugins/kb-memory/hooks/install-omp-hooks.sh [--agent-dir DIR] [--check]
 #   plugins/kb-memory/hooks/install-omp-hooks.sh --uninstall [--agent-dir DIR]
 #
+# --check reports each target as installed, missing or foreign, writes
+# nothing, and exits 1 when an install is needed.
+#
 # The extension shells out to its sibling scripts (kb-recall.sh,
 # kb-wake.sh, kb-capture-omp.sh, kb-distill-nudge-omp.sh, kb-beat*.sh) via
 # the resolved symlink target's directory, so it keeps working if THIS REPO
@@ -40,7 +43,7 @@ AGENT_SRC="$HERE/omp-agents/kb-librarian.md"
 AGENT_TARGET_NAME="kb-librarian.md"
 
 usage() {
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -62,6 +65,20 @@ AGENT_TARGET="$AGENTS_DIR/$AGENT_TARGET_NAME"
 
 is_ours() { # <path> <src> -> 0 when <path> is our symlink to <src>
   [ -L "$1" ] && [ "$(readlink -f "$1")" = "$(readlink -f "$2")" ]
+}
+
+# check_one <src> <target> <what> — read-only; 0 when <target> is our symlink.
+check_one() {
+  if is_ours "$2" "$1"; then
+    echo "omp: $3 installed — $2"
+    return 0
+  fi
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    echo "omp: $3 foreign — $2 is not our symlink to $1 (an install backs it up)"
+  else
+    echo "omp: $3 missing — $2"
+  fi
+  return 1
 }
 
 # link_one <src> <dir> <target> <what> — idempotent symlink install,
@@ -98,6 +115,14 @@ unlink_one() {
   echo "omp: refusing to remove $target — not installed by this script." >&2
   return 1
 }
+
+if [ "${CHECK:-0}" = 1 ]; then
+  rc=0
+  check_one "$SRC" "$TARGET" "extension" || rc=1
+  check_one "$BACKEND_SRC" "$BACKEND_TARGET" "memory-backend extension" || rc=1
+  check_one "$AGENT_SRC" "$AGENT_TARGET" "task agent" || rc=1
+  exit "$rc"
+fi
 
 if [ "${UNINSTALL:-0}" = 1 ]; then
   rc=0

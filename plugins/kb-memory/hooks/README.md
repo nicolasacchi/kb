@@ -1130,14 +1130,18 @@ the wiring here is one in-repo module plus an installer:
   is deliberate: omp's loader resolves the entry's realpath and cache-busts
   on mtime, so repo edits apply to the next session with no reinstall.
   Idempotent; backs up any pre-existing different file; `--uninstall`
-  removes only what it installed; a re-run prints "already installed". It
-  also links `kb-omp-memory-backend.ts` and `omp-agents/kb-librarian.md`, and
-  accepts `--agent-dir DIR` (and `--check`, which is parsed and has no effect). The extension registers the tools
-  `kb_context`, `kb_recall`, `kb_remember`, `kb_why` and `kb_recollect`
-  beside the `kb_slate_*` tools.
+  removes only what it installed; a re-run prints "already installed";
+  `--check` reports each target as installed, missing or foreign, writes
+  nothing, and exits 1 when an install is needed (kb-code's
+  `install-omp-hook.sh` has the same `--check`). It also links
+  `kb-omp-memory-backend.ts` and `omp-agents/kb-librarian.md`, and accepts
+  `--agent-dir DIR`. The extension registers the tools `kb_context`,
+  `kb_recall`, `kb_remember`, `kb_why` and `kb_recollect` beside the
+  `kb_slate_*` tools.
 
 ```sh
 plugins/kb-memory/hooks/install-omp-hooks.sh            # install
+plugins/kb-memory/hooks/install-omp-hooks.sh --check    # report only
 plugins/kb-memory/hooks/install-omp-hooks.sh --uninstall
 ```
 
@@ -1386,10 +1390,22 @@ plugins/kb-memory/hooks/install-git-trailer.sh <repo-path>...    # install
 plugins/kb-memory/hooks/install-git-trailer.sh --uninstall <repo-path>...
 ```
 
-- Sets `core.hooksPath` to `git-dispatch/` (a symlink farm — one entry
-  per standard git hook name, all pointing at `git-dispatch/dispatch.sh`)
-  on each repo, **local config only** — never global, never silently
-  overwrites a different existing `core.hooksPath` (e.g. Husky).
+- Copies `git-dispatch/` (a symlink farm: one entry per git hook name it
+  carries, all pointing at `git-dispatch/dispatch.sh`) to
+  `${XDG_DATA_HOME:-~/.local/share}/kb/git-dispatch` and sets
+  `core.hooksPath` to that copy on each repo, **local config only**, never
+  global. The copy stays in place when the checkout or the plugin directory
+  moves or is deleted; git runs no hook at all, not even the repo's own,
+  when `core.hooksPath` names a missing directory.
+- Re-run the installer after an update (the copy does not follow the
+  checkout) or to repair a repo that still points at an old location.
+- Refuses, and leaves the repo as it is, when a hook would stop running:
+  a `core.hooksPath` already set to something else, locally or globally
+  (e.g. Husky), or an own hook the farm has no entry for
+  (`reference-transaction`, `post-index-change`, `pre-receive`, `update`,
+  `post-receive`, `post-update`, `proc-receive`, `p4-*`). The check runs at
+  install time: if you add such a hook later, git does not run it; re-run the
+  installer to see the refusal, or `--uninstall` to re-enable it.
 - `dispatch.sh` runs the trailer logic (`trailer-logic.sh`, fail-open —
   `--no-verify` does **not** skip `prepare-commit-msg`, so a wedged hook
   here would otherwise block every commit) for `prepare-commit-msg`

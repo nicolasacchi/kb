@@ -16,17 +16,25 @@
 #   KB_INSECURE_SKIP_VERIFY=1
 #                proceed WITHOUT checksum verification when the .sha256 sidecar
 #                or a sha256 tool is missing, and when `gh attestation verify`
-#                cannot confirm the build provenance. Default: any of those is
+#                cannot confirm that this repository's release workflow built
+#                the archive for the requested tag. Default: any of those is
 #                a hard error (the daemon fails closed; so does its installer).
 #
 # SAFETY: every action runs inside main(), which is called ONLY on the final
 # line of this file. A truncated download (curl|sh cut mid-stream) therefore
 # defines functions but executes nothing — no half-run install.
 #
+# UPGRADE: the new files are copied beside the old ones and renamed into place
+# at the end, so a running kb can be upgraded and a full disk or a failed copy
+# leaves the old install as it was. kb and kb-embedder change together or not
+# at all. A running daemon keeps the old version until it is restarted.
+#
 # POSIX sh — no bashisms, no `local`. Verified with `sh -n` + shellcheck -s sh.
 set -eu
 
 REPO="nicolasacchi/kb"
+# The one workflow that builds and signs release archives.
+SIGNER_WORKFLOW="${REPO}/.github/workflows/release.yml"
 
 # ---- output -----------------------------------------------------------------
 say()  { printf '%s\n' "$*"; }
@@ -141,6 +149,9 @@ verify_checksum() {
 # The checksum sits beside the artifact on the same release, so it proves
 # integrity, not authenticity. When `gh` is present and signed in, also verify
 # the SLSA build provenance the release workflow attests for every tarball.
+# The repository alone is not enough: any workflow on any branch can attest a
+# file, and an old release's archive can be uploaded under a new name. So the
+# signing workflow and the tag must match too.
 verify_attestation() {
   # $1 file
   if ! have gh; then
@@ -151,12 +162,92 @@ verify_attestation() {
     info "gh is not signed in — provenance not checked (checksum only)"
     return 0
   fi
-  if out=$(gh attestation verify "$1" -R "$REPO" 2>&1); then
-    info "provenance OK (gh attestation verify -R $REPO)"
+  help=$(gh attestation verify --help 2>&1) || help=""
+  for flag in --signer-workflow --source-ref; do
+    case "$help" in
+      *"$flag"*) : ;;
+      *)
+        cannot_verify "this gh cannot check which workflow and tag built the archive (no ${flag} flag); upgrade gh"
+        return 0 ;;
+    esac
+  done
+  if out=$(gh attestation verify "$1" -R "$REPO" \
+             --signer-workflow "$SIGNER_WORKFLOW" \
+             --source-ref "refs/tags/${TAG}" 2>&1); then
+    info "provenance OK (built by ${SIGNER_WORKFLOW} for ${TAG})"
   else
     info "$out"
     cannot_verify "gh attestation verify could not confirm the build provenance of $(basename "$1")"
   fi
+}
+
+# ---- replacing an install ---------------------------------------------------
+# What is not finished yet, so that cleanup() can take it back. Empty = nothing.
+tmp=""
+staged=""
+switching=""
+
+# Runs on every exit. Between the two renames of switch_binaries() it restores
+# the old pair, whatever ended the script there.
+cleanup() {
+  if [ -n "$switching" ]; then
+    restore "$bindir/kb-embedder" "$emb_old"
+    restore "$bindir/kb" "$kb_old"
+    switching=""
+  fi
+  [ -z "$staged" ] || rm -rf "$kb_new" "$emb_new" "$kb_old" "$emb_old" "$share_new"
+  [ -z "$tmp" ] || rm -rf "$tmp"
+}
+
+# Put the saved copy back, or remove the new file when there was none before.
+restore() {
+  # $1 installed path   $2 its saved copy
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    mv -f "$2" "$1" || {
+      staged="" # the saved copy must survive this script
+      printf 'kb-install: could not put the old %s back; it is saved as %s\n' "$1" "$2" >&2
+    }
+  else
+    rm -f "$1" || :
+  fi
+}
+
+link_target() { readlink "$1" 2>/dev/null || echo "another place"; }
+
+# A rename replaces a link, it does not follow it. Say so: the file the link
+# names stays as it is, and may be what the user expected to change.
+note_link() {
+  # $1 installed path
+  [ -L "$1" ] || return 0
+  info "note: $1 is a link to $(link_target "$1")."
+  info "      The link is replaced by the new file; the file it names is not changed."
+}
+
+# Copy beside the destination: the later rename then stays inside one
+# filesystem, and running out of space happens here, before anything changed.
+stage() {
+  # $1 source   $2 staged path
+  cp "$1" "$2" || err "could not copy to $2; nothing was changed"
+  chmod 0755 "$2" || err "could not make $2 executable; nothing was changed"
+}
+
+save_old() {
+  # $1 installed path   $2 saved copy. -P: a link is saved as a link.
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    cp -pP "$1" "$2" || err "could not save the old $1; nothing was changed"
+  fi
+}
+
+switch_binaries() {
+  save_old "$bindir/kb" "$kb_old"
+  save_old "$bindir/kb-embedder" "$emb_old"
+  switching=1
+  if mv -f "$emb_new" "$bindir/kb-embedder" && mv -f "$kb_new" "$bindir/kb"; then
+    switching=""
+    return 0
+  fi
+  # cleanup() restores the pair on the way out.
+  err "could not replace the binaries in ${bindir}; the old ones are kept"
 }
 
 # ---- main -------------------------------------------------------------------
@@ -178,10 +269,16 @@ main() {
   info "version : ${TAG}"
   info "target  : ${TARGET}"
   info "into    : ${bindir}"
+  [ ! -L "$bindir" ] || info "          (a link to $(link_target "$bindir"); the files go there)"
 
+  trap cleanup EXIT
+  # A signal must END the script (and run cleanup), not only delete the files
+  # the next lines are about to use.
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   tmp=$(mktemp -d 2>/dev/null || mktemp -d -t kb-install) \
     || err "could not create a temp dir"
-  trap 'rm -rf "$tmp"' EXIT INT TERM
 
   step "downloading ${archive}"
   download "$url" "$tmp/$archive" \
@@ -199,41 +296,67 @@ main() {
   [ -n "$kb_bin" ]  || err "archive did not contain a 'kb' binary"
   [ -n "$emb_bin" ] || err "archive did not contain a 'kb-embedder' binary"
 
-  step "installing into ${bindir}"
+  step "preparing the new files in ${bindir}"
   mkdir -p "$bindir" || err "could not create ${bindir}"
-  # kb finds kb-embedder as a SIBLING (invariant #26) — both must land together.
-  cp "$kb_bin"  "$bindir/kb"          || err "install kb failed"
-  cp "$emb_bin" "$bindir/kb-embedder" || err "install kb-embedder failed"
-  chmod 0755 "$bindir/kb" "$bindir/kb-embedder"
-  info "${bindir}/kb"
-  info "${bindir}/kb-embedder"
+  prefix="${PREFIX:-$HOME/.local}"
+  for file in kb kb-embedder; do
+    [ ! -d "$bindir/$file" ] || err "${bindir}/${file} is a directory; nothing was changed"
+  done
+  had_kb=""
+  [ ! -e "$bindir/kb" ] || had_kb=1
+  kb_new="$bindir/.kb.new.$$"
+  emb_new="$bindir/.kb-embedder.new.$$"
+  kb_old="$bindir/.kb.old.$$"
+  emb_old="$bindir/.kb-embedder.old.$$"
+  share_new="$prefix/share/kb/.new.$$"
+  staged=1
+  stage "$kb_bin" "$kb_new"
+  stage "$emb_bin" "$emb_new"
 
   # The web reader + a sample corpus ride in the archive's share/ tree; the
   # daemon finds them at <bin>/../share/kb/web/dist with no configuration.
-  prefix="${PREFIX:-$HOME/.local}"
   share_src=$(find "$tmp" -type d -path '*/share/kb' 2>/dev/null | head -n1)
   if [ -n "$share_src" ]; then
-    mkdir -p "$prefix/share/kb" || err "could not create ${prefix}/share/kb"
-    rm -rf "$prefix/share/kb/web" "$prefix/share/kb/sample-corpus"
-    cp -R "$share_src/." "$prefix/share/kb/" || err "install share/kb failed"
-    info "${prefix}/share/kb (web reader + sample corpus)"
+    mkdir -p "$share_new" || err "could not create ${prefix}/share/kb; nothing was changed"
+    cp -R "$share_src/." "$share_new/" || err "could not copy share/kb; nothing was changed"
   fi
 
+  # Tried before the switch: a kb that cannot run here must not replace one
+  # that can.
   step "verifying"
-  if "$bindir/kb" --version >/dev/null 2>&1; then
-    info "$("$bindir/kb" --version 2>/dev/null)"
+  if "$kb_new" --version >/dev/null 2>&1; then
+    info "$("$kb_new" --version 2>/dev/null)"
   else
     # Almost always a libc mismatch: the prebuilt bundle needs glibc >= 2.39
     # (the statically-bundled ONNX Runtime in kb-embedder forces it). Point the
     # user at the two escape hatches instead of a bare "it failed".
     say ""
-    say "kb was placed in ${bindir}, but it will not run on this system."
+    say "This kb will not run on this system. Nothing was installed or changed."
     say "The prebuilt binaries require glibc >= 2.39 (Debian 13+, Ubuntu 24.04+,"
     say "Fedora 40+) and do not run on older glibc (Debian 12, Ubuntu 22.04,"
     say "RHEL 9) or musl (Alpine). Use the self-contained container:"
-    say "  docker run -p 4000:4000 ghcr.io/${REPO}:${VERSION}"
-    say "or build from source: https://github.com/${REPO}#install"
-    err "installed binaries are incompatible with this system's libc"
+    say "  docker run --network host ghcr.io/${REPO}:${VERSION}"
+    say "It listens on 127.0.0.1:4000 only. For access from other machines, put a"
+    say "reverse proxy in front of it and set a token (docs/self-host.md)."
+    say "Or build from source: https://github.com/${REPO}#install"
+    err "the prebuilt binaries are incompatible with this system's libc"
+  fi
+
+  step "installing into ${bindir}"
+  note_link "$bindir/kb"
+  note_link "$bindir/kb-embedder"
+  # kb finds kb-embedder as a SIBLING (invariant #26) — both change together.
+  switch_binaries
+  info "${bindir}/kb"
+  info "${bindir}/kb-embedder"
+  if [ -n "$share_src" ]; then
+    for entry in "$share_new"/*; do
+      [ -e "$entry" ] || continue
+      name=$(basename "$entry")
+      rm -rf "$prefix/share/kb/$name"
+      mv "$entry" "$prefix/share/kb/$name" || err "install share/kb/${name} failed; run the installer again"
+    done
+    info "${prefix}/share/kb (web reader + sample corpus)"
   fi
 
   # PATH hint if the bin dir isn't reachable.
@@ -247,6 +370,10 @@ main() {
   esac
 
   say ""
+  if [ -n "$had_kb" ]; then
+    say "A kb daemon that is already running keeps the old version: restart it."
+    say ""
+  fi
   say "Done. Next:"
   say "  1. Start a daemon:  kb daemon      (→ http://127.0.0.1:4000/)"
   say "  2. Or, inside Claude Code, bootstrap memory + sessions corpora:  /kb-setup"

@@ -3289,7 +3289,10 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             forced: false,
                                             stale_removed: true}`
                                             (the key is absent on a
-                                            live kill). A holder that
+                                            live kill). An ended row
+                                            only the pause ledger still
+                                            has is removed there, 200
+                                            `{}`. A holder that
                                             answers with any other
                                             tmux error, or not at all
                                             in time, removes nothing
@@ -3401,6 +3404,11 @@ POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, oper
                                             `keep_running` and a `resume` object
                                             for a paused terminal, including a
                                             ledger-only row after a host reboot.
+                                            A terminal that RAN when the machine
+                                            restarted is such a row too: `ended`
+                                            with `reason` `host_restart`, its label
+                                            and pin, and `resume` when its session
+                                            is known.
                                             Refusals carry a machine `reason`
                                             (`shell_terminal`, `no_session`,
                                             `no_resume`, `already_ended`).
@@ -3688,7 +3696,8 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             a runner exit record; `reason`
                                             `exited|paused_memory|
                                             paused_manual|oom_kill|signal|
-                                            failed|unknown`, `by`
+                                            failed|host_restart|unknown`,
+                                            `by`
                                             `policy|operator|host|self|
                                             unknown` ride it when the
                                             why is known); `term.pause`

@@ -1,13 +1,16 @@
-# syntax=docker/dockerfile:1.7
-#
 # REFERENCE image for kb-lip + typescript-language-server (design-lip.md's
 # "can also live in a different docker image; the end user must not have to
 # look elsewhere"). Mirrors Dockerfile.ruby's shape — see that file's own
 # top-of-file comment for the full rationale. As with Dockerfile.ruby:
 # NOTHING in CI builds this file (see justfile — no `ci-*` recipe references
-# it), so it is not covered by the pinned-digest discipline the root
-# Dockerfile documents. An operator adopting this for real should apply the
-# same digest-pinning to both FROM lines below before running it unattended.
+# it).
+#
+# Pinned: the builder image by the digest the root Dockerfile uses, and the two
+# npm packages by the versions providers/README.md's live smoke ran. NOT
+# pinned: the digest of the node image, and what those packages depend on. An
+# operator adopting this for real should add the digest
+# (`docker buildx imagetools inspect node:22-trixie-slim`) before running it
+# unattended.
 #
 # Build (from the repo root, so the builder stage can see the whole
 # workspace — kb-lip is a Cargo workspace member, so `cargo build -p kb-lip`
@@ -19,13 +22,13 @@
 # Run (mount the target TS/JS repo read-only, point workspace_root at the
 # in-container mount path — see providers/typescript-language-server.toml's
 # prerequisite #2 for the "one tsconfig project per instance" note on a
-# monorepo — publish the lip/1 port to loopback only — see providers/
-# README.md for the "how do I know it's actually protected" discussion):
+# monorepo — publish the lip/1 port to the host's loopback only;
+# Dockerfile.ruby says what `--listen` opens and when to add `--user`):
 #
 #   docker run --rm \
 #     -v /path/to/my-app/web:/workspace:ro \
 #     -p 127.0.0.1:4847:4847 \
-#     kb-lip-typescript
+#     kb-lip-typescript --listen 0.0.0.0
 #
 # The container's own providers/typescript-language-server.toml (baked in
 # below, workspace_root rewritten to /workspace) is the config ENTRYPOINT
@@ -33,7 +36,7 @@
 # /app/config.toml.
 
 # --- Builder: compile kb-lip -------------------------------------------
-FROM rust:1.96-trixie AS builder
+FROM rust:1.96-trixie@sha256:1f0dbad1df66647807e6952d1db85d0b2bda7606cb2139d82517e4f009967376 AS builder
 
 WORKDIR /build
 COPY . .
@@ -42,7 +45,11 @@ RUN cargo build --release -p kb-lip
 # --- Runtime: node + typescript-language-server + the compiled kb-lip ---
 FROM node:22-trixie-slim AS runtime
 
-RUN npm install -g typescript-language-server typescript \
+ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION=6.0.0
+ARG TYPESCRIPT_VERSION=7.0.2
+RUN npm install -g \
+        "typescript-language-server@${TYPESCRIPT_LANGUAGE_SERVER_VERSION}" \
+        "typescript@${TYPESCRIPT_VERSION}" \
     && npm cache clean --force
 
 COPY --from=builder /build/target/release/kb-lip /usr/local/bin/kb-lip
@@ -54,6 +61,10 @@ COPY providers/typescript-language-server.toml /app/config.toml
 # to the container's expected mount point, /workspace, so the shipped
 # default just works against `docker run -v <repo>:/workspace:ro`.
 RUN sed -i 's|^workspace_root = .*|workspace_root = "/workspace"|' /app/config.toml
+
+# The language server runs code from the mounted repo: never as root. The node
+# image has a user with this id.
+USER 1000
 
 EXPOSE 4847
 

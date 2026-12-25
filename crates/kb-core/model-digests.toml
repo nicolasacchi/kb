@@ -1,0 +1,81 @@
+# sha256 of every model file kb-embedder loads. It compares them after a
+# download, before ONNX Runtime opens the first one, and refuses on a mismatch
+# (crates/kb-core/src/embed_digests.rs).
+#
+# A MODEL WITHOUT AN ENTRY IS NOT VERIFIED. kb-embedder says so on every start,
+# `kb model download` says so, and `just ci-selfcheck` lists it as PENDING.
+#
+# Do not write an entry by hand. Print it from a folder that holds the
+# downloaded models, then compare the .onnx value with the one the model's page
+# shows before you commit it:
+#
+#   python3 scripts/ci/model-digests.py print <models folder> [name ...] \
+#     >> crates/kb-core/model-digests.toml
+#
+# One entry:
+#
+#   [[model]]
+#   name = "bge-small-en-v1.5"            # the name kb uses
+#   repo = "Xenova/bge-small-en-v1.5"     # where the download comes from
+#   revision = "<40 hex>"                 # the commit a new download takes
+#   [model.files]                         # every file that is opened
+#   "config.json" = "<64 hex>"
+#   "onnx/model.onnx" = "<64 hex>"
+#   "special_tokens_map.json" = "<64 hex>"
+#   "tokenizer.json" = "<64 hex>"
+#   "tokenizer_config.json" = "<64 hex>"
+
+[[model]]
+name = "bge-small-en-v1.5"
+repo = "Xenova/bge-small-en-v1.5"
+revision = "ea104dacec62c0de699686887e3f920caeb4f3e3"
+[model.files]
+"config.json" = "fa73f90bf92c8cace1fbcb709626306f2bdbc9ea3e5b5f94b440df9b6aa56350"
+"onnx/model.onnx" = "828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35"
+"special_tokens_map.json" = "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+"tokenizer.json" = "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+"tokenizer_config.json" = "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3"
+
+[[model]]
+name = "bge-large-en-v1.5"
+repo = "Xenova/bge-large-en-v1.5"
+revision = "dfeef6070b90658e1b391a6940efdb0925c1de6f"
+[model.files]
+"config.json" = "7bd757258c7418221da95ff1853bae50ef5d1bee3e8c01a96611243a52aa7299"
+"onnx/model.onnx" = "69ed3f810d3b6d13f70dff9ca89966f39c0a0e877fb88211be7bcc070df2a2ce"
+"special_tokens_map.json" = "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+"tokenizer.json" = "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+"tokenizer_config.json" = "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3"
+
+[[model]]
+name = "bge-base-en-v1.5"
+repo = "Xenova/bge-base-en-v1.5"
+revision = "4d6cd88e18e51a5e020c2c305726d76ada9c03cf"
+[model.files]
+"config.json" = "d83c21fa7366994560727112ef0a31d8a2ec1c280c2a3e66326fdb877f64c91e"
+"onnx/model.onnx" = "9bc579acdba21c253c62a9bf866891355a63ffa3442b52c8a37d75b2ccb91848"
+"special_tokens_map.json" = "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+"tokenizer.json" = "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+"tokenizer_config.json" = "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3"
+
+[[model]]
+name = "jina-embeddings-v2-base-code"
+repo = "jinaai/jina-embeddings-v2-base-code"
+revision = "516f4baf13dec4ddddda8631e019b5737c8bc250"
+[model.files]
+"config.json" = "e426aa684c7f9a95c5f020aa855faf93a24f065f5fad0c9e17b124670cabdea6"
+"onnx/model.onnx" = "63363fc178428b74620c6f3780cbc7191883fa5c7f84c0945c45eb5c4256733b"
+"special_tokens_map.json" = "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+"tokenizer.json" = "b01c78a902aa4facb2f47f95449f48e2f7bbfea5d2472ee2f6ce92323c6f86e5"
+"tokenizer_config.json" = "f477aeb15ff9f78d3c1ddf2361d2b0b8b20cf55220f839f29a37f3a18efddd89"
+
+[[model]]
+name = "bge-reranker-base"
+repo = "BAAI/bge-reranker-base"
+revision = "2cfc18c9415c912f9d8155881c133215df768a70"
+[model.files]
+"config.json" = "289adf7ada1eb6b4afa7589a48a032d45a076cf2e46dcdb3b4cabc33be14f708"
+"onnx/model.onnx" = "15b9a8c3da82eddf263df571281166e00e9308fe19d077084b642ebfcaf06d2b"
+"special_tokens_map.json" = "d5469a60db23249c7f8945013d78df30b44b6bf686c6bb4740f4223f77b1b535"
+"tokenizer.json" = "9eb652ac4e40cc093272bbbe0f55d521cf67570060227109b5cdc20945a4489e"
+"tokenizer_config.json" = "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b"

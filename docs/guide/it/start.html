@@ -57,12 +57,13 @@ curl -fsSL https://raw.githubusercontent.com/nicolasacchi/kb/main/scripts/instal
 # Docker (both binaries + SPA + baked model)
 docker pull ghcr.io/nicolasacchi/kb
 # minimal run — mount config, state, and a corpus the container can see:
-docker run -d --name kb -p 4000:4000 \
+docker run -d --name kb --network host \
   -v "$PWD/config:/var/lib/kb/config:ro" \
   -v "$PWD/state:/var/lib/kb/state" \
   -v "$PWD/corpus:/corpus:ro" \
   ghcr.io/nicolasacchi/kb
-# Paths inside kb.toml must match container mounts; non-loopback clients need a token.</code></pre>
+# Paths inside kb.toml must match container mounts. The daemon listens on 127.0.0.1:4000 only;
+# for access from other machines, put a reverse proxy in front and set a token.</code></pre>
 
 <h3>Da sorgente</h3>
 <p>Servono <strong>rustc</strong> (fissato da <code>rust-toolchain.toml</code>), <strong>protoc</strong> e, opzionalmente, <strong>node 22+</strong> per il bundle web. Compilare i due package in invocazioni cargo <em>separate</em> così ONNX Runtime resta isolato all’embedder:</p>

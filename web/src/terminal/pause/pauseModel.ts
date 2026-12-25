@@ -9,10 +9,10 @@ import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate"
 import type { TermPauseVeto } from "../../api/generated/TermPauseVeto";
 import type { TermRow } from "../../api/terms";
 import type { HubRow } from "../hub/termHub";
-import { formatBytes, formatClock, formatIdle, pauseCopy } from "./pauseCopy";
+import { formatBytes, formatClock, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 
-/** The three words an ended row can be: calm, warning, neutral. */
-export type EndedKind = "paused" | "killed" | "ended";
+/** What an ended row can be: paused (calm), killed (a warning), restarted (the machine went, and it can come back), ended (neutral). */
+export type EndedKind = "paused" | "killed" | "restarted" | "ended";
 
 /** The kind of an ended row, or null when the row carries no `ended` fact. */
 export function endedKind(term: Pick<TermRow, "ended">): EndedKind | null {
@@ -24,6 +24,8 @@ export function endedKind(term: Pick<TermRow, "ended">): EndedKind | null {
       return "paused";
     case "oom_kill":
       return "killed";
+    case "host_restart":
+      return "restarted";
     default:
       return "ended";
   }
@@ -47,40 +49,40 @@ export function canStartFresh(term: Pick<TermRow, "ended">): boolean {
   return e !== undefined && e.resume.available === false && e.resume.unavailable !== "cwd_missing" && e.resume.cwd !== null && e.resume.cwd !== "";
 }
 
-/** The hub row's second line for a paused or killed row; null for any other row. */
-export function endedLine(term: Pick<TermRow, "ended">): string | null {
+/** The hub row's second line for a paused, a killed or a restarted row; null for any other row. */
+export function endedLine(term: Pick<TermRow, "ended">, nowMs: number): string | null {
   const e = term.ended;
   const k = endedKind(term);
   if (e === undefined || k === null) return null;
   if (k === "paused") return pauseCopy.pausedLine(formatClock(e.at_unix), formatIdle(e.idle_secs), formatBytes(e.freed_bytes_est));
   if (k === "killed") return pauseCopy.killedLine(formatClock(e.at_unix), formatBytes(e.memory?.peak_bytes ?? e.memory?.anon_bytes));
+  if (k === "restarted") return pauseCopy.restartedLine(formatWhen(e.at_unix, nowMs));
   return null;
-}
-
-/** The hub's accessible name for an ended row's state word. */
-export function endedWord(kind: EndedKind): string {
-  return kind === "paused" ? "paused" : kind === "killed" ? "stopped by the out-of-memory killer" : "ended";
 }
 
 export interface HubGroups {
   live: HubRow[];
   paused: HubRow[];
   killed: HubRow[];
+  /** They ran when the machine restarted. */
+  restarted: HubRow[];
   ended: HubRow[];
 }
 
 /**
- * Split ordered hub rows into the four groups, keeping each group's order. Live = anything not ended.
- * Group order on the page: Needs you / Running (live), Paused, Stopped by the out-of-memory killer, Ended.
+ * Split ordered hub rows into the groups, keeping each group's order. Live = anything not ended.
+ * Group order on the page: what a restart took, Needs you / Running (live), Paused, Stopped by the
+ * out-of-memory killer, Ended.
  */
 export function groupHub(rows: readonly HubRow[], isEnded: (r: HubRow) => boolean): HubGroups {
-  const out: HubGroups = { live: [], paused: [], killed: [], ended: [] };
+  const out: HubGroups = { live: [], paused: [], killed: [], restarted: [], ended: [] };
   for (const r of rows) {
     if (!isEnded(r)) out.live.push(r);
     else {
       const k = endedKind(r.term);
       if (k === "paused") out.paused.push(r);
       else if (k === "killed") out.killed.push(r);
+      else if (k === "restarted") out.restarted.push(r);
       else out.ended.push(r);
     }
   }
@@ -105,9 +107,9 @@ export function isPausingNow(term: Pick<TermRow, "pausing">): boolean {
   return term.pausing !== undefined && term.pausing.phase !== "planned";
 }
 
-/** Rows a "Resume all" would resume: paused, resumable, in the order shown. Killed rows are never swept in. */
-export function resumeAllTargets(paused: readonly HubRow[]): string[] {
-  return paused.filter((r) => canResume(r.term)).map((r) => r.term.id);
+/** Rows of one group that can come back, in the order shown: what "Resume all" and "Reopen all" act on. */
+export function resumeAllTargets(rows: readonly HubRow[]): string[] {
+  return rows.filter((r) => canResume(r.term)).map((r) => r.term.id);
 }
 
 /** "Resume all" is offered only while memory is calm, and only with at least two rows to resume. */

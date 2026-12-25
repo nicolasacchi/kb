@@ -19,7 +19,7 @@ default = []
 # reranking over IPC (see src/embed_ipc.rs). Keep `cargo {test,clippy}
 # --workspace --exclude kb-embedder` (the justfile default) so the feature
 # is not unified ON across the shared kb-core rlib.
-local-embedder = ["dep:fastembed"]
+local-embedder = ["dep:fastembed", "dep:hf-hub"]
 ts-export = ["dep:ts-rs"]
 
 [dependencies]
@@ -68,6 +68,8 @@ futures = { workspace = true }
 # is the standing decision: the old dlopen path deadlocked (macOS-era
 # finding); the static bundle also keeps the daemon ORT-free and portable.
 fastembed = { workspace = true, optional = true }
+# Same feature: fetches a pinned model revision for the sha256 check.
+hf-hub = { workspace = true, optional = true }
 
 # File watcher (notify + debouncer-full ≥0.7 for #711 dedup fix)
 notify = { workspace = true }
