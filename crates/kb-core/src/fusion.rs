@@ -1,8 +1,8 @@
 //! SQ2 — Rust-side hybrid fusion.
 //!
 //! The search path historically delegated hybrid ranking to lance's
-//! internal Reciprocal Rank Fusion (`Storage::hybrid_query` chains
-//! `.full_text_search().nearest_to()` and lance merges). That couples
+//! internal Reciprocal Rank Fusion (`Storage::hybrid_query` runs both
+//! searches and lancedb's reranker merges them). That couples
 //! two limits we want to break apart:
 //!
 //! 1. lance fetches each arm at only the final `limit`, so a document

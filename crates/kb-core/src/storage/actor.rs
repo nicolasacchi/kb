@@ -359,10 +359,9 @@ pub enum StorageMsg {
     RowKinds {
         reply: oneshot::Sender<Result<(u64, RowKinds)>>,
     },
-    /// GC-B2 — cumulative typed-decode skips (malformed batches dropped by
-    /// `batches_to_summaries`/`batches_to_embeddings`) since this kb's
-    /// `Storage` was opened. Observability for otherwise-silent result-set
-    /// shrinkage; surfaced in `/api/stats`.
+    /// GC-B2 — rows dropped because their batch could not be decoded, since
+    /// this kb's `Storage` was opened. Observability for otherwise-silent
+    /// result-set shrinkage; surfaced in `/api/stats`.
     DecodeSkipCount {
         reply: oneshot::Sender<Result<u64>>,
     },

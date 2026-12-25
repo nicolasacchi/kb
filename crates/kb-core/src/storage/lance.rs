@@ -19,7 +19,8 @@ use lance_index::scalar::{
 use lancedb::{
     connect,
     index::{vector::IvfPqIndexBuilder, Index, IndexType},
-    query::{ExecutableQuery, Query, QueryBase, Select},
+    query::{ExecutableQuery, HasQuery, Query, QueryBase, QueryExecutionOptions, Select},
+    rerankers::{rrf::RRFReranker, Reranker},
     table::{
         CompactionOptions, Duration, NaNVectorBehavior, NewColumnTransform, OptimizeAction,
         Table as LanceTable,
@@ -34,6 +35,11 @@ pub const TABLE_NAME: &str = "artifacts";
 
 /// SQ5 — sibling table holding per-passage embeddings (see `crate::chunk`).
 const CHUNK_TABLE_NAME: &str = "artifact_chunks";
+
+/// The columns lance computes for a ranked search: BM25 (higher is better) and
+/// the vector distance (lower is better). See [`select_ranked`].
+const BM25_SCORE: &str = "_score";
+const VECTOR_DISTANCE: &str = "_distance";
 
 /// FTS-indexed text columns. Topic 01 §B BM25 over title/body/headings/code/prompt.
 const FTS_COLUMNS: &[&str] = &["title", "body", "headings", "code", "prompt"];
@@ -477,33 +483,52 @@ pub struct Storage {
     decode_skips: DecodeSkipCounter,
 }
 
-/// GC-B2 — per-kb counter of typed-decode skips, bundled with a "have we
-/// warned yet" latch. The raw count is always bumped (surfaced via
-/// `Storage::decode_skip_count` as `decode_skips` in `/api/stats`); the WARN
-/// fires only once per `Storage` instance (i.e. once per kb per process
-/// lifetime, since a kb's `Storage` is opened once at boot/restart) so a
-/// burst of malformed batches doesn't spam the log per-batch.
+/// GC-B2 — per-kb counter of the rows a typed decode had to drop, bundled
+/// with a "have we warned yet" latch. The raw count is always bumped
+/// (surfaced via `Storage::decode_skip_count` as `decode_skips` in
+/// `/api/stats`); the WARN fires only once per `Storage` instance (i.e. once
+/// per kb per process lifetime, since a kb's `Storage` is opened once at
+/// boot/restart) so a burst of malformed batches doesn't spam the log
+/// per-batch.
 #[derive(Debug, Default)]
 struct DecodeSkipCounter {
+    /// Named in the WARN: a federated read asks many corpora at once.
+    corpus: String,
     count: std::sync::atomic::AtomicU64,
     warned: std::sync::atomic::AtomicBool,
 }
 
 impl DecodeSkipCounter {
-    /// Bump the counter and, the first time it goes nonzero for this
-    /// instance, log one WARN carrying `detail` (the specific decode
-    /// failure). Every subsequent skip is counted silently.
-    fn note(&self, detail: &str) {
+    fn new(corpus: String) -> Self {
+        Self {
+            corpus,
+            ..Self::default()
+        }
+    }
+
+    /// Count `rows` dropped rows and, the first time for this instance, log
+    /// one WARN carrying `detail` (the specific decode failure). Every
+    /// subsequent skip is counted silently.
+    fn note(&self, rows: usize, detail: &str) {
         use std::sync::atomic::Ordering;
-        self.count.fetch_add(1, Ordering::Relaxed);
+        self.count.fetch_add(rows as u64, Ordering::Relaxed);
         if !self.warned.swap(true, Ordering::Relaxed) {
             tracing::warn!(
-                "typed arrow decode: first row/batch decode skip observed for this kb \
-                 this process lifetime ({detail}); further skips are counted but not \
-                 logged individually — see decode_skips in this kb's /api/stats",
+                kb = %self.corpus,
+                "typed arrow decode: rows are missing from a result ({detail}); further \
+                 skips of this kb are counted but not logged, see decode_skips in /api/stats",
             );
         }
     }
+}
+
+/// The corpus a table directory belongs to: kb keeps it at `<state>/<kb>/lance`.
+fn corpus_of(path: &Path) -> String {
+    path.parent()
+        .and_then(Path::file_name)
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl Storage {
@@ -590,8 +615,9 @@ impl Storage {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// GC-B2 — number of typed-decode skips (malformed/short-column batches
-    /// dropped by `batches_to_summaries`/`batches_to_embeddings`) since open.
+    /// GC-B2 — number of rows dropped since open because their batch could not
+    /// be decoded (a required column missing or of another type). A batch
+    /// without rows drops nothing and is not counted.
     /// Observability for otherwise-silent result-set shrinkage.
     pub fn decode_skip_count(&self) -> u64 {
         self.decode_skips
@@ -979,7 +1005,7 @@ impl Storage {
             chunk_table,
             chunk_vector_needs_build: std::sync::atomic::AtomicBool::new(false),
             chunk_vector_build_count: std::sync::atomic::AtomicU64::new(0),
-            decode_skips: DecodeSkipCounter::default(),
+            decode_skips: DecodeSkipCounter::new(corpus_of(path)),
         };
         if let Err(e) = storage.ensure_fts_index().await {
             // The index update creates the missing entries too, so a corpus
@@ -1907,10 +1933,8 @@ impl Storage {
         limit: u32,
         rows: RowFilter,
     ) -> Result<Vec<DocSummary>> {
-        let stream = self
-            .rows_query(rows)
-            .full_text_search(query)
-            .select(Select::columns(Self::SEARCH_PROJECTION))
+        let query = self.rows_query(rows).full_text_search(query);
+        let stream = select_ranked(query, Self::SEARCH_PROJECTION, BM25_SCORE)
             .limit(limit as usize)
             .execute()
             .await
@@ -2044,12 +2068,12 @@ impl Storage {
         // caller re-checks.
         let mut projection: Vec<&str> = Self::SEARCH_PROJECTION.to_vec();
         projection.push("body");
-        let stream = self
+        let query = self
             .table
             .query()
             .full_text_search(FullTextSearchQuery::new_query(fts_query))
-            .only_if(crate::boundary_search::hidden_category_filter())
-            .select(Select::columns(&projection))
+            .only_if(crate::boundary_search::hidden_category_filter());
+        let stream = select_ranked(query, &projection, BM25_SCORE)
             .limit(limit as usize)
             .execute()
             .await
@@ -2065,11 +2089,12 @@ impl Storage {
         let mut text: std::collections::HashMap<String, [String; 2]> =
             std::collections::HashMap::new();
         for batch in &batches {
-            let col = |name: &str| string_column(batch, name);
-            let (Some(ids), Some(title), Some(body)) = (col("id"), col("title"), col("body"))
-            else {
-                self.decode_skips
-                    .note("boundary_candidates: a batch is missing a text column; skipping it");
+            let Some([ids, title, body]) = required_strings(
+                batch,
+                ["id", "title", "body"],
+                "boundary_candidates",
+                &self.decode_skips,
+            ) else {
                 continue;
             };
             for i in 0..batch.num_rows() {
@@ -2521,11 +2546,11 @@ impl Storage {
         if self.count_rows().await? == 0 {
             return Ok(Vec::new());
         }
-        let stream = self
+        let query = self
             .rows_query(rows)
             .nearest_to(query_vec.to_vec())
-            .map_err(|e| crate::Error::Storage(format!("lance nearest_to: {e}")))?
-            .select(Select::columns(Self::SEARCH_PROJECTION))
+            .map_err(|e| crate::Error::Storage(format!("lance nearest_to: {e}")))?;
+        let stream = select_ranked(query, Self::SEARCH_PROJECTION, VECTOR_DISTANCE)
             .limit(limit as usize)
             .execute()
             .await
@@ -2545,8 +2570,8 @@ impl Storage {
     }
 
     /// Hybrid query: BM25 over text columns + vector over the embedding
-    /// column, fused via lance's RRF (k=60 default per topic 01 §Decisions).
-    /// Both signals run; lance handles the merge.
+    /// column, fused via lancedb's RRF (k=60 default per topic 01 §Decisions).
+    /// Both signals run; lancedb's reranker handles the merge.
     pub async fn hybrid_query(
         &self,
         q: &str,
@@ -2571,26 +2596,39 @@ impl Storage {
         if self.count_rows().await? == 0 {
             return Ok(Vec::new());
         }
-        let stream = self
+        // The two searches run here and not as one lancedb hybrid query. That
+        // one shares a projection between them, so neither can name its own
+        // score column; it fails when only the text search matched; and when
+        // neither matched it answers with a batch that lacks every column.
+        let text = self
             .rows_query(rows)
-            .full_text_search(FullTextSearchQuery::new(q.into()))
-            .nearest_to(query_vec.to_vec())
-            .map_err(|e| crate::Error::Storage(format!("lance hybrid nearest_to: {e}")))?
-            .select(Select::columns(Self::SEARCH_PROJECTION))
+            .full_text_search(FullTextSearchQuery::new(q.into()));
+        let text = select_ranked(text, Self::SEARCH_PROJECTION, BM25_SCORE)
             .limit(limit as usize)
-            .execute()
+            .with_row_id();
+        let vector = self
+            .rows_query(rows)
+            .nearest_to(query_vec.to_vec())
+            .map_err(|e| crate::Error::Storage(format!("lance hybrid nearest_to: {e}")))?;
+        let vector = select_ranked(vector, Self::SEARCH_PROJECTION, VECTOR_DISTANCE)
+            .limit(limit as usize)
+            .with_row_id();
+        // Boxed: two query plans are a large future to keep inline.
+        let (text, vector) = futures::future::try_join(
+            Box::pin(collect_hybrid_arm(text)),
+            Box::pin(collect_hybrid_arm(vector)),
+        )
+        .await?;
+        let fused = RRFReranker::default()
+            .rerank_hybrid(q, vector, text)
             .await
-            .map_err(|e| crate::Error::Storage(format!("lance hybrid query: {e}")))?;
-
-        let batches: Vec<_> = stream
-            .try_collect()
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+            .map_err(|e| crate::Error::Storage(format!("lance hybrid rerank: {e}")))?;
+        let fused = fused.slice(0, fused.num_rows().min(limit as usize));
 
         // GC-B1 — same tie-break as the two single-signal arms above; the
         // `rrf_fuse` (kb-core::fusion) tie-break relies on deterministic
         // arm order, so this arm must itself be canonical on ties.
-        let mut hits = batches_to_summaries(&batches, &self.decode_skips);
+        let mut hits = batches_to_summaries(&[fused], &self.decode_skips);
         rank_sort(&mut hits);
         Ok(hits)
     }
@@ -2709,12 +2747,12 @@ impl Storage {
         {
             return Ok(Vec::new());
         }
-        let stream = self
+        let query = self
             .chunk_table
             .query()
             .nearest_to(query_vec.to_vec())
-            .map_err(|e| crate::Error::Storage(format!("lance chunk nearest_to: {e}")))?
-            .select(Select::columns(&["doc_id"]))
+            .map_err(|e| crate::Error::Storage(format!("lance chunk nearest_to: {e}")))?;
+        let stream = select_ranked(query, &["doc_id"], VECTOR_DISTANCE)
             .limit(over_fetch as usize)
             .execute()
             .await
@@ -2730,22 +2768,21 @@ impl Storage {
         for batch in &batches {
             // R1b — typed decode: a missing/drifted `doc_id` column used to
             // `.unwrap().as_string()`-panic on the storage-actor task. This fn
-            // returns Result, so surface it as a storage error instead.
-            let Some(doc_ids) = batch
-                .column_by_name("doc_id")
-                .and_then(|c| c.as_any().downcast_ref::<arrow::array::StringArray>())
-            else {
+            // returns Result, so surface it as a storage error instead. The
+            // same for the distance: without it every passage would rank equal.
+            let dists = batch
+                .column_by_name(VECTOR_DISTANCE)
+                .and_then(|c| c.as_any().downcast_ref::<arrow::array::Float32Array>());
+            let (Some(doc_ids), Some(dists)) = (string_column(batch, "doc_id"), dists) else {
                 return Err(crate::Error::Storage(
-                    "lance chunk_vector_query: `doc_id` column missing or not a string array"
+                    "lance chunk_vector_query: `doc_id` or `_distance` column missing or of \
+                     another type"
                         .into(),
                 ));
             };
-            let dists = batch
-                .column_by_name("_distance")
-                .and_then(|c| c.as_any().downcast_ref::<arrow::array::Float32Array>());
             for i in 0..batch.num_rows() {
                 let id = doc_ids.value(i).to_string();
-                let dist = dists.map(|d| d.value(i)).unwrap_or(0.0);
+                let dist = dists.value(i);
                 match pos.get(&id) {
                     Some(&p) => {
                         if dist < best[p].1 {
@@ -3474,11 +3511,12 @@ impl Storage {
             .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
         let mut rows = Vec::new();
         for batch in &batches {
-            let col = |name: &str| string_column(batch, name);
-            let (Some(ids), Some(paths), Some(titles)) = (col("id"), col("path"), col("title"))
-            else {
-                self.decode_skips
-                    .note("list_link_names: a batch is missing a string column; skipping it");
+            let Some([ids, paths, titles]) = required_strings(
+                batch,
+                ["id", "path", "title"],
+                "list_link_names",
+                &self.decode_skips,
+            ) else {
                 continue;
             };
             let indexed_at = batch
@@ -4386,7 +4424,7 @@ impl Storage {
     /// bounded heap (`NewestSelector`): no `Vec<DocSummary>` and never more
     /// than `cap + 1` rows live at once.
     pub async fn list_newest_by_category(&self, category: &str, cap: usize) -> Result<NewestRows> {
-        use arrow::array::{Int64Array, StringArray};
+        use arrow::array::Int64Array;
         let mut stream = self
             .table
             .query()
@@ -4401,18 +4439,12 @@ impl Storage {
             .await
             .map_err(|e| crate::Error::Storage(format!("lance stream next: {e}")))?
         {
-            let (Some(ids), Some(paths)) = (
-                batch
-                    .column_by_name("id")
-                    .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
-                batch
-                    .column_by_name("path")
-                    .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
+            let Some([ids, paths]) = required_strings(
+                &batch,
+                ["id", "path"],
+                "list_newest_by_category",
+                &self.decode_skips,
             ) else {
-                self.decode_skips.note(
-                    "list_newest_by_category: a batch is missing the id/path string \
-                     column or one drifted type; skipping the batch",
-                );
                 continue;
             };
             let mtime = batch
@@ -4590,11 +4622,85 @@ fn string_column<'a>(
     batch.column_by_name(name)?.as_string_opt::<i32>()
 }
 
+/// The required `Utf8` columns of `batch`, in the order of `names`. `None`
+/// when `reader` must pass the batch over: it has no rows, so nothing is lost
+/// whatever its columns are, or a column cannot be read, which `skips` counts
+/// and logs.
+fn required_strings<'a, const N: usize>(
+    batch: &'a arrow::record_batch::RecordBatch,
+    names: [&str; N],
+    reader: &str,
+    skips: &DecodeSkipCounter,
+) -> Option<[&'a arrow::array::StringArray; N]> {
+    let rows = batch.num_rows();
+    if rows == 0 {
+        return None;
+    }
+    let columns: Vec<_> = names
+        .iter()
+        .filter_map(|name| string_column(batch, name))
+        .collect();
+    if let Ok(columns) = <[&arrow::array::StringArray; N]>::try_from(columns) {
+        return Some(columns);
+    }
+    let faults: Vec<String> = names
+        .iter()
+        .filter(|name| string_column(batch, name).is_none())
+        .map(|name| column_fault(batch, name, "Utf8"))
+        .collect();
+    skips.note(
+        rows,
+        &format!("{reader}: {rows} rows dropped, {}", faults.join(", ")),
+    );
+    None
+}
+
+/// Why column `name` of `batch` cannot be read as `expected`.
+fn column_fault(batch: &arrow::record_batch::RecordBatch, name: &str, expected: &str) -> String {
+    match batch.column_by_name(name) {
+        Some(column) => format!("column `{name}` is {}, not {expected}", column.data_type()),
+        None => format!("column `{name}` ({expected}) is missing"),
+    }
+}
+
+/// Select `columns` and, by name, the column lance computes for a ranked
+/// search. Today lance also adds that column unasked, with a warning for each
+/// search, and says it will stop: a hit would then silently have no score.
+fn select_ranked<Q: HasQuery>(query: Q, columns: &[&str], score: &str) -> Q {
+    let mut projection = columns.to_vec();
+    projection.push(score);
+    let mut query = query.select(Select::columns(&projection));
+    query.mut_query().disable_scoring_autoprojection = true;
+    query
+}
+
+/// Run one search of a hybrid query into a single batch. A search that matched
+/// nothing gives a batch without rows that still has every column, which the
+/// reranker needs.
+async fn collect_hybrid_arm(
+    query: impl ExecutableQuery,
+) -> Result<arrow::record_batch::RecordBatch> {
+    let mut options = QueryExecutionOptions::default();
+    // No cap: the batches are joined again below.
+    options.max_batch_length = 0;
+    let stream = query
+        .execute_with_options(options)
+        .await
+        .map_err(|e| crate::Error::Storage(format!("lance hybrid query: {e}")))?;
+    let schema = stream.schema();
+    let batches: Vec<arrow::record_batch::RecordBatch> = stream
+        .try_collect()
+        .await
+        .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+    arrow::compute::concat_batches(&schema, &batches)
+        .map_err(|e| crate::Error::Storage(format!("lance hybrid concat: {e}")))
+}
+
 fn batches_to_summaries(
     batches: &[arrow::record_batch::RecordBatch],
     skips: &DecodeSkipCounter,
 ) -> Vec<DocSummary> {
-    use arrow::array::{Float32Array, Int16Array, Int64Array, StringArray, UInt32Array};
+    use arrow::array::{Float32Array, Int16Array, Int64Array, UInt32Array};
     let mut hits = Vec::new();
     for batch in batches {
         // R1b — typed decode of the four REQUIRED string columns. Previously a
@@ -4603,24 +4709,12 @@ fn batches_to_summaries(
         // summarizer (returns a plain Vec), so a malformed batch is skipped with
         // a warn rather than aborting the whole read — matching the tolerant
         // opt-in idiom the rest of this fn already uses for optional columns.
-        let (Some(ids), Some(titles), Some(paths), Some(categories)) = (
-            batch
-                .column_by_name("id")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
-            batch
-                .column_by_name("title")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
-            batch
-                .column_by_name("path")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
-            batch
-                .column_by_name("kb_category")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
+        let Some([ids, titles, paths, categories]) = required_strings(
+            batch,
+            ["id", "title", "path", "kb_category"],
+            "batches_to_summaries",
+            skips,
         ) else {
-            skips.note(
-                "batches_to_summaries: a batch is missing a required string column \
-                 (id/title/path/kb_category) or one drifted type; skipping the batch",
-            );
             continue;
         };
         // Atlas columns may be absent (caller didn't ask) — handle both.
@@ -4749,20 +4843,19 @@ fn batches_to_summaries(
         let task_totals = batch
             .column_by_name("task_total")
             .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-        // SQ1 — relevance score columns. lance auto-projects `_score`
-        // (BM25, higher=better) and `_distance` (vector cosine,
-        // lower=better) on the respective arms even under an explicit
-        // Select; the combined hybrid path yields `_relevance_score`
-        // (higher=better). All opt-in: absent on list/gallery
-        // projections, so `score` stays None there.
+        // SQ1 — relevance score columns. `select_ranked` asks for `_score`
+        // (BM25, higher=better) or `_distance` (vector, lower=better) on
+        // the respective arms; the combined hybrid path yields
+        // `_relevance_score` (higher=better). All opt-in: absent on
+        // list/gallery projections, so `score` stays None there.
         let relevance_score = batch
             .column_by_name("_relevance_score")
             .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
         let bm25_score = batch
-            .column_by_name("_score")
+            .column_by_name(BM25_SCORE)
             .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
         let vec_distance = batch
-            .column_by_name("_distance")
+            .column_by_name(VECTOR_DISTANCE)
             .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
 
         for i in 0..batch.num_rows() {
@@ -4871,30 +4964,25 @@ fn batches_to_embeddings(
     batches: &[arrow::record_batch::RecordBatch],
     skips: &DecodeSkipCounter,
 ) -> Vec<EmbeddingPair> {
-    use arrow::array::{FixedSizeListArray, Float32Array, StringArray};
+    use arrow::array::{FixedSizeListArray, Float32Array};
     let mut out = Vec::new();
     for batch in batches {
-        // R1b — typed decode of the required `id` column. Infallible collector
-        // (returns a plain Vec), so skip a malformed batch with a warn, matching
-        // the let-else `continue` idiom the embedding column below already uses.
-        let Some(ids) = batch
-            .column_by_name("id")
-            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-        else {
+        // R1b — typed decode of the required columns. Infallible collector
+        // (returns a plain Vec), so skip a malformed batch with a warn.
+        let Some([ids]) = required_strings(batch, ["id"], "batches_to_embeddings", skips) else {
+            continue;
+        };
+        let emb = batch
+            .column_by_name("embedding")
+            .and_then(|c| c.as_any().downcast_ref::<FixedSizeListArray>());
+        let floats = emb.and_then(|e| e.values().as_any().downcast_ref::<Float32Array>());
+        let (Some(emb), Some(floats)) = (emb, floats) else {
+            let rows = batch.num_rows();
+            let fault = column_fault(batch, "embedding", "a list of Float32");
             skips.note(
-                "batches_to_embeddings: batch missing the required `id` string column \
-                 or it drifted type; skipping the batch",
+                rows,
+                &format!("batches_to_embeddings: {rows} rows dropped, {fault}"),
             );
-            continue;
-        };
-        let Some(emb_col) = batch.column_by_name("embedding") else {
-            continue;
-        };
-        let Some(emb) = emb_col.as_any().downcast_ref::<FixedSizeListArray>() else {
-            continue;
-        };
-        let value_arr = emb.values();
-        let Some(floats) = value_arr.as_any().downcast_ref::<Float32Array>() else {
             continue;
         };
         let value_len = emb.value_length() as usize;
@@ -5955,7 +6043,11 @@ mod tests {
         let hits = s.chunk_vector_query(&v1, 50, 10).await.unwrap();
         assert!(!hits.is_empty(), "chunk query returned no hits");
         assert_eq!(hits[0].id, "d1", "nearest chunk's doc should rank first");
-        assert!(hits[0].score.is_some(), "chunk hit should carry a score");
+        // Squared L2: 0 to its own vector, 2 to an orthogonal unit vector.
+        let scores: Vec<f32> = hits.iter().map(|h| h.score.unwrap()).collect();
+        assert_eq!(scores.len(), 2);
+        assert!((scores[0] - 1.0).abs() < 1e-6, "{scores:?}");
+        assert!((scores[1] - 1.0 / 3.0).abs() < 1e-6, "{scores:?}");
     }
 
     // SC2 (verify) — `finish_indexed_doc` calls `upsert_chunks` once PER
@@ -7120,6 +7212,123 @@ mod tests {
         assert_eq!(hits[0].id, "a");
     }
 
+    /// The searches kb runs itself rank and score like lancedb's own hybrid
+    /// query, also when the limit cuts the fused list.
+    #[tokio::test]
+    async fn hybrid_query_equals_the_hybrid_query_of_lancedb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let exact = doc_with_embedding("exact", "Borrow Checker", "lifetime conflicts");
+        let mut docs = vec![exact];
+        for i in 0..12 {
+            // Every second one matches the text search, each a bit less.
+            let word = if i % 2 == 0 { "borrow" } else { "closure" };
+            let body = format!("{word} {}", "filler ".repeat(i + 1));
+            docs.push(doc_with_embedding(&format!("d{i}"), "Notes", &body));
+        }
+        s.upsert_docs(&docs).await.unwrap();
+        s.update_fts_index().await.unwrap();
+
+        let q = toy_embed("Borrow Checker lifetime conflicts");
+        for limit in [3u32, 50] {
+            let stream = s
+                .table
+                .query()
+                .full_text_search(FullTextSearchQuery::new("borrow".into()))
+                .nearest_to(q.clone())
+                .unwrap()
+                .select(Select::columns(Storage::SEARCH_PROJECTION))
+                .limit(limit as usize)
+                .execute()
+                .await
+                .unwrap();
+            let batches: Vec<_> = stream.try_collect().await.unwrap();
+            let mut want = batches_to_summaries(&batches, &s.decode_skips);
+            rank_sort(&mut want);
+            assert_eq!(want.len(), docs.len().min(limit as usize));
+
+            let got = s.hybrid_query("borrow", &q, limit).await.unwrap();
+            assert_eq!(got, want, "limit {limit}");
+            assert_eq!(got[0].id, "exact");
+        }
+    }
+
+    /// Documents that have no embedding yet are found by their text.
+    #[tokio::test]
+    async fn hybrid_query_finds_text_matches_when_no_row_has_an_embedding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[
+            fixture_doc("a", "Borrow Checker", "lifetime conflicts"),
+            fixture_doc("b", "Cost of Abstraction", "iterators and closures"),
+        ])
+        .await
+        .unwrap();
+        s.update_fts_index().await.unwrap();
+
+        let hits = s
+            .hybrid_query("borrow", &toy_embed("borrow"), 5)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "a");
+        assert_eq!(hits[0].score, Some(1.0 / 60.0));
+    }
+
+    /// A corpus where neither search matches a row has no hits and lost none.
+    #[tokio::test]
+    async fn hybrid_query_without_any_match_counts_no_dropped_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[doc_with_embedding("a", "Borrow Checker", "lifetimes")])
+            .await
+            .unwrap();
+        s.update_fts_index().await.unwrap();
+
+        let q = toy_embed("borrow");
+        let hits = s
+            .hybrid_query_in("borrow", &q, 5, RowFilter::Transcripts)
+            .await
+            .unwrap();
+        assert!(hits.is_empty());
+        assert_eq!(s.decode_skip_count(), 0);
+    }
+
+    /// lance gives a score only to a search that asks for it, and a hit
+    /// without one still looks like a normal hit.
+    #[tokio::test]
+    async fn every_ranked_query_carries_its_score() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[
+            doc_with_embedding("a", "Borrow Checker", "lifetime conflicts"),
+            doc_with_embedding("b", "Field Guide", "borrow once, then many more words"),
+        ])
+        .await
+        .unwrap();
+        s.update_fts_index().await.unwrap();
+
+        let scores = |hits: Vec<DocSummary>| -> Vec<f32> {
+            assert_eq!(hits.len(), 2);
+            hits.iter().map(|h| h.score.expect("a score")).collect()
+        };
+        let q = toy_embed("Borrow Checker lifetime conflicts");
+
+        let bm25 = scores(s.bm25_query("borrow", 5, false).await.unwrap());
+        assert!(bm25[0] > bm25[1] && bm25[1] > 0.0, "{bm25:?}");
+        let fuzzy = scores(s.bm25_query("borow", 5, true).await.unwrap());
+        assert!(fuzzy[1] > 0.0, "{fuzzy:?}");
+        let boundary = s.boundary_candidates("borrow", 5).await.unwrap();
+        let boundary = scores(boundary.into_iter().map(|c| c.summary).collect());
+        assert!(boundary[1] > 0.0, "{boundary:?}");
+        let vector = scores(s.vector_query(&q, 5).await.unwrap());
+        assert!((vector[0] - 1.0).abs() < 1e-4, "distance 0: {vector:?}");
+        assert!(vector[1] < 0.9, "{vector:?}");
+        let hybrid = scores(s.hybrid_query("borrow", &q, 5).await.unwrap());
+        assert!((hybrid[0] - 2.0 / 60.0).abs() < 1e-6, "{hybrid:?}");
+        assert!(hybrid[1] < hybrid[0], "{hybrid:?}");
+    }
+
     #[tokio::test]
     async fn update_vector_index_tolerates_empty() {
         let tmp = tempfile::tempdir().unwrap();
@@ -8117,11 +8326,54 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_without_rows_is_no_decode_skip() {
+        let skips = DecodeSkipCounter::default();
+        let empty = [malformed_batch().slice(0, 0)];
+        assert!(batches_to_summaries(&empty, &skips).is_empty());
+        assert!(batches_to_embeddings(&empty, &skips).is_empty());
+        assert_eq!(skips.count.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(!skips.warned.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// The count is in rows, and the text tells a missing column from one of
+    /// another type.
+    #[test]
+    fn a_decode_skip_counts_the_rows_and_names_the_column() {
+        use arrow::array::{ArrayRef, Int64Array, StringArray};
+        let ids: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "c"]));
+        let titles: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
+        let batch =
+            arrow::record_batch::RecordBatch::try_from_iter([("id", ids), ("title", titles)])
+                .unwrap();
+        assert_eq!(
+            column_fault(&batch, "title", "Utf8"),
+            "column `title` is Int64, not Utf8"
+        );
+        assert_eq!(
+            column_fault(&batch, "path", "Utf8"),
+            "column `path` (Utf8) is missing"
+        );
+
+        let skips = DecodeSkipCounter::default();
+        assert!(batches_to_summaries(std::slice::from_ref(&batch), &skips).is_empty());
+        assert_eq!(skips.count.load(std::sync::atomic::Ordering::Relaxed), 3);
+        // Readable ids, but no vectors: these rows are lost too.
+        assert!(batches_to_embeddings(&[batch], &skips).is_empty());
+        assert_eq!(skips.count.load(std::sync::atomic::Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn the_corpus_is_named_by_the_directory_above_the_table() {
+        assert_eq!(corpus_of(Path::new("/state/notes/lance")), "notes");
+        assert_eq!(corpus_of(Path::new("/")), "/");
+    }
+
+    #[test]
     fn decode_skip_counter_warns_once_but_counts_every_skip() {
         use std::sync::atomic::Ordering;
         let skips = DecodeSkipCounter::default();
         assert!(!skips.warned.load(Ordering::Relaxed));
-        skips.note("first skip");
+        skips.note(1, "first skip");
         assert_eq!(skips.count.load(Ordering::Relaxed), 1);
         assert!(
             skips.warned.load(Ordering::Relaxed),
@@ -8131,8 +8383,8 @@ mod tests {
         // just stays flipped (no re-warn, but this test only proves the
         // counter — the "only one WARN emitted" half is a log side-effect
         // this unit test doesn't capture).
-        skips.note("second skip");
-        skips.note("third skip");
+        skips.note(1, "second skip");
+        skips.note(1, "third skip");
         assert_eq!(skips.count.load(Ordering::Relaxed), 3);
     }
 
@@ -8143,10 +8395,12 @@ mod tests {
         // malformed yet, so it starts at 0; bumping the internal counter
         // (as the two skip sites above do) is reflected immediately.
         let tmp = tempfile::tempdir().unwrap();
-        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let lance = tmp.path().join("notes").join("lance");
+        let s = Storage::open(&lance, None).await.unwrap();
+        assert_eq!(s.decode_skips.corpus, "notes", "the log line names it");
         assert_eq!(s.decode_skip_count(), 0);
-        s.decode_skips.note("synthetic test skip");
-        assert_eq!(s.decode_skip_count(), 1);
+        s.decode_skips.note(2, "synthetic test skip");
+        assert_eq!(s.decode_skip_count(), 2);
     }
 
     /// GC-B7 — `compact_all` (production defaults) never physically reclaims
