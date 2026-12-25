@@ -97,6 +97,13 @@
   min-width: 0;
 }
 
+/* "Since you left" loads out of sight while the story is gathered; it is no box of its own. */
+.kb-fp__slot {
+  display: contents;
+}
+.kb-fp__slot[hidden] {
+  display: none;
+}
 .kb-fp__lead {
   padding-bottom: 22px;
   border-bottom: 1px solid var(--rule);
@@ -128,6 +135,11 @@
 }
 .kb-fp__lead-dek {
   margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   max-width: 68ch;
   font-family: var(--font-serif);
   font-size: var(--fs-lg);
@@ -164,6 +176,9 @@
 }
 .kb-fp__feature-kicker {
   margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   letter-spacing: 0.05em;

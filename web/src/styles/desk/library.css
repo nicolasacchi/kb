@@ -103,6 +103,15 @@
   }
 }
 
+/* In a narrow window the bar needs two rows as soon as it has a count: it takes both from the start, so nothing below it
+   moves when the count arrives. A view without a sort (the map) fits one row. */
+@media (min-width: 861px) and (max-width: 1099px) {
+  :root:root .kb-gallery-viewbar .kb-viewbar:has(.sort-control) .kb-viewbar__lead {
+    flex: 1 1 100%;
+    min-height: 24px;
+  }
+}
+
 /* The bar is one row down to 1100 px; below that (a narrow desktop window) it may wrap rather than clip a control. */
 @media (min-width: 1100px) {
   :root:root .kb-gallery-viewbar .kb-viewbar {

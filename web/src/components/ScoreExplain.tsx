@@ -35,10 +35,8 @@ export type ScoreExplainProps = {
   footnote?: string;
   format?: (n: number) => string;
   className?: string;
-  /** render the trigger as a span[role=button] instead of a real <button> —
-   *  required when the chip sits INSIDE an anchor (search cards are one big
-   *  <Link>; button-in-anchor is invalid HTML). Keyboard: Enter/Space. */
-  inline?: boolean;
+  /** -1 keeps the chip out of the Tab order (a long list that is one tab stop). */
+  tabIndex?: number;
   children: React.ReactNode;
 };
 
@@ -65,7 +63,7 @@ export function ScoreExplain({
   footnote,
   format = fmtScore,
   className,
-  inline = false,
+  tabIndex,
   children,
 }: ScoreExplainProps) {
   const [open, setOpen] = useState(false);
@@ -143,26 +141,9 @@ export function ScoreExplain({
 
   return (
     <span className={`kb-scx${className ? ` ${className}` : ""}`}>
-      {inline ? (
-        <span
-          ref={btnRef as unknown as React.Ref<HTMLSpanElement>}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              toggle(e as unknown as React.MouseEvent);
-            }
-          }}
-          {...triggerProps}
-        >
-          {children}
-        </span>
-      ) : (
-        <button ref={btnRef} type="button" {...triggerProps}>
-          {children}
-        </button>
-      )}
+      <button ref={btnRef} type="button" tabIndex={tabIndex} {...triggerProps}>
+        {children}
+      </button>
       <div
         ref={popRef}
         id={id}

@@ -1269,8 +1269,7 @@
    Shares the fixed-height .kb-card shell; swaps the generic title/excerpt/
    word-tape for the readable session record (folder · prompt · counts). */
 .kb-card__sfolder {
-  color: var(--accent);
-  opacity: 0.85;
+  color: var(--ink-mute);
 }
 .kb-card__stitle {
   font-size: var(--fs-lg);
@@ -1329,7 +1328,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 9ch;
-  opacity: 0.8;
+  color: var(--ink-mute);
 }
 .kb-card__sfoot .kb-card__age {
   margin-left: 0;
@@ -1344,16 +1343,17 @@
 .kb-card__shusk {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  opacity: 0.6;
+  color: var(--ink-mute);
 }
 /* R4/S7 — a trivial husk stays IN the gallery (truth over hiding) but reads
-   as visually secondary: dim the whole card, same contract as the sessions-
-   list row's `.kb-ses__row--husk`. */
+   as secondary: a quieter title and a flat, dashed card. Never opacity: that
+   takes its text below the contrast one can read. */
 .kb-card--husk {
-  opacity: 0.6;
+  border-style: dashed;
+  box-shadow: none;
 }
-.kb-card--husk:hover {
-  opacity: 0.85;
+.kb-card--husk .kb-card__stitle {
+  color: var(--ink-mute);
 }
 
 .kb-card__age {

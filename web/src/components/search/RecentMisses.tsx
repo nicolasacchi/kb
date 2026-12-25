@@ -28,7 +28,7 @@ export default function RecentMisses({ kb, onRetry }: RecentMissesProps) {
   if (groups.length === 0) return null;
   return (
     <div className="kb-zero-memory" role="group" aria-label="recent misses">
-      <div className="kb-zero-memory__h">recent misses</div>
+      <h2 className="kb-zero-memory__h">Found nothing lately</h2>
       <div className="kb-zero-memory__chips">
         {groups.map((g) => (
           <button

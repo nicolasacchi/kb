@@ -69,6 +69,17 @@ const head = (title: string) =>
     (b) => b.querySelector(".kb-disclosure__title")?.textContent === title,
   )!;
 
+describe("Sidebar before its lists are here", () => {
+  it("keeps their room instead of claiming there are none", async () => {
+    api.tags = [];
+    mount();
+    expect(document.body.textContent).not.toContain("no tags yet");
+    expect(document.querySelectorAll('[aria-label^="Loading "]').length).toBeGreaterThan(0);
+    // Once the daemon said so, it is said.
+    await waitFor(() => expect(document.body.textContent).toContain("no tags yet"));
+  });
+});
+
 describe("Sidebar facet rows", () => {
   it("category rows have the same dot / name / count structure as tag rows, with the full value as the name", async () => {
     mount();

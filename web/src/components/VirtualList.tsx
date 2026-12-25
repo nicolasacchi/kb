@@ -7,13 +7,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { Icon } from "@kb/ui/icons";
 import ListRow from "./ListRow";
 import type { DocSummary } from "../api/client";
 import { useUrl } from "../hooks/useUrl";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { usePageVirtualizer } from "../hooks/usePageVirtualizer";
+import { followCursor, tabStopIndex } from "../lib/cursorFocus";
 import { useCodeRefCounts } from "../hooks/useCodeRefs";
 import { galleryRefCount } from "../lib/codeRefCounts";
 import { parseSortParams } from "../lib/sort";
@@ -29,8 +30,8 @@ import {
   type ListColumnId,
 } from "../lib/listColumns";
 
-// S-milestone S5 — virtualised list rendering. Mirrors VirtualGrid:
-// window-scroll virtualisation so the SPA scroll model is preserved.
+// S-milestone S5 — virtualised list rendering. Mirrors VirtualGrid: it scrolls
+// with the page (hooks/usePageVirtualizer.ts).
 //
 // W2.6a — same roving-cursor plumbing as VirtualGrid (`focusedIndex` +
 // imperative `scrollToIndex`), minus the column math (a list is always 1
@@ -83,29 +84,12 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
   // The shared coderef feed walk only runs while the Refs column is visible.
   const showRefs = columns.includes("refs");
   const refCounts = useCodeRefCounts(showRefs ? kb : null);
-  const [scrollMargin, setScrollMargin] = useState(0);
 
-  useEffect(() => {
-    const el = parentRef.current;
-    if (!el) return;
-    const update = () => {
-      setScrollMargin(el.getBoundingClientRect().top + window.scrollY);
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    window.addEventListener("resize", update);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
-  }, []);
-
-  const rowVirtualizer = useWindowVirtualizer({
+  const { virtualizer: rowVirtualizer, scrollMargin } = usePageVirtualizer({
     count: docs.length,
     estimateSize: () => (isMobile ? PHONE_LIST_ROW_ESTIMATE : ESTIMATED_ROW_HEIGHT),
     overscan: 12,
-    scrollMargin,
+    listRef: parentRef,
   });
 
   useImperativeHandle(
@@ -126,6 +110,14 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
     }
   }, [hasMore, onEnd, lastIndex, docs.length]);
 
+  // The rows are one tab stop: the cursor's row, else the first one in sight.
+  const firstDrawn = items.length > 0 ? items[0].index : 0;
+  const stop = tabStopIndex(focusedIndex ?? -1, rowVirtualizer.range?.startIndex ?? 0, firstDrawn, lastIndex);
+
+  useEffect(() => {
+    followCursor(parentRef.current);
+  }, [focusedIndex]);
+
   const columnItems: MenuItem[] = LIST_COLUMNS.map((col) => {
     const on = columns.includes(col.id);
     return {
@@ -145,9 +137,10 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
   return (
     <div
       className="virtual-list list"
-      aria-label={`${docs.length} artifacts in ${kb}`}
       style={{ "--list-cols": gridTemplate(columns) } as CSSProperties}
     >
+      {/* The headings are a table of their own (they carry aria-sort); the rows under them are a list of links. */}
+      <div className="list-head" role="table" aria-label="columns and sort order">
       <div className="list-row list-row--head" role="row" data-testid="index-head">
         {LIST_COLUMNS.filter((c) => columns.includes(c.id)).map((c) => {
           const next = nextSort(c, sort, dir);
@@ -196,9 +189,12 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
         })}
         <span aria-hidden="true" />
       </div>
+      </div>
       <div
         ref={parentRef}
         className="virtual-list__body"
+        role="list"
+        aria-label={`${docs.length} artifacts in ${kb}`}
         style={{
           position: "relative",
           height: rowVirtualizer.getTotalSize(),
@@ -214,8 +210,10 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
               ref={isMobile ? rowVirtualizer.measureElement : undefined}
               data-index={isMobile ? row.index : undefined}
               className={isFocused ? "list-row--focused" : undefined}
-              role="option"
-              aria-selected={isFocused}
+              role="listitem"
+              aria-posinset={row.index + 1}
+              aria-setsize={hasMore ? -1 : docs.length}
+              data-kb-index={row.index}
               data-kb-cursor={isFocused ? "true" : undefined}
               style={{
                 position: "absolute",
@@ -230,6 +228,7 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
                 kb={kb}
                 columns={columns}
                 refs={showRefs ? galleryRefCount(refCounts.data, d.id) : 0}
+                tabStop={row.index === stop}
               />
             </div>
           );

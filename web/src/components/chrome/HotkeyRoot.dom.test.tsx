@@ -68,7 +68,7 @@ describe("single-key shortcuts", () => {
     ["a sequence", ["g", "m"], () => text("where") === "/memory"],
     ["a terminal switch key", ["]"], () => text("where") === "/terminals/e"],
     ["a reader key", ["r"], () => toggleReading.mock.calls.length === 1],
-    ["the list cursor", ["j"], () => text("cursor") === "1"],
+    ["the list cursor", ["j"], () => text("cursor") === "0"],
   ];
 
   it.each(FAMILIES)("%s acts by default, not while off, and again once on", (_name, keys, acted) => {
@@ -84,6 +84,9 @@ describe("single-key shortcuts", () => {
   it("off: arrows, Enter and Escape still drive the list", () => {
     mount();
     turn(false);
+    // The first press lands on the first row.
+    press("ArrowDown");
+    expect(text("cursor")).toBe("0");
     press("ArrowDown");
     expect(text("cursor")).toBe("1");
     press("Enter");
@@ -103,6 +106,12 @@ describe("single-key shortcuts", () => {
 });
 
 describe("the shortcuts sheet", () => {
+  it("takes the keyboard when it opens, so the arrows scroll it", () => {
+    mount();
+    toggleSheet();
+    expect(document.activeElement).toBe(sheet());
+  });
+
   const OFF = "Single-key shortcuts are off in this browser";
 
   it("does not mention the preference while it is on", () => {

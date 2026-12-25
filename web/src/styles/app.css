@@ -598,16 +598,6 @@ select:focus-visible,
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
 }
-.gallery__error {
-  padding: var(--pad-3);
-  border: 1px solid var(--err);
-  color: var(--err);
-  border-radius: var(--radius-sm);
-}
-.gallery__loading {
-  color: var(--ink-mute);
-  padding: var(--pad-3);
-}
 
 /* Card grid */
 .grid {
@@ -1391,7 +1381,7 @@ select:focus-visible,
   background: var(--bg-card-hi);
   text-decoration: none;
 }
-/* The Index header: sticky under the Spine, quiet labels, same tracks as the
+/* The Index header: sticky at the top of the page's scroller, quiet labels, same tracks as the
  * rows. `position: sticky` needs a non-scrolling `.virtual-list` ancestor, so
  * that container opts out of `.list`'s overflow:hidden below. */
 .virtual-list.list {
@@ -1399,7 +1389,7 @@ select:focus-visible,
 }
 .list-row--head {
   position: sticky;
-  top: var(--topbar-h);
+  top: 0;
   z-index: 3;
   background: var(--bg-panel);
   border-top-left-radius: var(--radius-md);
@@ -2237,7 +2227,12 @@ select:focus-visible,
   font-style: italic;
 }
 .cmdk__error {
-  padding: var(--pad-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border-bottom: 1px solid var(--rule);
   color: var(--err);
 }
 .cmdk__foot {
