@@ -29,11 +29,16 @@ not sandbox the language server. So:
 - Start kb-lip from an environment without secrets, for example
   `env -i PATH="$PATH" HOME="$HOME" kb-lip --config ...`.
 - The reference Dockerfiles separate the files, not more than that. The
-  process runs as root inside the container and the network is open. Mount the
-  repository read-only, run with `--user`, and add `--network none` when the
-  server needs no downloads. kb-lip listens on the container's own loopback
-  address, so a published port does not reach it. Run kb-code-server in the
-  same network namespace (`--network container:<name>`).
+  process runs as uid 1000 inside the container and its network is open. Mount
+  the repository read-only.
+- kb-lip listens on loopback unless `--listen <IP>` says otherwise, and it has
+  no token: everybody who can reach that address can read the repository and
+  drive its language server. A container needs `--listen 0.0.0.0`, because a
+  published port cannot reach the container's own loopback. Publish the port
+  to the host's loopback only (`-p 127.0.0.1:4841:4841`; the header of each
+  Dockerfile has the full command). Other containers on the same Docker
+  network can reach it as well, so give it a network of its own when others
+  run there.
 
 ## Files
 
@@ -116,12 +121,13 @@ bearer-create/loopback-apply suggestion split), entirely outside kb-lip.
    kb-lip --config providers/ruby-lsp.toml
    ```
 
-   It binds loopback-only HTTP (`127.0.0.1:<port>`, `4841` by default for
-   ruby-lsp.toml) and spawns the configured language server as a child
-   process. There is no token. A request with an `Origin` header, or with a
-   `Host` that is not `localhost`, a loopback address or the address kb-lip
-   listens on, gets `403`, so a web page cannot read the repository through
-   it. A proxy in front of kb-lip must send such a `Host`. `GET /lip/identity` reports whether the child is up:
+   It binds HTTP to loopback (`127.0.0.1:<port>`, `4841` by default for
+   ruby-lsp.toml; `--listen` changes the address) and spawns the configured
+   language server as a child process. There is no token. A request with an
+   `Origin` header, or with a `Host` that is not `localhost`, a loopback
+   address or the address kb-lip listens on, gets `403`, so a web page cannot
+   read the repository through it. A proxy in front of kb-lip must send such a
+   `Host`. `GET /lip/identity` reports whether the child is up:
 
    ```bash
    curl -s http://127.0.0.1:4841/lip/identity | jq
@@ -785,7 +791,7 @@ below).
 ## Enable go lsp-live on the local daemon — operator steps
 
 1. Get gopls running against your target repo (`go install
-   golang.org/x/tools/gopls@latest`, see `providers/gopls.toml`'s own
+   golang.org/x/tools/gopls@v0.23.0`, see `providers/gopls.toml`'s own
    prerequisites) and confirm it's healthy:
 
    ```bash

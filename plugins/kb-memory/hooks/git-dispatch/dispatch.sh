@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # kb-memory git-dispatch — per-repo passthrough hook shim (W0.3).
 #
-# Every standard git hook name in this directory is a symlink to this
-# script (installed via install-git-trailer.sh, which points a repo's
-# `core.hooksPath` here — see that script; NEVER touches global config).
+# Every git hook name in this directory is a symlink to this script.
+# install-git-trailer.sh copies the directory to a stable place, points a
+# repo's `core.hooksPath` at the copy (NEVER touches global config) and
+# refuses a repo that has an own hook with no entry here.
 #
 # Behavior, for whichever hook name git invoked us as ($0's basename):
 #   1. If we are `prepare-commit-msg`, run trailer-logic.sh (the

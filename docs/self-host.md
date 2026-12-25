@@ -385,7 +385,9 @@ without a first-run download, offline, with either the default config or
 during `cargo build`), so the runtime stage carries no `libonnxruntime`
 and sets no `ORT_DYLIB_PATH` — it ships only `libgomp1` (ONNX Runtime's
 CPU provider links OpenMP). The builder pre-fetches the model into the
-image cache. For an offline/air-gapped Docker build, pass
+image cache and compares it with the sha256 values committed in
+`crates/kb-core/model-digests.toml`; a model without an entry there is baked in
+with a warning. For an offline/air-gapped Docker build, pass
 `ORT_LIB_PATH=<dir>` into the builder so
 `ort-sys` links a local ONNX Runtime instead of reaching the CDN. Cost:
 the image is ~1.8 GB (the ~1.34 GB bge-large model plus ~130 MB for
@@ -402,7 +404,7 @@ docker build \
   --build-arg KB_BUILD_VERSION="$KB_BUILD_VERSION" \
   -t kb:latest .
 docker run -d --name kb \
-  -p 4000:4000 \
+  -p 127.0.0.1:4000:4000 \
   -v /srv/kb/config:/var/lib/kb/config:ro \
   -v /srv/kb/state:/var/lib/kb/state \
   -v /srv/artifacts:/corpus:ro \
@@ -414,7 +416,10 @@ which `-p` cannot reach. For a published port, set `[server] addr =
 "0.0.0.0:4000"` in the mounted `kb.toml` **and** generate a token (the daemon
 refuses a token-less non-loopback bind); for a local, token-less try-out on
 Linux use `--network host` instead of `-p` (see the
-[quickstart](quickstart.md)).
+[quickstart](quickstart.md)). Keep the `127.0.0.1:` in `-p`: without it Docker
+publishes the port on every interface of the host. For access from other
+machines, put a TLS reverse proxy in front of that loopback port and keep the
+token set.
 
 Mount a `kb.toml` under `/var/lib/kb/config/kb/` whose `[kb.<name>]`
 sections point at corpus paths visible inside the container (e.g.
@@ -909,8 +914,9 @@ chooses the image, nothing here deploys anything.
   to completion and stays the record, and `release.yml`'s `verify-ci` still
   requires that green push run, so a promoted commit cannot be tagged on a PR
   run. The workflow triggers on push only, holds no secrets, reads with a
-  read-only token, and only the build job has `packages: write`. Decision
-  logic and its self-test: `scripts/ci/tree-equiv.py`, `tree-equiv-selftest.sh`.
+  read-only token, and only the job that pushes the finished image has
+  `packages: write`. Decision logic and its self-test:
+  `scripts/ci/tree-equiv.py`, `tree-equiv-selftest.sh`.
 - **Full hotfix.** Cut `hotfix/<slug>` from the deployed sha, cherry-pick the
   fix, push. Full ci runs on the branch, then `hotfix-<sha12>` is published
   (about ci plus one cold image build). Deploy that image pinned, then merge
