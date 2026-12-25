@@ -423,7 +423,8 @@ impl TermRecord {
 
 /// Whether and how a terminal with these facts can come back. The one rule
 /// behind [`TermRecord::resume`] and the daemon's rows built from a runner
-/// exit record alone.
+/// exit record alone. A tool nobody recorded is not one that cannot resume:
+/// what is missing then is the session.
 pub fn resume_facts(
     harness: Option<&str>,
     session_id: Option<&str>,
@@ -432,7 +433,9 @@ pub fn resume_facts(
     ended: bool,
 ) -> TermResume {
     let harness = harness.unwrap_or_default().to_string();
-    let unavailable = if !crate::sessions::HARNESSES.contains(&harness.as_str()) {
+    let unavailable = if harness.is_empty() {
+        Some(TermResumeUnavailable::NoSid)
+    } else if !crate::sessions::HARNESSES.contains(&harness.as_str()) {
         Some(TermResumeUnavailable::HarnessUnsupported)
     } else {
         match session_id {
@@ -1218,6 +1221,13 @@ mod tests {
             w.resume.unavailable,
             Some(TermResumeUnavailable::HarnessUnsupported)
         );
+
+        let mut p = pause("t4", 100, TermEndedBy::Operator);
+        p.harness = None;
+        p.session_id = None;
+        f.apply(&p);
+        let w = f.get("t4").unwrap().ended_wire().unwrap();
+        assert_eq!(w.resume.unavailable, Some(TermResumeUnavailable::NoSid));
     }
 
     #[test]

@@ -10,7 +10,9 @@
 // shows what it starts: a click on it launches, through the same request.
 //
 // `prefill` is exactly `{ resumeSid }`. Harness and cwd are then derived from
-// the FETCHED session row, never from a caller-supplied string. The confirm is
+// the FETCHED session row, never from a caller-supplied string. Every session can
+// be gone on with: the resume form asks for the tool when it can go on in more
+// than one, and for a folder when its own is not there any more. The confirm is
 // a second view of this same dialog (no `window.confirm`, no second
 // ConfirmModal), so the single confirm host rule (#32) stays intact. Server
 // state is TanStack Query with finite staleTime and no bridge entry (#23).
@@ -34,10 +36,14 @@ import { usePhonePanel } from "../../hooks/useIsMobile";
 import {
   LAUNCH_HARNESSES,
   cwdSuggestions,
+  isLaunchHarness,
   launchHarnessLabel,
   pickLaunchHarness,
+  resumeHarnesses,
+  resumeHow,
   validateCwd,
 } from "../../lib/termLaunch";
+import type { SessionRow } from "../../api/generated/SessionRow";
 import { pressOf, type Press } from "../focusIntent";
 import { agentName } from "../harnessCaps";
 import type { TermLaunch } from "../launches/launchesApi";
@@ -45,6 +51,7 @@ import { LaunchPlanLimit } from "../limits/PlanLimits";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
 import {
+  isFolderGone,
   launchRefusal,
   launchUnderWay,
   savedIssue,
@@ -62,6 +69,7 @@ import {
   groupCwdsByProject,
   isPlainResumeToken,
   resumableRows,
+  resumeFolder,
   resumeRefusal,
 } from "./launchResume";
 import "./LaunchDialog.css";
@@ -74,7 +82,12 @@ export type LaunchDialogProps = {
   admitted: boolean;
   /// The ONLY prefill: a session id. Harness and cwd come from its row.
   prefill?: { resumeSid: string };
+  /// Open at the past sessions, to choose one.
+  past?: boolean;
 };
+
+/// What the resume form reads of a session: a list row or the detail.
+type PastSession = Pick<SessionRow, "session_id" | "segment_of" | "harness" | "cwd" | "project_slug" | "display_name">;
 
 function fmtDate(unix: number): string {
   if (!unix) return "";
@@ -86,9 +99,9 @@ export function LaunchDialog(props: LaunchDialogProps) {
   return <LaunchBody {...props} />;
 }
 
-function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
+function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const phone = usePhonePanel();
-  const [tab, setTab] = useState<"new" | "resume">("new");
+  const [tab, setTab] = useState<"new" | "resume">(past === true ? "resume" : "new");
   const [view, setView] = useState<"form" | "confirm">("form");
   const [harness, setHarness] = useState(() => pickLaunchHarness(loadLastTermHarness()));
   // FSR2: the harness's own full-screen renderer. A launch-time choice (never remembered), offered only for a
@@ -99,7 +112,12 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const fullscreen = fullscreenFor === harness;
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
-  const [picked, setPicked] = useState<LaunchTarget | null>(null);
+  const [picked, setPicked] = useState<PastSession | null>(null);
+  // The resume form: what the operator chose instead of the session's own tool and folder.
+  const [resumeIn, setResumeIn] = useState<string | null>(null);
+  const [resumeCwd, setResumeCwd] = useState<string | null>(null);
+  // The folder the runner did not find.
+  const [goneCwd, setGoneCwd] = useState<string | null>(null);
   const launching = useLaunchUnderWay();
   const [error, setError] = useState<string | null>(null);
   const [detent, setDetent] = useState<Detent>("full");
@@ -179,13 +197,14 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     retry: false,
   });
 
-  // The prefill outcome, derived from the fetched row only.
-  let prefillTarget: LaunchTarget | null = null;
+  // The session to go on with; a prefilled one is derived from the fetched row only.
+  let resuming: PastSession | null = tab === "resume" ? picked : null;
   let prefillError: string | null = null;
   // A server/network failure is an ERROR with a Retry; only a 404 is "unknown".
   let prefillRetry = false;
   let prefillLoading = false;
   if (prefillSid !== undefined) {
+    resuming = null;
     if (prefillQ.isPending) prefillLoading = true;
     else if (prefillQ.isError) {
       prefillError = "Could not load that session.";
@@ -196,22 +215,33 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     } else {
       const refusal = resumeRefusal(prefillQ.data);
       if (refusal) prefillError = `Cannot resume: ${refusal}.`;
-      else {
-        prefillTarget = {
-          harness: prefillQ.data.harness,
-          cwd: prefillQ.data.cwd as string,
-          sid: prefillQ.data.session_id,
-          name: prefillQ.data.display_name,
-        };
-      }
+      else resuming = prefillQ.data;
     }
   }
+
+  // Where a session goes on when nothing else is chosen: in its own tool and its own folder. The folders
+  // of the terminals that run are surely there, so they are looked at first for another one.
+  const resumeTarget = (r: PastSession, tool: string | null, dir: string | null, gone: string | null): LaunchTarget => {
+    const tools = resumeHarnesses(r.harness);
+    const usual = !isLaunchHarness(r.harness) && tools.includes(harness) ? harness : tools[0];
+    const to = tool !== null && tools.includes(tool) ? tool : usual;
+    const known = [...terms.map((t) => t.cwd), ...suggestions];
+    return {
+      harness: to,
+      cwd: (dir ?? resumeFolder(r, known, gone)).trim(),
+      // A part of a long session goes on as the whole.
+      sid: r.segment_of ?? r.session_id,
+      name: r.display_name,
+      ...(to === r.harness ? {} : { from: r.harness }),
+    };
+  };
+  const resumeAs = resuming === null ? null : resumeTarget(resuming, resumeIn, resumeCwd, goneCwd);
+  const resumeInvalid = resumeAs === null ? null : validateCwd(resumeAs.cwd);
 
   const cwdTrim = cwd.trim();
   const newInvalid = validateCwd(cwdTrim);
   let target: LaunchTarget | null;
-  if (prefillSid !== undefined) target = prefillTarget;
-  else if (tab === "resume") target = picked;
+  if (prefillSid !== undefined || tab === "resume") target = resumeInvalid === null ? resumeAs : null;
   else {
     const fs = canFullscreen && fullscreen;
     target = newInvalid === null ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}) } : null;
@@ -281,7 +311,11 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
       },
       (e: unknown) => {
         if (ctl.signal.aborted) return;
-        setError(launchRefusal(e));
+        if (t.sid !== undefined && isFolderGone(e)) {
+          setGoneCwd(t.cwd);
+          setResumeCwd(null);
+          setView("form");
+        } else setError(launchRefusal(e));
       },
     );
   };
@@ -324,16 +358,14 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     setTouched(false);
   };
 
-  const onChipKey = (e: ReactKeyboardEvent<HTMLButtonElement>, id: string) => {
+  const onChipKey = (e: ReactKeyboardEvent<HTMLButtonElement>, id: string, ids: readonly string[], pick: (id: string) => void) => {
     const dir = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (!dir) return;
     e.preventDefault();
-    const n = LAUNCH_HARNESSES.length;
-    const i = LAUNCH_HARNESSES.findIndex((h) => h.id === id);
-    const nx = LAUNCH_HARNESSES[(i + dir + n) % n];
-    setHarness(nx.id);
+    const nx = ids[(ids.indexOf(id) + dir + ids.length) % ids.length];
+    pick(nx);
     const group = e.currentTarget.parentElement;
-    queueMicrotask(() => group?.querySelector<HTMLElement>(`[data-testid="launch-harness-${nx.id}"]`)?.focus());
+    queueMicrotask(() => group?.querySelector<HTMLElement>(`[data-testid="launch-harness-${nx}"]`)?.focus());
   };
 
   const switchTab = (next: "new" | "resume") => {
@@ -343,12 +375,18 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     setError(null);
   };
 
-  const pickRow = (r: (typeof resumeRows)[number]) => {
-    setPicked({ harness: r.harness, cwd: r.cwd as string, sid: r.session_id, name: r.display_name });
+  const pickRow = (r: PastSession | null) => {
+    setPicked(r);
+    setResumeIn(null);
+    setResumeCwd(null);
+    setGoneCwd(null);
+    setTouched(false);
     setError(null);
     setSaving(0);
     setNaming(false);
-    setView("confirm");
+    // One that lacks a tool or a folder is asked about first.
+    const whole = r !== null && isLaunchHarness(r.harness) && !!r.cwd && validateCwd(r.cwd) === null;
+    setView(whole ? "confirm" : "form");
   };
 
   const title = view === "confirm" ? "Confirm launch" : "Start a terminal";
@@ -388,6 +426,15 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
               <code>
                 {target.name} ({target.sid})
               </code>
+            </dd>
+          </div>
+        )}
+        {target.from !== undefined && (
+          <div>
+            <dt>Starts from</dt>
+            <dd data-testid="launch-confirm-from">
+              <span className="kb-launch__sr">Starts from: </span>
+              <code>kb&apos;s copy of the {launchHarnessLabel(target.from)} session</code>
             </dd>
           </div>
         )}
@@ -488,8 +535,89 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     </div>
   );
 
-  const prefillView = (
-    <div className="kb-launch__prefill" data-testid="launch-prefill">
+  /** `issue`: what is wrong with it, once it was sent. */
+  const cwdField = (value: string, set: (v: string) => void, issue: string | null) => {
+    const input = (
+      <input
+        type="text"
+        inputMode="url"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        data-testid="launch-cwd"
+        placeholder="/absolute/path"
+        list={listId}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+        aria-invalid={touched && issue !== null}
+      />
+    );
+    return (
+      <>
+        <label className="kb-launch__field">
+          <span>Directory</span>
+          {phone ? (
+            <span className="kb-launch__inputwrap">
+              <Icon.Folder className="kb-launch__fieldicon" aria-hidden="true" />
+              {input}
+            </span>
+          ) : (
+            input
+          )}
+          <datalist id={listId}>
+            {suggestions.map((c) => (
+              <option key={c} value={c} label={groupOf.get(c)} />
+            ))}
+          </datalist>
+        </label>
+        {touched && issue && (
+          <p role="alert" className="kb-launch__err" data-testid="launch-cwd-error">
+            {issue}
+          </p>
+        )}
+      </>
+    );
+  };
+
+  const harnessField = (label: string, ids: readonly string[], current: string, pick: (id: string) => void) => (
+    <div className="kb-launch__field">
+      <span id={`${listId}-h`}>{label}</span>
+      <div role="radiogroup" aria-labelledby={`${listId}-h`} className="kb-launch__chips">
+        {ids.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={current === id}
+            tabIndex={current === id ? 0 : -1}
+            onKeyDown={(e) => onChipKey(e, id, ids, pick)}
+            className="kb-launch__chip"
+            data-testid={`launch-harness-${id}`}
+            onClick={() => pick(id)}
+          >
+            {launchHarnessLabel(id)}
+            {LAUNCH_HARNESSES.some((h) => h.id === id && h.experimental) &&
+              (phone ? (
+                <Icon.Flame className="kb-launch__flame" role="img" aria-label="experimental" width={12} height={12} />
+              ) : (
+                <span className="kb-launch__exp"> (experimental)</span>
+              ))}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  /** The session to go on with: where and in what, both the operator's to change. */
+  const resumeView = (
+    <form
+      className="kb-launch__form"
+      data-testid="launch-prefill"
+      onSubmit={(e) => {
+        e.preventDefault();
+        review();
+      }}
+    >
       {prefillLoading && (
         <div role="status" className="kb-launch__skel" data-testid="launch-prefill-loading">
           Loading session…
@@ -511,57 +639,46 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           )}
         </div>
       )}
-      {prefillTarget && (
-        <dl className="kb-launch__facts">
-          <div>
-            <dt>Resuming</dt>
-            <dd>{prefillTarget.name}</dd>
-          </div>
-          <div>
-            <dt>Harness</dt>
-            <dd>{launchHarnessLabel(prefillTarget.harness)}</dd>
-          </div>
-          <div>
-            <dt>Directory</dt>
-            <dd>
-              <code>{prefillTarget.cwd}</code>
-            </dd>
-          </div>
-        </dl>
+      {resuming && resumeAs && (
+        <>
+          <dl className="kb-launch__facts">
+            <div>
+              <dt>Resuming</dt>
+              <dd>{resumeAs.name}</dd>
+            </div>
+          </dl>
+          {goneCwd !== null && (
+            <p role="alert" className="kb-launch__err" data-testid="launch-folder-gone">
+              This folder is not there any more: {goneCwd}. Choose where it goes on.
+            </p>
+          )}
+          {cwdField(resumeCwd ?? resumeAs.cwd, setResumeCwd, resumeInvalid)}
+          {harnessField("Goes on in", resumeHarnesses(resuming.harness), resumeAs.harness, setResumeIn)}
+          <p className="kb-launch__lead" data-testid="launch-resume-how">
+            {resumeHow(resuming.harness, resumeAs.harness)}
+          </p>
+        </>
       )}
       <div className="kb-launch__actions">
-        {phone ? null : (
+        {picked !== null ? (
+          <button type="button" className="kb-launch__btn" data-testid="launch-resume-back" onClick={() => pickRow(null)}>
+            Back
+          </button>
+        ) : phone ? null : (
           <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
             Cancel
           </button>
         )}
         <button
-          type="button"
+          type="submit"
           className="kb-launch__btn kb-launch__btn--go"
           data-testid="launch-review"
-          disabled={!prefillTarget}
-          onClick={review}
+          disabled={resumeAs === null}
         >
           Review launch
         </button>
       </div>
-    </div>
-  );
-
-  const cwdInput = (
-    <input
-      type="text"
-      inputMode="url"
-      autoCapitalize="off"
-      autoCorrect="off"
-      spellCheck={false}
-      data-testid="launch-cwd"
-      placeholder="/absolute/path"
-      list={listId}
-      value={cwd}
-      onChange={(e) => setCwd(e.target.value)}
-      aria-invalid={touched && newInvalid !== null}
-    />
+    </form>
   );
 
   const newForm = (
@@ -583,53 +700,8 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           </button>
         </p>
       )}
-      <label className="kb-launch__field">
-        <span>Directory</span>
-        {phone ? (
-          <span className="kb-launch__inputwrap">
-            <Icon.Folder className="kb-launch__fieldicon" aria-hidden="true" />
-            {cwdInput}
-          </span>
-        ) : (
-          cwdInput
-        )}
-        <datalist id={listId}>
-          {suggestions.map((c) => (
-            <option key={c} value={c} label={groupOf.get(c)} />
-          ))}
-        </datalist>
-      </label>
-      {touched && newInvalid && (
-        <p role="alert" className="kb-launch__err" data-testid="launch-cwd-error">
-          {newInvalid}
-        </p>
-      )}
-      <div className="kb-launch__field">
-        <span id={`${listId}-h`}>Harness</span>
-        <div role="radiogroup" aria-labelledby={`${listId}-h`} className="kb-launch__chips">
-          {LAUNCH_HARNESSES.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              role="radio"
-              aria-checked={harness === h.id}
-              tabIndex={harness === h.id ? 0 : -1}
-              onKeyDown={(e) => onChipKey(e, h.id)}
-              className="kb-launch__chip"
-              data-testid={`launch-harness-${h.id}`}
-              onClick={() => setHarness(h.id)}
-            >
-              {h.label}
-              {h.experimental &&
-                (phone ? (
-                  <Icon.Flame className="kb-launch__flame" role="img" aria-label="experimental" width={12} height={12} />
-                ) : (
-                  <span className="kb-launch__exp"> (experimental)</span>
-                ))}
-            </button>
-          ))}
-        </div>
-      </div>
+      {cwdField(cwd, setCwd, newInvalid)}
+      {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
       <LaunchPlanLimit harness={harness} />
       {canFullscreen && (
         <div className="kb-launch__renderer" data-testid="launch-renderer">
@@ -668,8 +740,8 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     </div>
   );
 
-  const resumeTab = (
-    <div className="kb-launch__resume" role="tabpanel" id={`${listId}-p-resume`} aria-labelledby={`${listId}-tab-resume`} data-testid="launch-resume-panel">
+  const pastSessions = (
+    <>
       <input
         type="search"
         className="kb-launch__search"
@@ -712,6 +784,12 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           </button>
         </div>
       )}
+    </>
+  );
+
+  const resumeTab = (
+    <div className="kb-launch__resume" role="tabpanel" id={`${listId}-p-resume`} aria-labelledby={`${listId}-tab-resume`} data-testid="launch-resume-panel">
+      {picked !== null ? resumeView : pastSessions}
     </div>
   );
 
@@ -720,7 +798,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
       {view === "confirm" && confirmView ? (
         confirmView
       ) : prefillSid !== undefined ? (
-        prefillView
+        resumeView
       ) : (
         <>
           {saved.items.length > 0 && (

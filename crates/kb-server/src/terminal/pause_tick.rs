@@ -106,10 +106,11 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
-        // `off` decides and announces nothing, and asks the runner for its exit
-        // records only to keep a terminal the ledger already knows (a manual
-        // pause) in step.
-        if knows_a_terminal(state) {
+        // `off` decides and announces nothing. It asks the runner for its exit
+        // records to keep a terminal the ledger already knows (a manual pause)
+        // in step, and when one ended nobody has recorded: without its end on
+        // record it could not come back.
+        if knows_a_terminal(state) || crate::terminal::open_terms::has_unsettled(state) {
             ended_tick(state, now, &p).await;
         }
         return;
@@ -142,20 +143,30 @@ struct EndedRow {
 }
 
 /// The resume identity of a terminal that ended, first source that has one:
-/// the sid the pause recorded, the sid a resume launch used, the verified
-/// binding the live registry still holds for the id, the sid the ledger
-/// already had. A death nobody witnessed bound has none (`no_sid`).
+/// the sid the pause recorded, the verified binding the live registry still
+/// holds for the id, the session the note of open terminals has for it, the sid
+/// a resume launch used (another one may have been opened in it since), the sid
+/// the ledger already had. A death nobody witnessed bound has none (`no_sid`).
 pub(crate) fn resume_sid_chain(
     ended: Option<&str>,
-    row: Option<&str>,
     live_binding: Option<&str>,
+    noted: Option<&str>,
+    launched_with: Option<&str>,
     prior_ledger: Option<&str>,
 ) -> Option<String> {
-    [ended, row, live_binding, prior_ledger]
+    [ended, live_binding, noted, launched_with, prior_ledger]
         .into_iter()
         .flatten()
         .find(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Read the runner's exit records now, for a request about a terminal whose end
+/// the ledger does not have.
+pub(crate) async fn read_ended(state: &Arc<KbHandles>) {
+    if let Ok(data) = pause::run(state, &RunnerRequest::Ended {}).await {
+        ingest_ended(state, now_unix(), data).await;
+    }
 }
 
 async fn ended_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
@@ -218,10 +229,14 @@ async fn ingest_ended(state: &Arc<KbHandles>, now: i64, data: serde_json::Value)
             .live_registry
             .session_for_term(&r.id, now)
             .map(|(row, _, _)| row.session_id);
+        // The runner's own note of a launch is only there for a terminal that
+        // was started since it writes one, and never has the session.
+        let noted = crate::terminal::open_terms::last_known(state, &r.id).unwrap_or_default();
         let sid = resume_sid_chain(
             e.resume_sid.as_deref(),
-            r.resume_sid.as_deref(),
             live_binding.as_deref(),
+            noted.session_id.as_deref(),
+            r.resume_sid.as_deref(),
             folded.get(&r.id).and_then(|rec| rec.session_id.as_deref()),
         );
         let kind = if reason.is_pause() {
@@ -234,11 +249,15 @@ async fn ingest_ended(state: &Arc<KbHandles>, now: i64, data: serde_json::Value)
         let mut row = Row::new(kind, &r.id, if reason.is_pause() { end_at } else { now });
         row.reason = Some(reason);
         row.by = Some(by);
-        row.harness = r.harness.clone();
-        row.cwd = r.cwd.clone();
+        row.harness = r.harness.clone().or(noted.harness);
+        row.cwd = r.cwd.clone().or(noted.cwd);
         row.session_id = sid;
-        row.renderer = r.renderer.clone();
-        row.started_unix = r.started_unix;
+        row.renderer = r.renderer.clone().or(noted.renderer);
+        row.started_unix = r.started_unix.or(noted.started_unix);
+        if noted.id == r.id {
+            row.label = Some(noted.label.unwrap_or_default());
+            row.pinned = Some(noted.pinned);
+        }
         row.end_at = Some(end_at);
         row.forced = e.forced;
         row.exit_status = e.exit_status;

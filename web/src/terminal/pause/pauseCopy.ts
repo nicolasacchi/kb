@@ -50,11 +50,12 @@ export function formatWhen(unix: number | null | undefined, nowMs: number): stri
 
 /** The typed reason a Resume was refused, in the card's words. */
 const UNAVAILABLE_WORDS: Record<TermResumeUnavailable, string> = {
-  no_sid: "this session never reported its id",
-  harness_unsupported: "this tool cannot resume a session",
+  no_sid: "kb does not know which session ran in it",
+  harness_unsupported: "what ran in it has no session",
   cwd_missing: "its folder no longer exists",
   sid_unverified: "its session id could not be verified",
   record_lost: "kb no longer has the record of it",
+  already_open: "its session is open in another terminal",
   unknown: "the reason is not known",
 };
 
@@ -175,6 +176,9 @@ export const pauseCopy = {
   removeBody: "This clears the entry. The conversation stays in Sessions and can still be resumed from there.",
   removeConfirm: "Remove",
   startFresh: "Start fresh here",
+  continueElsewhere: "Continue in a new terminal",
+  chooseSession: "Choose its session",
+  openItsTerminal: "Open its terminal",
   runnerTooOld: "The terminal runner is too old for this. Update the terminal runner, then try again.",
   couldNotResume: (why: string): string => `Could not resume: ${why}`,
   unavailable: (reason: TermResumeUnavailable | null): string => UNAVAILABLE_WORDS[reason ?? "unknown"],

@@ -101,8 +101,19 @@ describe("rowActions", () => {
 
   it("restart is disabled, with a reason, without a token", () => {
     const a = rowActions(row({ pane_dead: true }));
-    expect(a.restart.ok).toBe(false);
-    if (!a.restart.ok) expect(a.restart.why).toMatch(/session/);
+    expect(a.restart).toEqual({ ok: false, why: expect.stringMatching(/session/), door: "/terminals?launch=1&past=1" });
+  });
+
+  it("a row that lacks a tool, a folder or the session leads to the launcher; a shell's has no session to choose", () => {
+    const door = (p: Parameters<typeof row>[0]) => {
+      const { restart } = rowActions(row({ pane_dead: true, ...p }));
+      return restart.ok ? "restarts" : restart.door;
+    };
+    expect(door({ session_id: "s-1" })).toBe("restarts");
+    expect(door({ session_id: "s-1", harness: "kimi" })).toBe("/terminals?launch=1&resume=s-1");
+    expect(door({ session_id: "s-1", cwd: "" })).toBe("/terminals?launch=1&resume=s-1");
+    expect(door({ harness: "" })).toBe("/terminals?launch=1&past=1");
+    expect(door({ harness: "shell" })).toBeNull();
   });
 
   it.each(["a/b", "a b", "-x", "", "x".repeat(129)])("restart refuses the non-plain token %j", (sid) => {

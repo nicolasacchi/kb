@@ -605,10 +605,9 @@ describe("TIDY2 ended card Restart", () => {
     await waitFor(() => expect(posted.some((p) => p.url === "/api/terms/t1/kill")).toBe(true));
   });
 
-  it("no bound session: Restart is disabled with the reason", async () => {
+  it("no bound session: Restart leads to the launcher, which asks for it", async () => {
     mountAt("/terminals/t1");
-    const b = (await screen.findByTestId("kb-term-overlay-restart")) as HTMLButtonElement;
-    expect(b.disabled).toBe(true);
-    expect(b.title).toMatch(/session/);
+    fireEvent.click(await screen.findByTestId("kb-term-overlay-restart"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 });

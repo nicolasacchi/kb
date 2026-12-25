@@ -15,12 +15,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ResumeError } from "../../api/pause";
 import { killTerm, launchTerm, type TermRow } from "../../api/terms";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
+import { openTerms } from "../../components/ContinueInTerminal";
 import { useSessionCard } from "../../hooks/useSessionCard";
-import { launchBody } from "../../lib/termLaunch";
+import { isLaunchHarness, launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
+import { resumeRefusal } from "../hub/launchResume";
 import { buildHubUrl } from "../hub/termHub";
 import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 import { canResume, canStartFresh, endedKind, type EndedKind } from "./pauseModel";
+import { useTerms } from "../useTerms";
 import { resumeFailureText, runResume, useTermMemory } from "./usePause";
 import "./pause.css";
 
@@ -75,6 +78,8 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   const { mem } = useTermMemory();
   const sid = sessionId ?? e?.resume.resume_sid ?? null;
   const { card } = useSessionCard(sid ?? "", { enabled: sid !== null });
+  const { terms } = useTerms();
+  const openIn = sid === null ? undefined : openTerms(terms).get(sid);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ResumeError | null>(null);
   const alive = useRef(true);
@@ -96,6 +101,16 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   const harness = term.harness ?? "";
   const freshCwd = e.resume.cwd !== null && e.resume.cwd !== "" ? e.resume.cwd : (term.cwd ?? "");
   const freshOk = freshCwd !== "" && harness !== "" && (failure === null ? canStartFresh(term) : failure.kind !== "cwd_missing");
+
+  // When Resume is not offered or was refused, its session still goes on in a new terminal: the launcher asks
+  // for whatever is missing, the session itself included. A shell has none; one not answering may be running.
+  let goesOn: { to: string; label: string } | null = null;
+  if (term.unresponsive !== true && (!offerResume || failure !== null)) {
+    if (openIn !== undefined && openIn !== term.id) goesOn = { to: buildHubUrl({ id: openIn }), label: pauseCopy.openItsTerminal };
+    else if (sid !== null && resumeRefusal({ session_id: sid }) === null)
+      goesOn = { to: buildHubUrl({ launch: true, resume: sid }), label: pauseCopy.continueElsewhere };
+    else if (harness === "" || isLaunchHarness(harness)) goesOn = { to: buildHubUrl({ launch: true, past: true }), label: pauseCopy.chooseSession };
+  }
 
   const resume = async (): Promise<void> => {
     if (busy) return;
@@ -198,6 +213,11 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
             <Icon.Play aria-hidden="true" width={14} height={14} />
             <span>{busy ? pauseCopy.resuming : tight ? pauseCopy.resumeAnyway : pauseCopy.resume}</span>
           </button>
+        ) : null}
+        {goesOn !== null ? (
+          <Link className={offerResume ? "kb-pausecard__btn" : "kb-pausecard__primary"} data-testid="pause-card-goes-on" to={goesOn.to}>
+            {goesOn.label}
+          </Link>
         ) : null}
         {freshOk ? (
           <button type="button" className="kb-pausecard__btn" data-testid="pause-card-fresh" disabled={busy} onClick={() => void startFresh()}>

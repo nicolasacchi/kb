@@ -1075,8 +1075,6 @@ export default function SessionPage() {
         <ResumeInTerminal
           key={`resume-term:${sid}`}
           sessionId={sid}
-          harness={sum.harness}
-          cwd={detail?.cwd}
           hasLiveTerminal={card.terminal.available}
         />
       </Section>

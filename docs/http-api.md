@@ -3522,8 +3522,12 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
                                             host is short on memory (a resume
                                             never refuses for memory, and never
                                             counts toward `[terminal] max_terms`).
-                                            409 `resume-unavailable` (no session
-                                            id, unsupported harness), 409
+                                            409 `resume-unavailable` with a
+                                            `reason` (`no_sid`: kb does not know
+                                            which session ran in it;
+                                            `harness_unsupported`: a shell;
+                                            `already_open`: its session runs in
+                                            another terminal since), 409
                                             `resume-cwd-missing`, 409
                                             `pause-in-progress`, 409
                                             `runner-too-old`. Nothing resumes by

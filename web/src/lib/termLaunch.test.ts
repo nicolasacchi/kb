@@ -4,10 +4,12 @@ import {
   BOUND_POLL_MS,
   CWD_MAX_BYTES,
   LAUNCH_HARNESSES,
+  continueBody,
   cwdSuggestions,
   isLaunchHarness,
   launchBody,
   pickLaunchHarness,
+  resumeHarnesses,
   validateCwd,
 } from "./termLaunch";
 
@@ -69,6 +71,22 @@ describe("launchBody", () => {
     expect(launchBody("claude", "/w")).toEqual({ harness: "claude", cwd: "/w" });
     expect("resume_sid" in launchBody("claude", "/w")).toBe(false);
     expect(launchBody("omp", "/w", "abc")).toEqual({ harness: "omp", cwd: "/w", resume_sid: "abc" });
+  });
+});
+
+describe("going on with a session", () => {
+  it.each([
+    ["claude", ["claude", "omp"]],
+    ["omp", ["omp", "claude"]],
+    ["codex", ["codex", "claude", "omp"]],
+    ["kimi", ["claude", "omp"]],
+  ])("one of %s can go on in %j, its own tool first", (from, to) => {
+    expect(resumeHarnesses(from)).toEqual(to);
+  });
+  it("goes through kb into Claude Code and omp, and by its own id into any other tool", () => {
+    expect(continueBody("claude", "/w", "abc")).toEqual({ harness: "claude", cwd: "/w", handoff_from: "abc" });
+    expect(continueBody("omp", "/w", "abc")).toEqual({ harness: "omp", cwd: "/w", handoff_from: "abc" });
+    expect(continueBody("codex", "/w", "abc")).toEqual({ harness: "codex", cwd: "/w", resume_sid: "abc" });
   });
 });
 
