@@ -304,6 +304,8 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   const by = raw.grid_browser;
   const browser = isRecord(by) ? str(by.id) : null;
   if (isRecord(by) && browser !== null && typeof by.here === "boolean") row.grid_browser = { id: browser, here: by.here };
+  // How many messages wait for it, or did not go: absent for none.
+  if (nonNegInt(raw.when_done) && raw.when_done > 0) row.when_done = raw.when_done;
   return row;
 }
 

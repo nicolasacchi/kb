@@ -1,11 +1,12 @@
 //! The terminal prompt queue (kbt2 PQSTORE): a daemon-owned, per-project
 //! ledger of saved to-do prompts (`kb-term-prompts/1`).
 //!
-//! The daemon only STORES the queue. Sending an item to a terminal is the
-//! SPA's job through the existing REST paste, and this module never talks to
-//! a terminal, never sends and never marks anything done on its own.
+//! This module only STORES the queue and never talks to a terminal. An item is
+//! sent by the SPA through the existing REST paste, or, when the operator
+//! marked it "send when done", once by [`super::when_done`], which steps the
+//! item through [`Op::Step`].
 //!
-//! Routes (`/api/term-prompts/{project}[/{item}]`, deliberately outside
+//! Routes (`/api/term-prompts[/{project}[/{item}[/send]]]`, deliberately outside
 //! `/api/terms/...` so no `{id}` route can shadow them) are terminal-tier
 //! routes: every handler runs [`gate`] (mutations) or [`gate_read`] (GET)
 //! first, so token callers are refused and loopback does not bypass. The
@@ -17,7 +18,11 @@
 //! (the project is back to rev 0), so the `MAX_PROJECTS` cap recovers; clients
 //! treat any rev change, a regression included, as "reload".
 //!
-//! The document is `{"schema":"kb-term-prompts/1","project","rev","items":[…]}`.
+//! The document is `{"schema":"kb-term-prompts/1","project","rev","items":[…]}`,
+//! stamped `kb-term-prompts/2` for as long as an item carries a `when_done`
+//! mark ([`schema_for`]): a daemon from before the mark would drop it on its
+//! next write, and with it the only record that a message may have been sent.
+//! It refuses a `/2` file instead and leaves it alone.
 //! The `Vec` order IS the order (the wire's `order` is the index, so no stored
 //! field can drift); `rev` bumps by 1 per durable mutation and is the ETag. An
 //! unknown schema or corrupt JSON is refused with a typed 500 and the file is
@@ -46,9 +51,12 @@ use crate::state::KbHandles;
 use crate::terminal::gate::{
     gate, gate_read, Problem, ERR_TERMINAL_BAD_REQUEST, ERR_TERMINAL_PAYLOAD_TOO_LARGE,
 };
+use crate::terminal::when_done;
 
 /// The on-disk schema string.
 pub const SCHEMA: &str = "kb-term-prompts/1";
+/// The one of a document in which an item is marked "send when done".
+pub const SCHEMA_V2: &str = "kb-term-prompts/2";
 /// Longest prompt, in bytes after trimming.
 pub const MAX_TEXT_BYTES: usize = 8192;
 /// Most items per project, done items included.
@@ -68,6 +76,14 @@ pub(crate) const ERR_TOO_MANY_PROJECTS: &str = "urn:kb:errors:too-many-projects"
 pub(crate) const ERR_PROMPT_NOT_FOUND: &str = "urn:kb:errors:prompt-not-found";
 /// `urn:kb:errors:prompts-stale` — `If-Match` named an old revision (412).
 pub(crate) const ERR_PROMPTS_STALE: &str = "urn:kb:errors:prompts-stale";
+/// `urn:kb:errors:prompt-going-out` — the daemon is sending the item right now,
+/// so it cannot be changed, taken back or removed (409).
+pub(crate) const ERR_PROMPT_GOING_OUT: &str = "urn:kb:errors:prompt-going-out";
+/// `urn:kb:errors:prompt-not-marked` — the item does not wait to be sent (409).
+pub(crate) const ERR_PROMPT_NOT_MARKED: &str = "urn:kb:errors:prompt-not-marked";
+/// `urn:kb:errors:prompt-line-taken` — another text may stand in the input line
+/// of the terminal, so this one was not sent now (409).
+pub(crate) const ERR_PROMPT_LINE_TAKEN: &str = "urn:kb:errors:prompt-line-taken";
 /// `urn:kb:errors:precondition-required` — a PATCH without `If-Match` (428).
 pub(crate) const ERR_PRECONDITION_REQUIRED: &str = "urn:kb:errors:precondition-required";
 /// `urn:kb:errors:prompts-corrupt` — the ledger file is unreadable or has an
@@ -80,6 +96,61 @@ pub(crate) const ERR_PROMPTS_IO: &str = "urn:kb:errors:prompts-io";
 // Wire types
 // ---------------------------------------------------------------------------
 
+// Where an item stands that the operator marked "send when done". `armed`: it
+// waits. `sending`: it is on its way. `unsure`: it may have been sent, only the
+// operator can tell. `written`: it stands in the input line without its Enter.
+// `ended`: it was not sent and will not be (`why` says it).
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenDoneState {
+    Armed,
+    Sending,
+    Unsure,
+    Written,
+    Ended,
+}
+
+// Why an armed item waits although no turn may be running (`asks` to
+// `earlier`, never stored), or why it ended (`closed` to `refused`). `unsent`: a
+// line was begun in the terminal. `other-text`: a text of dispatch may stand
+// there. `helpers`: the turn is over, but the agent's own agents work on.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenDoneWhy {
+    Asks,
+    JustTyped,
+    Unsent,
+    OtherText,
+    Helpers,
+    Unlinked,
+    NoTurnYet,
+    Unreachable,
+    Earlier,
+    Closed,
+    Restarted,
+    Paused,
+    OtherSession,
+    SessionEnded,
+    TooOld,
+    Refused,
+}
+
+// The mark: into which terminal and session, since when, and where it stands.
+// The same shape on disk and on the wire.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhenDone {
+    pub term_id: String,
+    pub session_id: String,
+    pub armed_at: i64,
+    pub state: WhenDoneState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub why: Option<WhenDoneWhy>,
+}
+
 // One queued prompt on the wire. `order` is the index in the queue.
 // (Plain comments, not doc comments: ts-rs would copy a doc comment into the
 // generated TS file.)
@@ -91,6 +162,9 @@ pub struct PromptItem {
     pub created_at: i64,
     pub done_at: Option<i64>,
     pub order: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub when_done: Option<WhenDone>,
 }
 
 impl fmt::Debug for PromptItem {
@@ -101,6 +175,7 @@ impl fmt::Debug for PromptItem {
             .field("created_at", &self.created_at)
             .field("done_at", &self.done_at)
             .field("order", &self.order)
+            .field("when_done", &self.when_done)
             .finish()
     }
 }
@@ -115,24 +190,47 @@ pub struct PromptList {
     pub items: Vec<PromptItem>,
 }
 
-// `POST` body.
+// One item that is marked, in whatever project's queue it is, with that
+// queue's revision.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Serialize)]
+pub struct MarkedPrompt {
+    pub project: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub rev: u64,
+    pub item: PromptItem,
+}
+
+// Every marked item of every project.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Serialize)]
+pub struct MarkedPrompts {
+    pub items: Vec<MarkedPrompt>,
+}
+
+// `POST` body. `arm`: the terminal it goes into when the agent there is done.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptAdd {
     pub text: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub arm: Option<String>,
 }
 
 impl fmt::Debug for PromptAdd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PromptAdd")
             .field("text", &format_args!("<{} bytes elided>", self.text.len()))
+            .field("arm", &self.arm)
             .finish()
     }
 }
 
 // `PATCH` body: at least one field. `position` is the new index in the
-// queue, clamped to the last slot.
+// queue, clamped to the last slot. `arm` marks the item as `PromptAdd` does,
+// `disarm: true` takes the mark off again.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +244,12 @@ pub struct PromptPatch {
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub position: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub arm: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub disarm: Option<bool>,
 }
 
 impl fmt::Debug for PromptPatch {
@@ -154,6 +258,8 @@ impl fmt::Debug for PromptPatch {
             .field("text", &self.text.as_ref().map(|t| t.len()))
             .field("done", &self.done)
             .field("position", &self.position)
+            .field("arm", &self.arm)
+            .field("disarm", &self.disarm)
             .finish()
     }
 }
@@ -179,6 +285,10 @@ struct StoredItem {
     created_at: i64,
     #[serde(default)]
     done_at: Option<i64>,
+    /// Last and left out while there is none, so a queue without a mark is
+    /// written byte for byte as before the mark existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when_done: Option<WhenDone>,
 }
 
 impl fmt::Debug for StoredItem {
@@ -187,6 +297,14 @@ impl fmt::Debug for StoredItem {
             .field("id", &self.id)
             .field("text", &format_args!("<{} bytes elided>", self.text.len()))
             .finish()
+    }
+}
+
+impl StoredItem {
+    fn is_going_out(&self) -> bool {
+        self.when_done
+            .as_ref()
+            .is_some_and(|w| w.state == WhenDoneState::Sending)
     }
 }
 
@@ -222,9 +340,20 @@ impl Doc {
                     created_at: it.created_at,
                     done_at: it.done_at,
                     order: u32::try_from(i).unwrap_or(u32::MAX),
+                    when_done: it.when_done.clone(),
                 })
                 .collect(),
         }
+    }
+}
+
+/// The schema string `items` are written under. Derived from them at every
+/// write, never remembered: the document whose last mark goes is a `/1` again.
+fn schema_for(items: &[StoredItem]) -> &'static str {
+    if items.iter().any(|i| i.when_done.is_some()) {
+        SCHEMA_V2
+    } else {
+        SCHEMA
     }
 }
 
@@ -235,22 +364,75 @@ pub(crate) enum StoreError {
     QueueFull,
     TooManyProjects,
     NotFound,
-    Stale { current: u64 },
+    /// The item is being sent at this moment.
+    GoingOut,
+    /// The item does not stand where the step expects it.
+    NotMarked,
+    Stale {
+        current: u64,
+    },
     Corrupt,
     Io,
 }
 
+/// The terminal a marked item goes into, and the session that was verified in
+/// it when the operator marked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub term_id: String,
+    pub session_id: String,
+    /// Decides which texts can go unseen; not stored.
+    pub harness: String,
+}
+
+impl Target {
+    fn mark(self, now: i64) -> WhenDone {
+        WhenDone {
+            term_id: self.term_id,
+            session_id: self.session_id,
+            armed_at: now,
+            state: WhenDoneState::Armed,
+            why: None,
+        }
+    }
+}
+
+/// What a PATCH does to the mark of its item.
+pub(crate) enum Mark {
+    Keep,
+    Arm(Target),
+    Take,
+}
+
+/// Where the daemon moves a marked item to.
+pub(crate) enum Step {
+    Stands(WhenDoneState, Option<WhenDoneWhy>),
+    /// The text and its Enter went: done, and marked no more.
+    Sent,
+}
+
 /// One mutation.
 pub(crate) enum Op {
-    Add(String),
+    Add {
+        text: String,
+        arm: Option<Target>,
+    },
     Patch {
         id: String,
         text: Option<String>,
         done: Option<bool>,
         position: Option<u32>,
+        mark: Mark,
     },
     Delete {
         id: String,
+    },
+    /// The daemon's own move of a marked item, taken only while the item still
+    /// stands at `from`: of two that want to send it, one gets it.
+    Step {
+        id: String,
+        from: WhenDoneState,
+        to: Step,
     },
 }
 
@@ -322,7 +504,12 @@ fn load_doc(paths: &KbPaths, slug: &SlateSlug) -> Result<Doc, StoreError> {
     // The serde error is dropped on purpose: it must not become a log line
     // or a response detail.
     match serde_json::from_slice::<Doc>(&bytes) {
-        Ok(doc) if doc.schema == SCHEMA && doc.project == slug.as_str() => Ok(doc),
+        Ok(doc)
+            if (doc.schema == SCHEMA || doc.schema == SCHEMA_V2)
+                && doc.project == slug.as_str() =>
+        {
+            Ok(doc)
+        }
         _ => {
             tracing::warn!(
                 project = %slug,
@@ -404,6 +591,19 @@ fn count_projects(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+/// The projects that have a ledger file. A name no route accepts is left out.
+pub(super) fn projects(paths: &KbPaths) -> Vec<SlateSlug> {
+    let Ok(dir) = std::fs::read_dir(paths.term_prompts_dir()) else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            SlateSlug::new(name.to_str()?.strip_suffix(".json")?).ok()
+        })
+        .collect()
+}
+
 /// Read one project's queue (rev 0 and no items when it has no file).
 pub(crate) fn read_list(paths: &KbPaths, slug: &SlateSlug) -> Result<PromptList, StoreError> {
     Ok(load_doc(paths, slug)?.to_list())
@@ -427,8 +627,11 @@ pub(crate) fn apply(
     }
     let mut changed = false;
     match op {
-        Op::Add(raw) => {
+        Op::Add { text: raw, arm } => {
             let text = validate_text(&raw)?;
+            if let Some(target) = &arm {
+                when_done::sendable(&target.harness, &text).map_err(StoreError::BadText)?;
+            }
             if doc.items.len() >= MAX_ITEMS {
                 return Err(StoreError::QueueFull);
             }
@@ -441,6 +644,7 @@ pub(crate) fn apply(
                 text,
                 created_at: now,
                 done_at: None,
+                when_done: arm.map(|target| target.mark(now)),
             });
             changed = true;
         }
@@ -449,6 +653,7 @@ pub(crate) fn apply(
             text,
             done,
             position,
+            mark,
         } => {
             let text = text.as_deref().map(validate_text).transpose()?;
             let idx = doc
@@ -456,15 +661,23 @@ pub(crate) fn apply(
                 .iter()
                 .position(|i| i.id == id)
                 .ok_or(StoreError::NotFound)?;
+            if doc.items[idx].is_going_out()
+                && (text.is_some() || done.is_some() || !matches!(mark, Mark::Keep))
+            {
+                return Err(StoreError::GoingOut);
+            }
             if let Some(t) = text {
                 if doc.items[idx].text != t {
                     doc.items[idx].text = t;
+                    // The operator marked the other text.
+                    doc.items[idx].when_done = None;
                     changed = true;
                 }
             }
             match done {
                 Some(true) if doc.items[idx].done_at.is_none() => {
                     doc.items[idx].done_at = Some(now);
+                    doc.items[idx].when_done = None;
                     changed = true;
                 }
                 Some(false) if doc.items[idx].done_at.is_some() => {
@@ -472,6 +685,29 @@ pub(crate) fn apply(
                     changed = true;
                 }
                 _ => {}
+            }
+            match mark {
+                Mark::Keep => {}
+                Mark::Take => {
+                    if doc.items[idx].when_done.take().is_some() {
+                        changed = true;
+                    }
+                }
+                Mark::Arm(target) => {
+                    let item = &mut doc.items[idx];
+                    when_done::sendable(&target.harness, &item.text)
+                        .map_err(StoreError::BadText)?;
+                    let armed = item.when_done.as_ref().is_some_and(|w| {
+                        w.state == WhenDoneState::Armed
+                            && w.term_id == target.term_id
+                            && w.session_id == target.session_id
+                    });
+                    if !armed {
+                        item.when_done = Some(target.mark(now));
+                        item.done_at = None;
+                        changed = true;
+                    }
+                }
             }
             if let Some(p) = position {
                 let target = (p as usize).min(doc.items.len() - 1);
@@ -488,7 +724,31 @@ pub(crate) fn apply(
                 .iter()
                 .position(|i| i.id == id)
                 .ok_or(StoreError::NotFound)?;
+            if doc.items[idx].is_going_out() {
+                return Err(StoreError::GoingOut);
+            }
             doc.items.remove(idx);
+            changed = true;
+        }
+        Op::Step { id, from, to } => {
+            let item = doc
+                .items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or(StoreError::NotFound)?;
+            let Some(mark) = item.when_done.as_mut().filter(|w| w.state == from) else {
+                return Err(StoreError::NotMarked);
+            };
+            match to {
+                Step::Stands(state, why) => {
+                    mark.state = state;
+                    mark.why = why;
+                }
+                Step::Sent => {
+                    item.when_done = None;
+                    item.done_at = Some(now);
+                }
+            }
             changed = true;
         }
     }
@@ -501,6 +761,7 @@ pub(crate) fn apply(
         tracing::debug!(project = %slug, "term-prompts: ledger emptied and removed");
     } else if changed {
         doc.rev += 1;
+        doc.schema = schema_for(&doc.items).to_string();
         save_doc(paths, slug, &doc)?;
         tracing::debug!(project = %slug, rev = doc.rev, "term-prompts: ledger mutated");
     }
@@ -617,6 +878,18 @@ fn store_error_response(e: StoreError) -> Response<Body> {
             "Not Found",
             "no such prompt in this project's queue",
         ),
+        StoreError::GoingOut => problem(
+            ERR_PROMPT_GOING_OUT,
+            StatusCode::CONFLICT,
+            "Conflict",
+            "This message is being sent right now.",
+        ),
+        StoreError::NotMarked => problem(
+            ERR_PROMPT_NOT_MARKED,
+            StatusCode::CONFLICT,
+            "Conflict",
+            "This message does not wait to be sent any more.",
+        ),
         StoreError::Stale { current } => with_etag(
             stale_problem(ERR_PROMPTS_STALE, "the queue", current),
             current,
@@ -695,8 +968,9 @@ fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// Emit `term.prompts` `{project, rev}` for one durable mutation.
-fn emit_changed(state: &KbHandles, list: &PromptList) {
+/// Emit `term.prompts` `{project, rev}` for one durable mutation, or because
+/// what a marked item waits for is another thing now (the same `rev`).
+pub(super) fn emit_changed(state: &KbHandles, list: &PromptList) {
     let ev = TermPromptsEvent {
         project: list.project.clone(),
         rev: list.rev,
@@ -712,13 +986,15 @@ fn emit_changed(state: &KbHandles, list: &PromptList) {
 /// task's `JoinHandle`, so a client that disconnects mid-request can never
 /// leave the file written but the event unsent, or the lock half-released. A
 /// panicked or cancelled task is an `Io` refusal.
-async fn mutate(
+///
+/// The rows of the terminals list count the marked items, so the pages are told
+/// of every terminal whose count changed.
+pub(super) async fn change(
     state: &Arc<KbHandles>,
     slug: &SlateSlug,
     if_match: Option<u64>,
     op: Op,
-    ok_status: StatusCode,
-) -> Response<Body> {
+) -> Result<Applied, StoreError> {
     let owner = Arc::clone(state);
     let paths = Arc::clone(&state.paths);
     let slug = slug.clone();
@@ -730,14 +1006,34 @@ async fn mutate(
         let out = joined.unwrap_or(Err(StoreError::Io));
         if let Ok(applied) = &out {
             if applied.changed {
+                let moved = owner.terminals.when_done.note(&applied.list);
                 emit_changed(&owner, &applied.list);
+                for term in moved {
+                    super::events::emit_row_changed(&owner, &term);
+                }
             }
         }
         drop(guard);
         out
     });
-    match task.await.unwrap_or(Err(StoreError::Io)) {
-        Ok(applied) => list_response(ok_status, &applied.list),
+    task.await.unwrap_or(Err(StoreError::Io))
+}
+
+/// [`change`] for a route: the answer is the queue.
+async fn mutate(
+    state: &Arc<KbHandles>,
+    slug: &SlateSlug,
+    if_match: Option<u64>,
+    op: Op,
+    ok_status: StatusCode,
+) -> Response<Body> {
+    match change(state, slug, if_match, op).await {
+        Ok(mut applied) => {
+            // One that was marked while the agent is free goes at once.
+            state.terminals.when_done.wake();
+            state.terminals.when_done.explain(&mut applied.list);
+            list_response(ok_status, &applied.list)
+        }
         Err(e) => store_error_response(e),
     }
 }
@@ -756,16 +1052,86 @@ pub async fn list(
         Ok(s) => s,
         Err(e) => return e,
     };
+    answer_list(&state, slug).await
+}
+
+async fn answer_list(state: &Arc<KbHandles>, slug: SlateSlug) -> Response<Body> {
     // A rename is atomic, so a reader never sees a torn file; no lock.
     let paths = Arc::clone(&state.paths);
     match tokio::task::spawn_blocking(move || read_list(&paths, &slug)).await {
-        Ok(Ok(list)) => list_response(StatusCode::OK, &list),
+        Ok(Ok(mut list)) => {
+            state.terminals.when_done.explain(&mut list);
+            list_response(StatusCode::OK, &list)
+        }
         Ok(Err(e)) => store_error_response(e),
         Err(_) => store_error_response(StoreError::Io),
     }
 }
 
-/// `POST /api/term-prompts/{project}` — append `{text}` (201). No
+/// `GET /api/term-prompts` — every item marked "send when done", of all
+/// projects: a terminal's messages may stand in any of their queues.
+pub async fn marked(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    if let Err(e) = gate_read(&state, &headers, &identity).await {
+        return e;
+    }
+    let mut items = Vec::new();
+    for mut list in when_done::lists(&state).await {
+        state.terminals.when_done.explain(&mut list);
+        let (project, rev) = (list.project, list.rev);
+        items.extend(
+            list.items
+                .into_iter()
+                .filter(|i| i.when_done.is_some())
+                .map(|item| MarkedPrompt {
+                    project: project.clone(),
+                    rev,
+                    item,
+                }),
+        );
+    }
+    no_store(axum::Json(MarkedPrompts { items }).into_response())
+}
+
+/// `POST /api/term-prompts/{project}/{item}/send` — "Send now" for a marked
+/// item: the daemon's own way of sending it, without waiting for the end of the
+/// turn. Answers the queue.
+pub async fn send(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    AxPath((project, item)): AxPath<(String, String)>,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    let slug = match parse_slug(&project) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if let Err(e) = check_item_id(&item) {
+        return e;
+    }
+    // Detached like `change`: a client that goes away must not leave the text
+    // in the input line with nobody to press its Enter.
+    let (owner, queue) = (Arc::clone(&state), slug.clone());
+    let sent = tokio::spawn(async move { when_done::send_now(&owner, &queue, &item).await });
+    match sent.await {
+        Ok(Ok(())) => answer_list(&state, slug).await,
+        Ok(Err(when_done::NotSent::Store(e))) => store_error_response(e),
+        Ok(Err(when_done::NotSent::Waits(why))) => {
+            let (urn, status, detail) = when_done::refusal(why);
+            let title = status.canonical_reason().unwrap_or("Conflict");
+            problem(urn, status, title, detail)
+        }
+        Err(_) => store_error_response(StoreError::Io),
+    }
+}
+
+/// `POST /api/term-prompts/{project}` — append `{text, arm?}` (201). No
 /// `If-Match`: adds commute.
 pub async fn add(
     State(state): State<Arc<KbHandles>>,
@@ -785,18 +1151,23 @@ pub async fn add(
         Ok(p) => p,
         Err(e) => return e,
     };
-    mutate(
-        &state,
-        &slug,
-        None,
-        Op::Add(parsed.text),
-        StatusCode::CREATED,
-    )
-    .await
+    let arm = match parsed.arm {
+        None => None,
+        Some(term) => match when_done::target(&state, &term) {
+            Ok(target) => Some(target),
+            Err(e) => return e,
+        },
+    };
+    let op = Op::Add {
+        text: parsed.text,
+        arm,
+    };
+    mutate(&state, &slug, None, op, StatusCode::CREATED).await
 }
 
-/// `PATCH /api/term-prompts/{project}/{item}` — edit text, mark done or
-/// reorder. `If-Match` REQUIRED (428 without, 412 when stale).
+/// `PATCH /api/term-prompts/{project}/{item}` — edit text, mark done, reorder,
+/// or put "send when done" on it and take that off. `If-Match` REQUIRED (428
+/// without, 412 when stale).
 pub async fn patch(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -830,9 +1201,28 @@ pub async fn patch(
         Ok(p) => p,
         Err(e) => return e,
     };
-    if parsed.text.is_none() && parsed.done.is_none() && parsed.position.is_none() {
-        return bad_request("PATCH needs at least one of `text`, `done`, `position`");
+    if parsed.text.is_none()
+        && parsed.done.is_none()
+        && parsed.position.is_none()
+        && parsed.arm.is_none()
+        && parsed.disarm.is_none()
+    {
+        return bad_request(
+            "PATCH needs at least one of `text`, `done`, `position`, `arm`, `disarm`",
+        );
     }
+    let mark = match (parsed.arm, parsed.disarm == Some(true)) {
+        (None, false) => Mark::Keep,
+        (None, true) => Mark::Take,
+        (Some(_), true) => return bad_request("`arm` and `disarm` exclude each other"),
+        (Some(_), false) if parsed.done == Some(true) => {
+            return bad_request("an item that is done cannot wait to be sent")
+        }
+        (Some(term), false) => match when_done::target(&state, &term) {
+            Ok(target) => Mark::Arm(target),
+            Err(e) => return e,
+        },
+    };
     mutate(
         &state,
         &slug,
@@ -842,6 +1232,7 @@ pub async fn patch(
             text: parsed.text,
             done: parsed.done,
             position: parsed.position,
+            mark,
         },
         StatusCode::OK,
     )
@@ -889,7 +1280,46 @@ mod tests {
     }
 
     fn add(paths: &KbPaths, slug: &SlateSlug, text: &str) -> Result<Applied, StoreError> {
-        apply(paths, slug, None, Op::Add(text.to_string()), 1_000)
+        apply(paths, slug, None, add_op(text, None), 1_000)
+    }
+
+    fn add_op(text: &str, arm: Option<Target>) -> Op {
+        Op::Add {
+            text: text.to_string(),
+            arm,
+        }
+    }
+
+    fn target() -> Target {
+        Target {
+            term_id: "abcd1234".into(),
+            session_id: "s1".into(),
+            harness: "claude".into(),
+        }
+    }
+
+    fn mark_op(id: &str, mark: Mark) -> Op {
+        Op::Patch {
+            id: id.to_string(),
+            text: None,
+            done: None,
+            position: None,
+            mark,
+        }
+    }
+
+    fn step(id: &str, from: WhenDoneState, to: Step) -> Op {
+        Op::Step {
+            id: id.to_string(),
+            from,
+            to,
+        }
+    }
+
+    fn schema_on_disk(paths: &KbPaths, slug: &SlateSlug) -> String {
+        let bytes = std::fs::read(paths.term_prompts_file(slug)).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        raw["schema"].as_str().unwrap().to_string()
     }
 
     fn ids(list: &PromptList) -> Vec<String> {
@@ -902,6 +1332,7 @@ mod tests {
             text: text.map(String::from),
             done,
             position: pos,
+            mark: Mark::Keep,
         }
     }
 
@@ -942,7 +1373,7 @@ mod tests {
         std::fs::create_dir_all(paths.term_prompts_dir()).unwrap();
         let file = paths.term_prompts_file(&slug);
         for body in [
-            &b"{\"schema\":\"kb-term-prompts/2\",\"project\":\"proj\",\"rev\":3,\"items\":[]}"[..],
+            &b"{\"schema\":\"kb-term-prompts/3\",\"project\":\"proj\",\"rev\":3,\"items\":[]}"[..],
             &b"{not json"[..],
             &b"{\"schema\":\"kb-term-prompts/1\",\"project\":\"other\",\"rev\":3,\"items\":[]}"[..],
         ] {
@@ -965,6 +1396,134 @@ mod tests {
                 "file must be untouched"
             );
         }
+    }
+
+    #[test]
+    fn a_queue_without_a_mark_is_written_as_before_the_mark_existed() {
+        let (_t, paths, slug) = fixture();
+        std::fs::create_dir_all(paths.term_prompts_dir()).unwrap();
+        let file = paths.term_prompts_file(&slug);
+        let old = |rev: u64, first: &str, second: &str| {
+            format!(
+                "{{\"schema\":\"kb-term-prompts/1\",\"project\":\"proj\",\"rev\":{rev},\"items\":[\
+                 {{\"id\":\"q_{first}\",\"text\":\"a\",\"created_at\":1,\"done_at\":null}},\
+                 {{\"id\":\"q_{second}\",\"text\":\"a\",\"created_at\":1,\"done_at\":null}}]}}"
+            )
+        };
+        let (a, b) = ("000000000001", "000000000002");
+        std::fs::write(&file, old(3, a, b)).unwrap();
+        let swap = patch_op(&format!("q_{a}"), None, None, Some(1));
+        apply(&paths, &slug, Some(3), swap, 9).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old(4, b, a));
+    }
+
+    #[test]
+    fn a_marked_queue_has_the_schema_an_older_daemon_refuses_until_the_mark_goes() {
+        let (_t, paths, slug) = fixture();
+        let l = apply(&paths, &slug, None, add_op("go on", Some(target())), 7)
+            .unwrap()
+            .list;
+        let id = l.items[0].id.clone();
+        let mark = l.items[0].when_done.clone().expect("a mark");
+        assert_eq!((mark.state, mark.armed_at), (WhenDoneState::Armed, 7));
+        assert_eq!(schema_on_disk(&paths, &slug), SCHEMA_V2);
+        // Read back from disk, the mark is the same one.
+        assert_eq!(
+            read_list(&paths, &slug).unwrap().items[0].when_done,
+            Some(mark)
+        );
+        // Marking it again changes nothing, and it keeps its place in the line.
+        let again = apply(&paths, &slug, None, mark_op(&id, Mark::Arm(target())), 9).unwrap();
+        assert!(!again.changed);
+        apply(&paths, &slug, None, mark_op(&id, Mark::Take), 9).unwrap();
+        assert_eq!(schema_on_disk(&paths, &slug), SCHEMA);
+    }
+
+    #[test]
+    fn another_text_or_done_takes_the_mark_off() {
+        let (_t, paths, slug) = fixture();
+        for change in [(Some("other words"), None), (None, Some(true))] {
+            let l = apply(&paths, &slug, None, add_op("go on", Some(target())), 7)
+                .unwrap()
+                .list;
+            let id = l.items.last().unwrap().id.clone();
+            let l = apply(
+                &paths,
+                &slug,
+                None,
+                patch_op(&id, change.0, change.1, None),
+                8,
+            )
+            .unwrap()
+            .list;
+            assert_eq!(l.items.last().unwrap().when_done, None, "{change:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_on_its_way_out_is_nobody_elses() {
+        let (_t, paths, slug) = fixture();
+        let l = apply(&paths, &slug, None, add_op("go on", Some(target())), 7)
+            .unwrap()
+            .list;
+        let id = l.items[0].id.clone();
+        let take = || {
+            step(
+                &id,
+                WhenDoneState::Armed,
+                Step::Stands(WhenDoneState::Sending, None),
+            )
+        };
+        apply(&paths, &slug, None, take(), 8).unwrap();
+        assert_eq!(
+            apply(&paths, &slug, None, take(), 8).unwrap_err(),
+            StoreError::NotMarked,
+            "only one sends it"
+        );
+        for op in [
+            patch_op(&id, Some("other"), None, None),
+            patch_op(&id, None, Some(true), None),
+            mark_op(&id, Mark::Take),
+            mark_op(&id, Mark::Arm(target())),
+            Op::Delete { id: id.clone() },
+        ] {
+            assert_eq!(
+                apply(&paths, &slug, None, op, 8).unwrap_err(),
+                StoreError::GoingOut
+            );
+        }
+        let l = apply(
+            &paths,
+            &slug,
+            None,
+            step(&id, WhenDoneState::Sending, Step::Sent),
+            9,
+        )
+        .unwrap()
+        .list;
+        assert_eq!(l.items[0].done_at, Some(9));
+        assert_eq!(l.items[0].when_done, None);
+    }
+
+    #[test]
+    fn a_text_that_needs_somebody_at_the_screen_is_not_marked() {
+        let (_t, paths, slug) = fixture();
+        for text in ["@src/main.rs explain", "/model", "/compact\nand go on"] {
+            assert!(
+                matches!(
+                    apply(&paths, &slug, None, add_op(text, Some(target())), 7),
+                    Err(StoreError::BadText(_))
+                ),
+                "{text}"
+            );
+            let id = add(&paths, &slug, text).unwrap().list.items[0].id.clone();
+            assert!(matches!(
+                apply(&paths, &slug, None, mark_op(&id, Mark::Arm(target())), 8),
+                Err(StoreError::BadText(_))
+            ));
+            apply(&paths, &slug, None, Op::Delete { id }, 9).unwrap();
+        }
+        assert!(apply(&paths, &slug, None, add_op("/compact", Some(target())), 7).is_ok());
     }
 
     #[test]
@@ -1282,6 +1841,7 @@ mod tests {
             created_at: 1,
             done_at: None,
             order: 0,
+            when_done: None,
         };
         let list = PromptList {
             project: "p".into(),
@@ -1293,6 +1853,7 @@ mod tests {
             text: SENTINEL.into(),
             created_at: 1,
             done_at: None,
+            when_done: None,
         };
         let doc = Doc {
             schema: SCHEMA.into(),
@@ -1302,11 +1863,14 @@ mod tests {
         };
         let add = PromptAdd {
             text: SENTINEL.into(),
+            arm: None,
         };
         let patch = PromptPatch {
             text: Some(SENTINEL.into()),
             done: None,
             position: None,
+            arm: None,
+            disarm: None,
         };
         for dbg in [
             format!("{item:?}"),

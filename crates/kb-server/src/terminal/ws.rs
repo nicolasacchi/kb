@@ -65,6 +65,7 @@ use super::gate::{
     ERR_TERMINAL_ORIGIN_REFUSED,
 };
 use super::grid_browser::watch_leaving;
+use super::operator_input::Typed;
 use super::runner_client::{StreamError, StreamItem, StreamResume, TermStream, UnixRunner};
 use super::ticket::consume_ticket;
 use super::wire::StreamProfile;
@@ -249,9 +250,10 @@ pub(crate) enum RelayEvent {
         cols: u16,
         rows: u16,
     },
-    /// DRAFTQ: the browser sent an `input` frame (frame type only; the
-    /// frame is forwarded untouched and its bytes are never kept).
-    OperatorInput,
+    /// DRAFTQ: the browser sent an `input` frame, and whether it held
+    /// something that prints or an Enter (the frame is forwarded untouched
+    /// and its bytes are never kept).
+    OperatorInput(Typed),
 }
 
 /// The upstream stream trait the relay core speaks (so unit tests drive
@@ -491,12 +493,7 @@ pub(crate) fn on_relay_event(state: &KbHandles, id: &str, event: RelayEvent) {
         RelayEvent::SizeChanged { cols, rows } => {
             events::emit_state(state, id, true, Some(cols), Some(rows), None);
         }
-        RelayEvent::OperatorInput => {
-            state
-                .terminals
-                .operator_input
-                .stamp(id, chrono::Utc::now().timestamp());
-        }
+        RelayEvent::OperatorInput(what) => super::operator_input::note(state, id, what),
     }
 }
 
@@ -1125,8 +1122,8 @@ fn queue_browser_frame<F: Fn(RelayEvent)>(
     let item = match frame {
         Message::Binary(bytes) => StreamItem::Binary(bytes.to_vec()),
         Message::Text(text) if text.len() <= MAX_BROWSER_TEXT => {
-            if is_input_frame(&text) {
-                on_event(RelayEvent::OperatorInput);
+            if let Some(what) = typed_in(&text) {
+                on_event(RelayEvent::OperatorInput(what));
             }
             StreamItem::Text(text.to_string())
         }
@@ -1157,18 +1154,20 @@ where
 // -- exit / sizechanged sniffing (a COPY is parsed; the original is
 // -- always forwarded untouched) ------------------------------------
 
-/// DRAFTQ: a browser text frame whose `t` is `input` (the keystroke frame).
-/// Only the type is read; the `data` is never looked at or kept.
-fn is_input_frame(text: &str) -> bool {
+/// DRAFTQ: what a browser text frame whose `t` is `input` (the keystroke
+/// frame) leaves in the input line; `None` for any other frame. The `data` is
+/// sorted ([`Typed::of`]) and dropped.
+fn typed_in(text: &str) -> Option<Typed> {
     #[derive(serde::Deserialize)]
-    struct Kind<'a> {
+    struct Frame<'a> {
         #[serde(borrow)]
         t: Option<std::borrow::Cow<'a, str>>,
+        #[serde(default)]
+        data: serde_json::Value,
     }
-    serde_json::from_str::<Kind<'_>>(text)
-        .ok()
-        .and_then(|k| k.t)
-        .is_some_and(|t| t == "input")
+    let frame = serde_json::from_str::<Frame<'_>>(text).ok()?;
+    (frame.t.as_deref() == Some("input"))
+        .then(|| frame.data.as_str().map_or(Typed::Nothing, Typed::of))
 }
 
 fn parse_exit(text: &str) -> Option<Option<i32>> {
@@ -1600,10 +1599,11 @@ mod relay_tests {
                 .collect::<Vec<_>>(),
             "every key arrives, once and in order"
         );
-        assert_eq!(
-            rig.events.lock().unwrap().clone(),
-            vec![RelayEvent::OperatorInput; keys.len()]
-        );
+        let events = rig.events.lock().unwrap().clone();
+        assert_eq!(events.len(), keys.len());
+        assert!(events
+            .iter()
+            .all(|e| matches!(e, RelayEvent::OperatorInput(_))));
         assert!(matches!(rig.out.try_recv(), Ok(Message::Binary(_))));
         assert!(rig.out.try_recv().is_err(), "the browser is still stalled");
         // The keys cost no output: the rest follows once the stall ends.
@@ -2133,8 +2133,11 @@ mod relay_tests {
         let paths = std::sync::Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "wsin"));
         let state = KbHandles::new("wsin".into(), paths, chrono::Utc::now());
         assert_eq!(state.terminals.operator_input.last("abc123"), None);
-        on_relay_event(&state, "abc123", RelayEvent::OperatorInput);
+        on_relay_event(&state, "abc123", RelayEvent::OperatorInput(Typed::Nothing));
         assert!(state.terminals.operator_input.last("abc123").is_some());
+        assert!(!state.terminals.operator_input.holds_line("abc123"));
+        on_relay_event(&state, "abc123", RelayEvent::OperatorInput(Typed::Text));
+        assert!(state.terminals.operator_input.holds_line("abc123"));
         on_relay_event(
             &state,
             "other1",
@@ -2147,18 +2150,23 @@ mod relay_tests {
         );
         on_relay_event(&state, "abc123", RelayEvent::Exit { code: Some(0) });
         assert_eq!(state.terminals.operator_input.last("abc123"), None);
+        assert!(!state.terminals.operator_input.holds_line("abc123"));
     }
 
     #[test]
     fn only_an_input_frame_is_operator_input() {
-        assert!(super::is_input_frame(r#"{"t":"input","data":"a"}"#));
-        assert!(super::is_input_frame(r#"{"data":"a\u001b[A","t":"input"}"#));
-        assert!(!super::is_input_frame(
-            r#"{"t":"resize","cols":80,"rows":24}"#
-        ));
-        assert!(!super::is_input_frame(r#"{"t":"ping"}"#));
-        assert!(!super::is_input_frame("not json"));
-        assert!(!super::is_input_frame(r#"{"data":"input"}"#));
+        for (frame, want) in [
+            (r#"{"t":"input","data":"a"}"#, Some(Typed::One)),
+            (r#"{"data":"a\u001b[A","t":"input"}"#, Some(Typed::One)),
+            (r#"{"t":"input","data":"\r"}"#, Some(Typed::Enter)),
+            (r#"{"t":"input"}"#, Some(Typed::Nothing)),
+            (r#"{"t":"resize","cols":80,"rows":24}"#, None),
+            (r#"{"t":"ping"}"#, None),
+            ("not json", None),
+            (r#"{"data":"input"}"#, None),
+        ] {
+            assert_eq!(typed_in(frame), want, "{frame}");
+        }
     }
 
     /// DRAFTQ: a browser `input` frame raises exactly one OperatorInput
@@ -2211,7 +2219,7 @@ mod relay_tests {
         );
         assert_eq!(
             *events.lock().unwrap(),
-            vec![RelayEvent::OperatorInput],
+            vec![RelayEvent::OperatorInput(Typed::One)],
             "one event for one input frame"
         );
         let _ = tx.send(true);
