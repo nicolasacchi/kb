@@ -45,7 +45,19 @@ export KB_BEAT_PPID_LOG="$TMPROOT/ppid.log"
 : >"$KB_CAPTURE_CALLS"
 : >"$KB_PUSH_CALLS"
 : >"$KB_INJECT_CALLS"
-printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\nexit 0\n' >"$TMPROOT/hooks/kb-distill-nudge-omp.sh"
+# Says what the test put into its file, once that file is there.
+export KB_NUDGE_SAYS="$TMPROOT/nudge-says"
+: >"$KB_NUDGE_SAYS"
+cat >"$TMPROOT/hooks/kb-distill-nudge-omp.sh" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null 2>&1
+for ((i = 0; i < 200; i++)); do
+  [ -e "$KB_NUDGE_SAYS" ] && break
+  sleep 0.05
+done
+cat "$KB_NUDGE_SAYS"
+exit 0
+STUB
 chmod +x "$TMPROOT/hooks/kb-distill-nudge-omp.sh"
 for h in kb-recall.sh kb-wake.sh; do
   cat >"$TMPROOT/hooks/$h" <<'STUB'
@@ -114,11 +126,15 @@ export KB_CODE_OMP_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code
 export KB_CODE_ANN_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-annotations-omp.ts"
 
 cat >"$TMPROOT/omp-beats.test.ts" <<'TS'
-import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+
+// Several tests wait eight times for the log to settle: close to the default 5 s on an idle machine.
+setDefaultTimeout(30_000);
 
 const M: any = await import(process.env.KB_OMP_TS!);
 const CALLS = process.env.KB_BEAT_CALLS!;
+const NUDGE = process.env.KB_NUDGE_SAYS!;
 const CAPTURE_CALLS = process.env.KB_CAPTURE_CALLS!;
 const PUSH_CALLS = process.env.KB_PUSH_CALLS!;
 const INJECT_CALLS = process.env.KB_INJECT_CALLS!;
@@ -316,6 +332,55 @@ test("turn_end is sent only on session_stop, never on an earlier per-turn event"
   await h.get("session_stop")({ session_file: "" }, mainCtx);
   const all = await calls();
   expect(all.filter((l) => l.includes("kb-beat.sh omp turn_end")).length).toBe(1);
+});
+
+// ---- the distill nudge may ask for one more turn: that one ends the work ----
+const nudgeCtx = (sid: string): any => ({
+  ...mainCtx,
+  sessionManager: { ...mainCtx.sessionManager, getSessionId: () => sid, getSessionFile: () => `${process.env.KB_TEST_CWD!}/${sid}.jsonl` },
+});
+const turnEnds = async () => (await calls()).filter((l) => l.includes("kb-beat.sh omp turn_end")).length;
+
+test("a stop that goes on tells no turn_end; the stop after it does", async () => {
+  await Bun.sleep(600); // let earlier fire-and-forget beats land BEFORE truncating
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = nudgeCtx("omp-nudge-1");
+  writeFileSync(NUDGE, "distill this session\n");
+  try {
+    const first = await h.get("session_stop")({ session_file: "" }, c);
+    expect(first.continue).toBe(true);
+    expect(await turnEnds()).toBe(0);
+    // Once per session: the nudge that says it again only shows its line.
+    expect(await h.get("session_stop")({ session_file: "" }, c)).toBeUndefined();
+    expect(await turnEnds()).toBe(1);
+    // omp drops the continuation of an aborted stop, so nothing else tells the end.
+    const signal = AbortSignal.abort();
+    expect(await h.get("session_stop")({ session_file: "", signal }, nudgeCtx("omp-nudge-2"))).toBeUndefined();
+    expect(await turnEnds()).toBe(2);
+  } finally {
+    writeFileSync(NUDGE, "");
+  }
+});
+
+test("a prompt that comes while the nudge runs is not followed by the end of the turn before it", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = nudgeCtx("omp-nudge-3");
+  rmSync(NUDGE);
+  try {
+    const stopping = h.get("session_stop")({ session_file: "" }, c);
+    await h.get("before_agent_start")({ prompt: "and now this" }, c);
+    writeFileSync(NUDGE, "");
+    await stopping;
+    expect((await calls()).filter((l) => l.includes("kb-beat.sh omp prompt")).length).toBe(1);
+    expect(await turnEnds()).toBe(0);
+    await h.get("session_stop")({ session_file: "" }, c);
+    expect(await turnEnds()).toBe(1);
+  } finally {
+    writeFileSync(NUDGE, "");
+  }
 });
 
 test("startPush does not spawn a slate watch for kind sub", async () => {
@@ -1488,6 +1553,20 @@ test("BPH-S4: a late event of a finished subagent does not revive it", async () 
     await h.get("tool_result")({ type: "tool_result", toolName: "read", toolCallId: "x" }, subOf("sub-0"));
   });
   expect("background_agents" in p).toBe(false);
+});
+
+// omp sends no session_stop for a subagent and keeps a finished one for minutes.
+test("BPH-S4: a subagent whose run is over is not counted, until it is asked again", async () => {
+  const end = (n: number, evt: any) => (h: Map<string, any>) => h.get("agent_end")({ type: "agent_end", messages: [], ...evt }, subOf("sub-" + n));
+  const one = await bgTurnEnd(2, 0, end(0, {}));
+  expect(one.background_agents).toBe(1);
+  const both = await bgTurnEnd(2, 0, end(0, { willContinue: true }));
+  expect(both.background_agents).toBe(2);
+  const again = await bgTurnEnd(1, 0, async (h) => {
+    await end(0, {})(h);
+    await h.get("before_agent_start")({ prompt: "one more thing" }, subOf("sub-0"));
+  });
+  expect(again.background_agents).toBe(1);
 });
 
 test("BPH-S4: a subagent with no usable id makes the count unknown: nothing is sent", async () => {
