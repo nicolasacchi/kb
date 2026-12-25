@@ -425,7 +425,13 @@ impl TargetProbe for LiveProbe {
         TargetFacts {
             bound_session: g.bound,
             blocked: g.blocked,
-            state: g.state,
+            // The operator's own message is on its way into this terminal and
+            // starts a turn: the Ctrl-U before a paste of ours would erase it.
+            state: if self.0.terminals.when_done.sends_to(term_id) {
+                Some(LiveState::Working)
+            } else {
+                g.state
+            },
             last_activity_unix,
             last_operator_input_unix: self.0.terminals.operator_input.last(term_id),
         }

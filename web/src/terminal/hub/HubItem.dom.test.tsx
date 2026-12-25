@@ -83,6 +83,12 @@ describe("HubItem", () => {
     expect(spoken(row)).toMatch(/^alpha, codex, \d\d:\d\d\s*codex\s*ended\s*Not answering/);
   });
 
+  it("says how many messages wait for it", () => {
+    expect(within(mount(mkTerm("a", { when_done: 2 }))).getByTestId("hub-when-done").textContent).toBe("2 messages to send");
+    cleanup();
+    expect(within(mount(mkTerm("a"))).queryByTestId("hub-when-done")).toBeNull();
+  });
+
   describe("a turn that ended since the operator looked", () => {
     const NOW_S = 1_000_000_000;
     const idle = (phone: boolean): HTMLElement => {

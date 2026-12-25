@@ -291,10 +291,12 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/term-launches` | `terminal::launches::add` |
 | DELETE | `/api/term-launches/{id}` | `terminal::launches::delete` |
 | PATCH | `/api/term-launches/{id}` | `terminal::launches::patch` |
+| GET | `/api/term-prompts` | `terminal::prompts::marked` |
 | GET | `/api/term-prompts/{project}` | `terminal::prompts::list` |
 | POST | `/api/term-prompts/{project}` | `terminal::prompts::add` |
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
 | PATCH | `/api/term-prompts/{project}/{item}` | `terminal::prompts::patch` |
+| POST | `/api/term-prompts/{project}/{item}/send` | `terminal::prompts::send` |
 | GET | `/api/term-push` | `terminal::push::list` |
 | POST | `/api/term-push` | `terminal::push::add` |
 | DELETE | `/api/term-push/{id}` | `terminal::push::delete` |
@@ -339,4 +341,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_329 routes._
+_331 routes._
