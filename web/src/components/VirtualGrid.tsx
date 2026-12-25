@@ -155,6 +155,8 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
       style={
         {
           position: "relative",
+          // The page is a flex column: squeezed to what fits, the scroll bar would end at the drawn rows.
+          flexShrink: 0,
           height: rowVirtualizer.getTotalSize(),
           width: "100%",
           ...(isMobile ? { "--kb-card-h": `${PHONE_CARD_H}px` } : {}),

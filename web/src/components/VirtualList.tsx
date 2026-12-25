@@ -137,7 +137,7 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
   return (
     <div
       className="virtual-list list"
-      style={{ "--list-cols": gridTemplate(columns) } as CSSProperties}
+      style={{ "--list-cols": gridTemplate(columns), flexShrink: 0 } as CSSProperties}
     >
       {/* The headings are a table of their own (they carry aria-sort); the rows under them are a list of links. */}
       <div className="list-head" role="table" aria-label="columns and sort order">
