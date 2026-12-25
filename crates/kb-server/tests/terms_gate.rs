@@ -4908,6 +4908,76 @@ async fn usage_limits_without_a_reading_are_an_answer_with_a_reason() {
     }
 }
 
+// `GET /api/usage-by-session` — whose tokens the last hours were. The figures
+// are unit-tested beside it; these are the gate and the shape of an empty answer.
+
+#[tokio::test]
+async fn usage_by_session_is_terminal_tier_and_the_gate_answers_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = client()
+        .get(format!("{}/api/usage-by-session?window=5h", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    assert!(body_text(resp).await.1.is_empty());
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    // A query that is wrong too is refused by the gate, not by the query.
+    let url = format!("{}/api/usage-by-session?window=1y", base_url(addr));
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let intent = ("x-kb-intent", "terminal");
+    for (headers, status, urn) in [
+        (vec![], 403, "terminal-intent-required"),
+        (
+            vec![intent, ("Origin", "https://evil.example")],
+            403,
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("Authorization", token.as_str())],
+            403,
+            "terminal-token-refused",
+        ),
+        (vec![intent], 400, "urn:kb:errors:bad-request"),
+    ] {
+        let mut req = client().get(&url);
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{urn}");
+        assert_problem(&body_text(resp).await.1, urn);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn usage_by_session_without_a_session_is_an_empty_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .get(format!(
+            "{}/api/usage-by-session?window=7d&provider=anthropic",
+            base_url(addr)
+        ))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let got: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(got["window"], "7d");
+    assert_eq!(got["provider"], "anthropic");
+    assert_eq!(got["tokens"]["total"], 0);
+    assert_eq!(got["sessions"], serde_json::json!([]));
+    assert_eq!(got["not_covered"]["waiting"], 0);
+}
+
 #[tokio::test]
 async fn diff_route_is_a_bodiless_404_when_the_tier_is_off() {
     let tmp = tempfile::tempdir().unwrap();

@@ -472,7 +472,8 @@ Code's plan on the `status` beat, arrives through the beat's own posture and is
 answered here alone, never on `live-status`. Both are in memory only, never
 logged or evented, and SURFACED, NEVER SCORED: nothing ranks or picks an agent by
 them. Every expected failure, an older runner included, is a 200 with a closed
-`reason`.
+`reason`. `GET /api/usage-by-session` (whose tokens the last hours were) is one more
+`gate_read` route beside it; it dials no runner, and what it reads is written in #11.
 
 *EXEC addendum (2026-12-22): one more mutation, and the first free-form input.*
 `POST /api/terms/{id}/exec` (runner op `exec`) runs ONE command line on the
@@ -2395,6 +2396,26 @@ text, with paths and entropy scrubbed on top of the secrets floor and without
 reasoning, memory notes or kb's own output (full rules in #4). The route's gate,
 `/presence` and `/{id}/live` are unchanged.
 
+*Usage by time amendment (2026-12-25): who used the plan.* `sessions.usage_json`
+(V0053) holds the tokens of a capture in steps of ten minutes, per model and
+provider (`kb_core::sessions::usage_time`), at most eight days back from its newest
+step. It is folded in the one activity parse of a capture, with the ledger's own
+reading and dedupe key, so it is a cut of `token_total`'s messages and not a second
+count. A subagent's steps ride the capture's subagent block (`SubagentDigest.usage`)
+and count to the session; a block from before that is read from the stored sidecar
+text. `includes` names the omp subagents a capture has counted, so a capture of
+their own is not counted again. NULL is "not counted yet", never zero: the captures
+of the last eight days are counted once after a boot by a slow background task that
+never writes over a capture's own figures. `GET /api/usage-by-session` (terminal
+tier, #4) reads those sums for the newest captures active in the window, bounded per
+kb, folds them by `COALESCE(root_session_id, segment_of, session_id)` and opens no
+transcript. What it does not cover is a field of the answer, never an estimate; a
+cost is there only where the harness reported one per answer. SURFACED, NEVER
+SCORED: no index on the column, no log, no event, not in the R1 digest, and no other
+reader sorts, filters or ranks sessions by it (pinned by
+`usage_time::no_ranking_module_reads_usage_by_time` and
+`usage_by_session::no_ranking_route_reads_usage_by_session`).
+
 *LIVEWORDS amendment (2026-12-24): the message being written.* omp writes a
 message to its transcript when it is finished. While somebody looks, kb's omp
 extension reports the text and the reasoning so far to `POST
@@ -3213,7 +3234,9 @@ exception: finite `staleTime` (5 min, as often as the runner asks omp), a 5 min
 interval only while the hub's strip or the header of a terminal whose plan is
 known is mounted, none while the page is hidden, one read when it is shown again
 if the answer is stale, and a manual Refresh. The launcher reads the same key and
-never polls.
+never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
+`web/src/terminal/limits/useUsageBySession.ts`) is one more: finite `staleTime`
+(1 min), read only while "Who used it" is open, no poll, a manual Refresh.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
