@@ -299,6 +299,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
 | PATCH | `/api/term-prompts/{project}/{item}` | `terminal::prompts::patch` |
 | POST | `/api/term-prompts/{project}/{item}/send` | `terminal::prompts::send` |
+| GET | `/api/term-pulls` | `terminal::pulls::list` |
 | GET | `/api/term-push` | `terminal::push::list` |
 | POST | `/api/term-push` | `terminal::push::add` |
 | DELETE | `/api/term-push/{id}` | `terminal::push::delete` |

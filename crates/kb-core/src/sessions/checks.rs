@@ -35,6 +35,8 @@ use crate::timeparse::parse_iso_utc;
 pub const EVIDENCE_VERSION: u32 = 1;
 /// How many of the newest checks the persisted evidence keeps.
 pub const MAX_CHECKS_KEPT: usize = 16;
+/// How many of the newest opened pull requests the persisted evidence keeps.
+pub const MAX_PULLS_KEPT: usize = 40;
 /// How many unnamed-edit basenames the persisted evidence keeps.
 pub const MAX_UNNAMED_EDITS: usize = 12;
 /// Cap (chars) on a check's `cmd`.
@@ -1241,6 +1243,14 @@ pub struct EditRec {
     pub path: String,
 }
 
+/// A GitHub pull request the session opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedPull {
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u64,
+}
+
 /// What the tracker leaves on a [`super::SessionActivity`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckRuns {
@@ -1249,6 +1259,8 @@ pub struct CheckRuns {
     pub edits_ignored: u32,
     /// Seqs of `git push` Bash calls whose result was not an error.
     pub pushes: Vec<u32>,
+    /// The pull requests it opened, each once, in the order it did.
+    pub pulls: Vec<OpenedPull>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1256,6 +1268,8 @@ struct Pend {
     run: Option<usize>,
     edit: Option<usize>,
     push: Option<u32>,
+    /// The call runs `gh pr create`.
+    pull: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1273,6 +1287,7 @@ pub struct Tracker {
     edits: Vec<EditTrack>,
     edits_ignored: u32,
     pushes: Vec<u32>,
+    pulls: Vec<OpenedPull>,
     pending: BTreeMap<String, Pend>,
 }
 
@@ -1289,6 +1304,56 @@ fn is_ignored_path(p: &str) -> bool {
         .any(|m| p.contains(m))
         || p.starts_with("/tmp/")
         || p.starts_with("/var/tmp/")
+}
+
+lazy_re!(
+    re_pr_create,
+    // Also as the arguments of a call from a program: `["gh", "pr", "create"`.
+    r#"\bgh[\s"',]+pr[\s"',]+create\b"#
+);
+lazy_re!(
+    re_pull_url,
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})\b"
+);
+
+/// Whether a tool call opens a pull request: a shell command, or a program
+/// that runs one.
+fn opens_pull(block: &Value) -> bool {
+    ["/input/command", "/input/code"]
+        .iter()
+        .filter_map(|at| block.pointer(at).and_then(Value::as_str))
+        .any(|text| re_pr_create().is_match(text))
+}
+
+/// The pull requests a `gh pr create` reports in its output. It prints the
+/// address on a line of its own; what else was run with it may name others in
+/// its text, so an address inside a line counts only when it is the only one.
+fn opened_pulls(text: &str) -> Vec<OpenedPull> {
+    let find = |s: &str| -> Vec<OpenedPull> {
+        let mut found: Vec<OpenedPull> = Vec::new();
+        for c in re_pull_url().captures_iter(s) {
+            let Ok(number) = c[2].parse() else { continue };
+            let repo = c[1].to_string();
+            let pull = OpenedPull { repo, number };
+            if !found.contains(&pull) {
+                found.push(pull);
+            }
+        }
+        found
+    };
+    let alone = |line: &&str| {
+        let whole = re_pull_url().find(line).map(|m| (m.start(), m.end()));
+        whole == Some((0, line.len()))
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(alone).collect();
+    let mut pulls = find(&lines.join("\n"));
+    if pulls.is_empty() {
+        pulls = find(text);
+        if pulls.len() > 1 {
+            pulls.clear();
+        }
+    }
+    pulls
 }
 
 lazy_re!(re_exit_claude, r"\A\s*Exit code (\d+)");
@@ -1335,7 +1400,10 @@ impl Tracker {
             .get("timestamp")
             .and_then(Value::as_str)
             .and_then(parse_iso_utc);
-        let mut pend = Pend::default();
+        let mut pend = Pend {
+            pull: opens_pull(block),
+            ..Pend::default()
+        };
         match name {
             "Bash" => {
                 let Some(cmd) = block.pointer("/input/command").and_then(Value::as_str) else {
@@ -1385,7 +1453,7 @@ impl Tracker {
             }
             _ => {}
         }
-        if pend.run.is_some() || pend.edit.is_some() || pend.push.is_some() {
+        if pend.run.is_some() || pend.edit.is_some() || pend.push.is_some() || pend.pull {
             if let Some(id) = block.get("id").and_then(Value::as_str) {
                 self.pending.insert(id.to_string(), pend);
             }
@@ -1430,6 +1498,14 @@ impl Tracker {
         if let Some(s) = p.push {
             if !is_error {
                 self.pushes.push(s);
+            }
+        }
+        if p.pull {
+            // An error too: "a pull request for this branch already exists".
+            for pull in opened_pulls(&super::tool_result_text(b)) {
+                if !self.pulls.contains(&pull) {
+                    self.pulls.push(pull);
+                }
             }
         }
         if let Some(r) = p.run {
@@ -1502,6 +1578,7 @@ impl Tracker {
                 .collect(),
             edits_ignored: self.edits_ignored,
             pushes: self.pushes,
+            pulls: self.pulls,
         }
     }
 }
@@ -1690,6 +1767,10 @@ pub struct SessionEvidence {
     pub unnamed_edits: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unnamed_edits_total: u32,
+    /// The NEWEST [`MAX_PULLS_KEPT`] pull requests the session opened, oldest
+    /// first. Absent in evidence written before it was looked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pulls: Vec<OpenedPull>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1757,6 +1838,7 @@ pub fn build_evidence(
         first_push_after_edit_seq,
         unnamed_edits: unnamed,
         unnamed_edits_total,
+        pulls: runs.pulls[runs.pulls.len().saturating_sub(MAX_PULLS_KEPT)..].to_vec(),
     }
 }
 
@@ -2406,6 +2488,73 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_counts_for_the_session_that_opened_it() {
+        let url = |n: u32| format!("https://github.com/acme/shop.front/pull/{n}");
+        let sh = |cmd: &str| json!({ "command": cmd });
+        let program = json!({"code": "sh(['gh', 'pr', 'create', '--fill'])"});
+        let calls: Vec<(&str, Value, String, bool)> = vec![
+            // The address alone on its line, whatever else is named.
+            (
+                "Bash",
+                sh("git push -q && gh pr create --fill"),
+                format!(
+                    "Warning: 1 uncommitted change\n{}\nsee {}\n",
+                    url(7),
+                    url(3)
+                ),
+                false,
+            ),
+            ("Bash", sh("gh pr view 4 --json url"), url(4), false),
+            ("Bash", sh("gh pr create"), "backgrounded".into(), false),
+            (
+                "Bash",
+                sh("gh pr create"),
+                format!("a pull request already exists:\n{}", url(9)),
+                true,
+            ),
+            ("eval", program, format!("opened {}", url(8)), false),
+            // Two in one text: which one it opened is not known.
+            (
+                "Bash",
+                sh("gh pr create"),
+                format!("{} {}", url(5), url(6)),
+                false,
+            ),
+            ("Bash", sh("gh pr create"), url(7), false),
+            (
+                "Bash",
+                sh("gh pr create"),
+                "remote: https://github.com/acme/x/pull/new/topic".into(),
+                false,
+            ),
+        ];
+        let mut ev = Vec::new();
+        for (n, (tool, input, out, err)) in calls.into_iter().enumerate() {
+            let id = format!("c{n}");
+            ev.push(asst("2026-06-10T09:00:00Z", vec![tu(&id, tool, input)]));
+            ev.push(res(&id, &out, err));
+        }
+        let act = parse_session_activity(&jl(&ev));
+        let numbers = |pulls: &[OpenedPull]| pulls.iter().map(|p| p.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&act.check_runs.pulls), [7, 9, 8]);
+        assert_eq!(act.check_runs.pulls[0].repo, "acme/shop.front");
+        let evidence = build_evidence(&act.check_runs, "claude", None);
+        assert_eq!(numbers(&evidence.pulls), [7, 9, 8]);
+
+        let many = CheckRuns {
+            pulls: (1..=50)
+                .map(|number| OpenedPull {
+                    repo: "acme/shop".into(),
+                    number,
+                })
+                .collect(),
+            ..CheckRuns::default()
+        };
+        let kept = numbers(&build_evidence(&many, "claude", None).pulls);
+        assert_eq!((kept.len(), kept[0], kept[39]), (MAX_PULLS_KEPT, 11, 50));
+    }
+
+    #[test]
     fn sidechain_checks_are_ignored() {
         let ev = vec![
             asst_side(
@@ -2965,6 +3114,7 @@ mod tests {
             first_push_after_edit_seq: push,
             unnamed_edits: vec![],
             unnamed_edits_total: 0,
+            pulls: vec![],
         }
     }
 

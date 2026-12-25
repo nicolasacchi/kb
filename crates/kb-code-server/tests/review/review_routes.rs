@@ -878,6 +878,106 @@ async fn pr_checks_route_reports_normalized_checks_for_the_prs_head_sha() {
     assert_eq!(checks[0]["status"], "pass");
 }
 
+/// kb names a pull request by its project. What was asked a moment ago is not
+/// asked again, and one that cannot be read does not hide the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pulls_route_tells_how_each_named_pull_request_stands() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(repo_tmp.path()).unwrap();
+    init_repo(&dir);
+    let origin = "https://github.com/acme/widget.git";
+    git(&dir, &["remote", "add", "origin", origin]);
+
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let pull = |number: u64, state: &'static str, merged: bool| {
+        get(move || async move {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Json(serde_json::json!({
+                "number": number,
+                "title": "Add feature",
+                "user": {"login": "octocat"},
+                "head": {"ref": "topic", "sha": "deadbeef"},
+                "base": {"ref": "main"},
+                "updated_at": "2026-12-25T10:00:00Z",
+                "state": state,
+                "merged": merged
+            }))
+        })
+    };
+    let gh_router = Router::new()
+        .route("/repos/acme/widget/pulls/7", pull(7, "open", false))
+        .route("/repos/acme/widget/pulls/8", pull(8, "closed", true))
+        .route(
+            "/repos/acme/widget/commits/deadbeef/check-runs",
+            get(|| async {
+                Json(serde_json::json!({
+                    "check_runs": [
+                        {"name": "build", "status": "completed", "conclusion": "success"},
+                        {"name": "docs", "status": "completed", "conclusion": "skipped"},
+                        {"name": "e2e", "status": "completed", "conclusion": "failure"},
+                        {"name": "lint", "status": "in_progress"}
+                    ]
+                }))
+            }),
+        );
+    let (gh_addr, _gh_server) = mock_github_server(gh_router).await;
+    let cfg = KbCodeConfig {
+        repos: vec![RepoEntry {
+            name: "fixture".to_string(),
+            path: dir.clone(),
+            projects: Vec::new(),
+        }],
+        kb_daemon: disabled_kb_daemon(),
+        github: GithubSection {
+            token_file: None,
+            api_base: format!("http://{gh_addr}"),
+        },
+        ..KbCodeConfig::default()
+    };
+    let (_tmp, base) = boot(cfg).await;
+    let client = reqwest::Client::new();
+    let ask = |prs: &'static str| {
+        let req = client
+            .get(format!("{base}/api/pulls"))
+            .query(&[("prs", prs)]);
+        async move {
+            let resp = req.send().await.unwrap();
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap();
+            (status, body)
+        }
+    };
+
+    let prs = "Acme/widget/7,acme/widget/8,acme/widget/9,other/project/1";
+    for _ in 0..2 {
+        let (status, body) = ask(prs).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["schema"], "kbc-pulls/1");
+        assert_eq!(
+            body["pulls"],
+            serde_json::json!([
+                {"repo": "Acme/widget", "number": 7, "code_repo": "fixture",
+                 "title": "Add feature", "state": "open", "draft": false,
+                 "updated_at": "2026-12-25T10:00:00Z",
+                 "checks": {"passed": 2, "failed": 1, "running": 1, "failed_names": ["e2e"]}},
+                {"repo": "acme/widget", "number": 8, "code_repo": "fixture",
+                 "title": "Add feature", "state": "merged", "draft": false,
+                 "updated_at": "2026-12-25T10:00:00Z"}
+            ])
+        );
+        let unread = body["unread"].as_array().unwrap();
+        let of = |n: usize| (unread[n]["number"].as_u64(), unread[n]["reason"].as_str());
+        assert_eq!(of(0), (Some(9), Some("github not found (404)")));
+        assert_eq!(of(1), (Some(1), Some("repo not configured here")));
+    }
+    assert_eq!(ASKED.load(Ordering::SeqCst), 2, "each was asked for once");
+    let (status, body) = ask("acme/wid get/7").await;
+    assert_eq!(status, 400);
+    assert!(!body.to_string().contains("wid get"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pr_reviews_route_reports_per_reviewer_state_and_decision() {
     let _guard = SERIAL.lock().await;
