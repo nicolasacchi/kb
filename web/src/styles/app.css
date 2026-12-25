@@ -2714,8 +2714,13 @@ select:focus-visible,
 }
 .dash__kbcard-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
   justify-content: space-between;
+}
+.dash__kbcard-head > * {
+  min-width: 0;
 }
 .dash__sub {
   border-top: 1px solid var(--rule);
