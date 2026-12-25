@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use kb_core::terminal_pause::ledger::{resume_facts, Folded, Phase, TermRecord};
 use kb_core::terminal_pause::wire::{
     TermDeathMemory, TermEndReason, TermEnded, TermEndedBy, TermPausePhase, TermPausing,
+    TermResumeUnavailable,
 };
 
 use crate::routes::terms::TermItem;
@@ -264,7 +265,26 @@ pub(crate) fn merge_pause_facts(mut items: Vec<TermItem>, inp: &PauseInputs<'_>)
             items.push(ledger_only_item(rec, ended));
         }
     }
+    close_reopened(&mut items);
     items
+}
+
+/// A session runs in one terminal at a time: the one that ended is not offered
+/// for a resume while its session goes on in another.
+fn close_reopened(items: &mut [TermItem]) {
+    let running: HashSet<String> = items
+        .iter()
+        .filter(|i| !i.stale && !i.pane_dead && i.ended.is_none())
+        .filter_map(|i| i.session_id.clone())
+        .collect();
+    for ended in items.iter_mut().filter_map(|i| i.ended.as_mut()) {
+        let resume = &mut ended.resume;
+        let sid = resume.resume_sid.as_ref();
+        if resume.available && sid.is_some_and(|sid| running.contains(sid)) {
+            resume.available = false;
+            resume.unavailable = Some(TermResumeUnavailable::AlreadyOpen);
+        }
+    }
 }
 
 /// The list handler's call: gather the live inputs and merge.
@@ -449,6 +469,31 @@ mod tests {
         assert_eq!(out[0]["ended"]["resume"]["available"], true);
         assert_eq!(out[0]["ended"]["reason"], "paused_memory");
         assert_eq!(out[0]["stale"], true);
+    }
+
+    /// Its session goes on in another terminal: resuming it too would put two
+    /// programs on one session.
+    #[test]
+    fn an_ended_terminal_is_not_offered_while_its_session_runs_in_another() {
+        let doc = pause_fixture();
+        let case = doc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "paused_after_reboot_ledger_only")
+            .unwrap();
+        let ledger = case["ledger"].as_array().unwrap();
+        let sid = &case["row"]["ended"]["resume"]["resume_sid"];
+        let live = runner_row("list_live_row_with_memory");
+        let resume_beside = |bound: &serde_json::Value| {
+            let bound = serde_json::json!({"session_id": bound, "state": null, "blocked": false});
+            let out = merged(Some(&live), Some(&bound), ledger, 1_766_500_000);
+            assert_eq!(out[1]["id"], case["row"]["id"]);
+            out[1]["ended"]["resume"].clone()
+        };
+        assert_eq!(resume_beside(sid)["available"], false);
+        assert_eq!(resume_beside(sid)["unavailable"], "already_open");
+        assert_eq!(resume_beside(&"another".into())["available"], true);
     }
 
     /// A reap writes a `remove` row: the ledger must stop resurrecting it.

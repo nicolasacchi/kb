@@ -63,6 +63,33 @@ export function launchBody(harness: string, cwd: string, resumeSid?: string, ren
   return body;
 }
 
+/// Where a session of ANY tool can go on: `kb sessions handoff` runs in the new
+/// terminal, and resumes the session itself while its own tool still has it, or
+/// starts a new one from kb's copy of it.
+const TAKES_ANY_SESSION: readonly string[] = ["claude", "omp"];
+
+/// The tools a session of `harness` can go on in, its own first.
+export function resumeHarnesses(harness: string): string[] {
+  const own = isLaunchHarness(harness) ? [harness] : [];
+  return [...own, ...TAKES_ANY_SESSION.filter((h) => h !== harness)];
+}
+
+/// The body that goes on with the session `sid` in `harness`, one of its
+/// [`resumeHarnesses`]. A tool outside [`TAKES_ANY_SESSION`] reads only what it
+/// wrote itself. No renderer: a session handed to Claude takes none.
+export function continueBody(harness: string, cwd: string, sid: string): LaunchBody {
+  return TAKES_ANY_SESSION.includes(harness) ? { harness, cwd, handoff_from: sid } : { harness, cwd, resume_sid: sid };
+}
+
+/// What going on with a session of `from` in `to` does, for the launcher.
+export function resumeHow(from: string, to: string): string {
+  const tool = launchHarnessLabel(to);
+  if (from !== to) return `A new session in ${tool} that starts from kb's copy of this one.`;
+  return TAKES_ANY_SESSION.includes(to)
+    ? `It goes on where it stopped. If ${tool} does not have it any more, it starts from kb's copy.`
+    : `It goes on where it stopped. If ${tool} does not have it any more, choose Claude Code or omp: they start from kb's copy.`;
+}
+
 /// Suggestion list: recent launch cwds first, then the cwds of sessions the
 /// page already holds; valid, unique, capped.
 export function cwdSuggestions(

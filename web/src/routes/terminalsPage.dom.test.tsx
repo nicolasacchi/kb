@@ -1127,6 +1127,15 @@ describe("deep link ?launch=1&resume= (HUBHOST, H4)", () => {
     expect(posts()[0].body).toEqual({ harness: "codex", cwd: "/p/x", resume_sid: "sid1" });
   });
 
+  it("?launch=1&past=1 opens at the past sessions, once", async () => {
+    mount("/terminals?launch=1&past=1");
+    expect(screen.getByTestId("launch-resume-panel")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    fireEvent.click(screen.getByTestId("launch-close"));
+    fireEvent.click(screen.getByTestId("hub-new"));
+    expect(screen.getByTestId("launch-new-form")).toBeTruthy();
+  });
+
   it("remounting at the stripped URL does not reopen it", async () => {
     details.sid1 = { status: 200, body: sessionRow() };
     mount("/terminals?launch=1&resume=sid1");

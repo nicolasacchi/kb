@@ -44,6 +44,10 @@ pub struct OpenTerm {
     pub label: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    /// Its program ended. It is kept for what a resume needs until its end is
+    /// on record, and a restart of the machine takes nothing from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
 }
 
 /// The file: the terminals that ran at `at`, under the boot `boot`.
@@ -133,9 +137,9 @@ impl Boot {
 }
 
 /// The ledger rows for the terminals that `before` names and the machine took
-/// with it: none under the same boot. Left out are the ones the runner lists,
-/// the ones the ledger already has as paused or ended, and the ones removed
-/// since. Appending them twice changes nothing.
+/// with it: none under the same boot. Left out are the ones that were over
+/// already, the ones the runner lists, the ones the ledger already has as paused
+/// or ended, and the ones removed since. Appending them twice changes nothing.
 pub fn lost_rows(
     before: &OpenSet,
     boot: &Boot,
@@ -151,7 +155,7 @@ pub fn lost_rows(
     before
         .terms
         .iter()
-        .filter(|t| !listed.contains(&t.id))
+        .filter(|t| !t.over && !listed.contains(&t.id))
         .filter(|t| !fold.get(&t.id).is_some_and(|r| r.is_ended()))
         .filter(|t| fold.removed_at(&t.id).is_none_or(|at| at < before.at))
         .map(|t| {
@@ -188,6 +192,7 @@ mod tests {
             started_unix: Some(900),
             label: Some("tests".to_string()),
             pinned: true,
+            over: false,
         }
     }
 
@@ -256,6 +261,13 @@ mod tests {
         let listed = HashSet::from(["aa".to_string()]);
         let rows = lost_rows(&before, &boot("boot-2", 1_500), &listed, &fold, 1_600);
         assert!(rows.is_empty(), "{rows:?}");
+
+        // One whose program had ended by itself.
+        let mut over = term("dd");
+        over.over = true;
+        let before = OpenSet::new("boot-1", 1_000, vec![over]);
+        let none = HashSet::new();
+        assert!(lost_rows(&before, &boot("boot-2", 1_500), &none, &fold, 1_600).is_empty());
     }
 
     #[test]

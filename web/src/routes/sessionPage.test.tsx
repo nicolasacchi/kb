@@ -1139,13 +1139,13 @@ describe("SessionPage resume in a kb terminal", () => {
     expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
   });
 
-  it("hides it when the session has no recorded cwd", async () => {
+  it("offers it when the session has no recorded cwd: the launcher asks for one", async () => {
     const f = mockFetch({ card: fullCard({ terminal: admitted() }) });
     vi.stubGlobal("fetch", f);
     renderPage();
     await screen.findByTestId("session-sec-resume");
     await detailSettled(f);
-    expect(screen.queryByTestId("continue-in-terminal")).toBeNull();
+    expect(screen.getByTestId("continue-in-terminal")).toBeTruthy();
   });
 });
 

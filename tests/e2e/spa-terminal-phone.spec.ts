@@ -731,7 +731,7 @@ test.describe("FUWEBLAUNCH phone launch controls @phone", () => {
     await noHorizontalScroll(page);
   });
 
-  test("Continue in terminal: the door opens the prefilled launcher, and only the confirm launches with resume_sid", async ({ page }) => {
+  test("Continue in terminal: the door opens the prefilled launcher, and only the confirm launches the session", async ({ page }) => {
     await installFakeTerminal(page, {});
     const posted = await admitAndMockLaunch(page);
     const card: Record<string, unknown> = fixtureCard();
@@ -781,7 +781,7 @@ test.describe("FUWEBLAUNCH phone launch controls @phone", () => {
     expect(posted).toEqual([]);
     await page.locator('[data-testid="launch-confirm"]').click();
     await expect.poll(() => posted.length).toBe(1);
-    expect(posted[0]).toEqual({ harness: "omp", cwd: "/synthetic", resume_sid: SID });
+    expect(posted[0]).toEqual({ harness: "omp", cwd: "/synthetic", handoff_from: SID });
     await expect(page.locator(VP)).toBeVisible({ timeout: 30_000 });
     await noHorizontalScroll(page);
   });

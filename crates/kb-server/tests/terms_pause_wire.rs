@@ -674,3 +674,68 @@ async fn terminals_that_ran_when_the_machine_restarted_can_be_reopened() {
     assert_eq!(of("set_meta")["label"], "tests");
     assert_eq!(of("set_meta")["pinned"], true);
 }
+
+/// The kernel killed a terminal, and all its runner has of it is the id and how
+/// it ended. What the daemon noted while it ran names its tool, its folder and
+/// its session: it comes back like any other.
+#[tokio::test]
+async fn a_killed_terminal_comes_back_from_what_the_daemon_noted() {
+    let mut killed = runner_row("list_gone_row_oom_kill");
+    killed["id"] = "feed0009".into();
+    for unknown in ["harness", "cwd", "started_unix", "resume_sid"] {
+        killed[unknown] = serde_json::Value::Null;
+    }
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[killed.clone()]));
+    replies.insert(
+        "ended".to_string(),
+        list_reply(&[serde_json::json!({"id": "feed0009", "ended": killed["ended"]})]),
+    );
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let boot_id = kb_core::terminal_pause::open::Boot::current().unwrap().id;
+    let note = |paths: &KbPaths| {
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let note = serde_json::json!({
+            "schema": "kb-term-open/1", "boot": boot_id, "at": 1_766_499_000,
+            "terms": [{
+                "id": "feed0009", "harness": "omp", "cwd": "/work/proj",
+                "session_id": "sid-9", "label": "tests", "pinned": false,
+            }],
+        });
+        std::fs::write(paths.term_open_file(), note.to_string()).unwrap();
+    };
+    let (_t, addr) = boot(&fake, note).await;
+
+    let mut row = serde_json::Value::Null;
+    for _ in 0..100 {
+        let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        row = row_of(&body, "feed0009").unwrap();
+        if row["ended"]["resume"]["available"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(row["ended"]["reason"], "oom_kill", "{row}");
+    assert_eq!(row["ended"]["resume"]["available"], true, "{row}");
+    assert_eq!(row["ended"]["resume"]["resume_sid"], "sid-9");
+    assert_eq!(
+        (&row["harness"], &row["label"]),
+        (&"omp".into(), &"tests".into())
+    );
+
+    let resp = post(addr, "/api/terms/feed0009/resume")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let reqs = fake.reqs.lock().unwrap().clone();
+    let launch = reqs.iter().find(|r| r["op"] == "launch").unwrap();
+    assert_eq!(launch["id"], "feed0009");
+    assert_eq!(launch["harness"], "omp");
+    assert_eq!(launch["resume_sid"], "sid-9");
+    assert_eq!(launch["cwd"], "/work/proj");
+}

@@ -1,53 +1,89 @@
-// HUBHOST — "Continue in terminal": a door from a session (its page, a list
-// row) to the Terminals hub's launcher, `/terminals?launch=1&resume=<sid>`.
-// It is a LINK, never a launch: the hub opens the dialog prefilled from the
-// session's own row and the operator confirms there. Shown only when the
-// terminal tier is admitted, the session is resumable (`resumeRefusal`: the one
-// rule) and no live terminal is already bound to it.
+// HUBHOST — "Continue in terminal": the door from a session (its page, a list
+// row) into the Terminals hub. Every session has it, whatever its tool, its
+// folder and its age: it leads to the terminal the session runs in now, else to
+// the launcher, `/terminals?launch=1&resume=<sid>`, which asks for whatever is
+// missing. It is a LINK, never a launch: the operator confirms there. Shown only
+// when the terminal tier is admitted.
 
-import type { MouseEvent } from "react";
+import { createContext, useContext, useMemo, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import type { SessionRow } from "../api/generated/SessionRow";
+import type { TermRow } from "../api/terms";
 import { useIdentity } from "../hooks/useArtifactHost";
-import { resumeRefusal, type ResumeSource } from "../terminal/hub/launchResume";
+import { resumeRefusal } from "../terminal/hub/launchResume";
 import { buildHubUrl } from "../terminal/hub/termHub";
+import { termsQueryOptions } from "../terminal/useTerms";
 
-/** True when the door should render. `cwd` may be absent (the row has none). */
-export function useContinueEligible(row: ResumeSource, hasLiveTerminal = false): boolean {
+/** By session, the terminal it runs in now. */
+type OpenTerms = ReadonlyMap<string, string>;
+const OpenTermsContext = createContext<OpenTerms>(new Map());
+
+export function openTerms(rows: readonly TermRow[]): OpenTerms {
+  const out = new Map<string, string>();
+  for (const t of rows) {
+    if (t.session_id && !t.stale && !t.pane_dead) out.set(t.session_id, t.id);
+  }
+  return out;
+}
+
+/** One read of the terminals for every door below it. A door outside of it knows of none. */
+export function OpenTermsProvider({ children }: { children: ReactNode }): ReactElement {
+  const admitted = useIdentity()?.terminal_admitted === true;
+  const { data } = useQuery({ ...termsQueryOptions, enabled: admitted });
+  const open = useMemo(() => openTerms(data ?? []), [data]);
+  return <OpenTermsContext.Provider value={open}>{children}</OpenTermsContext.Provider>;
+}
+
+export type DoorSession = Pick<SessionRow, "session_id" | "segment_of">;
+
+export interface ContinueDoor {
+  to: string;
+  label: string;
+  title: string;
+}
+
+/** Where a session goes on, or null when no door should render. */
+export function useContinueDoor(session: DoorSession): ContinueDoor | null {
   const identity = useIdentity();
-  return identity?.terminal_admitted === true && !hasLiveTerminal && resumeRefusal(row) === null;
+  // A part of a long session runs where the session does.
+  const open = useContext(OpenTermsContext).get(session.segment_of ?? session.session_id);
+  if (identity?.terminal_admitted !== true) return null;
+  if (open !== undefined) {
+    return { to: buildHubUrl({ id: open }), label: "Open its terminal", title: "It runs in a terminal now" };
+  }
+  if (resumeRefusal(session) !== null) return null;
+  return {
+    to: buildHubUrl({ launch: true, resume: session.session_id }),
+    label: "Continue in terminal",
+    title: "Opens the launcher with this session; nothing starts until you confirm",
+  };
 }
 
 export function ContinueInTerminal({
-  sessionId,
-  harness,
-  cwd,
-  hasLiveTerminal = false,
+  session,
   className,
   tabIndex,
   onClick,
 }: {
-  sessionId: string;
-  harness: string;
-  cwd?: string | null;
-  /// A live bound terminal already exists for this session.
-  hasLiveTerminal?: boolean;
+  session: DoorSession;
   className?: string;
   /// -1 inside a list row that is not the list's Tab stop.
   tabIndex?: number;
   onClick?: (e: MouseEvent<HTMLAnchorElement>) => void;
-}) {
-  const ok = useContinueEligible({ session_id: sessionId, harness, cwd: cwd ?? undefined }, hasLiveTerminal);
-  if (!ok) return null;
+}): ReactElement | null {
+  const door = useContinueDoor(session);
+  if (door === null) return null;
   return (
     <Link
-      to={buildHubUrl({ launch: true, resume: sessionId })}
+      to={door.to}
       className={className}
       tabIndex={tabIndex}
       data-testid="continue-in-terminal"
-      title={`Opens the launcher to resume this ${harness} session in a kb terminal; nothing starts until you confirm`}
+      title={door.title}
       onClick={onClick}
     >
-      Continue in terminal
+      {door.label}
     </Link>
   );
 }

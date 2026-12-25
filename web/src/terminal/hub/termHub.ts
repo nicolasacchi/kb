@@ -58,6 +58,8 @@ export interface HubUrl {
   launch: boolean;
   /** `?resume=<sid>`; only ever set together with `launch`. */
   resume: string | null;
+  /** `?past=1`: the launcher opens at the past sessions. Only with `launch`, and not with `resume`. */
+  past: boolean;
 }
 
 export interface HubUrlInput {
@@ -65,6 +67,7 @@ export interface HubUrlInput {
   filter?: Partial<HubFilter>;
   launch?: boolean;
   resume?: string | null;
+  past?: boolean;
 }
 
 export interface HubPrefs {
@@ -332,10 +335,11 @@ function normalise(u: HubUrlInput): HubUrl {
     },
     launch,
     resume,
+    past: launch && resume === null && u.past === true,
   };
 }
 
-/** `/terminals`, `/terminals/<id>`, plus `?project=&harness=&needs=1&launch=1&resume=` in that order. */
+/** `/terminals`, `/terminals/<id>`, plus `?project=&harness=&needs=1&launch=1&resume=&past=1` in that order. */
 export function buildHubUrl(input: HubUrlInput = {}): string {
   const u = normalise(input);
   const q = new URLSearchParams();
@@ -344,6 +348,7 @@ export function buildHubUrl(input: HubUrlInput = {}): string {
   if (u.filter.needs) q.set("needs", "1");
   if (u.launch) q.set("launch", "1");
   if (u.resume !== null) q.set("resume", u.resume);
+  if (u.past) q.set("past", "1");
   const qs = q.toString();
   return (u.id !== null ? `${HUB_PATH}/${u.id}` : HUB_PATH) + (qs === "" ? "" : `?${qs}`);
 }
@@ -353,6 +358,7 @@ const empty = (id: string | null = null): HubUrl => ({
   filter: { project: null, harness: null, needs: false },
   launch: false,
   resume: null,
+  past: false,
 });
 
 /**
@@ -380,6 +386,7 @@ export function parseHubUrl(pathname: string, search: string | URLSearchParams):
       filter: { project: g("project"), harness: g("harness"), needs: g("needs") === "1" },
       launch: g("launch") === "1",
       resume: g("resume"),
+      past: g("past") === "1",
     });
   } catch {
     return empty();

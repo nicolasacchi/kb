@@ -76,7 +76,8 @@ function TermRestartHost({
   const value = useMemo((): TermRestartContextValue | null => {
     if (!hasRow) return null;
     const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
-    return { run: (e) => void restart(pressOf(e)), busy, why: plan.ok ? null : plan.why };
+    // Without a session, a tool or a folder it leads to the launcher, which asks.
+    return { run: (e) => void restart(pressOf(e)), busy, why: plan.ok || plan.door !== null ? null : plan.why };
   }, [hasRow, hubRow, restart, busy]);
   return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
 }

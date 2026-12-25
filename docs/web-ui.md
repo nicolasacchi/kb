@@ -720,7 +720,9 @@ named as what it is ("Stopped by the out-of-memory killer").
   only mode it says nothing is paused.
 - **Ended card.** `/terminals/<id>` shows the card instead of a dead pane: what it was doing, why it stopped,
   Resume (idempotent, same id and URL; "Resume anyway" while memory is tight), Remove, Read the conversation, and a
-  typed failure line when Resume is refused. The Conversation view stays readable.
+  typed failure line when Resume is refused. Without Resume, or when it was refused, the card leads on: "Open its
+  terminal" when its session runs in another one, "Continue in a new terminal" (the launcher with that session), or
+  "Choose its session" when kb does not know which one ran there. The Conversation view stays readable.
 - **Alerts.** One toast per pause episode, batched; the out-of-memory killer is never folded and is the
   only pause-family event that marks the Terminals tab (a dot, cleared when the hub shows it). No OS
   notification for a pause.

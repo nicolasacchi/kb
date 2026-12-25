@@ -12,7 +12,8 @@
 // doing (HubItem), previews it on hover and warms the terminal panel.
 // HUBHOST: launching is a first-class action of this page. "New session" opens
 // the LaunchDialog; `?launch=1&resume=<sid>` OPENS it prefilled (a GET never
-// launches, the operator confirms) and the two params are stripped at once.
+// launches, the operator confirms); `?launch=1&past=1` opens it at the past
+// sessions. The params are stripped at once.
 // The dialog is mounted above every state of the page (loading, error, empty).
 // HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
 // rename, copy attach command); labels and pins are the runner's, or this
@@ -131,12 +132,13 @@ function HubList(): ReactElement {
   // reopen the dialog. Only the dialog's Launch click ever POSTs.
   const [deep] = useState(() => {
     const u = parseHubUrl(loc.pathname, loc.search);
-    return u.launch ? { resume: u.resume } : null;
+    return u.launch ? { resume: u.resume, past: u.past } : null;
   });
   const [launchOpen, setLaunchOpen] = useState(deep !== null);
   const [prefill, setPrefill] = useState<{ resumeSid: string } | undefined>(
     deep?.resume ? { resumeSid: deep.resume } : undefined,
   );
+  const [launchPast, setLaunchPast] = useState(deep?.past === true);
   const newBtn = useRef<HTMLButtonElement | null>(null);
   // The choice of several terminals for one message. Its way in keeps the focus when the choice is left.
   const choosing = useMany((s) => s.on);
@@ -151,6 +153,7 @@ function HubList(): ReactElement {
     if (!u.launch) return;
     consumedKey.current = loc.key;
     setPrefill(u.resume ? { resumeSid: u.resume } : undefined);
+    setLaunchPast(u.past);
     setLaunchOpen(true);
     navigate(buildHubUrl({ filter }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -162,6 +165,7 @@ function HubList(): ReactElement {
   const openLaunch = useCallback(() => {
     if (launchUnderWay()) return;
     setPrefill(undefined);
+    setLaunchPast(false);
     setLaunchOpen(true);
   }, []);
   const closeLaunch = useCallback(() => {
@@ -578,6 +582,7 @@ function HubList(): ReactElement {
         open={launchOpen}
         admitted
         prefill={prefill}
+        past={launchPast}
         onClose={closeLaunch}
         onLaunched={onLaunched}
       />

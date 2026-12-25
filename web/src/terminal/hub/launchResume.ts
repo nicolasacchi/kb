@@ -2,7 +2,7 @@
 // cwd suggestions. No React, no network.
 
 import type { SessionRow } from "../../api/generated/SessionRow";
-import { isLaunchHarness, validateCwd } from "../../lib/termLaunch";
+import { validateCwd } from "../../lib/termLaunch";
 
 /// Mirrors `is_plain_token` in the runner's `profiles/mod.rs`: length 1 to
 /// 128, first char ASCII alphanumeric, the rest ASCII alphanumeric or one of
@@ -11,22 +11,30 @@ export function isPlainResumeToken(s: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(s);
 }
 
-/// The fields a launch needs from a session row (list row or detail).
-export type ResumeSource = Pick<SessionRow, "session_id" | "harness" | "cwd">;
-
-/// Why a session cannot be resumed from the web, or `null` when it can.
-export function resumeRefusal(row: ResumeSource): string | null {
-  if (!isLaunchHarness(row.harness)) return "this session's harness cannot be resumed here";
-  if (!row.cwd) return "this session has no working directory";
-  if (validateCwd(row.cwd) !== null) return "this session's working directory is not launchable";
-  if (!isPlainResumeToken(row.session_id)) return "this session's id cannot be resumed";
-  return null;
+/// Why a session cannot be gone on with from the web, or `null` when it can.
+/// Its tool, its folder and the tool's own copy of it may all be gone: kb has one
+/// (`resumeHarnesses`), and the launcher asks for what is missing.
+export function resumeRefusal(row: Pick<SessionRow, "session_id">): string | null {
+  return isPlainResumeToken(row.session_id) ? null : "this session's id cannot be resumed";
 }
 
-/// The rows the Resume tab may offer: a launchable harness (drops legacy
-/// `kimi`), a valid cwd, a plain token id. Order is preserved.
+/// The rows the Resume tab may offer. Order is preserved.
 export function resumableRows<T extends SessionRow>(rows: readonly T[]): T[] {
   return rows.filter((r) => resumeRefusal(r) === null);
+}
+
+/// Where to go on with a session: in its own folder, unless it has none or the
+/// runner said that it is `gone`. Then the one of `known` with its project's name,
+/// or "" for the operator to choose.
+export function resumeFolder(
+  row: Pick<SessionRow, "cwd" | "project_slug">,
+  known: readonly (string | null | undefined)[],
+  gone: string | null = null,
+): string {
+  const ok = (c: string | null | undefined): c is string => !!c && c !== gone && validateCwd(c) === null;
+  if (ok(row.cwd)) return row.cwd;
+  const name = row.project_slug;
+  return known.find((c): c is string => ok(c) && !!name && c.split("/").pop() === name) ?? "";
 }
 
 export type CwdGroup = { group: string; cwd: string };

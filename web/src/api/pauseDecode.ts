@@ -28,6 +28,7 @@ const UNAVAILABLE: readonly TermResumeUnavailable[] = [
   "cwd_missing",
   "sid_unverified",
   "record_lost",
+  "already_open",
   "unknown",
 ];
 const PHASES: readonly TermPausePhase[] = ["planned", "pausing", "unknown"];

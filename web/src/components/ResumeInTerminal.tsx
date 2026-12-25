@@ -2,32 +2,23 @@
 // launcher. Launching is the hub's job now (confirm step included): this only
 // links to `/terminals?launch=1&resume=<sid>` and never POSTs.
 
-import { ContinueInTerminal, useContinueEligible } from "./ContinueInTerminal";
+import { ContinueInTerminal, useContinueDoor } from "./ContinueInTerminal";
 
 export function ResumeInTerminal({
   sessionId,
-  harness,
-  cwd,
   hasLiveTerminal,
 }: {
   sessionId: string;
-  harness: string;
-  cwd?: string | null;
-  /// `card.terminal.available`: a live bound terminal already exists.
+  /// `card.terminal.available`: a live bound terminal already exists, and the page shows it.
   hasLiveTerminal: boolean;
 }) {
-  const ok = useContinueEligible({ session_id: sessionId, harness, cwd: cwd ?? undefined }, hasLiveTerminal);
-  if (!ok) return null;
+  const session = { session_id: sessionId };
+  const door = useContinueDoor(session);
+  if (door === null || hasLiveTerminal) return null;
   return (
     <div className="kb-ses__handoff" data-testid="session-resume-term">
       <div className="kb-ses__handoff-actions">
-        <ContinueInTerminal
-          sessionId={sessionId}
-          harness={harness}
-          cwd={cwd}
-          hasLiveTerminal={hasLiveTerminal}
-          className="kb-ses__resume-copy"
-        />
+        <ContinueInTerminal session={session} className="kb-ses__resume-copy" />
       </div>
     </div>
   );

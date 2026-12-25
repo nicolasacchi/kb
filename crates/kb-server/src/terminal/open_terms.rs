@@ -13,11 +13,18 @@
 //! what it names and the runner does not list ended with the machine, and
 //! becomes an `ended_seen` row of the pause ledger. The list shows such a row
 //! with `ended.reason` `host_restart` and its resume; nothing starts by itself.
+//!
+//! It also is what is left of a terminal that ended in any other way. The holder
+//! took its tool, its folder and its name with it, and which session ran there
+//! only the daemon knew. So a listed terminal that is over stays in the file
+//! until the ledger has its end: the list shows what it was ([`fill_over`]), and
+//! the ledger's row takes what it lacks from here ([`last_known`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use kb_core::terminal_pause::ledger::{Folded, TermRecord};
 use kb_core::terminal_pause::open::{lost_rows, Boot, OpenSet, OpenTerm};
 use kb_core::terminal_pause::wire::{TermEndReason, TermEndedBy};
 
@@ -48,6 +55,8 @@ struct Seen {
     at: i64,
     ids: HashSet<String>,
     running: Vec<Held>,
+    /// Listed and over; `true`: its holder went too.
+    over: HashMap<String, bool>,
 }
 
 /// The daemon's memory of what runs.
@@ -56,6 +65,8 @@ pub(crate) struct OpenState {
     seen: Mutex<Option<Seen>>,
     /// Something changed since the last write: do not wait for the minute.
     changed: AtomicBool,
+    /// What the file says.
+    note: Mutex<Option<Arc<OpenSet>>>,
     memo: tokio::sync::Mutex<Memo>,
 }
 
@@ -63,8 +74,6 @@ pub(crate) struct OpenState {
 struct Memo {
     /// This boot and the time of the first tick.
     began: Option<(Boot, i64)>,
-    /// What the file says.
-    written: Option<OpenSet>,
     /// The file is from before a restart and was not worked through yet.
     restarted: bool,
     ask_at: i64,
@@ -76,6 +85,14 @@ impl OpenState {
         self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn note(&self) -> Option<Arc<OpenSet>> {
+        self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_note(&self, set: Option<OpenSet>) {
+        *self.note.lock().unwrap_or_else(|e| e.into_inner()) = set.map(Arc::new);
+    }
+
     /// A name, a pin or a session changed: write at the next tick.
     pub(crate) fn note_change(&self) {
         self.changed.store(true, Ordering::Relaxed);
@@ -85,6 +102,8 @@ impl OpenState {
     pub(crate) fn forget(&self, id: &str) {
         if let Some(seen) = self.seen().as_mut() {
             seen.running.retain(|h| h.term.id != id);
+            // Until the next list says whether it is still there at all.
+            seen.over.insert(id.to_string(), true);
         }
         self.note_change();
     }
@@ -119,14 +138,25 @@ pub(crate) fn meta_of(item: &TermItem) -> (Option<String>, Option<bool>) {
     )
 }
 
+/// The program ended, or the holder went. One that only does not answer may
+/// still run.
+fn is_over(item: &TermItem, facts: &HashMap<String, RunnerRowFacts>) -> bool {
+    let silent = || facts.get(&item.id).is_some_and(|f| f.unresponsive);
+    item.pane_dead || (item.stale && !silent())
+}
+
 fn seen_in(items: &[TermItem], facts: &HashMap<String, RunnerRowFacts>, now: i64) -> Seen {
-    let silent = |id: &str| facts.get(id).is_some_and(|f| f.unresponsive);
     Seen {
         at: now,
         ids: items.iter().map(|i| i.id.clone()).collect(),
+        over: items
+            .iter()
+            .filter(|i| is_over(i, facts))
+            .map(|i| (i.id.clone(), i.stale))
+            .collect(),
         running: items
             .iter()
-            .filter(|i| !i.pane_dead && (!i.stale || silent(&i.id)))
+            .filter(|i| !is_over(i, facts))
             .map(|i| Held {
                 silent: i.stale,
                 term: OpenTerm {
@@ -138,6 +168,7 @@ fn seen_in(items: &[TermItem], facts: &HashMap<String, RunnerRowFacts>, now: i64
                     started_unix: i.started_unix,
                     label: label_of(i),
                     pinned: is_pinned(i),
+                    over: false,
                 },
             })
             .collect(),
@@ -176,7 +207,10 @@ fn running(
             let was = before.and_then(|b| b.get(&term.id));
             match was {
                 // A holder that does not answer reports nothing of its own.
-                Some(was) if silent => was.clone(),
+                Some(was) if silent => OpenTerm {
+                    over: false,
+                    ..was.clone()
+                },
                 _ => {
                     term.session_id = session(&term.id)
                         .or_else(|| was.and_then(|w| w.session_id.clone()))
@@ -186,6 +220,91 @@ fn running(
             }
         })
         .collect()
+}
+
+/// Whether the ledger has the end of `id`, or its removal.
+fn is_settled(fold: &Folded, id: &str) -> bool {
+    fold.get(id).is_some_and(TermRecord::is_ended) || fold.removed_at(id).is_some()
+}
+
+/// Of the terminals the file has, those that are over and whose end the ledger
+/// does not have yet. They do not run, but nothing else knows what they were.
+fn unsettled(
+    before: Option<&OpenSet>,
+    over: &HashMap<String, bool>,
+    fold: &Folded,
+) -> Vec<OpenTerm> {
+    before
+        .into_iter()
+        .flat_map(|b| &b.terms)
+        .filter(|t| over.contains_key(&t.id) && !is_settled(fold, &t.id))
+        .map(|t| OpenTerm {
+            over: true,
+            ..t.clone()
+        })
+        .collect()
+}
+
+/// What the file says of `id`: its tool, its folder and the session that ran in
+/// it last.
+pub(crate) fn last_known(state: &KbHandles, id: &str) -> Option<OpenTerm> {
+    state.terminals.pause.open.note()?.get(id).cloned()
+}
+
+/// Give the rows of terminals that are over what the file knows of them. The
+/// runner lists one without a holder by little more than its id, and the session
+/// that ran in one is bound to nothing any more.
+pub(crate) fn fill_over(
+    state: &KbHandles,
+    items: &mut [TermItem],
+    facts: &HashMap<String, RunnerRowFacts>,
+) {
+    let Some(note) = state.terminals.pause.open.note() else {
+        return;
+    };
+    for item in items.iter_mut().filter(|i| is_over(i, facts)) {
+        if let Some(term) = note.get(&item.id) {
+            fill_from(item, term);
+        }
+    }
+}
+
+fn fill_from(item: &mut TermItem, term: &OpenTerm) {
+    let or_known = |said: &mut Option<String>, known: &Option<String>| {
+        if said.is_none() {
+            said.clone_from(known);
+        }
+    };
+    or_known(&mut item.harness, &term.harness);
+    or_known(&mut item.cwd, &term.cwd);
+    or_known(&mut item.renderer, &term.renderer);
+    item.started_unix = item.started_unix.or(term.started_unix);
+    // The one it was started with, unless another was opened in it since.
+    if term.session_id.is_some() {
+        item.resume_sid.clone_from(&term.session_id);
+    }
+    if !item.extra.contains_key("label") {
+        let extra = &mut item.extra;
+        extra.insert("label".to_string(), serde_json::json!(term.label));
+        extra.insert("pinned".to_string(), serde_json::json!(term.pinned));
+    }
+}
+
+/// Whether the newest list names a terminal without a holder whose end the
+/// ledger does not have.
+pub(crate) fn has_unsettled(state: &KbHandles) -> bool {
+    let seen = state.terminals.pause.open.seen();
+    let mut gone = seen
+        .iter()
+        .flat_map(|s| &s.over)
+        .filter(|(_, holder_gone)| **holder_gone)
+        .map(|(id, _)| id)
+        .peekable();
+    if gone.peek().is_none() {
+        return false;
+    }
+    let fold = pause::view(state);
+    gone.any(|id| !is_settled(&fold, id))
 }
 
 /// Record what ended with the machine. `false`: not all of it could be
@@ -239,7 +358,7 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
                 return;
             };
             memo.restarted = before.as_ref().is_some_and(|b| b.boot != boot.id);
-            memo.written = before;
+            open.set_note(before);
             memo.began = Some((boot.clone(), now));
             (boot, now)
         }
@@ -260,8 +379,8 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
         if now < memo.write_at {
             return;
         }
-        let recorded = match &memo.written {
-            Some(before) => record_lost(state, before, &boot, &seen.ids, now).await,
+        let recorded = match open.note() {
+            Some(before) => record_lost(state, &before, &boot, &seen.ids, now).await,
             None => true,
         };
         if !recorded {
@@ -280,15 +399,19 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
             .session_for_term(id, now)
             .map(|(row, _, _)| row.session_id)
     };
-    let terms = running(seen.running, session, memo.written.as_ref());
+    let fold = pause::view(state);
+    let note = open.note();
+    let before = note.as_deref();
+    let mut terms = running(seen.running, session, before);
+    terms.extend(unsettled(before, &seen.over, &fold));
     let set = OpenSet::new(&boot.id, now, terms);
-    if memo.written.as_ref().is_some_and(|w| w.says_the_same(&set)) {
+    if before.is_some_and(|b| b.says_the_same(&set)) {
         return;
     }
     let paths = Arc::clone(&state.paths);
     let stored = tokio::task::spawn_blocking(move || set.store(&paths).map(|()| set)).await;
     match stored {
-        Ok(Ok(set)) => memo.written = Some(set),
+        Ok(Ok(set)) => open.set_note(Some(set)),
         // The next minute tries again: what the file says did not change.
         Ok(Err(e)) => tracing::warn!(error = %e, "term-open.json could not be written"),
         Err(e) => tracing::warn!(error = %e, "term-open.json could not be written"),
@@ -354,6 +477,66 @@ mod tests {
             got[3], before.terms[1],
             "a silent holder keeps what was known"
         );
+    }
+
+    /// Every terminal but the running one is over; a list row of one names it by
+    /// little more than its id.
+    #[test]
+    fn a_terminal_that_is_over_is_kept_until_its_end_is_recorded() {
+        use kb_core::terminal_pause::ledger::{Kind, Row};
+        let seen = seen(serde_json::json!([
+            {"id": "runs", "harness": "omp"},
+            {"id": "killed", "stale": true},
+            {"id": "silent", "stale": true, "unresponsive": true},
+            {"id": "exited", "harness": "omp", "pane_dead": true},
+        ]));
+        let term = |id: &str| OpenTerm {
+            id: id.into(),
+            harness: Some("omp".into()),
+            session_id: Some(format!("sess-{id}")),
+            ..OpenTerm::default()
+        };
+        let over = |id: &str| OpenTerm {
+            over: true,
+            ..term(id)
+        };
+        let all = ["exited", "killed", "removed-by-hand", "runs", "silent"];
+        let before = OpenSet::new("b", 1, all.map(term).to_vec());
+        let mut fold = Folded::default();
+        let left = |fold: &Folded| unsettled(Some(&before), &seen.over, fold);
+        assert_eq!(left(&fold), [over("exited"), over("killed")]);
+        fold.apply(&Row::new(Kind::EndedSeen, "killed", 5));
+        assert_eq!(left(&fold), [over("exited")], "the ledger has the other");
+    }
+
+    #[test]
+    fn a_row_of_a_terminal_that_is_over_says_what_it_was() {
+        let mut items = parse_term_items(&serde_json::json!([
+            {"id": "killed", "stale": true},
+            {"id": "exited", "harness": "omp", "cwd": "/w", "resume_sid": "launched-with",
+             "label": null, "pinned": false, "pane_dead": true},
+        ]))
+        .unwrap();
+        let known = OpenTerm {
+            harness: Some("claude".into()),
+            cwd: Some("/known".into()),
+            session_id: Some("ran-last".into()),
+            label: Some("tests".into()),
+            pinned: true,
+            ..OpenTerm::default()
+        };
+        for item in &mut items {
+            fill_from(item, &known);
+        }
+        let said = |i: &TermItem| (i.harness.clone().unwrap(), i.cwd.clone().unwrap());
+        assert_eq!(said(&items[0]), ("claude".into(), "/known".into()));
+        assert_eq!(label_of(&items[0]).as_deref(), Some("tests"));
+        assert!(is_pinned(&items[0]));
+        assert_eq!(said(&items[1]), ("omp".into(), "/w".into()));
+        assert_eq!(label_of(&items[1]), None, "the runner says it has none");
+        for item in &items {
+            assert_eq!(item.resume_sid.as_deref(), Some("ran-last"));
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from "react";
 import { saveLastTermHarness, saveRecentTermCwd } from "../../api/prefs";
 import { launchTerm } from "../../api/terms";
-import { isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
+import { continueBody, isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
 import { askFocus, type Press } from "../focusIntent";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
 import { stashFirstPrompt } from "../hub/firstPromptStash";
@@ -16,8 +16,11 @@ import type { TermLaunch } from "./launchesApi";
 export interface LaunchTarget {
   harness: string;
   cwd: string;
+  /** The session to go on with, and what it is called. */
   sid?: string;
   name?: string;
+  /** The tool that session is from, when it goes on in another. */
+  from?: string;
   renderer?: "fullscreen";
 }
 
@@ -55,7 +58,11 @@ export async function startTerminal(
   };
   setUnderWay(signal);
   signal.addEventListener("abort", done, { once: true });
-  const { id } = await launchTerm(launchBody(target.harness, target.cwd, target.sid, target.renderer), signal).finally(done);
+  const body =
+    target.sid === undefined
+      ? launchBody(target.harness, target.cwd, undefined, target.renderer)
+      : continueBody(target.harness, target.cwd, target.sid);
+  const { id } = await launchTerm(body, signal).finally(done);
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);
@@ -67,6 +74,11 @@ export async function startTerminal(
 /** Any problem+json refusal reads "<title>: <detail>" (TermsApiError); shown verbatim, never keyed on its type or status. */
 export function launchRefusal(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)).replace(/:\s*$/, "");
+}
+
+/** The runner found no folder there (`runner/launch.rs`). */
+export function isFolderGone(e: unknown): boolean {
+  return e instanceof Error && e.message.includes("not an existing directory");
 }
 
 export function savedTarget(l: TermLaunch): LaunchTarget {

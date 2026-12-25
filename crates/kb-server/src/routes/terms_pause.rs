@@ -74,10 +74,11 @@ fn abort_word(w: &str) -> &'static str {
 /// The sentence a closed resume-unavailable word reads as.
 fn resume_detail(reason: &str) -> &'static str {
     match reason {
-        "no_sid" => "no resumable session id was recorded",
-        "harness_unsupported" => "this harness cannot be resumed",
+        "no_sid" => "kb does not know which session ran in it",
+        "harness_unsupported" => "what ran in it is not a tool with sessions",
         "sid_unverified" => "the recorded session id is not one a resume can use",
         "record_lost" => "the exit record that held the session id is gone",
+        "already_open" => "its session is open in another terminal",
         _ => "this terminal cannot be resumed",
     }
 }

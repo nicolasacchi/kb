@@ -881,11 +881,23 @@ session** there is the one launcher (see [The Terminals
 hub](#the-terminals-hub) for the launcher, its confirm step, the optional first
 prompt and the `?launch=1&resume=<sid>` deep link). **Continue in terminal** on a
 session page or list row is a link into that launcher, never a launch: the hub
-opens the dialog prefilled from the session's own row and you confirm there. It
-appears only when the session's working directory is known, its harness is one of
-the five launchable ones and it has no live bound terminal; it launches the
-harness's own resume for that session (`resume_sid` is the session id; a bare
-continue is never sent).
+opens the dialog prefilled from the session's own row and you confirm there.
+
+Every session has that door, however old it is and whatever ran it. While its
+session runs in a terminal the door is **Open its terminal** instead. The launcher
+asks for what is missing:
+
+- **The tool.** A session goes on in its own tool, or in Claude Code or omp whatever
+  tool it is from. One of a tool the web cannot launch goes on in one of these two.
+- **The folder** is the session's own. When it has none, or the runner does not find
+  it any more (a removed worktree), you choose another; one of the same project is
+  proposed.
+
+Into Claude Code and omp the launch carries `handoff_from`: `kb sessions handoff`
+resumes the session itself when its own tool still has it, and else starts a new one
+from kb's copy (see **Handoff launch** [above](#launch-profiles)). Any other tool gets
+its own resume (`resume_sid`), so it must still have the session; when it does not,
+choose Claude Code or omp. A bare continue is never sent.
 
 Nothing is sent until the Launch click. A harness in a directory it has never
 trusted shows its trust prompt before any hook runs, so the new session may stay
@@ -1342,9 +1354,9 @@ moves it up the order and puts a pin beside its name.
 - **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
   the harness and directory come from that session's own row, never from the URL,
   the two parameters are consumed at once, and a GET never launches anything.
-  Session pages and list rows carry **Continue in terminal** doors to it (shown
-  only when the session is resumable and has no live terminal). `/sessions` keeps
-  one link to the hub.
+  `?launch=1&past=1` opens it at the past sessions, to choose one.
+  Session pages and list rows carry **Continue in terminal** doors to it. `/sessions`
+  keeps one link to the hub.
 - **Pull requests.** Under the row of a terminal whose agent opened a pull request
   with `gh pr create` stand its number, title and checks: "3 of 22 checks failed",
   "14 of 22 checks done", "all 22 checks passed". Each is a link to GitHub. Open ones
@@ -1463,9 +1475,9 @@ its pin and when it ended.
   itself.
 - **What does not come back.** A server, a build or a shell command that ran inside
   a terminal; text that stood half typed in its prompt; its size, which is the
-  default until something fits it. A plain shell, and a terminal whose session was
-  never reported, have no Resume: open one and **Start fresh here** begins anew in
-  the same folder.
+  default until something fits it. A plain shell has no Resume. A terminal whose
+  session was never reported has none either, but **Choose its session** in its card
+  leads to the past ones; **Start fresh here** begins anew in the same folder.
 - **One at a time** is Resume on the row, or in the card a terminal's page shows.
 - **Remove all** takes them off the list; the conversations stay in Sessions. Rows
   nobody touches go after `[terminal.pause] retention_days` (14).
@@ -1476,7 +1488,10 @@ its pin and when it ended.
   It follows a start, an end, a rename or another session within seconds and is
   otherwise checked once a minute. A daemon that finds another boot id than its own
   takes what the note names and the runner no longer lists as ended with the
-  machine. A restart of the daemon or of `kb-termd` alone changes nothing.
+  machine. A restart of the daemon or of `kb-termd` alone changes nothing. A terminal
+  that ended by itself or was killed stays in the note until its end is recorded: its
+  holder took its tool, its folder and its name with it, and the row, its Resume and
+  its Restart have them from there.
 
 ### One page per terminal
 

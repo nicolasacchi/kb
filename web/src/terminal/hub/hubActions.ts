@@ -3,18 +3,20 @@
 // A row is "ended" when its pane died (tier `ended`) or its holder is gone
 // (`stale`): the two leftovers `kill` clears. A live row can be ended and
 // duplicated; an ended row can be restarted (resumed in its cwd), duplicated
-// or removed. Restart needs a resume token the runner will accept; when the
-// row has none the action is disabled with the reason, never guessed.
+// or removed. Restart needs a resume token the runner will accept, a tool and a
+// folder; when the row lacks one it is never guessed: Restart says so and leads
+// to the launcher, which asks.
 
 import { isLaunchHarness, validateCwd } from "../../lib/termLaunch";
 import { openTermParam } from "../../lib/termId";
 import { resumeRefusal } from "./launchResume";
-import type { HubRow } from "./termHub";
+import { buildHubUrl, type HubRow } from "./termHub";
 
 /** The problem type HUBGUARD answers a launch over `[terminal] max_terms` with. */
 export const TERMINAL_CAP_TYPE = "urn:kb:errors:terminal-cap";
 
-export type RestartPlan = { ok: true; sid: string } | { ok: false; why: string };
+/** `door`: the launcher, when it can still go on from there. */
+export type RestartPlan = { ok: true; sid: string } | { ok: false; why: string; door: string | null };
 
 export interface RowActions {
   restart: RestartPlan;
@@ -75,15 +77,18 @@ export function resumeToken(row: HubRow): string | null {
 }
 
 function restartPlan(row: HubRow): RestartPlan {
-  if (!isEndedRow(row)) return { ok: false, why: "this terminal is still running" };
+  if (!isEndedRow(row)) return { ok: false, why: "this terminal is still running", door: null };
+  const { harness, cwd } = row.term;
   const sid = resumeToken(row);
-  if (sid === null) return { ok: false, why: "this terminal never bound a session to resume" };
-  const refusal = resumeRefusal({
-    session_id: sid,
-    harness: row.term.harness ?? "",
-    cwd: row.term.cwd ?? undefined,
-  });
-  return refusal === null ? { ok: true, sid } : { ok: false, why: refusal };
+  if (sid === null) {
+    // A shell has no session to choose. A row without a tool is one kb lost the facts of.
+    const door = !harness || isLaunchHarness(harness) ? buildHubUrl({ launch: true, past: true }) : null;
+    return { ok: false, why: "kb does not know which session ran in it", door };
+  }
+  const refusal = resumeRefusal({ session_id: sid });
+  if (refusal !== null) return { ok: false, why: refusal, door: null };
+  if (isLaunchHarness(harness) && cwd !== null && validateCwd(cwd) === null) return { ok: true, sid };
+  return { ok: false, why: "choose where its session goes on", door: buildHubUrl({ launch: true, resume: sid }) };
 }
 
 export function rowActions(row: HubRow): RowActions {

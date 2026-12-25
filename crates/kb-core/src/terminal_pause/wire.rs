@@ -118,6 +118,8 @@ pub enum TermResumeUnavailable {
     CwdMissing,
     SidUnverified,
     RecordLost,
+    // Its session was opened in another terminal since, and runs there.
+    AlreadyOpen,
     Unknown,
 }
 
@@ -129,6 +131,7 @@ impl TermResumeUnavailable {
             Self::CwdMissing => "cwd_missing",
             Self::SidUnverified => "sid_unverified",
             Self::RecordLost => "record_lost",
+            Self::AlreadyOpen => "already_open",
             Self::Unknown => "unknown",
         }
     }
@@ -140,6 +143,7 @@ impl TermResumeUnavailable {
             "cwd_missing" => Self::CwdMissing,
             "sid_unverified" => Self::SidUnverified,
             "record_lost" => Self::RecordLost,
+            "already_open" => Self::AlreadyOpen,
             _ => Self::Unknown,
         }
     }
@@ -402,6 +406,7 @@ mod tests {
             TermResumeUnavailable::CwdMissing,
             TermResumeUnavailable::SidUnverified,
             TermResumeUnavailable::RecordLost,
+            TermResumeUnavailable::AlreadyOpen,
             TermResumeUnavailable::Unknown,
         ] {
             let s = serde_json::to_string(&u).unwrap();
