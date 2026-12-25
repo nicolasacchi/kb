@@ -428,7 +428,7 @@ function HubList(): ReactElement {
         <RunTally counts={tally} label="Terminals by state" />
       </div>
       <PressureStrip rows={all} phone={phone} />
-      <PlanLimitsStrip now={now} />
+      <PlanLimitsStrip now={now} rows={all} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (

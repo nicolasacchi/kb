@@ -47,6 +47,7 @@ pub mod share_file;
 pub mod ticket;
 pub(crate) mod timers;
 pub mod upload;
+pub mod usage_by_session;
 pub mod usage_limits;
 pub(crate) mod when_done;
 pub mod wire;

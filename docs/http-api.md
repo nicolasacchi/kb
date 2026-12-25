@@ -5582,6 +5582,48 @@ POST   /api/term-push/{id}/test             send it a test message now, also in
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
+GET    /api/usage-by-session                whose tokens the last hours were:
+                                            `?window=5h|7d` (required; anything
+                                            else is 400) and `?provider=` (omp's
+                                            id of a plan; absent: all of them) ->
+                                            {window, from, as_of, provider,
+                                            tokens:{input, output, cache_read,
+                                            cache_write, total}, cost_usd,
+                                            providers:[{provider, tokens}],
+                                            projects:[{project, label, sessions,
+                                            tokens, share_pct, cost_usd}],
+                                            projects_total, sessions:[{session_id,
+                                            name, project, harness, models:[{model,
+                                            provider, tokens}], tokens, share_pct,
+                                            cost_usd, last_at}], sessions_total,
+                                            not_covered:{no_figures:[{harness,
+                                            sessions}], waiting, running,
+                                            older_left_out, unread}}, most tokens
+                                            first, at most 100 of each list, times
+                                            in unix seconds. Cut by the time of the
+                                            messages, in steps of ten minutes:
+                                            `from` is the step the window starts
+                                            in. Subagents, and the parts of a
+                                            session captured in parts, count to
+                                            their session (`session_id` is its
+                                            root) once. `share_pct` is of
+                                            `tokens.total`, the sum of the four
+                                            kinds: a guide, for a plan weighs
+                                            tokens its own way. `cost_usd` only
+                                            where the agent reports a cost per
+                                            answer (omp), else null. A `provider`
+                                            of null: nobody named the plan.
+                                            `no_figures` are sessions whose agent
+                                            reports no usage or no time of it,
+                                            `waiting` captures not counted yet,
+                                            `running` sessions at work now, whose
+                                            turn is counted when it ends. Reads
+                                            stored sums (`sessions.usage_json`,
+                                            V0053) of at most 3000 captures per kb
+                                            (`older_left_out` when there are more),
+                                            never a transcript. `gate_read`,
+                                            `no-store`, in no log. Shown, never
+                                            scored [terminal]
 GET    /api/usage-limits                    how much of each plan signed in on
                                             the host is used, and when it resets:
                                             {checked_at, reason, plans:[{provider,

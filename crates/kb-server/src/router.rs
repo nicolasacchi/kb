@@ -594,6 +594,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // How much of each plan on the host is used (terminal tier; the gate
         // runs in the handler).
         .route("/usage-limits", get(terminal::usage_limits::get))
+        // Whose tokens the last hours were (terminal tier, as above).
+        .route("/usage-by-session", get(terminal::usage_by_session::get))
         .route("/sessions/beat", post(routes::sessions::beat))
         // LIVEWORDS — kb's omp extension reports the message being written,
         // while somebody looks (the beat's posture; memory only, answered by
