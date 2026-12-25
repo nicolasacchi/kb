@@ -54,7 +54,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The cache below is ci.yml's: rust-cache puts every CARGO_* and RUST*
+  # variable into its key, so they must be the same here.
+  CARGO_INCREMENTAL: "0"
 
 # Least privilege: nothing by default; every job below declares its own grants
 # (v0.44 F1, review A12.f7).
@@ -79,65 +81,44 @@ jobs:
     # minutes. Belt-and-braces on the event too — there is no pull_request
     # trigger above to begin with.
     if: github.repository == 'nicolasacchi/kb' && github.event_name != 'pull_request'
-    # A cold cache means compiling the whole lance/datafusion graph
-    # (`--profile fast`, so ~3x quicker than a release build, but still the
-    # full dependency tree) before the bench itself, which takes seconds.
-    # Warm runs finish far inside this.
+    # Without its cache it compiles the whole lance/datafusion graph, 25 to 50
+    # minutes, before the bench itself, which takes seconds.
     timeout-minutes: 120
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free disk space (drop preinstalled SDKs)
-        # A hosted fallback starts with only ~14 GB free on /, and the lance/datafusion
-        # dependency graph plus its link step can eat that (a full disk shows
-        # up as a SIGBUS'd linker, not as ENOSPC). Reclaim ~20 GB of
-        # preinstalled toolchains nothing here uses. Inline on purpose — no
-        # third-party action to pin/trust. Best-effort: missing dirs ignored.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                      /usr/local/share/boost || true
-          df -h /
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         # Pinned to rust-toolchain.toml's version, same as ci.yml.
         uses: ./.github/actions/setup-rust
 
       - name: Cache cargo + target
-        # Its own cache family, deliberately — but not for the reason this
-        # comment used to give ("`--profile fast` vs. their dev profile"),
-        # which is only half true: ci.yml's `e2e` lane builds the SAME fast
-        # profile over a SUPERSET of what scripts/bench-nightly.sh needs
-        # (`-p kb-server -p kb-cli` there vs. `-p kb-cli` here), so
-        # `e2e-fast` would in principle fit. Two things keep it separate.
-        # (1) The keys could not collide anyway without aligning both files:
-        # rust-cache hashes every CARGO_*/RUST* env var into its key, and
-        # this job sets CARGO_PROFILE_DEV_DEBUG (inert here — `fast` inherits
-        # `release`) while not setting ci.yml's CARGO_INCREMENTAL=0.
-        # (2) More usefully, a nightly-only entry is by construction the
-        # least recently used one in the repository, so if the 10 GB Actions
-        # cache cap is ever exceeded (see ci.yml's CACHING note for the
-        # per-family accounting) GitHub's LRU eviction lands HERE — on a
-        # non-blocking nightly — instead of on a PR lane. Keep it that way.
-        # No `save-if`: this workflow only ever runs on main.
+        # ci.yml's `fast` family, read only. A cache of its own was no use: used
+        # once a day, it was always the first to be evicted from the 10 GB, so
+        # most nights compiled from scratch, and its 850 MB pushed out entries
+        # that pull requests needed.
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: bench-nightly
+          shared-key: fast
+          save-if: "false"
 
       - name: Install protoc (lancedb transitive dep)
-        # BOTH packages, exactly as ci.yml and the Dockerfile install them:
-        # libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary — alone
-        # it fails with "google/protobuf/empty.proto: File not found".
-        # Runners preinstall neither.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev curl
+        run: scripts/ci/install-protoc.sh
+
+      - name: Build kb (fast profile)
+        # The packages of ci.yml's build-fast: another selection would resolve
+        # other features and compile the dependencies again. The crates of this
+        # workspace are optimized here, because the bench reads the clock.
+        run: cargo build --locked --profile fast -p kb-server -p kb-cli -p kb-term -p kb-code-server
 
       - name: Run nightly bench (BM25/keyword-only — no kb-embedder/ONNX)
         id: bench
         continue-on-error: true
         env:
+          KB_BIN: ${{ github.workspace }}/target/fast/kb
           DISPATCH_CORPUS_DIR: ${{ github.event.inputs.corpus_dir }}
           DISPATCH_QUERIES: ${{ github.event.inputs.queries }}
         run: |
