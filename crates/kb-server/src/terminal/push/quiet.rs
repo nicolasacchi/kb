@@ -10,7 +10,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{NaiveDate, TimeDelta, TimeZone};
+use jiff::civil::Date;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::store::Device;
@@ -52,7 +54,7 @@ pub(super) fn check(new: &TermPushQuietWrite) -> Result<(), &'static str> {
 
 /// The name as it is kept, when this daemon knows the zone.
 pub(super) fn known_zone(name: Option<String>) -> Option<String> {
-    name.filter(|n| n.parse::<chrono_tz::Tz>().is_ok())
+    name.filter(|n| TimeZone::get(n).is_ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -61,29 +63,34 @@ pub(super) fn known_zone(name: Option<String>) -> Option<String> {
 
 /// The first moment at which the clock shows this time or, when it skips it,
 /// the end of the gap.
-fn first_at<T: TimeZone>(zone: &T, day: NaiveDate, minutes: u16) -> Option<i64> {
-    let mut at = day.and_hms_opt(u32::from(minutes / 60), u32::from(minutes % 60), 0)?;
+fn first_at(zone: &TimeZone, day: Date, minutes: u16) -> Option<i64> {
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let mut at = day.at(hour.try_into().ok()?, minute.try_into().ok()?, 0, 0);
     // A zone that moved across the date line skipped a whole day.
     for _ in 0..=2 * DAY_MINUTES / STEP_MINUTES {
-        if let Some(t) = zone.from_local_datetime(&at).earliest() {
-            return Some(t.timestamp());
+        let shown = zone.to_ambiguous_timestamp(at);
+        if !matches!(shown.offset(), AmbiguousOffset::Gap { .. }) {
+            return Some(shown.earlier().ok()?.as_second());
         }
-        at += TimeDelta::minutes(i64::from(STEP_MINUTES));
+        at = at.checked_add(Span::new().minutes(STEP_MINUTES)).ok()?;
     }
     None
 }
 
 /// The end of the hours `now` lies in. They are a span between two moments, not
 /// a look at the clock: the hour that comes twice in autumn begins no second one.
-fn window_end<T: TimeZone>(zone: &T, from: u16, to: u16, now_unix: i64) -> Option<i64> {
-    let today = zone.timestamp_opt(now_unix, 0).single()?.date_naive();
-    [today.pred_opt()?, today].into_iter().find_map(|day| {
-        let last = if from < to { day } else { day.succ_opt()? };
-        let end = first_at(zone, last, to)?;
-        (first_at(zone, day, from)?..end)
-            .contains(&now_unix)
-            .then_some(end)
-    })
+fn window_end(zone: &TimeZone, from: u16, to: u16, now_unix: i64) -> Option<i64> {
+    let now = Timestamp::from_second(now_unix).ok()?;
+    let today = zone.to_datetime(now).date();
+    [today.yesterday().ok()?, today]
+        .into_iter()
+        .find_map(|day| {
+            let last = if from < to { day } else { day.tomorrow().ok()? };
+            let end = first_at(zone, last, to)?;
+            (first_at(zone, day, from)?..end)
+                .contains(&now_unix)
+                .then_some(end)
+        })
 }
 
 /// When the quiet hours this device is in end; `None` while it is in none.
@@ -91,12 +98,10 @@ pub(super) fn until(rule: &TermPushQuiet, device: &Device, now_unix: i64) -> Opt
     if !rule.on || device.always {
         return None;
     }
-    let zone = device.zone.as_deref();
-    match zone.and_then(|z| z.parse::<chrono_tz::Tz>().ok()) {
-        Some(zone) => window_end(&zone, rule.from, rule.to, now_unix),
-        // Registered before zones were kept: the daemon's own clock.
-        None => window_end(&chrono::Local, rule.from, rule.to, now_unix),
-    }
+    let zone = device.zone.as_deref().and_then(|z| TimeZone::get(z).ok());
+    // Registered before zones were kept: the daemon's own clock.
+    let zone = zone.unwrap_or_else(TimeZone::system);
+    window_end(&zone, rule.from, rule.to, now_unix)
 }
 
 /// Of the devices that want this kind: those that are told now, and the ids of
