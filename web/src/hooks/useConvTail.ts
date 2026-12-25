@@ -101,6 +101,9 @@ export interface ConvTailState {
   receivedAt: number;
 }
 
+/** Calls `poll` every `everyMs`, more or less, until what it answers is called. */
+export type TailPace = (everyMs: number, poll: () => void) => () => void;
+
 export interface ConvTailOpts {
   open: boolean;
   /** The bound session is working (the agent holds the turn): the poll runs only then. */
@@ -114,6 +117,8 @@ export interface ConvTailOpts {
   ready: boolean;
   /** The newest non-sidechain turn id held from a capture, null when none. */
   after: string | null;
+  /** Several tails on one page: one timer that polls for all of them. Must keep its identity. Absent = a timer of its own. */
+  pace?: TailPace;
 }
 
 export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvTailState {
@@ -130,14 +135,14 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
   const wordsRef = useRef<Words | null>(null);
   const workingRef = useRef(o.working);
   workingRef.current = o.working;
-  const after = o.after;
+  const { after, pace } = o;
 
   const q = useQuery<TailResult>(
     {
       queryKey: convTailKey(termId, sid, after),
       enabled: on,
       staleTime: TAIL_STALE_MS,
-      refetchInterval: (query) => (!base || !o.working ? false : query.state.data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS),
+      refetchInterval: (query) => (pace !== undefined || !base || !o.working ? false : query.state.data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS),
       placeholderData: keepPreviousData,
       retry: false,
       // The held turns keep their identity here already; comparing every body again finds nothing.
@@ -184,6 +189,13 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
   const wasWorking = useRef(o.working);
   const refetchRef = useRef(q.refetch);
   refetchRef.current = q.refetch;
+  // A read that is still on its way is not given up for the next one.
+  const polls = base && o.working;
+  const everyMs = data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS;
+  useEffect(
+    () => (pace !== undefined && polls ? pace(everyMs, () => void refetchRef.current({ cancelRefetch: false })) : undefined),
+    [pace, polls, everyMs],
+  );
   const onRef = useRef(base);
   onRef.current = base;
   useEffect(() => {
