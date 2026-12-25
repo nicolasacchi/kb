@@ -657,16 +657,18 @@ fn apply_nice_before_run(cmd: &mut Command, nice: i32) {
 fn apply_nice_before_run(_cmd: &mut Command, _nice: i32) {}
 
 /// PF-F1 — CPU-affinity cap for the kb-embedder subprocess. fastembed
-/// hardcodes ORT's intra-op thread count to `available_parallelism()` at
-/// init, which honours `sched_getaffinity` — so constraining the
-/// subprocess's affinity BEFORE exec is the one non-patch lever over its
-/// thread pool. Measured on the 8-core reference box (batch=1 / batch=32
-/// emb/s): all-8 = 51.6/66.0 · 4 cores = 62.7/93.9 (+22%/+42%) · 2 =
-/// 56.2/76.4 · 1 = 49.8/51.1 — a small model over-parallelized across
-/// every core loses to thread-sync overhead, and the historical
-/// "batching doesn't help" finding was an artifact of that thrash.
-/// Default: min(4, available cores). `KB_EMBEDDER_CPUS` overrides
-/// (0 = no cap, restoring the old all-cores behaviour).
+/// sizes ORT's intra-op thread pool from `available_parallelism()` unless
+/// told otherwise, and that honours `sched_getaffinity` — so constraining
+/// the subprocess's affinity BEFORE exec caps the pool without a new
+/// kb-embedder argument (fastembed now also offers `with_intra_threads`).
+/// The set is always CPUs 0..n and replaces an inherited mask. Measured
+/// on the 8-core reference box (batch=1 / batch=32 emb/s): all-8 =
+/// 51.6/66.0 · 4 cores = 62.7/93.9 (+22%/+42%) · 2 = 56.2/76.4 · 1 =
+/// 49.8/51.1 — a small model over-parallelized across every core loses to
+/// thread-sync overhead, and the historical "batching doesn't help"
+/// finding was an artifact of that thrash. Default: min(4, available
+/// cores). `KB_EMBEDDER_CPUS` overrides (0 = no cap: the inherited mask
+/// is kept, by default all cores).
 #[cfg(unix)]
 fn embedder_cpu_cap() -> usize {
     if let Ok(v) = std::env::var("KB_EMBEDDER_CPUS") {

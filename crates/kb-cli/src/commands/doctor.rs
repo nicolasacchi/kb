@@ -1505,6 +1505,23 @@ struct HarnessRecallCensus {
     failed: u64,
 }
 
+/// Harnesses that run a `UserPromptSubmit` hook but discard an allowing hook's
+/// output (per the hooks manual shipped with grok 1.0.13), so their transcripts
+/// cannot carry a `kb-recall/1` marker. Remove an entry when a release delivers
+/// that context.
+const HARNESSES_WITHOUT_PROMPT_INJECTION: &[&str] = &["grok"];
+
+/// A measured zero that is expected. Any fallback or failed hit makes the row
+/// judged normally (a real parse gap); an uncensused row is not a zero at all.
+fn expected_zero(r: &HarnessRecallCensus) -> bool {
+    HARNESSES_WITHOUT_PROMPT_INJECTION.contains(&r.harness.as_str())
+        && r.captures > 0
+        && r.censused > 0
+        && r.marker_parsed == 0
+        && r.fallback == 0
+        && r.failed == 0
+}
+
 fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
     if rows.is_empty() || rows.iter().all(|r| r.captures == 0) {
         return HookCheck::skip(
@@ -1512,9 +1529,35 @@ fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
             "sessions census has no captures — nothing to check",
         );
     }
-    let silent: Vec<&HarnessRecallCensus> = rows
+    let (exempt, judged): (Vec<&HarnessRecallCensus>, Vec<&HarnessRecallCensus>) = rows
         .iter()
-        .filter(|r| r.captures > 0 && r.censused > 0 && r.marker_parsed == 0)
+        .filter(|r| r.captures > 0)
+        .partition(|r| expected_zero(r));
+    let note = exempt
+        .iter()
+        .map(|r| {
+            format!(
+                "{}: {} captures; this harness does not add hook output to the prompt, \
+                 so no recall marker is expected",
+                r.harness, r.captures
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if judged.is_empty() {
+        return HookCheck::skip("recall-outcomes", note);
+    }
+    let noted = |detail: String| {
+        if note.is_empty() {
+            detail
+        } else {
+            format!("{detail}; {note}")
+        }
+    };
+    let silent: Vec<&HarnessRecallCensus> = judged
+        .iter()
+        .copied()
+        .filter(|r| r.censused > 0 && r.marker_parsed == 0)
         .collect();
     if !silent.is_empty() {
         let detail = silent
@@ -1529,48 +1572,49 @@ fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
             .join("; ");
         return HookCheck::warn(
             "recall-outcomes",
-            format!("harness with captures but zero parsed recall markers: {detail}"),
+            noted(format!(
+                "harness with captures but zero parsed recall markers: {detail}"
+            )),
         )
         .with_fix(
             "wire that harness's recall hook so captures carry <!--kb-recall/1 \
              markers (plugins/kb-memory/hooks); this check does not stop capture",
         );
     }
-    let with_captures: Vec<&HarnessRecallCensus> = rows.iter().filter(|r| r.captures > 0).collect();
-    if with_captures.iter().all(|r| r.censused == 0) {
-        let names = with_captures
+    if judged.iter().all(|r| r.censused == 0) {
+        let names = judged
             .iter()
             .map(|r| r.harness.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         return HookCheck::skip(
             "recall-outcomes",
-            format!(
+            noted(format!(
                 "{names}: captures exist but none carry a recall census yet \
                  (recall_marker_parsed is NULL — not a measured zero)"
-            ),
+            )),
         );
     }
-    let (marker_parsed, fallback, failed) = rows.iter().fold((0u64, 0u64, 0u64), |acc, r| {
+    let (marker_parsed, fallback, failed) = judged.iter().fold((0u64, 0u64, 0u64), |acc, r| {
         (
             acc.0 + r.marker_parsed,
             acc.1 + r.fallback,
             acc.2 + r.failed,
         )
     });
-    let harnesses: Vec<&str> = with_captures
+    let harnesses: Vec<&str> = judged
         .iter()
         .filter(|r| r.marker_parsed > 0)
         .map(|r| r.harness.as_str())
         .collect();
     HookCheck::pass(
         "recall-outcomes",
-        format!(
+        noted(format!(
             "{} harness(es) with captures have parsed recall markers ({}; \
              marker_parsed={marker_parsed}, fallback={fallback}, failed={failed})",
             harnesses.len(),
             harnesses.join(", ")
-        ),
+        )),
     )
 }
 
@@ -4025,6 +4069,67 @@ mod tests {
         let c = decide_recall_outcomes(&[census("grok", 5, 0, 0, 0, 0)]);
         assert_eq!(c.status, CheckStatus::Skip);
         assert!(c.detail.contains("not a measured zero"), "{}", c.detail);
+    }
+
+    const NO_MARKER_EXPECTED: &str = "grok: 5 captures; this harness does not add hook output";
+
+    #[test]
+    fn recall_outcomes_passes_when_the_only_silent_harness_discards_hook_output() {
+        let c = decide_recall_outcomes(&[
+            census("claude", 4, 4, 9, 1, 0),
+            census("grok", 5, 5, 0, 0, 0),
+        ]);
+        assert_eq!(c.status, CheckStatus::Pass, "{}", c.detail);
+        assert!(c.detail.contains("marker_parsed=9"), "{}", c.detail);
+        assert!(c.detail.contains(NO_MARKER_EXPECTED), "{}", c.detail);
+    }
+
+    #[test]
+    fn recall_outcomes_skips_without_a_fix_when_no_harness_can_carry_a_marker() {
+        let c = decide_recall_outcomes(&[census("grok", 5, 5, 0, 0, 0)]);
+        assert_eq!(c.status, CheckStatus::Skip, "{}", c.detail);
+        assert_eq!(c.fix, None);
+        assert!(c.detail.contains(NO_MARKER_EXPECTED), "{}", c.detail);
+    }
+
+    #[test]
+    fn recall_outcomes_still_warns_on_failed_or_fallback_hits_of_an_exempt_harness() {
+        for (fallback, failed) in [(0, 2), (2, 0)] {
+            let c = decide_recall_outcomes(&[census("grok", 5, 5, 0, fallback, failed)]);
+            assert_eq!(c.status, CheckStatus::Warn, "{}", c.detail);
+        }
+    }
+
+    #[test]
+    fn recall_outcomes_names_only_the_harness_that_should_have_markers() {
+        let c = decide_recall_outcomes(&[
+            census("codex", 12, 12, 0, 0, 0),
+            census("grok", 5, 5, 0, 0, 0),
+        ]);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.detail.contains("codex: 12 captures"), "{}", c.detail);
+        assert!(
+            !c.detail.contains("grok: 5 captures, marker_parsed=0"),
+            "{}",
+            c.detail
+        );
+    }
+
+    #[test]
+    fn recall_outcomes_stays_unmeasured_when_only_the_exempt_harness_is_censused() {
+        let c = decide_recall_outcomes(&[
+            census("claude", 3, 0, 0, 0, 0),
+            census("grok", 5, 5, 0, 0, 0),
+        ]);
+        assert_eq!(c.status, CheckStatus::Skip, "{}", c.detail);
+        assert!(c.detail.contains("not a measured zero"), "{}", c.detail);
+    }
+
+    #[test]
+    fn harnesses_without_prompt_injection_are_known_harnesses() {
+        for h in HARNESSES_WITHOUT_PROMPT_INJECTION {
+            assert!(kb_core::sessions::HARNESSES.contains(h), "{h}");
+        }
     }
 
     #[test]

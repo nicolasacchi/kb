@@ -77,10 +77,10 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     CAPFIX: one WARN per recently active
                                     session whose capture was refused (over
                                     the 48 MiB cap) or failed, and one when
-                                    its last ok capture is older than its
-                                    last turn (the last user or assistant
-                                    line; what the harness appends later does
-                                    not count) by more than
+                                    a turn that finished after its last ok
+                                    capture has waited for one (a turn still
+                                    running, or interrupted, does not count)
+                                    longer than
                                     `KB_DOCTOR_CAPTURE_LAG_SECS`
                                     (default 1800), read from the hook's
                                     host-local markers; a `capture-duration`
@@ -132,7 +132,10 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     which exits 1 on any WARN/FAIL; for a
                                     finer gate read the --json `status` of
                                     the ids you care about). Also checks
-                                    `recall-outcomes`, `harness-memories`,
+                                    `recall-outcomes` (a harness that
+                                    discards prompt-hook output, such as
+                                    grok, is reported as expected, not as a
+                                    WARN), `harness-memories`,
                                     `doclens-consumer` and
                                     `memory-project-corpus` (see the id
                                     list in --json). Four terminal
