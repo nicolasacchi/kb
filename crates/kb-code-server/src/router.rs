@@ -263,6 +263,9 @@
 //! the code-side session card kb's SPA fetches cross-origin (counts, shas,
 //! review ids/titles, confidence labels; no paths, no text).
 //!
+//! `GET /pulls` (`crate::pull_status`) is on `doclens_read` too: how the pull
+//! requests stand that kb's agents opened (titles, numbers, states).
+//!
 //! **DCB W2.B** adds `GET /doc-lens/resolve-path` (`doclens::wire::
 //! resolve_path_route`) — the path-addressed lens entry ramp's server side
 //! (R2/R20). Registered on THIS plain `auth_bearer` `api` router below,
@@ -1762,6 +1765,10 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         // path). `cors_layer_route_set_is_pinned` is flipped in the same
         // commit, so the widening is a reviewed decision, not incidental.
         .route("/session-card", get(session_card::session_card_route))
+        // How named pull requests stand, for kb's terminals page: the same set
+        // for the same reason. Titles, numbers and states of projects this
+        // daemon is configured for; no paths, no text, no code.
+        .route("/pulls", get(crate::pull_status::pulls_route))
         .layer(from_fn_with_state(auth.clone(), auth_bearer))
         .layer(doclens::cors::read_cors(doclens_origins.clone()));
     // D-A moved the pin OFF the loopback-only sub-router onto `auth_bearer`

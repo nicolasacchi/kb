@@ -181,30 +181,15 @@ fn fixture_alpha() -> tempfile::TempDir {
         "spec/models/night_log_spec.rb",
         "RSpec.describe Observatory::NightLog do\nend\n",
     );
-    write(
-        dir,
-        "lib/dome/shutter.rb",
-        SHUTTER,
-    );
-    write(
-        dir,
-        "lib/almanac/moon_phase.rb",
-        MOON_PHASE,
-    );
+    write(dir, "lib/dome/shutter.rb", SHUTTER);
+    write(dir, "lib/almanac/moon_phase.rb", MOON_PHASE);
     write(dir, "lib/almanac/sunset_table.rb", SUNSET_TABLE);
-    write(
-        dir,
-        "lib/almanac/paper_sunset_table.rb",
-        PAPER_SUNSET_TABLE,
-    );
+    write(dir, "lib/almanac/paper_sunset_table.rb", PAPER_SUNSET_TABLE);
     for (path, name) in [
         ("app/models/galaxies/halo.rb", "Galaxies"),
         ("app/models/comets/halo.rb", "Comets"),
         ("app/models/planets/halo.rb", "Planets"),
-        (
-            "lib/drawings/halo.rb",
-            "Drawings",
-        ),
+        ("lib/drawings/halo.rb", "Drawings"),
         ("lib/alerts/rules/halo.rb", "Rules"),
         ("spec/support/halo.rb", "Support"),
     ] {
@@ -241,11 +226,7 @@ fn fixture_beta() -> tempfile::TempDir {
         "app/models/night_log.rb",
         "NightLog = Struct.new(:cloudy, :moonless)\n",
     );
-    write(
-        dir,
-        "lib/tasks/close_roof.rake",
-        "task :close_roof\n",
-    );
+    write(dir, "lib/tasks/close_roof.rake", "task :close_roof\n");
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "beta"]);
     // Uncommitted ⇒ dirty.
@@ -629,10 +610,7 @@ async fn doc_lens_resolves_the_fixture_doc_against_alpha() {
 
     // --- the specific evidence each row is supposed to carry -----------
     let confirmed = by_ordinal(&body, 0);
-    assert_eq!(
-        confirmed["resolved_path"],
-        "app/models/night_log.rb"
-    );
+    assert_eq!(confirmed["resolved_path"], "app/models/night_log.rb");
     assert_eq!(confirmed["confirm_token"], "seeing_index");
     assert_eq!(confirmed["token_line"], 12);
     // D6 — confirmed keeps the CITED line; the ±3 window is a tolerance on
@@ -1343,10 +1321,7 @@ async fn doc_lens_carries_doc_path_ungrouped_count_and_a_built_doc_href() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["doc_path"],
-        "plans/winter-season/plan-fixture.html"
-    );
+    assert_eq!(body["doc_path"], "plans/winter-season/plan-fixture.html");
     // ONE server-side link-out builder, percent-encoded per segment.
     assert_eq!(
         body["doc_href"],
@@ -2248,7 +2223,7 @@ async fn cors_is_not_applied_to_api_repos_or_healthz() {
 /// EXACTLY the five doc-lens routes (`/api/doc-lens`, `/doc-lens/repos`,
 /// `/doc-lens/pin`, `/doc-lens/pins`, `/doc-lens/path`) plus
 /// `/api/session-card` (A5, the code-side session card kb's SPA fetches
-/// cross-origin). Every phase that lands one of the asserted-absent routes
+/// cross-origin) and `/api/pulls` (how named pull requests stand). Every phase that lands one of the asserted-absent routes
 /// lands its probe entry in the SAME commit: an entry may never be added
 /// ahead of the route (the test would probe a 404 and pass vacuously)
 /// nor after it (a window where the route's CORS posture is unpinned).
@@ -2299,6 +2274,9 @@ async fn cors_layer_route_set_is_pinned() {
         // paths, no text). Flipped to asserted-PRESENT in A5's own commit,
         // so the widening is a reviewed decision.
         ("/api/session-card?sid=sess-0001", true, true, "A5"),
+        // kb's terminals page asks how the pull requests stand that its agents
+        // opened: titles, numbers and states, no paths, no text.
+        ("/api/pulls?prs=acme/widget/7", true, true, "pulls"),
         // R20: W2.B adds this route but mounts it on the PLAIN api router. A
         // corpus-wide path→id lookup behind an exact-origin ACAO +
         // Allow-Credentials would hand every allowlisted origin a
@@ -2474,8 +2452,9 @@ async fn cors_layer_route_set_is_pinned() {
             "/api/doc-lens/pins?kb=platform",
             "/api/doc-lens/path?kb=platform&path=a.rb",
             "/api/session-card?sid=sess-0001",
+            "/api/pulls?prs=acme/widget/7",
         ],
-        "the ACAO-carrying set is EXACTLY the five doc-lens routes plus /api/session-card"
+        "the ACAO-carrying set is EXACTLY the five doc-lens routes plus /api/session-card and /api/pulls"
     );
 }
 
@@ -2974,8 +2953,7 @@ async fn path_lens_resolves_a_repo_path_with_and_without_a_line() {
     assert_eq!(body["resolved_path"], "app/models/night_log.rb");
 
     // 5. Six candidates ⇒ `ambiguous`, a cardinality — never a ranked guess.
-    let (status, body) =
-        http_get(&boot.base, "/api/doc-lens/path?kb=platform&path=halo.rb").await;
+    let (status, body) = http_get(&boot.base, "/api/doc-lens/path?kb=platform&path=halo.rb").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["path_state"], "ambiguous", "{body}");
     assert_eq!(body["candidate_count"], 6);

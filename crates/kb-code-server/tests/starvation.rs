@@ -222,6 +222,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(kb_code_server::git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: config.semantic,
         semantic_chunk_store: None,
         semantic_embedder: None,

@@ -121,6 +121,9 @@ pub struct AppState {
     /// shape (and same per-boot-singleton convention) as `file_index`/
     /// `symbol_index` above — see `git_status`'s module doc.
     pub status_index: Arc<StatusIndex>,
+    /// How the pull requests asked for by `GET /api/pulls` stand: the answers of
+    /// the last minutes, in memory only.
+    pub pulls: Arc<crate::pull_status::PullBook>,
     /// W2.3 — the semantic search lane's config, kept on `AppState` so
     /// route handlers can gate on `repo_enabled` without re-parsing
     /// `kb-code.toml` (there is no live-reload — see this struct's own

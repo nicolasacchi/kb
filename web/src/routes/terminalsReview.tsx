@@ -3,6 +3,7 @@
 import type { ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../hooks/useArtifactHost";
+import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewPage } from "../terminal/review/ReviewPage";
 
 export default function TerminalsReviewRoute(): ReactElement {
@@ -17,5 +18,9 @@ export default function TerminalsReviewRoute(): ReactElement {
       />
     );
   }
-  return <ReviewPage />;
+  return (
+    <PullsProvider>
+      <ReviewPage />
+    </PullsProvider>
+  );
 }

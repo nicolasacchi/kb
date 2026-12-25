@@ -70,11 +70,11 @@
 }
 
 /* A row with a line under it is a grid, as one that shows its answers is. */
-.kb-hub__item:has(> .kb-many__note) {
+.kb-hub__item:has(> :is(.kb-many__note, .kb-pulls)) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.kb-hub__item.kb-hub__item:is(.kb-hub__item--asks, :has(> .kb-many__note)):has(> .kb-many__check) {
+.kb-hub__item.kb-hub__item:is(.kb-hub__item--asks, :has(> :is(.kb-many__note, .kb-pulls))):has(> .kb-many__check) {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .kb-many__note {

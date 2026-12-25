@@ -1,0 +1,73 @@
+/* The pull requests of a terminal: a line of links under its row, or on its card. What a link says is in its
+   words; the colour of its mark only repeats it. */
+.kb-hub__item > .kb-pulls {
+  grid-column: 1 / -1;
+  padding: 0 var(--pad-3) var(--pad-1);
+}
+.kb-pulls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-1) var(--pad-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+}
+.kb-pulls__item {
+  min-width: 0;
+  max-width: 100%;
+}
+.kb-pulls__more {
+  color: var(--ink-mute);
+}
+.kb-pulls__link {
+  --kb-pull-tone: var(--ink-mute);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 24px;
+  color: var(--ink-mute);
+  text-decoration: none;
+}
+.kb-pulls__link:hover {
+  text-decoration: underline;
+}
+.kb-pulls__link[data-tone="bad"] {
+  --kb-pull-tone: var(--err);
+}
+.kb-pulls__link[data-tone="busy"] {
+  --kb-pull-tone: var(--warn);
+}
+.kb-pulls__link[data-tone="good"] {
+  --kb-pull-tone: var(--ok);
+}
+.kb-pulls__icon {
+  flex: none;
+  color: var(--kb-pull-tone);
+}
+.kb-pulls__number,
+.kb-pulls__words {
+  flex: none;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.kb-pulls__title {
+  min-width: 0;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-pulls__link {
+    min-height: var(--touch-min);
+  }
+}
+/* On a phone the number and the words say it; the title has no room beside them. */
+@media (max-width: 560px) {
+  .kb-pulls__title {
+    display: none;
+  }
+}

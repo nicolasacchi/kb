@@ -625,6 +625,18 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// `kb-code pulls <OWNER/NAME/NUMBER>...` — how pull requests stand: open,
+    /// merged or closed, and their checks (`GET /api/pulls?prs=`,
+    /// `kb_code_server::pull_status`). Daemon-only.
+    Pulls {
+        /// Each as `owner/name/number`, of a repo the daemon is configured for.
+        #[arg(required = true)]
+        prs: Vec<String>,
+        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        daemon: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// `kb-code why <PATH>[:<LINE>]` — W3.4: line-grade ("which session
     /// produced this line") or (no `:LINE`) file-grade ("which sessions
     /// dominate this file") attribution (`GET /api/why`,
@@ -5580,6 +5592,7 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
         } => session_card_cmd(&daemon, &sid, repo.as_deref(), json).await,
+        Cmd::Pulls { prs, daemon, json } => pulls_cmd(&daemon, &prs, json).await,
         Cmd::Why {
             target,
             repo,
@@ -11531,6 +11544,39 @@ async fn join_cmd(daemon: &str, repo: &str, sha: &str, json: bool) -> Result<()>
     }
     if let Some(v) = body["started_at"].as_i64() {
         println!("started_at: {v}");
+    }
+    Ok(())
+}
+
+/// `kb-code pulls <OWNER/NAME/NUMBER>...` — `GET /api/pulls`: a line each.
+async fn pulls_cmd(daemon: &str, prs: &[String], json: bool) -> Result<()> {
+    let client = http_client(daemon)?;
+    let list = prs.join(",");
+    let body = get_json(&client, daemon, "/api/pulls", &[("prs", list.as_str())]).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&body)?);
+        return Ok(());
+    }
+    let name = |p: &serde_json::Value| {
+        let repo = p["repo"].as_str().unwrap_or("?");
+        format!("{repo}#{}", p["number"].as_u64().unwrap_or(0))
+    };
+    for p in body["pulls"].as_array().into_iter().flatten() {
+        let state = p["state"].as_str().unwrap_or("?");
+        let checks = p["checks"].as_object().map_or(String::new(), |c| {
+            let n = |key: &str| c.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+            let (passed, failed, running) = (n("passed"), n("failed"), n("running"));
+            format!("  checks: {passed} passed, {failed} failed, {running} running")
+        });
+        let title = p["title"].as_str().unwrap_or("");
+        println!("{}  {state}{checks}  {title}", name(p));
+    }
+    for p in body["unread"].as_array().into_iter().flatten() {
+        println!(
+            "{}  not read: {}",
+            name(p),
+            p["reason"].as_str().unwrap_or("?")
+        );
     }
     Ok(())
 }

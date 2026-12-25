@@ -20,6 +20,7 @@ import type { Drive } from "../phone/driveApi";
 import { leaveInPrompt, openedWith } from "../phone/openWith";
 import { useHoldUntilDone } from "../prompts/whenDone";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
+import { PullList } from "../pulls/Pulls";
 import { ReviewAnswer, type ReviewAnswerProps } from "./ReviewAnswer";
 import type { ReviewItem } from "./reviewModel";
 import "../phone/drive.css";
@@ -83,6 +84,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
           <span>{age === "" || age === "now" ? "finished just now" : `finished ${age} ago`}</span>
           {again ? <RunBadge run={row.run} since={row.activity.since} now={now} /> : null}
         </p>
+        <PullList sid={sid} name={title} now={now} />
       </header>
       <ReviewAnswer
         // Another end of a turn is another text, read afresh; the message being written stays.

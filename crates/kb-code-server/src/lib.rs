@@ -499,6 +499,9 @@ pub mod tree;
 pub mod kb_relay;
 /// OL PRES2 — `GET /api/kb/presence`: kb's live-touches mapped onto repos.
 pub mod presence;
+/// `GET /api/pulls`: how the pull requests kb's agents opened stand
+/// (`kbc-pulls/1`), fetched cross-origin by kb's terminals page.
+pub mod pull_status;
 /// A5 — `GET /api/session-card`: the code-side session card
 /// (`kbc-session-card/1`) that kb's SPA fetches cross-origin.
 pub mod session_card;
@@ -1271,6 +1274,7 @@ async fn start(
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: semantic_config,
         semantic_chunk_store,
         semantic_embedder,
@@ -1611,6 +1615,7 @@ pub(crate) async fn build_state_for_test(
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: config.semantic,
         semantic_chunk_store: None,
         semantic_embedder: None,
