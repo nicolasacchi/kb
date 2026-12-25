@@ -773,11 +773,15 @@ kb push [--filter EVENTKIND] [--daemon URL]
                                     prompt-formatted blocks. Reconnects
                                     with Last-Event-ID + exponential
                                     backoff. Pipe to `claude code -- ...`.
-kb pull --from URL --kb NAME --into DIR
+kb pull --from URL --kb NAME --into DIR [--update]
    [--oidc-token-url URL --oidc-client-id ID] [--scope S]
                                     one-shot fetch of every artifact a
                                     remote kb has that DIR lacks, written
                                     as <id>.html for the local watcher.
+                                    A file that is there is not compared
+                                    (the count says so). --update downloads
+                                    those too and rewrites the ones that
+                                    differ, local edits included.
                                     Behind an OIDC gate: the two --oidc-*
                                     flags + KB_OIDC_CLIENT_SECRET in the
                                     env; otherwise the local kb token.

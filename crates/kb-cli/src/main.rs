@@ -1258,6 +1258,10 @@ enum Cmd {
         /// watched source dir of a local kb. Created if absent.
         #[arg(long)]
         into: PathBuf,
+        /// Also download the artifacts that are there already and rewrite the
+        /// files that differ. Overwrites local edits in that folder.
+        #[arg(long)]
+        update: bool,
         /// OIDC token endpoint for the client_credentials grant, e.g.
         /// https://auth.example.com/api/oidc/token. Requires
         /// `--oidc-client-id` and the `KB_OIDC_CLIENT_SECRET` env var.
@@ -8208,6 +8212,7 @@ async fn run(cli: Cli) -> Result<()> {
             from,
             kb,
             into,
+            update,
             oidc_token_url,
             oidc_client_id,
             scope,
@@ -8217,6 +8222,7 @@ async fn run(cli: Cli) -> Result<()> {
                 &from,
                 &kb,
                 &into,
+                update,
                 oidc_token_url.as_deref(),
                 oidc_client_id.as_deref(),
                 &scope,
