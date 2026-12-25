@@ -87,6 +87,7 @@ fn fixture_corpus_with(
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -5047,6 +5048,7 @@ async fn folders_route_returns_tree_with_counts() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -5499,6 +5501,7 @@ async fn boot_with_cross_link_corpus() -> (tempfile::TempDir, std::net::SocketAd
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -5745,6 +5748,7 @@ async fn boot_with_same_folder_cohabiting_corpus(
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -6001,8 +6005,8 @@ async fn markdown_artifact_serves_rendered_html_and_scrubs_prompt() {
     );
     let body = lb.text().await.unwrap();
     assert!(
-        body.contains("kb-md-doc") && body.contains("kb-md-bar"),
-        "rendered prose shell + accent bar, not raw `.md`: {}",
+        body.contains("kb-md-doc"),
+        "rendered prose shell, not raw `.md`: {}",
         &body[..body.len().min(400)]
     );
     assert!(body.contains("Rendered Heading"), "heading rendered");
@@ -6094,7 +6098,7 @@ async fn serve_renders_extension_mapped_txt_through_the_markdown_pipeline() {
     );
     let body = resp.text().await.unwrap();
     assert!(
-        body.contains("kb-md-doc") && body.contains("kb-md-bar"),
+        body.contains("kb-md-doc"),
         "rendered prose shell, not raw `.txt` source: {}",
         &body[..body.len().min(400)]
     );
@@ -7644,6 +7648,7 @@ async fn boot_with_nested_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -7843,6 +7848,7 @@ async fn boot_with_deep_nested_fixture() -> (tempfile::TempDir, std::net::Socket
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -8091,6 +8097,7 @@ async fn boot_with_walk_up_shadowing_fixture() -> (tempfile::TempDir, std::net::
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -8216,6 +8223,7 @@ async fn boot_with_walk_up_root_only_assets_fixture() -> (tempfile::TempDir, std
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -8381,6 +8389,7 @@ async fn boot_with_walk_up_cohabit_fixture() -> (tempfile::TempDir, std::net::So
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -8579,6 +8588,7 @@ async fn boot_with_walk_up_two_kb_fixture() -> (tempfile::TempDir, std::net::Soc
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -9022,6 +9032,7 @@ async fn boot_with_two_kbs_files(
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -10583,6 +10594,7 @@ async fn lookup_reports_ambiguity_with_candidates() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -10947,6 +10959,7 @@ async fn daemon_brings_up_two_kbs_with_different_disk_dims() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name),
         },
@@ -11058,6 +11071,7 @@ async fn daemon_startup_fails_when_kb_dim_mismatches_configured_model() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name),
         },
@@ -11162,6 +11176,7 @@ async fn daemon_resolves_defaults_embedding_model_for_dim_check() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name),
         },
@@ -11261,6 +11276,7 @@ async fn daemon_per_kb_embedding_model_wins_over_defaults() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name),
         },
@@ -11336,6 +11352,7 @@ async fn daemon_refuses_public_bind_without_token() {
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),
+        ebook: None,
     };
     let err = kb_server::serve_with_paths(cfg, paths.config_file(), paths)
         .await
@@ -11514,6 +11531,7 @@ async fn boot_with_multifolder_fixture() -> (tempfile::TempDir, std::net::Socket
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -11940,6 +11958,7 @@ async fn boot_memory_corpora_with_code_url(
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),
+        ebook: None,
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -12396,6 +12415,7 @@ async fn atlas_points_omits_memory_fields_for_non_memory_scoped_kb() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -14422,6 +14442,7 @@ async fn boot_with_tagged_fixture() -> (tempfile::TempDir, std::net::SocketAddr)
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -15357,6 +15378,7 @@ async fn boot_kb_with_default_search_category(
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -15572,6 +15594,7 @@ async fn default_search_category_does_not_leak_into_scope_all() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -19108,6 +19131,7 @@ async fn boot_links_fixture() -> (tempfile::TempDir, std::net::SocketAddr) {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -20320,6 +20344,7 @@ async fn boot_git_corpus() -> (tempfile::TempDir, std::net::SocketAddr, String) 
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -20507,6 +20532,7 @@ async fn boot_git_corpus_nested() -> (tempfile::TempDir, std::net::SocketAddr, S
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -23108,6 +23134,7 @@ fn fixture_inbox_kbs() -> (tempfile::TempDir, KbConfig, KbPaths) {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -24044,6 +24071,7 @@ async fn relocate_folder_rename_remaps_nested_docs() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -24633,6 +24661,7 @@ async fn boot_memory_corpus_scoring_v2(
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -25237,6 +25266,7 @@ async fn tombstone_era_route_returns_the_persisted_marker() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

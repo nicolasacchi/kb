@@ -168,6 +168,7 @@ pub mod docs;
 pub mod docs_asof;
 pub mod download;
 pub mod drop;
+pub mod ebook;
 pub mod echoes;
 pub mod errors;
 pub mod events;

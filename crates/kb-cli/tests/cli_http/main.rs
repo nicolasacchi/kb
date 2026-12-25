@@ -14,6 +14,7 @@ mod desk;
 mod diff_between_epoch;
 mod dispatch;
 mod download;
+mod ebook;
 mod events;
 mod exclude;
 mod guest_live;

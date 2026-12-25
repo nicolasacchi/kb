@@ -76,6 +76,7 @@ pub fn base_config(daemon_name: &str, kb: BTreeMap<KbName, KbSection>) -> KbConf
     KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.to_string()),
         },

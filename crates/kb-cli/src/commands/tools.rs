@@ -241,6 +241,12 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb slate drop 41 'no longer in play'   # your own freely; another live session's with --anyway\n\
              kb slate delta --json                  # what changed since your cursor",
         ),
+        "ebook" => Some(
+            "kb ebook stories/lighthouse --kb notes                  # what the book would hold\n\
+             kb ebook stories/lighthouse --kb notes -o lighthouse.epub\n\
+             kb ebook stories/lighthouse --kb notes --kindle         # to Folio and on to the Kindle\n\
+             kb ebook stories/lighthouse --kb notes --manifest       # an ebook.toml to start from",
+        ),
         "desk" => Some(
             "kb desk offer draft.md --as ticket-123 --ttl 24h\n\
              kb desk wait --path handoff/ticket-123.md --once --timeout 900\n\

@@ -60,6 +60,10 @@ kb share revoke &lt;name&gt;</code></pre>
   <strong>L’export rimuove sempre <code>&lt;template id="kb-prompt"&gt;</code></strong> — il contratto di generazione privato non esce con l’artefatto. <code>--no-scrub</code> è un opt-out esplicito e rumoroso. <code>--with-comments</code> pubblica lo stato di review altrimenti privato; usarlo deliberatamente.
 </div>
 <p><code>kb download</code> invia in stream il sorgente grezzo o uno zip di cartella/kb per uso locale, senza deploy.</p>
+<p><code>kb ebook</code> fa un EPUB da un documento o da una cartella: ogni documento è un capitolo, la copertina viene disegnata e un <code>ebook.toml</code> accanto ai file decide ordine, parti e titolo. Se è configurato un Folio, un’opzione in più porta il libro sul Kindle. Nella web app è <strong>Make an ebook</strong>, sotto More. I dettagli sono in <code>docs/ebooks.md</code>.</p>
+<pre><code>kb ebook romanzo/ --kb books             # che cosa conterrebbe il libro
+kb ebook romanzo/ --kb books -o .        # scrive qui l’EPUB
+kb ebook romanzo/ --kb books --kindle    # lo manda a Folio e da lì al Kindle</code></pre>
 </section>
 
 <section id="fleet">
@@ -131,7 +135,7 @@ kb config show | validate | edit</code></pre>
     <tr><td>Agent</td><td><code>remember</code> · <code>recall</code> · <code>why</code> · <code>recollect</code> · <code>sessions …</code></td></tr>
     <tr><td>Organizzare</td><td><code>list …</code> · <code>notes …</code> · <code>backlinks</code></td></tr>
     <tr><td>Mappa</td><td><code>atlas …</code> · <code>related</code> · <code>similar</code></td></tr>
-    <tr><td>Pubblicare</td><td><code>share</code> · <code>download</code></td></tr>
+    <tr><td>Pubblicare</td><td><code>share</code> · <code>download</code> · <code>ebook</code></td></tr>
     <tr><td>Flotta</td><td><code>fleet</code> · <code>events</code> · <code>metrics</code></td></tr>
   </tbody>
 </table>

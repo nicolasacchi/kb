@@ -115,6 +115,7 @@ COPY crates/kb-code-server/Cargo.toml crates/kb-code-server/Cargo.toml
 COPY crates/kb-code-cli/Cargo.toml crates/kb-code-cli/Cargo.toml
 COPY crates/kb-lip/Cargo.toml crates/kb-lip/Cargo.toml
 COPY crates/kb-buildstamp/Cargo.toml crates/kb-buildstamp/Cargo.toml
+COPY crates/kb-ebook/Cargo.toml crates/kb-ebook/Cargo.toml
 COPY crates/kb-term/Cargo.toml crates/kb-term/Cargo.toml
 
 # Stub-out every crate's src so `cargo fetch` + a no-op pre-build
@@ -126,8 +127,9 @@ COPY crates/kb-term/Cargo.toml crates/kb-term/Cargo.toml
 # manifest + stubs so workspace resolution succeeds; no build step here.
 RUN mkdir -p crates/kb-core/src crates/kb-server/src crates/kb-cli/src crates/kb-embedder/src \
         crates/kb-code-server/src crates/kb-code-cli/src crates/kb-lip/src/bin \
-        crates/kb-buildstamp/src crates/kb-term/src/bin \
+        crates/kb-buildstamp/src crates/kb-ebook/src crates/kb-term/src/bin \
     && echo '' > crates/kb-buildstamp/src/lib.rs \
+    && echo '' > crates/kb-ebook/src/lib.rs \
     && echo 'fn main() {}' > crates/kb-cli/src/main.rs \
     && echo 'fn main() {}' > crates/kb-server/src/main.rs \
     && echo 'fn main() {}' > crates/kb-embedder/src/main.rs \

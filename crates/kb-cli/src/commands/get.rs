@@ -123,9 +123,8 @@ fn artifact_text(html: &str) -> Result<String> {
     // No link map: a relative link keeps its label and loses its target, an
     // external one prints its URL after the label.
     let links = HashMap::new();
-    let html = html.replacen(kb_core::markdown::MD_BAR, "", 1);
     let body = render_body(
-        &html,
+        html,
         &RenderCtx {
             rules: None,
             resolved: &links,

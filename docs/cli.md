@@ -369,6 +369,26 @@ kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemo
                                     write a .zip to a terminal. Single via
                                     /artifact/{id}; folder via
                                     /api/kb/{kb}/download?folder=DIR
+kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--kb NAME] [--json] [--daemon URL]
+                                    a document or a folder as an ebook (EPUB).
+                                    Target: id, source-relative path or unique
+                                    file name, or a folder (a trailing / always
+                                    means the folder). No flag shows what the
+                                    book would hold: title, author, language,
+                                    words, cover, chapters, notes. -o FILE
+                                    writes it, a file of that name is replaced
+                                    (-o DIR = into the folder, called like the
+                                    book; -o - = stdout, refused on a
+                                    terminal); --folio sends it to the
+                                    configured Folio; --kindle sends it there
+                                    and on to the Kindle (implies --folio).
+                                    Sending again after an edit replaces the
+                                    book. --manifest prints an ebook.toml to
+                                    start from: put it in the folder, or beside
+                                    the document as NAME.ebook.toml. Settings:
+                                    [ebook] in docs/configuration.md; guide:
+                                    docs/ebooks.md.
+                                    /api/kb/{kb}/ebook[/plan|/manifest|/send]
 kb share [<target>] [--host cloudflare-pages|github-pages] [--gate RULE]...
          [--public] [--links warn|absolute] [--update] [--no-scrub] [--open]
          [--local PATH | --page PATH] [--list ID_OR_TITLE] [--with-comments]

@@ -23,6 +23,7 @@ export type PhoneFolderVerbs = {
   onExact: () => void;
   onRename: () => void;
   onDownload: () => void;
+  onEbook: () => void;
 };
 
 /// Phone only: the Library's clusters regrouped for the two sheets. "Arrange" splits into "Sort" (the sort key
@@ -60,8 +61,8 @@ export function phoneGalleryClusters(
   return out;
 }
 
-/// The three folder verbs as ViewBar controls, with the `data-kb-act` hooks the page header used to carry. The phone
-/// puts them in its View sheet; the desktop bar draws the toggle as an icon and folds rename and zip into More.
+/// The folder verbs as ViewBar controls, with the `data-kb-act` hooks the page header used to carry. The phone
+/// puts them in its View sheet; the desktop bar draws the toggle as an icon and folds the others into More.
 export function folderVerbControls(f: PhoneFolderVerbs): Control[] {
   return [
     {
@@ -88,12 +89,20 @@ export function folderVerbControls(f: PhoneFolderVerbs): Control[] {
       icon: <Icon.Download />,
       onSelect: f.onDownload,
     },
+    {
+      id: "folder-ebook",
+      label: "make an ebook of this folder",
+      kind: "button",
+      attrs: { "data-kb-act": "folder-ebook" },
+      icon: <Icon.OpenInReader />,
+      onSelect: f.onEbook,
+    },
   ];
 }
 
 /// Desktop only (DK-LIB-A): the quiet Library bar's clusters. Density becomes one icon button that cycles, and a
-/// folder filter adds a "Folder" cluster: "this folder only" is an icon toggle in the bar, rename and download-zip
-/// are the cluster's last two controls, which `barVisible` leaves out of the bar so the ViewBar's More holds them.
+/// folder filter adds a "Folder" cluster: "this folder only" is an icon toggle in the bar; rename, download-zip and
+/// ebook are the cluster's last three controls, which `desktopBarVisible` leaves out of the bar so More holds them.
 export function desktopGalleryClusters(base: Cluster[], a: { folder?: PhoneFolderVerbs }): Cluster[] {
   const out = base.map((cl) =>
     cl.label !== "Density"
@@ -113,16 +122,16 @@ export function desktopGalleryClusters(base: Cluster[], a: { folder?: PhoneFolde
         },
   );
   if (a.folder) {
-    const [exact, rename, zip] = folderVerbControls(a.folder);
-    out.push({ label: "Folder", controls: [{ ...exact, iconOnly: true, attrs: { ...exact.attrs } }, rename, zip] });
+    const [exact, ...rest] = folderVerbControls(a.folder);
+    out.push({ label: "Folder", controls: [{ ...exact, iconOnly: true, attrs: { ...exact.attrs } }, ...rest] });
   }
   return out;
 }
 
-/// How many controls the desktop bar draws before More: all of them, less the folder cluster's rename and zip.
+/// How many controls the desktop bar draws before More: all of them, less the folder cluster's rename, zip and ebook.
 export function desktopBarVisible(clusters: Cluster[]): number {
   const total = clusters.reduce((n, cl) => n + cl.controls.length, 0);
-  return clusters.some((cl) => cl.label === "Folder") ? total - 2 : total;
+  return clusters.some((cl) => cl.label === "Folder") ? total - 3 : total;
 }
 
 /// The two phone triggers (PHUI2 LIB): Sort (icon plus the current sort as a caption) and View.
@@ -158,7 +167,7 @@ export default function GalleryViewBar({
   onToggleNotes?: () => void;
   /** Rows the Library actually lists; the count reads "N of M" when it differs from the query's total. */
   shown?: number;
-  /** The folder verbs: the phone's View sheet, and on desktop the bar (exact toggle) and its More (rename, zip). */
+  /** The folder verbs: the phone's View sheet, and on desktop the bar (exact toggle) and its More (rename, zip, ebook). */
   folder?: PhoneFolderVerbs;
   /** The active `?folder=` path. Desktop draws it as a breadcrumb in the bar's lead; the phone keeps its page header. */
   folderPath?: string | null;
@@ -249,7 +258,7 @@ export default function GalleryViewBar({
         clusters={clusters}
         // Phones show the View choice and fold the rest behind More. The desktop bar is quiet: no cluster legends
         // are painted (they stay in the DOM for assistive tech), the breadcrumb rides the lead, and More holds
-        // the folder's rename and zip.
+        // the folder's rename, zip and ebook.
         maxVisible={isMobile ? 1 : desktopBarVisible(clusters)}
         {...(isMobile
           ? { overflow: "sheet" as const, triggers }

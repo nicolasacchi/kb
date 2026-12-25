@@ -415,7 +415,7 @@ fn brief_cache_path(
 }
 
 /// POSIX single-quote `s` for a copy-paste command; plain tokens stay bare.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     let plain = !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));

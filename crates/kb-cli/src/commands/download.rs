@@ -64,11 +64,20 @@ pub async fn run(
     write_out(&bytes, out, is_zip)
 }
 
-async fn fetch_bytes(
+pub(crate) async fn fetch_bytes(
     client: &reqwest::Client,
     url: &str,
     query: Option<(&str, &str)>,
 ) -> Result<Vec<u8>> {
+    Ok(fetch(client, url, query).await?.bytes().await?.to_vec())
+}
+
+/// The answer to a GET, when it is a success.
+pub(crate) async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    query: Option<(&str, &str)>,
+) -> Result<reqwest::Response> {
     let mut req = client.get(url);
     if let Some((k, v)) = query {
         req = req.query(&[(k, v)]);
@@ -84,7 +93,7 @@ async fn fetch_bytes(
             .unwrap_or(text);
         return Err(anyhow!("GET {url}: HTTP {status} — {detail}"));
     }
-    Ok(resp.bytes().await?.to_vec())
+    Ok(resp)
 }
 
 /// Write bytes to `out` (file) or stdout. Refuses to dump a binary `.zip`

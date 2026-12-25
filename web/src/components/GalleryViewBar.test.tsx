@@ -155,6 +155,7 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     onExact: vi.fn(),
     onRename: vi.fn(),
     onDownload: vi.fn(),
+    onEbook: vi.fn(),
     ...over,
   });
 
@@ -226,7 +227,7 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     expect(c.container.querySelector("[data-kb-viewbar-more]")).toBeNull();
   });
 
-  it("folder-exact is an icon toggle in the bar; rename and download-zip are in More", () => {
+  it("folder-exact is an icon toggle in the bar; rename, download-zip and ebook are in More", () => {
     setPhone(false);
     const f = verbs({ exact: true });
     const c = mount("/?folder=pm", { folder: f, folderPath: "pm" });
@@ -235,8 +236,9 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     expect(exact.querySelector("svg")).not.toBeNull();
     fireEvent.click(exact);
     expect(f.onExact).toHaveBeenCalledTimes(1);
-    // rename and zip are NOT drawn in the bar...
-    expect(c.container.querySelector('.kb-viewbar__clusters [data-kb-act="rename-folder"]')).toBeNull();
+    // the other verbs are NOT drawn in the bar...
+    for (const act of ["rename-folder", "folder-zip", "folder-ebook"])
+      expect(c.container.querySelector(`.kb-viewbar__clusters [data-kb-act="${act}"]`)).toBeNull();
     // ...they are the More menu's rows
     const more = c.container.querySelector<HTMLButtonElement>("[data-kb-viewbar-more]")!;
     expect(more.getAttribute("aria-label")).toBe("More");
@@ -248,6 +250,11 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     fireEvent.click(more);
     fireEvent.click(c.getByRole("menu", { name: "More" }).querySelector('[data-kb-act="folder-zip"]')!);
     expect(f.onDownload).toHaveBeenCalledTimes(1);
+    fireEvent.click(more);
+    const ebook = c.getByRole("menu", { name: "More" }).querySelector('[data-kb-act="folder-ebook"]')!;
+    expect(ebook.textContent).toContain("make an ebook of this folder");
+    fireEvent.click(ebook);
+    expect(f.onEbook).toHaveBeenCalledTimes(1);
   });
 
   it("a chromeless view (atlas, timeline) shows the breadcrumb but no folder verbs and no More", () => {
@@ -258,7 +265,7 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     expect(c.container.querySelector("[data-kb-viewbar-more]")).toBeNull();
   });
 
-  it("desktopBarVisible leaves exactly the folder's rename and zip for More", () => {
+  it("desktopBarVisible leaves exactly the folder's rename, zip and ebook for More", () => {
     const base = buildGalleryClusters({
       view: "grid",
       sort: "recent",
@@ -275,7 +282,8 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     expect(desktopBarVisible(plain)).toBe(total(plain));
     const withFolder = desktopGalleryClusters(base, { folder: verbs() });
     expect(withFolder.map((cl) => cl.label)).toEqual(["View", "Arrange", "Density", "Folder"]);
-    expect(desktopBarVisible(withFolder)).toBe(total(withFolder) - 2);
+    expect(withFolder.at(-1)!.controls.map((x) => x.id)).toEqual(["folder-exact", "folder-rename", "folder-zip", "folder-ebook"]);
+    expect(desktopBarVisible(withFolder)).toBe(total(withFolder) - 3);
     // the phone's regrouping of the same base is untouched
     expect(phoneGalleryClusters(base, { sort: "recent", dir: "desc", onSort: () => {}, folder: verbs() }).map((cl) => cl.label)).toEqual([
       "View",
@@ -293,6 +301,7 @@ describe("GalleryViewBar on a phone (PHUI2 LIB)", () => {
     onExact: vi.fn(),
     onRename: vi.fn(),
     onDownload: vi.fn(),
+    onEbook: vi.fn(),
     ...over,
   });
   const trigger = (c: ReturnType<typeof render>, id: string) =>
@@ -346,6 +355,9 @@ describe("GalleryViewBar on a phone (PHUI2 LIB)", () => {
     expect(exact.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(dlg.querySelector('[data-kb-act="rename-folder"]')!);
     expect(f.onRename).toHaveBeenCalledTimes(1);
+    fireEvent.click(trigger(c, "view"));
+    fireEvent.click(c.getByRole("dialog").querySelector('[data-kb-act="folder-ebook"]')!);
+    expect(f.onEbook).toHaveBeenCalledTimes(1);
   });
 
   it("turns query warnings into a tappable icon that lists them", () => {

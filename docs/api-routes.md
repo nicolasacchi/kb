@@ -103,6 +103,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/kb/{kb}/docs/{id}/memories-from` | `routes::memory::memories_from` |
 | POST | `/api/kb/{kb}/docs/{id}/move` | `routes::relocate::move_doc` |
 | GET | `/api/kb/{kb}/download` | `routes::download::get` |
+| GET | `/api/kb/{kb}/ebook` | `routes::ebook::get` |
+| GET | `/api/kb/{kb}/ebook/manifest` | `routes::ebook::manifest` |
+| GET | `/api/kb/{kb}/ebook/plan` | `routes::ebook::plan` |
+| POST | `/api/kb/{kb}/ebook/send` | `routes::ebook::send` |
 | GET | `/api/kb/{kb}/echoes` | `routes::echoes::list` |
 | GET | `/api/kb/{kb}/edges` | `routes::atlas::list_edges` |
 | GET | `/api/kb/{kb}/errors` | `routes::errors::list` |

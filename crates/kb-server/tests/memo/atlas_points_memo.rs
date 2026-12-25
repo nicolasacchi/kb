@@ -100,6 +100,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, PathBuf) {
         sessions: Default::default(),
         terminal: Default::default(),
         dispatch: Default::default(),
+        ebook: None,
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)

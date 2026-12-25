@@ -34,6 +34,14 @@ export function folderDownloadUrl(kb: string, folder: string): string {
   return `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/download${q}`;
 }
 
+/// URL for the EPUB of one document (its source-relative path) or one folder
+/// (its path with a trailing slash).
+export function ebookDownloadUrl(kb: string, target: string): string {
+  return `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/ebook?target=${encodeURIComponent(
+    target,
+  )}`;
+}
+
 /// URL for a session's portable `.kbsession.zip` (manifest + transcript) for
 /// cross-machine `claude -r` resume via `kb sessions pull` / `kb sessions
 /// rehydrate`. The daemon forces the redaction floor on a non-loopback bind.

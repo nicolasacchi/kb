@@ -38,6 +38,10 @@ debug = false
 opt-level = 0
 debug = false
 
+[profile.dev.package.kb-ebook]
+opt-level = 0
+debug = false
+
 [profile.dev.package.kb-embedder]
 opt-level = 0
 debug = false

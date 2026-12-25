@@ -4,8 +4,7 @@
  * Markdown artifact and a reading-mode HTML artifact read alike). — self-contained (no external fetches), served
  * into the sandboxed cross-origin artifact iframe. Mirrors the
  * session_render.css house style: own tokens, system-font stacks with the
- * kb families preferred. The slim top "markdown" bar signals the source
- * format while the body reads as polished long-form prose. */
+ * kb families preferred. */
 
 :root {
   --md-bg: #faf7f0;          /* warm paper */
@@ -77,33 +76,6 @@ body.kb-md-prose {
   text-rendering: optimizeLegibility;
 }
 
-/* Slim top bar: the unmistakable "this is markdown" signal. */
-.kb-md-bar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 16px;
-  font-family: var(--md-font-mono);
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--md-accent);
-  background: var(--md-accent-soft);
-  border-bottom: 1px solid var(--md-rule);
-  user-select: none;
-}
-.kb-md-bar__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--md-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-accent) 22%, transparent);
-}
-
 /* Reading column. */
 .kb-md-doc {
   max-width: min(68ch, 100% - 2 * clamp(16px, 5vw, 40px));
@@ -119,7 +91,7 @@ body.kb-md-prose {
   line-height: 1.25;
   color: var(--md-ink);
   margin: 1.6em 0 0.5em;
-  scroll-margin-top: 44px;       /* clears the sticky bar on anchor jump */
+  scroll-margin-top: 14px;
 }
 .kb-md-doc h1 { font-size: 2.0em; margin-top: 0.2em; letter-spacing: -0.01em; }
 .kb-md-doc h2 { font-size: 1.5em; padding-bottom: 0.2em; border-bottom: 1px solid var(--md-rule-soft); }

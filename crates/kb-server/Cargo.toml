@@ -17,6 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 kb-core = { path = "../kb-core" }
+# Ebooks of documents and folders. The only edge to it in the workspace.
+kb-ebook = { path = "../kb-ebook" }
 axum = { workspace = true, features = ["ws"] }
 tower = { workspace = true }
 regex = { workspace = true }
@@ -67,7 +69,7 @@ base64 = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts-export = ["dep:ts-rs", "kb-core/ts-export"]
+ts-export = ["dep:ts-rs", "kb-core/ts-export", "kb-ebook/ts-export"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

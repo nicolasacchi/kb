@@ -19,6 +19,10 @@
 opt-level = 0
 codegen-units = 256
 
+[profile.fast.package.kb-ebook]
+opt-level = 0
+codegen-units = 256
+
 [profile.fast.package.kb-server]
 opt-level = 0
 codegen-units = 256

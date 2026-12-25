@@ -81,6 +81,7 @@ test.describe("library (390x760)", () => {
     await expect(exact).toHaveAttribute("aria-pressed", "false");
     await expect(sheet.locator('[data-kb-act="rename-folder"]')).toBeVisible();
     await expect(sheet.locator('[data-kb-act="folder-zip"]')).toBeVisible();
+    await expect(sheet.locator('[data-kb-act="folder-ebook"]')).toBeVisible();
     await exact.click();
     await expect(page).toHaveURL(/folder_exact=1/);
     // the sheet closed on the action; the rename modal opens from the same hook

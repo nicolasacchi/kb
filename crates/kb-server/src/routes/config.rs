@@ -655,7 +655,7 @@ mod tests {
             &[
                 "daemon", "server", "indexer", "storage", "share", "webhooks", "defaults",
                 "identity", "backup", "kb", "projects", "sessions", "terminal", "dispatch",
-                "reader", "guest",
+                "reader", "guest", "ebook",
             ],
         ),
         (
@@ -826,6 +826,9 @@ name = "reader"
 display = "Reader"
 [projects.demo]
 roots = ["/srv/demo"]
+[ebook]
+folio_url = "https://folio.example.com"
+folio_token_file = "/etc/kb/folio-token"
 [terminal.files]
 kb = "notes"
 browse_roots = ["/srv/shared"]

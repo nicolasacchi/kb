@@ -73,6 +73,9 @@ export type Prefs = {
   // the Library steps atlas, index, shelf. Default on (absent = on); browser-local
   // like the other display prefs, OUT of the patchSettings allow-list.
   pinchZoom?: boolean;
+  // The "and to my Kindle" box of the ebook dialog, as it was last left. Default
+  // off; browser-local, OUT of the patchSettings allow-list.
+  ebookToKindle?: boolean;
   // OL READ2 — reading mode as the DEFAULT for a corpus's artifacts, per kb
   // (`{ "captured-pages": true }`): a docs corpus wants the author's own
   // styling, a captured-pages corpus wants the house voice. Absent / false =
@@ -110,6 +113,7 @@ export const DEFAULT_PREFS: Prefs = {
   // F2: hide-trivial defaults to false (show all sessions)
   hideSessionsTrivial: false,
   pinchZoom: true,
+  ebookToKindle: false,
 };
 
 export function loadPrefs(): Prefs {
@@ -148,6 +152,7 @@ export function sanitizePrefs(parsed: unknown): Prefs {
     lastSessionsView: p.lastSessionsView === "projects" ? "projects" : "list",
     hideSessionsTrivial: p.hideSessionsTrivial === true,
     pinchZoom: p.pinchZoom !== false,
+    ebookToKindle: p.ebookToKindle === true,
   };
   if (p.readingDefault !== undefined) {
     const rd: Record<string, boolean> = {};
@@ -284,6 +289,16 @@ export function loadHideSessionsTrivial(): boolean {
 
 export function loadPinchZoom(): boolean {
   return loadPrefs().pinchZoom !== false;
+}
+
+export function loadEbookToKindle(): boolean {
+  return loadPrefs().ebookToKindle === true;
+}
+
+export function saveEbookToKindle(on: boolean) {
+  const cur = loadPrefs();
+  if (cur.ebookToKindle === on) return;
+  savePrefs({ ...cur, ebookToKindle: on });
 }
 
 export function saveHideSessionsTrivial(hide: boolean) {

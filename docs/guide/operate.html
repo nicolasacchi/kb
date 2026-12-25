@@ -60,6 +60,10 @@ kb share revoke &lt;name&gt;</code></pre>
   <strong>Export always strips <code>&lt;template id="kb-prompt"&gt;</code></strong> — your private generation contract does not leave with the artifact. <code>--no-scrub</code> is a loud opt-out. <code>--with-comments</code> publishes otherwise-private review state; use deliberately.
 </div>
 <p><code>kb download</code> streams raw source or a folder/kb zip for local use without deploying.</p>
+<p><code>kb ebook</code> makes an EPUB from a document or a folder: each document is a chapter, a cover is drawn, and an <code>ebook.toml</code> beside the files sets the order, the parts and the title. With a Folio configured, one more flag puts the book on the Kindle. The web app has it as <strong>Make an ebook</strong> under More. Details: <code>docs/ebooks.md</code>.</p>
+<pre><code>kb ebook novel/ --kb books             # what the book would hold
+kb ebook novel/ --kb books -o .        # write the EPUB here
+kb ebook novel/ --kb books --kindle    # send it to Folio and on to the Kindle</code></pre>
 </section>
 
 <section id="fleet">
@@ -131,7 +135,7 @@ kb config show | validate | edit</code></pre>
     <tr><td>Agent</td><td><code>remember</code> · <code>recall</code> · <code>why</code> · <code>recollect</code> · <code>sessions …</code></td></tr>
     <tr><td>Organize</td><td><code>list …</code> · <code>notes …</code> · <code>backlinks</code></td></tr>
     <tr><td>Map</td><td><code>atlas …</code> · <code>related</code> · <code>similar</code></td></tr>
-    <tr><td>Publish</td><td><code>share</code> · <code>download</code></td></tr>
+    <tr><td>Publish</td><td><code>share</code> · <code>download</code> · <code>ebook</code></td></tr>
     <tr><td>Fleet</td><td><code>fleet</code> · <code>events</code> · <code>metrics</code></td></tr>
   </tbody>
 </table>
