@@ -64,7 +64,7 @@ pub async fn run(
     write_out(&bytes, out, is_zip)
 }
 
-async fn fetch_bytes(
+pub(crate) async fn fetch_bytes(
     client: &reqwest::Client,
     url: &str,
     query: Option<(&str, &str)>,

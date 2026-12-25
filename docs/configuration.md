@@ -1167,6 +1167,31 @@ more than 16 exist AND it is older than a day, so its disk use is bounded by
 what the grants can write in 24 hours, not by a fixed size.
 `<state>/guest-tokens/` is the default token directory.
 
+## `[ebook]`
+
+Books made from documents (`kb ebook`, or the ebook dialog of the web app),
+and the Folio they are sent to. Without the table a book can be made and saved,
+but not sent. Guide: [`ebooks.md`](ebooks.md).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `author` | string | none | Author of a book whose documents and `ebook.toml` name none. |
+| `language` | string | none | Language (`it`, `en`) of a text whose language cannot be told. |
+| `folio_url` | string | none | Address of the Folio that receives the books, `http://` or `https://`. Redirects are not followed. |
+| `folio_token_file` | path | none | File whose first line is Folio's import token, made on its Users page. It is read at each send, so a new token needs no restart. The token is never shown or logged. |
+
+A send needs both `folio_url` and `folio_token_file`; `kb config validate`
+warns when only one is set. The `[kb.<name>.outbound]` rules apply to every
+book, also for a caller on the daemon's own machine.
+
+```toml
+[ebook]
+author = "Serena Bianchi"
+language = "it"
+folio_url = "https://folio.example.com"
+folio_token_file = "/etc/kb/folio-token"
+```
+
 ## `[webhooks]`
 
 Daemon-wide reactive bridge: one background subscriber forwards selected

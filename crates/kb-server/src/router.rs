@@ -193,6 +193,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // Folder (or whole-kb) download → .zip of source artifacts. A
         // read, like `docs`; descendant-inclusive `folder=` filter.
         .route("/kb/{kb}/download", get(routes::download::get))
+        // A document or a folder as an ebook: what it would hold, the file, a
+        // manifest to start from, and the send to Folio.
+        .route("/kb/{kb}/ebook", get(routes::ebook::get))
+        .route("/kb/{kb}/ebook/plan", get(routes::ebook::plan))
+        .route("/kb/{kb}/ebook/manifest", get(routes::ebook::manifest))
+        .route("/kb/{kb}/ebook/send", post(routes::ebook::send))
         // kb share — publish an artifact/folder to a gated/public static
         // host. POST runs the engine (deploy + gate); the reads + DELETE
         // (revoke) are cheap. Auth-gated with the rest of /api/*.

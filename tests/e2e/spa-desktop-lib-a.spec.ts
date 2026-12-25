@@ -114,6 +114,7 @@ test.describe("Library bar (1280x720)", () => {
     await bar.locator("[data-kb-viewbar-more]").click();
     await expect(page.locator('[role="menu"] [data-kb-act="rename-folder"]')).toBeVisible();
     await expect(page.locator('[role="menu"] [data-kb-act="folder-zip"]')).toBeVisible();
+    await expect(page.locator('[role="menu"] [data-kb-act="folder-ebook"]')).toBeVisible();
   });
 
   test("the sort arrow flips ?dir=, and Density is an icon that names its state", async ({ page }) => {

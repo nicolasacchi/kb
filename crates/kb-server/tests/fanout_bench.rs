@@ -116,6 +116,7 @@ async fn federated_fanout_latency() {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

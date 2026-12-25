@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 /// One recorded request: lower-cased head (request line + headers) and body.
 type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-struct Fake {
-    url: String,
+pub(crate) struct Fake {
+    pub(crate) url: String,
     seen: Seen,
 }
 
@@ -27,7 +27,7 @@ impl Fake {
             .collect()
     }
     /// Requests other than the CLI's daemon probe.
-    fn calls(&self) -> Vec<(String, String)> {
+    pub(crate) fn calls(&self) -> Vec<(String, String)> {
         self.seen
             .lock()
             .unwrap()
@@ -71,7 +71,7 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
 /// `routes`: `(request-line prefix, status, body)`, first match wins. The
 /// CLI's `/api/identity` probe is always a bare 200; anything unmatched is a
 /// bodiless 404 (what an off tier answers).
-async fn fake(routes: Vec<(&'static str, u16, String)>) -> Fake {
+pub(crate) async fn fake(routes: Vec<(&'static str, u16, String)>) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));

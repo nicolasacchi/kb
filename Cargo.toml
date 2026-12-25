@@ -9,6 +9,7 @@ members = [
     "crates/kb-code-cli",
     "crates/kb-lip",
     "crates/kb-buildstamp",
+    "crates/kb-ebook",
     "crates/kb-term",
 ]
 # Spikes/* are intentionally NOT workspace members — each has its own
@@ -68,7 +69,7 @@ arrow = "=58.4.0"
 arrow-array = "=58.4.0"
 arrow-schema = "=58.4.0"
 # Lance names every index by a `Uuid`; already in the graph through it.
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 # refinery 0.10: refinery-core 0.10 accepts rusqlite <=0.40, so 0.40 is the
 # ceiling. rusqlite 0.41 needs a refinery release that raises that bound
@@ -128,6 +129,11 @@ directories = "6"
 
 # Proptest for property-based tests (path-traversal, KbName validator, etc.)
 proptest = "1"
+
+# Covers and figures of ebooks (crates/kb-ebook). No default features: text and
+# raster images are on, the system's fonts are not, so that the same book has the
+# same bytes on every machine.
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
 
 # HTTP client
 # reqwest 0.13 (V76-R4e): reqwest-eventsource 0.6 pinned us to ^0.12; the

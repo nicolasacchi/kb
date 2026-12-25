@@ -36,6 +36,8 @@ import type { CrossStats } from "./generated/CrossStats";
 import type { ErrorEntry } from "./generated/ErrorEntry";
 import type { RecallHit } from "./generated/RecallHit";
 import type { RecallResponse } from "./generated/RecallResponse";
+import type { EbookPreview } from "./generated/EbookPreview";
+import type { EbookSent } from "./generated/EbookSent";
 import type { MemoryPinResponse } from "./generated/MemoryPinResponse";
 import type { MemorySalienceResponse } from "./generated/MemorySalienceResponse";
 import type { MemoryPromoteResponse } from "./generated/MemoryPromoteResponse";
@@ -2250,6 +2252,45 @@ export const detachReplyAttachment = (
   mutate(
     `${reviewBase(kb, artifactId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}/attachments/${encodeURIComponent(aid)}`,
     "DELETE",
+  );
+
+// --- ebook ----------------------------------------------------------------
+// `target` is a document's source-relative path, or a folder's with a trailing
+// slash. The book itself is a plain download: `ebookDownloadUrl`.
+
+/// GET /api/kb/{kb}/ebook/plan: what the book would hold, and whether a Folio
+/// is configured to send it to.
+export const fetchEbookPreview = (
+  kb: string,
+  target: string,
+  signal?: AbortSignal,
+) =>
+  get<EbookPreview>(
+    `/api/kb/${encodeURIComponent(kb)}/ebook/plan?target=${encodeURIComponent(target)}`,
+    signal,
+  );
+
+/// GET /api/kb/{kb}/ebook/manifest: an `ebook.toml` to start from.
+export async function fetchEbookManifest(
+  kb: string,
+  target: string,
+): Promise<string> {
+  const r = await fetch(
+    `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/ebook/manifest?target=${encodeURIComponent(target)}`,
+  );
+  if (!r.ok) await throwApiError(r);
+  return r.text();
+}
+
+/// POST /api/kb/{kb}/ebook/send: make the book and hand it to Folio.
+export const sendEbook = (
+  kb: string,
+  input: { target: string; kindle: boolean },
+): Promise<EbookSent> =>
+  mutate<EbookSent>(
+    `/api/kb/${encodeURIComponent(kb)}/ebook/send`,
+    "POST",
+    input,
   );
 
 // --- kb share -------------------------------------------------------------

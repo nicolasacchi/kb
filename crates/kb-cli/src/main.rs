@@ -1313,6 +1313,41 @@ enum Cmd {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// Make an ebook (EPUB) of a document or a folder. Without a flag it
+    /// shows what the book would hold and makes nothing; `-o` writes the
+    /// book, `--folio` sends it to the configured Folio, `--kindle` on to
+    /// the Kindle too. Sending again after an edit replaces the book.
+    Ebook {
+        /// Artifact id, source-relative path or unique file name of a
+        /// document; or a folder. A slash at the end always means the folder.
+        target: String,
+        #[arg(long)]
+        kb: Option<String>,
+        /// Write the book to this file, or to stdout with `-`.
+        #[arg(
+            short = 'o',
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["folio", "kindle", "manifest"]
+        )]
+        out: Option<PathBuf>,
+        /// Send the book to Folio (`[ebook]` in the daemon's kb.toml).
+        #[arg(long, conflicts_with = "manifest")]
+        folio: bool,
+        /// Send the book to Folio and from there to the Kindle; `--folio`
+        /// is implied.
+        #[arg(long, conflicts_with = "manifest")]
+        kindle: bool,
+        /// Print an `ebook.toml` to start from: the title, the author and the
+        /// chapters as they are now.
+        #[arg(long)]
+        manifest: bool,
+        /// Print the daemon's answer as JSON.
+        #[arg(long, conflicts_with_all = ["out", "manifest"])]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
     /// Deterministic corpus graph report: hubs by in-degree,
     /// orphans (never linked AND never opened), dead-edge link-rot, and
     /// dangling/ambiguous wikilinks re-resolved over Markdown sources
@@ -8238,6 +8273,30 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
+        Cmd::Ebook {
+            target,
+            kb,
+            out,
+            folio,
+            kindle,
+            manifest,
+            json,
+            daemon,
+        } => {
+            let bearer = read_bearer();
+            commands::ebook::run(
+                &target,
+                kb.as_deref(),
+                out.as_deref(),
+                folio,
+                kindle,
+                manifest,
+                json,
+                daemon.as_deref(),
+                bearer.as_deref(),
+            )
+            .await
+        }
         Cmd::Graph {
             kb,
             top,
@@ -9191,6 +9250,54 @@ mod tests {
                 assert!(json);
             }
             other => panic!("expected changes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ebook_does_one_thing_at_a_time() {
+        match Cli::try_parse_from(["kb", "ebook", "faro", "--kb", "libri", "-o", "-"])
+            .unwrap()
+            .cmd
+        {
+            Cmd::Ebook {
+                target,
+                kb,
+                out,
+                folio,
+                kindle,
+                manifest,
+                json,
+                ..
+            } => {
+                assert_eq!(target, "faro");
+                assert_eq!(kb, s("libri"));
+                assert_eq!(out.as_deref(), Some(std::path::Path::new("-")));
+                assert!(!folio && !kindle && !manifest && !json);
+            }
+            other => panic!("expected ebook, got {other:?}"),
+        }
+        for fine in [
+            &["--json"][..],
+            &["--folio"],
+            &["--kindle"],
+            &["--folio", "--kindle", "--json"],
+            &["--manifest"],
+        ] {
+            let args = ["kb", "ebook", "faro"].iter().chain(fine);
+            assert!(Cli::try_parse_from(args).is_ok(), "{fine:?}");
+        }
+        for clash in [
+            &["-o", "a.epub", "--folio"][..],
+            &["-o", "a.epub", "--kindle"],
+            &["-o", "a.epub", "--manifest"],
+            &["-o", "a.epub", "--json"],
+            &["--folio", "--manifest"],
+            &["--kindle", "--manifest"],
+            &["--manifest", "--json"],
+        ] {
+            let args = ["kb", "ebook", "faro"].iter().chain(clash);
+            let err = Cli::try_parse_from(args).unwrap_err().to_string();
+            assert!(err.contains("cannot be used with"), "{clash:?}: {err}");
         }
     }
 

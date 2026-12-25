@@ -38,6 +38,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr) {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -97,6 +98,7 @@ async fn boot_two_kbs() -> (tempfile::TempDir, std::net::SocketAddr) {
     let cfg = KbConfig {
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

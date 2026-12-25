@@ -102,6 +102,7 @@ async fn boot(
             ..Default::default()
         },
         dispatch: Default::default(),
+        ebook: None,
     };
     cfg.dispatch.enabled = Some(dispatch);
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);

@@ -28,6 +28,11 @@ vi.mock("../lists/AddToListButton", () => ({
 vi.mock("../ShareModal", () => ({
   default: () => <div data-testid="share-modal" />,
 }));
+vi.mock("../EbookModal", () => ({
+  default: ({ kb, target }: { kb: string; target: string }) => (
+    <div data-testid="ebook-modal">{`${kb} ${target}`}</div>
+  ),
+}));
 const confirmMock = vi.hoisted(() => vi.fn());
 const excludeMock = vi.hoisted(() => vi.fn());
 vi.mock("../ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
@@ -143,6 +148,7 @@ describe("ContextBar desktop bar (DK-READER)", () => {
       "fullscreen",
       "bare",
       "download",
+      "ebook",
       "exclude",
     ]);
     const row = (a: string) => menu.querySelector(`[data-kb-act="${a}"]`);
@@ -188,6 +194,7 @@ describe("ContextBar More menu", () => {
       "fullscreen",
       "bare",
       "download",
+      "ebook",
       "exclude",
     ]);
     const key = (a: string) =>
@@ -222,6 +229,16 @@ describe("ContextBar More menu", () => {
     click.mockRestore();
   });
 
+  it("Make an ebook opens the dialog for this document", () => {
+    const { container, getByTestId } = bar();
+    fireEvent.click(container.querySelector('[data-kb-act="more"]')!);
+    const row = container.querySelector('[data-kb-act="ebook"]')!;
+    expect(row.textContent).toContain("Make an ebook");
+    fireEvent.click(row);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(getByTestId("ebook-modal").textContent).toBe("k f.html");
+  });
+
   it("omits rows whose handler is absent", () => {
     const { container } = bar({
       onSplit: undefined,
@@ -234,6 +251,7 @@ describe("ContextBar More menu", () => {
       "copy-link",
       "fullscreen",
       "download",
+      "ebook",
       "exclude",
     ]);
   });
@@ -275,6 +293,7 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
       "fullscreen",
       "bare",
       "download",
+      "ebook",
       "exclude",
     ]);
     expect(row(container).querySelector(".kb-keycap")?.textContent).toBe("r");
@@ -470,6 +489,7 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
       "fullscreen",
       "bare",
       "download",
+      "ebook",
       "exclude",
       "flow-back",
       "flow-jump-0",
@@ -497,6 +517,7 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
       "copy-link",
       "fullscreen",
       "download",
+      "ebook",
       "exclude",
     ]);
   });
@@ -559,6 +580,14 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
     fireEvent.click(row(container, "share"));
     expect(container.querySelector("[data-kb-sheet]")).toBeNull();
     expect(container.querySelector('[data-testid="share-modal"]')).not.toBeNull();
+  });
+
+  it("ebook row closes More and opens the ebook dialog", () => {
+    const { container, getByTestId } = phoneBar();
+    openMore(container);
+    fireEvent.click(row(container, "ebook"));
+    expect(container.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(getByTestId("ebook-modal").textContent).toBe("k f.html");
   });
 
   it("anchor row toggles", () => {

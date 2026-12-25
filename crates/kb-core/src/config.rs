@@ -141,6 +141,65 @@ pub struct KbConfig {
     /// Absent = off. See [`GuestSection`] and docs/configuration.md `[guest]`.
     #[serde(default)]
     pub guest: GuestSection,
+
+    /// Books made from documents, and the Folio they are sent to. Absent = no
+    /// Folio; a book can still be made. See [`EbookSection`].
+    #[serde(default)]
+    pub ebook: Option<EbookSection>,
+}
+
+/// `[ebook]`: what a book falls back to when its documents do not say, and
+/// the Folio that receives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EbookSection {
+    /// Author of a book whose documents and manifest name none.
+    #[serde(default)]
+    pub author: Option<String>,
+
+    /// Language (BCP 47) of a text whose language cannot be told.
+    #[serde(default)]
+    pub language: Option<String>,
+
+    /// Address of the Folio that books are sent to, for example
+    /// `https://folio.example.com`. Needs `folio_token_file`.
+    #[serde(default)]
+    pub folio_url: Option<String>,
+
+    /// File whose first line is Folio's import token. It is read at each send,
+    /// so a new token needs no restart, and only its path is ever shown.
+    #[serde(default)]
+    pub folio_token_file: Option<PathBuf>,
+}
+
+impl EbookSection {
+    /// Folio's address without a slash at the end, and the file with its
+    /// token. `None` unless both keys are set.
+    pub fn folio(&self) -> Option<(&str, PathBuf)> {
+        let url = self.folio_url.as_deref()?.trim().trim_end_matches('/');
+        let token_file = self.folio_token_file.as_deref()?;
+        if url.is_empty() || token_file.as_os_str().is_empty() {
+            return None;
+        }
+        Some((url, expand_tilde(token_file)))
+    }
+}
+
+/// Why `raw` cannot be `[ebook] folio_url`, or `None`. Each request adds the
+/// path of Folio's API to it, so a query or a fragment has no place in it.
+fn folio_url_problem(raw: &str) -> Option<&'static str> {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return Some("is not an address such as https://folio.example.com");
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Some("must start with http:// or https://");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Some("must not hold a name or a password; the token goes in `folio_token_file`");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Some("must not hold a `?` or a `#`");
+    }
+    None
 }
 
 /// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
@@ -3179,6 +3238,39 @@ impl KbConfig {
             }
         }
 
+        // [ebook]: one Folio key without the other sends nothing. A warning,
+        // because the daemon runs as well without a Folio.
+        if let Some(ebook) = &self.ebook {
+            let url = ebook.folio_url.as_deref().map_or("", str::trim);
+            let has_token_file = ebook
+                .folio_token_file
+                .as_deref()
+                .is_some_and(|p| !p.as_os_str().is_empty());
+            if url.is_empty() {
+                if has_token_file {
+                    issues.push(ValidationIssue::warn(
+                        "/ebook/folio_url",
+                        "`folio_token_file` is set without `folio_url`; no book can be sent"
+                            .to_string(),
+                    ));
+                }
+            } else {
+                if !has_token_file {
+                    issues.push(ValidationIssue::warn(
+                        "/ebook/folio_token_file",
+                        "`folio_url` is set without `folio_token_file`; no book can be sent"
+                            .to_string(),
+                    ));
+                }
+                if let Some(problem) = folio_url_problem(url) {
+                    issues.push(ValidationIssue::hard(
+                        "/ebook/folio_url",
+                        format!("folio_url {problem}"),
+                    ));
+                }
+            }
+        }
+
         // [retention] — a 0-day window sets the cutoff to `now`, so the very
         // next prune tick deletes EVERY row in that table. Retention is
         // opt-in data loss; a 0 is almost certainly a typo for "off" (drop
@@ -5969,6 +6061,76 @@ mod tests {
     }
 
     #[test]
+    fn ebook_section_names_a_folio_only_with_both_keys() {
+        assert_eq!(KbConfig::from_toml_str("").unwrap().ebook, None);
+        let ebook = |toml: &str| {
+            KbConfig::from_toml_str(&format!("[ebook]\n{toml}"))
+                .unwrap()
+                .ebook
+                .expect("section present")
+        };
+        let full = ebook(
+            "author = \"Serena Bianchi\"\nlanguage = \"it\"\n\
+             folio_url = \"https://folio.example.com/\"\n\
+             folio_token_file = \"/etc/kb/folio-token\"\n",
+        );
+        assert_eq!(full.author.as_deref(), Some("Serena Bianchi"));
+        assert_eq!(full.language.as_deref(), Some("it"));
+        assert_eq!(
+            full.folio(),
+            Some((
+                "https://folio.example.com",
+                PathBuf::from("/etc/kb/folio-token")
+            ))
+        );
+        for lone in [
+            "",
+            "folio_url = \"https://folio.example.com\"\n",
+            "folio_token_file = \"/etc/kb/folio-token\"\n",
+            "folio_url = \" \"\nfolio_token_file = \"/etc/kb/folio-token\"\n",
+        ] {
+            assert_eq!(ebook(lone).folio(), None, "{lone}");
+        }
+    }
+
+    #[test]
+    fn validate_reports_a_lone_folio_key_and_a_bad_address() {
+        let issues = |toml: &str| -> Vec<(String, bool)> {
+            KbConfig::from_toml_str(&format!("[ebook]\n{toml}"))
+                .unwrap()
+                .validate()
+                .into_iter()
+                .filter(|i| i.pointer.starts_with("/ebook"))
+                .map(|i| (i.pointer.clone(), i.is_hard()))
+                .collect()
+        };
+        let token = "folio_token_file = \"/etc/kb/folio-token\"\n";
+        for fine in [
+            "author = \"Elmer\"\n".to_string(),
+            format!("folio_url = \"http://192.0.2.7:3000/folio\"\n{token}"),
+        ] {
+            assert!(issues(&fine).is_empty(), "{fine}");
+        }
+        assert_eq!(
+            issues("folio_url = \"https://folio.example.com\"\n"),
+            [("/ebook/folio_token_file".to_string(), false)]
+        );
+        assert_eq!(issues(token), [("/ebook/folio_url".to_string(), false)]);
+        for bad in [
+            "folio.example.com",
+            "ftp://folio.example.com",
+            "https://elmer:pass@folio.example.com",
+            "https://folio.example.com/?a=1",
+        ] {
+            assert_eq!(
+                issues(&format!("folio_url = \"{bad}\"\n{token}")),
+                [("/ebook/folio_url".to_string(), true)],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn validate_flags_unbindable_addr_but_accepts_host_port() {
         let mut c = KbConfig::default();
         c.server.addr = "not-an-addr".into();
@@ -7362,6 +7524,11 @@ mod docs_coverage_tests {
     #[test]
     fn every_guest_key_is_documented() {
         assert_documented("guest", &["GuestSection"]);
+    }
+
+    #[test]
+    fn every_ebook_key_is_documented() {
+        assert_documented("ebook", &["EbookSection"]);
     }
 
     #[test]

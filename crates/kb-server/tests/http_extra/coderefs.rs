@@ -134,6 +134,7 @@ async fn boot(files: &[(&str, String)]) -> (tempfile::TempDir, std::net::SocketA
         dispatch: Default::default(),
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)

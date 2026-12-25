@@ -3427,6 +3427,126 @@ a.kb-idschip:hover {
   cursor: not-allowed;
 }
 
+/* The ebook dialog (EbookModal) in the same shell: the cover's words, the
+   contents, and what to know before sending. */
+.kb-ebook p {
+  margin: 0 0 10px;
+}
+.kb-ebook .kb-ebook__title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-tight);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-ebook .kb-ebook__author {
+  margin: 2px 0 6px;
+  color: var(--ink);
+}
+.kb-ebook__facts,
+.kb-ebook__words {
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+.kb-ebook__chapters {
+  max-height: 240px;
+  overflow: auto;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+}
+.kb-ebook__chapters section + section {
+  margin-top: 10px;
+}
+.kb-ebook__chapters ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-ebook__chapters li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+.kb-ebook__chapters li > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-ebook__part {
+  margin: 0 0 2px;
+  font-family: var(--font-serif);
+  font-weight: 400;
+  font-size: var(--fs-md);
+  color: var(--ink-mute);
+}
+.kb-ebook__notes {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  color: var(--ink);
+}
+.kb-ebook .kb-ebook__quiet {
+  color: var(--ink-dim);
+  font-size: var(--fs-xs);
+}
+.kb-ebook__quiet code {
+  font-family: var(--font-mono);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
+}
+.kb-ebook__copy {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-soft);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.kb-ebook__copy:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.kb-ebook__refusal {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.kb-ebook .kb-ebook__sent {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+/* Three buttons do not fit one row of a phone. */
+.kb-ebook__foot {
+  flex-wrap: wrap;
+}
+.kb-ebook__kindle {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-ebook__kindle input {
+  accent-color: var(--accent);
+}
+.kb-ebook__open {
+  text-decoration: none;
+}
+@media (pointer: coarse) {
+  .kb-ebook__kindle,
+  .kb-ebook__copy {
+    min-height: var(--touch-min);
+  }
+}
+
 /* ── Memory promote modal (D7) ───────────────────────────────────── */
 .kb-promote {
   border: 1px solid var(--rule);
