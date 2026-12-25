@@ -80,8 +80,6 @@ pub struct IdentitySchema {
 pub struct RepoSummarySchema {
     pub name: String,
     pub path: String,
-    pub file_count: u64,
-    pub symbol_count: u64,
 }
 
 /// Mirrors `routes::HealthResponse`.
@@ -162,8 +160,6 @@ fn example_json(name: &str) -> Option<serde_json::Value> {
             "repos": [{
                 "name": "kb",
                 "path": "/home/user/project/kb",
-                "file_count": 4200,
-                "symbol_count": 38000,
             }],
         })),
         "healthz" => Some(json!({"status": "ok", "uptime_secs": 3600})),
