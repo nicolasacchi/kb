@@ -144,7 +144,7 @@ packages = ["kb-server", "kb-cli"]
 link = "normal"
 roots = [
   "tests/e2e/",
-  "crates/kb-server/src/", "crates/kb-core/src/", "crates/kb-cli/src/",
+  "crates/kb-server/src/", "crates/kb-core/src/", "crates/kb-cli/src/", "crates/kb-ebook/src/",
   # the whole crate: its build.rs runs at compile time
   "crates/kb-buildstamp/",
   # the bundle build's own scripts; web/src/ reaches the lane through the
@@ -342,7 +342,7 @@ packages = ["kb-server", "kb-term"]
 link = "normal"
 roots = [
   "tests/e2e/",
-  "crates/kb-server/src/", "crates/kb-core/src/",
+  "crates/kb-server/src/", "crates/kb-core/src/", "crates/kb-ebook/src/",
   # src/ of the kb-termd binary, and the tap this lane compiles
   "crates/kb-term/",
   "web/vite.config.ts", "web/scripts/",
@@ -615,7 +615,7 @@ reads = [
 packages = ["kb-core", "kb-server", "kb-term", "kb-buildstamp"]
 link = "all"
 # `--lib` builds nothing under a crate's tests/; kb-buildstamp whole, for its build.rs
-roots = ["crates/kb-core/src/", "crates/kb-server/src/", "crates/kb-term/src/", "crates/kb-buildstamp/"]
+roots = ["crates/kb-core/src/", "crates/kb-server/src/", "crates/kb-ebook/src/", "crates/kb-term/src/", "crates/kb-buildstamp/"]
 
 [[lane.drift.ignore]]
 file = "crates/kb-term/src/doctor.rs"

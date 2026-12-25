@@ -22,6 +22,7 @@ pub mod dispatch;
 pub mod dispatch_ask;
 pub mod doctor;
 pub mod download;
+pub mod ebook;
 pub mod events;
 pub mod exclude;
 pub mod find;

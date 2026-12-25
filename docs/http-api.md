@@ -381,6 +381,35 @@ GET  /api/kb/{kb}/download[?folder=<path>]  .zip of the source artifacts in
                                             source-relative path. 404 when the
                                             folder is empty; 413 over the size /
                                             file-count cap.
+GET  /api/kb/{kb}/ebook/plan?target=<t>     what the ebook of a document or a folder
+                                            would hold: {plan, folio}. `target` is a
+                                            12-hex id, a source-relative path, a
+                                            folder or a unique file name, in this
+                                            order; a trailing `/` always means the
+                                            folder, `/` alone the whole kb. `plan`
+                                            has the title, the author, the chapters
+                                            and `notes` for a person to read;
+                                            `folio` = a Folio is configured.
+GET  /api/kb/{kb}/ebook?target=<t>          the book: application/epub+zip +
+                                            Content-Disposition attachment,
+                                            Cache-Control: no-store. The kb's
+                                            [outbound] rules always apply, also on
+                                            loopback.
+GET  /api/kb/{kb}/ebook/manifest?target=<t> an `ebook.toml` to start from, as
+                                            application/toml.
+POST /api/kb/{kb}/ebook/send                make the book and send it to the
+                                            configured Folio. Body: {target, kindle}.
+                                            Returns {status: created|updated|
+                                            unchanged, title, url, kindle: null |
+                                            {status: queued|already|none, device}}.
+                                            Errors of the four routes: 400 when the
+                                            target cannot be a book, its manifest is
+                                            wrong or a file name is not unique; 404
+                                            unknown target; 413 too large. Of the
+                                            send: 409 without a Folio or its token;
+                                            502 `urn:kb:errors:folio` when Folio
+                                            cannot be reached or refuses, with its
+                                            reason in `detail`.
 POST   /api/kb/{kb}/share                   publish a source-relative file/folder
                                             to a static host. Body: {target, host,
                                             gate[], public, links, update,

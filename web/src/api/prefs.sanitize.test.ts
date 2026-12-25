@@ -32,6 +32,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
         lastSessionsView: null,
         hideSessionsTrivial: "yes",
         pinchZoom: false,
+        ebookToKindle: "yes",
         readingDefault: "pages",
         lastTermHarness: 3,
         recentTermCwds: "/tmp",
@@ -46,6 +47,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.lastSessionsView).toBe("list");
     expect(p.hideSessionsTrivial).toBe(false);
     expect(p.pinchZoom).toBe(false);
+    expect(p.ebookToKindle).toBe(false);
     expect(p.readingDefault).toEqual({});
     expect(p.lastTermHarness).toBeUndefined();
     expect(p.recentTermCwds).toEqual([]);

@@ -232,7 +232,7 @@ enum ZipBuildError {
 
 /// 413 problem+json — `kb_core::Error` has no payload-too-large variant,
 /// so the response is built here (same shape as `review::export_too_large`).
-fn too_large(detail: String) -> Response<Body> {
+pub(crate) fn too_large(detail: String) -> Response<Body> {
     let body = serde_json::json!({
         "type": "urn:kb:errors:payload-too-large",
         "title": "Payload Too Large",

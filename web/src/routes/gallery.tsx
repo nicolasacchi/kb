@@ -32,6 +32,7 @@ import VirtualGrid, { type VirtualGridHandle } from "../components/VirtualGrid";
 import VirtualList, { type VirtualListHandle } from "../components/VirtualList";
 import FolderBreadcrumb from "../components/FolderBreadcrumb";
 import RenameFolderModal from "../components/RenameFolderModal";
+import EbookModal from "../components/EbookModal";
 import { Icon } from "@kb/ui/icons";
 import { folderDownloadUrl, triggerDownload } from "../lib/download";
 import { folderIndexNote } from "../lib/folderIndexNote";
@@ -108,6 +109,7 @@ export default function Gallery() {
   const [notesOpen, setNotesOpen] = useState(false);
   // F4 — rename the active ?folder= filter via RenameFolderModal.
   const [renameFolderOpen, setRenameFolderOpen] = useState(false);
+  const [ebookOpen, setEbookOpen] = useState(false);
   const view = (params.get("view") as View) || "grid";
   // W3.M-d — the map-home shell (`components/MapShell.tsx`): a full-bleed
   // atlas with the gallery as the LIST PROJECTION of the map's selection.
@@ -693,6 +695,7 @@ export default function Gallery() {
                 onExact: () => set("folder_exact", folderExact ? null : "1"),
                 onRename: () => setRenameFolderOpen(true),
                 onDownload: () => triggerDownload(folderDownloadUrl(activeKb, activeFolder)),
+                onEbook: () => setEbookOpen(true),
               }
             : undefined
         }
@@ -700,7 +703,7 @@ export default function Gallery() {
       {/* The unfiltered Library has no header of its own: the Front Page
           masthead is the title and the ViewBar carries the count. */}
       {/* Desktop (DK-LIB-A): the folder breadcrumb and its verbs live in the ViewBar above (breadcrumb in the lead,
-          "this folder only" a toggle, rename and download in More), so this header exists only for what the bar
+          "this folder only" a toggle, the other verbs in More), so this header exists only for what the bar
           cannot say: the tag-only title and the folder-note strip. A phone keeps the whole header as it was
           (its verbs ride the View sheet). */}
       {(isMobile
@@ -1013,6 +1016,13 @@ export default function Gallery() {
           }
         />
       </aside>
+    )}
+    {ebookOpen && activeFolder && activeKb && (
+      <EbookModal
+        kb={activeKb}
+        target={`${activeFolder}/`}
+        onClose={() => setEbookOpen(false)}
+      />
     )}
     {renameFolderOpen && activeFolder && activeKb && (
       <RenameFolderModal

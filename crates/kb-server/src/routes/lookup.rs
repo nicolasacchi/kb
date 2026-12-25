@@ -43,7 +43,7 @@
 //! and origin allowlist.
 
 use crate::middleware::error_to_problem_json;
-use crate::state::KbHandles;
+use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{Path, Query, State},
@@ -52,6 +52,7 @@ use axum::{
     Json,
 };
 use kb_core::paths::{doc_folder, doc_rel_path};
+use kb_core::storage::lance::DocSummary;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -115,88 +116,19 @@ pub async fn lookup(
     };
     let source_root = ctx.source_path.clone();
 
-    // 1. 12-hex id passthrough.
-    if is_id_shape(q) {
-        match ctx.storage.get_by_id(q.to_string()).await {
-            Ok(Some(row)) => {
-                return Json(LookupResult::Exact(hit_from_row(&row, &source_root))).into_response();
-            }
-            Ok(None) => { /* fall through */ }
-            Err(e) => return error_to_problem_json(&e),
-        }
-    }
-
-    // 2. Treat q as source-relative path; compose absolute and look up.
-    //    The indexer stored absolute paths; the storage helper does
-    //    `path = '<absolute>'` filtering. We try both raw and
-    //    canonicalised forms so a kb mounted under a symlink still
-    //    resolves.
-    let q_norm = q.trim_start_matches('/').replace('\\', "/");
-    let absolute = source_root.join(&q_norm);
-    let abs_str = absolute.to_string_lossy().to_string();
-    match ctx.storage.get_by_source_path(abs_str.clone()).await {
+    // 1 to 3. The id, the path, and what either was before a move.
+    match exact(ctx, q).await {
         Ok(Some(row)) => {
             return Json(LookupResult::Exact(hit_from_row(&row, &source_root))).into_response();
         }
         Ok(None) => { /* fall through */ }
         Err(e) => return error_to_problem_json(&e),
     }
-    // Second try: canonicalised absolute (resolves symlinks).
-    if let Ok(canon) = absolute.canonicalize() {
-        let canon_str = canon.to_string_lossy().to_string();
-        if canon_str != abs_str {
-            match ctx.storage.get_by_source_path(canon_str).await {
-                Ok(Some(row)) => {
-                    return Json(LookupResult::Exact(hit_from_row(&row, &source_root)))
-                        .into_response();
-                }
-                Ok(None) => { /* fall through */ }
-                Err(e) => return error_to_problem_json(&e),
-            }
-        }
-    }
-
-    // 3. F3b — moves-table fallback (old id and/or old source-rel). Chain
-    // resolution is newest-wins; return the live doc under the new id as
-    // Exact so existing CLI consumers (`kb find`, --path resolvers) keep
-    // working without learning a new kind.
-    match kb_core::relocate::moves_lookup(&ctx.storage, q).await {
-        Ok(Some((new_id, _new_rel))) => {
-            match ctx.storage.get_by_id(new_id).await {
-                Ok(Some(row)) => {
-                    return Json(LookupResult::Exact(hit_from_row(&row, &source_root)))
-                        .into_response();
-                }
-                Ok(None) => { /* fall through */ }
-                Err(e) => return error_to_problem_json(&e),
-            }
-        }
-        Ok(None) => { /* fall through */ }
-        Err(e) => return error_to_problem_json(&e),
-    }
-    // Also try the normalised source-rel form when `q` was path-shaped
-    // but the id-shape branch above already skipped moves.
-    if !is_id_shape(q) && q_norm != q {
-        match kb_core::relocate::moves_lookup(&ctx.storage, &q_norm).await {
-            Ok(Some((new_id, _new_rel))) => {
-                match ctx.storage.get_by_id(new_id).await {
-                    Ok(Some(row)) => {
-                        return Json(LookupResult::Exact(hit_from_row(&row, &source_root)))
-                            .into_response();
-                    }
-                    Ok(None) => { /* fall through */ }
-                    Err(e) => return error_to_problem_json(&e),
-                }
-            }
-            Ok(None) => { /* fall through */ }
-            Err(e) => return error_to_problem_json(&e),
-        }
-    }
 
     // 4. Filename / path-suffix match over every doc, so a unique name in a
     //    large kb resolves and a second doc of that name is never missed.
     let mut candidates: Vec<LookupHit> =
-        match ctx.storage.list_docs_by_path_suffix(q_norm.clone()).await {
+        match ctx.storage.list_docs_by_path_suffix(source_rel(q)).await {
             Ok(rows) => rows
                 .iter()
                 .map(|row| hit_from_row(row, &source_root))
@@ -243,6 +175,65 @@ pub async fn lookup(
         }
     };
     Json(result).into_response()
+}
+
+/// `q` as a source-relative path is written in the index.
+fn source_rel(q: &str) -> String {
+    q.trim_start_matches('/').replace('\\', "/")
+}
+
+/// Arms 1 to 3 of the ladder: the one document whose id or source-relative
+/// path is `q`, now or before it moved.
+pub(crate) async fn exact(ctx: &KbContext, q: &str) -> kb_core::Result<Option<DocSummary>> {
+    // 1. 12-hex id passthrough.
+    if is_id_shape(q) {
+        if let Some(row) = ctx.storage.get_by_id(q.to_string()).await? {
+            return Ok(Some(row));
+        }
+    }
+
+    // 2. Treat q as source-relative path; compose absolute and look up.
+    //    The indexer stored absolute paths; the storage helper does
+    //    `path = '<absolute>'` filtering. We try both raw and
+    //    canonicalised forms so a kb mounted under a symlink still
+    //    resolves.
+    let q_norm = source_rel(q);
+    let absolute = ctx.source_path.join(&q_norm);
+    let abs_str = absolute.to_string_lossy().to_string();
+    if let Some(row) = ctx.storage.get_by_source_path(abs_str.clone()).await? {
+        return Ok(Some(row));
+    }
+    // Second try: canonicalised absolute (resolves symlinks).
+    if let Ok(canon) = absolute.canonicalize() {
+        let canon_str = canon.to_string_lossy().to_string();
+        if canon_str != abs_str {
+            if let Some(row) = ctx.storage.get_by_source_path(canon_str).await? {
+                return Ok(Some(row));
+            }
+        }
+    }
+
+    // 3. F3b — moves-table fallback (old id and/or old source-rel). Chain
+    // resolution is newest-wins; the live doc under the new id is an exact
+    // hit, so existing CLI consumers (`kb find`, --path resolvers) keep
+    // working without learning a new kind.
+    if let Some(row) = moved(ctx, q).await? {
+        return Ok(Some(row));
+    }
+    // Also try the normalised source-rel form when `q` was path-shaped
+    // but the id-shape branch above already skipped moves.
+    if !is_id_shape(q) && q_norm != q {
+        return moved(ctx, &q_norm).await;
+    }
+    Ok(None)
+}
+
+/// The live document that `old`, an id or a source-relative path, moved to.
+async fn moved(ctx: &KbContext, old: &str) -> kb_core::Result<Option<DocSummary>> {
+    match kb_core::relocate::moves_lookup(&ctx.storage, old).await? {
+        Some((new_id, _new_rel)) => ctx.storage.get_by_id(new_id).await,
+        None => Ok(None),
+    }
 }
 
 fn is_id_shape(q: &str) -> bool {

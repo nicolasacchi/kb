@@ -529,6 +529,12 @@ export const queryClient = new QueryClient({
 //                                  invalidation (below) already covers that
 //                                  — no dedicated event, same reasoning as
 //                                  `["atlasSimilar", kb, id]` above.
+//   ["ebook", kb, target]          what the book of a document or a folder
+//                                  would hold (`GET /api/kb/{kb}/ebook/plan`,
+//                                  `components/EbookModal.tsx`). NOT bridged:
+//                                  no event says that an `ebook.toml` changed.
+//                                  staleTime 0 and gcTime 0, so every opening
+//                                  of the dialog reads it anew.
 //   ["sessionCard", "code", sid, repo]  A5 — kb-code's
 //                                  `kbc-session-card/1` for one session
 //                                  (`hooks/useCodeLane.ts`). Joins the

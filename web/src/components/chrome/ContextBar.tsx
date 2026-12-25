@@ -17,6 +17,7 @@ import { withKb } from "../../lib/navItems";
 import { getLastGalleryUrl } from "../../lib/lastGalleryUrl";
 import { flowLabel, truncateLabel, type FlowEntry } from "../../lib/flowStack";
 import AddToListButton from "../lists/AddToListButton";
+import EbookModal from "../EbookModal";
 import ShareModal from "../ShareModal";
 import FolderCrumbLinks from "../FolderCrumbLinks";
 
@@ -175,6 +176,7 @@ export default function ContextBar({
   const { isAnchored, toggle } = useAnchors();
   const anchored = isAnchored(kb, id);
   const [shareOpen, setShareOpen] = useState(false);
+  const [ebookOpen, setEbookOpen] = useState(false);
   // Desktop hover popover over the flow chip. Plain component state — an
   // ephemeral hover surface is not a place (#23/#35: no URL param), and the
   // popover is CSS-hidden on a phone, where the chip is tap-to-go-back.
@@ -321,6 +323,12 @@ export default function ContextBar({
         onSelect: () => triggerDownload(artifactDownloadUrl(kb, id)),
       },
       {
+        label: "Make an ebook",
+        icon: <Icon.OpenInReader aria-hidden="true" />,
+        attrs: act("ebook"),
+        onSelect: () => setEbookOpen(true),
+      },
+      {
         label: excluding ? "Excluding\u2026" : "Exclude from index",
         icon: <Icon.EyeOff aria-hidden="true" />,
         danger: true,
@@ -445,6 +453,13 @@ export default function ContextBar({
             onClose={() => setShareOpen(false)}
           />
         )}
+        {ebookOpen && (
+          <EbookModal
+            kb={kb}
+            target={sourceRelative}
+            onClose={() => setEbookOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -545,6 +560,13 @@ export default function ContextBar({
       icon: <Icon.Download aria-hidden="true" />,
       attrs: deskAct("download"),
       onSelect: () => triggerDownload(artifactDownloadUrl(kb, id)),
+    },
+    {
+      id: "ebook",
+      label: "Make an ebook",
+      icon: <Icon.OpenInReader aria-hidden="true" />,
+      attrs: deskAct("ebook"),
+      onSelect: () => setEbookOpen(true),
     },
     { rule: true },
     {
@@ -710,6 +732,13 @@ export default function ContextBar({
           folder={folder}
           allowPage
           onClose={() => setShareOpen(false)}
+        />
+      )}
+      {ebookOpen && (
+        <EbookModal
+          kb={kb}
+          target={sourceRelative}
+          onClose={() => setEbookOpen(false)}
         />
       )}
     </div>

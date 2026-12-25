@@ -94,6 +94,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
         dispatch: Default::default(),
         reader: Default::default(),
         guest: Default::default(),
+        ebook: None,
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     std::fs::create_dir_all(&paths.config).unwrap();

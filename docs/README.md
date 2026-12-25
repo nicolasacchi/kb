@@ -55,6 +55,7 @@ pin what you changed.
 | [`web-ui.md`](web-ui.md) | The single-page reader — gallery filters, search modes, the detail/annotate view, atlas, history timeline, the stale-anchors dashboard. |
 | [`authoring-artifacts.md`](authoring-artifacts.md) | How to write HTML artifacts that index cleanly and keep comment anchors stable across a regeneration. |
 | [`comment-workflow.md`](comment-workflow.md) | The review/comments system end to end — storage, the `kb comments` verbs, and the realtime watch → reply → resolve loop with an agent. |
+| [`ebooks.md`](ebooks.md) | Making an EPUB from a document or a folder with `kb ebook`, the `ebook.toml` that names its chapters and parts, and sending it to Folio and the Kindle. |
 | [`reading-lists.md`](reading-lists.md) | Ordered, section-aware reading lists with derived read state: the `kb list` verbs, the `kb-list/1` Markdown/JSON import-export format, section permalinks, the trail queue bar. |
 | [`slate.md`](slate.md) | The per-project blackboard — the twelve post kinds, advisory takes, the digest, exit codes, and how a session reads it at start and after a compaction. |
 | [`live-sessions.md`](live-sessions.md) | The live-sessions cockpit — the working/waiting/finished model, `kb sessions status`, wiring the beat hooks for each harness, and the notification recipes. |

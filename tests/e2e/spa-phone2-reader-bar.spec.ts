@@ -175,7 +175,7 @@ test.describe("phone bar actions", () => {
     const sheet = page.locator("[data-kb-sheet]");
     await expect(sheet).toHaveCount(1);
     await expect(page.locator('[role="menu"]')).toHaveCount(0);
-    for (const act of ["annotate", "reading", "add-to-list", "share", "anchor", "copy-link", "folio", "fullscreen", "bare", "download", "exclude"]) {
+    for (const act of ["annotate", "reading", "add-to-list", "share", "anchor", "copy-link", "folio", "fullscreen", "bare", "download", "ebook", "exclude"]) {
       await expect(sheet.locator(`[data-kb-act="${act}"]`), `row ${act}`).toHaveCount(1);
     }
     await expect(sheet.locator('[data-kb-act="split"]')).toHaveCount(0);

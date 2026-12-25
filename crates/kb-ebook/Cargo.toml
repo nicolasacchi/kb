@@ -1,0 +1,37 @@
+[package]
+name = "kb-ebook"
+description = "Documents in, EPUB out: turns one kb document or a folder of them into an ebook. Used by kb-server only, so the drawing library behind the covers (resvg) stays out of every other crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+kb-core = { path = "../kb-core" }
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+regex = { workspace = true }
+base64 = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+# The parser kb-core already uses, on the same html5ever.
+scraper = { workspace = true }
+# Draws covers and figures: SVG in, PNG out, no system fonts and no network.
+resvg = { workspace = true }
+simplecss = { workspace = true }
+filtra = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts-export = ["dep:ts-rs"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
