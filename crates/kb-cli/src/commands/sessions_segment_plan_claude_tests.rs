@@ -102,8 +102,13 @@ impl Tx {
 
     /// A compact boundary: starts a new chain at `logicalParentUuid`.
     fn boundary(&mut self) -> String {
-        let id = self.uuid();
         let logical = self.tip.clone();
+        self.boundary_to(logical.as_deref())
+    }
+
+    /// A compact boundary naming `logical`, which need not be in the file.
+    fn boundary_to(&mut self, logical: Option<&str>) -> String {
+        let id = self.uuid();
         self.lines.push(
             json!({"type": "system", "subtype": "compact_boundary", "uuid": id,
                    "parentUuid": null, "logicalParentUuid": logical,
@@ -334,7 +339,73 @@ fn a_prompt_after_a_compact_boundary_is_preferred() {
 }
 
 #[test]
+fn a_boundary_naming_an_absent_record_keeps_the_cuts_before_it() {
+    let mut tx = Tx::new();
+    tx.turns(8, 400);
+    let boundary_at = tx.text().len() as u64;
+    tx.boundary_to(Some("not-in-this-file"));
+    tx.turns(8, 400);
+    let text = tx.text();
+    let (_d, src, state) = rig(&text);
+    let p = plan(&src, &state, 3000);
+    let later: Vec<u64> = p.parts.iter().skip(1).map(|x| x.start_offset).collect();
+    assert!(
+        later.iter().any(|&o| o < boundary_at),
+        "no cut before the boundary: {}",
+        p.json
+    );
+    assert!(later.iter().any(|&o| o > boundary_at), "{}", p.json);
+    for &o in &later {
+        let rec = line_at(&src, o);
+        assert!(
+            rec["type"] == "user" && rec["message"]["content"].is_string(),
+            "a part starts at a prompt: {rec}"
+        );
+    }
+    assert_eq!(emitted(&src, &p), text.as_bytes());
+}
+
+#[test]
+fn a_record_without_any_parent_still_ends_the_chain() {
+    // Three ways the history before a record is NOT continued: a boundary with
+    // no `logicalParentUuid`, a plain record with no parent, and a parent that
+    // is set but absent. No prompt before the record is a cut.
+    for case in ["boundary", "plain", "absent parent"] {
+        let mut tx = Tx::new();
+        tx.turns(3, 400);
+        let end_at = tx.text().len() as u64;
+        match case {
+            "boundary" => {
+                tx.boundary_to(None);
+            }
+            "plain" => tx.tip = None,
+            _ => tx.tip = Some("not-in-this-file".to_string()),
+        }
+        tx.turns(8, 400);
+        let (_d, src, state) = rig(&tx.text());
+        let p = plan(&src, &state, 3000);
+        assert!(p.parts.len() >= 2, "{case}: {}", p.json);
+        for part in p.parts.iter().skip(1) {
+            assert!(part.start_offset >= end_at, "{case}: {}", p.json);
+        }
+    }
+}
+
+#[test]
 fn a_decided_part_never_changes_when_the_transcript_grows() {
+    frozen_parts_survive_growth(|_| {});
+}
+
+#[test]
+fn a_decided_part_survives_a_boundary_naming_an_absent_record() {
+    frozen_parts_survive_growth(|tx| {
+        tx.boundary_to(Some("not-in-this-file"));
+    });
+}
+
+/// Plan, append `between` and more turns, plan again: every part frozen the
+/// first time is unchanged and reused.
+fn frozen_parts_survive_growth(between: impl Fn(&mut Tx)) {
     let mut tx = Tx::new();
     tx.turns(8, 400);
     let (_d, src, state) = rig(&tx.text());
@@ -342,6 +413,7 @@ fn a_decided_part_never_changes_when_the_transcript_grows() {
     let frozen: Vec<&CPart> = before.parts.iter().filter(|p| p.frozen).collect();
     assert!(frozen.len() >= 2, "{}", before.json);
 
+    between(&mut tx);
     tx.turns(6, 400);
     std::fs::write(&src, tx.text()).unwrap();
     let after = plan(&src, &state, 3000);
