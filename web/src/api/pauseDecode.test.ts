@@ -93,6 +93,16 @@ describe("decodeTermMemory", () => {
     expect(m?.last_acts).toHaveLength(1);
     expect(m?.mem_total_bytes).toBe(4000);
   });
+  it("notify is off only when the daemon says so", () => {
+    expect(decodeTermMemory({ state: "calm", notify: false })?.notify).toBe(false);
+    expect(decodeTermMemory({ state: "calm", notify: true })?.notify).toBe(true);
+    expect(decodeTermMemory({ state: "calm" })?.notify).toBe(true);
+  });
+  it("the vetoes for a watched and a refused terminal are known words", () => {
+    const veto = (word: string) => decodeTermMemory({ state: "calm", candidates: [{ id: "a", veto: word }] })?.candidates[0]?.veto;
+    expect(veto("viewed")).toBe("viewed");
+    expect(veto("recently_refused")).toBe("recently_refused");
+  });
   it("an unreadable reading stays null, never 0", () => {
     const m = decodeTermMemory({ state: "calm", mem_total_bytes: 0, psi_full_avg10: null, swap_pct: "x" });
     expect(m?.mem_total_bytes).toBeNull();

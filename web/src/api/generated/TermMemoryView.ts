@@ -3,4 +3,4 @@ import type { TermMemoryState } from "./TermMemoryState";
 import type { TermPauseAct } from "./TermPauseAct";
 import type { TermPauseCandidate } from "./TermPauseCandidate";
 
-export type TermMemoryView = { mode: string, state: TermMemoryState, brake: boolean, nothing_idle: boolean, psi_full_avg10: number | null, swap_pct: number | null, mem_available_bytes: number | null, mem_total_bytes: number | null, sessions: number, candidates: Array<TermPauseCandidate>, last_acts: Array<TermPauseAct>, would_pause_7d: number, };
+export type TermMemoryView = { mode: string, notify: boolean, state: TermMemoryState, brake: boolean, nothing_idle: boolean, psi_full_avg10: number | null, swap_pct: number | null, mem_available_bytes: number | null, mem_total_bytes: number | null, sessions: number, candidates: Array<TermPauseCandidate>, last_acts: Array<TermPauseAct>, would_pause_7d: number, };
