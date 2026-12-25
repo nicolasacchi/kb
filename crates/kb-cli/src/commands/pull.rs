@@ -1,6 +1,7 @@
 //! `kb pull --from URL --kb NAME --into DIR` — one-shot fetch of every
 //! artifact in a remote kb that's missing from a local folder, written
-//! as `<id>.html` for the local daemon's watcher to ingest.
+//! as `<id>.html` for the local daemon's watcher to ingest. With `--update`
+//! it also fetches the ones that are there and rewrites those that differ.
 //!
 //! Built for pulling from a kb behind Authelia (e.g. kb.example.com). When
 //! `--oidc-token-url` + `--oidc-client-id` are supplied (and the
@@ -24,16 +25,85 @@ use std::path::Path;
 /// shell history or the process table.
 const OIDC_SECRET_ENV: &str = "KB_OIDC_CLIENT_SECRET";
 
+/// What a pull did with the artifacts of the remote kb.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    pulled: u32,
+    /// Existing files, not looked at (no `--update`).
+    not_compared: u32,
+    updated: u32,
+    unchanged: u32,
+    failed: u32,
+}
+
+impl Counts {
+    fn summary(&self, update: bool) -> String {
+        let Counts {
+            pulled,
+            not_compared,
+            updated,
+            unchanged,
+            failed,
+        } = self;
+        if update {
+            return format!(
+                "pulled {pulled}, updated {updated}, unchanged {unchanged}, failed {failed}"
+            );
+        }
+        let hint = if *not_compared > 0 {
+            " (not compared; --update refreshes them)"
+        } else {
+            ""
+        };
+        format!("pulled {pulled}, already there {not_compared}{hint}, failed {failed}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     from: &str,
     kb: &str,
     into: &Path,
+    update: bool,
     oidc_token_url: Option<&str>,
     oidc_client_id: Option<&str>,
     scope: &str,
     fallback_bearer: Option<&str>,
 ) -> Result<()> {
+    let counts = pull(
+        from,
+        kb,
+        into,
+        update,
+        oidc_token_url,
+        oidc_client_id,
+        scope,
+        fallback_bearer,
+    )
+    .await?;
+    println!(
+        "pull from {} kb={kb}: {} (into {})",
+        from.trim_end_matches('/'),
+        counts.summary(update),
+        into.display()
+    );
+    if counts.failed > 0 {
+        anyhow::bail!("{} artifact(s) failed to download", counts.failed);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pull(
+    from: &str,
+    kb: &str,
+    into: &Path,
+    update: bool,
+    oidc_token_url: Option<&str>,
+    oidc_client_id: Option<&str>,
+    scope: &str,
+    fallback_bearer: Option<&str>,
+) -> Result<Counts> {
     let base = from.trim_end_matches('/');
 
     // The OIDC token's audience must prefix-match the URLs we'll call,
@@ -52,15 +122,15 @@ pub async fn run(
     std::fs::create_dir_all(into)
         .with_context(|| format!("create --into dir {}", into.display()))?;
 
-    let mut pulled = 0u32;
-    let mut skipped = 0u32;
-    let mut failed = 0u32;
+    let mut counts = Counts::default();
     for row in &rows {
-        // Identity is the content hash, so a same-named local file is a
-        // genuine duplicate — skip without re-downloading.
+        // The id comes from the path, not from the content, so a file that is
+        // there may be an older version. The listing has no content hash to
+        // tell, and its mtime is from another clock than the local file's.
         let dest = into.join(format!("{}.html", row.id));
-        if dest.exists() {
-            skipped += 1;
+        let exists = dest.exists();
+        if exists && !update {
+            counts.not_compared += 1;
             continue;
         }
         let url = format!(
@@ -70,25 +140,26 @@ pub async fn run(
         );
         match fetch_artifact_bytes(&client, &url).await {
             Ok(bytes) => {
+                if exists && std::fs::read(&dest).is_ok_and(|local| local == bytes) {
+                    counts.unchanged += 1;
+                    continue;
+                }
                 kb_core::fsx::write_atomic(&dest, &bytes)
                     .with_context(|| format!("write {} ({} bytes)", dest.display(), bytes.len()))?;
-                pulled += 1;
+                if exists {
+                    counts.updated += 1;
+                } else {
+                    counts.pulled += 1;
+                }
             }
             Err(e) => {
                 eprintln!("  fail {}: {e}", row.id);
-                failed += 1;
+                counts.failed += 1;
             }
         }
     }
 
-    println!(
-        "pull from {base} kb={kb}: pulled {pulled}, skipped {skipped}, failed {failed} (into {})",
-        into.display()
-    );
-    if failed > 0 {
-        anyhow::bail!("{failed} artifact(s) failed to download");
-    }
-    Ok(())
+    Ok(counts)
 }
 
 /// OIDC client_credentials when both `--oidc-*` flags are present, else
@@ -132,7 +203,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let into = tmp.path().join("a/b/into");
             let (url, _rx) = crate::http::tests::recording_stub(body);
-            let err = run(&url, "notes", &into, None, None, "", None)
+            let err = run(&url, "notes", &into, false, None, None, "", None)
                 .await
                 .unwrap_err()
                 .to_string();
@@ -151,12 +222,58 @@ mod tests {
         // The stub answers every request with the list, so that is the file.
         let body = r#"[{"id":"0123456789ab"}]"#;
         let (url, _rx) = crate::http::tests::recording_stub(body);
-        run(&url, "notes", tmp.path(), None, None, "", None)
+        run(&url, "notes", tmp.path(), false, None, None, "", None)
             .await
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("0123456789ab.html")).unwrap(),
             body
         );
+    }
+
+    #[tokio::test]
+    async fn update_rewrites_only_what_changed() {
+        // The stub answers every request with the list, so that is the remote
+        // text of each document.
+        let body = r#"[{"id":"0123456789ab"},{"id":"0123456789ac"},{"id":"0123456789ad"}]"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |id: &str| tmp.path().join(format!("{id}.html"));
+        let (old, same, new) = ("0123456789ab", "0123456789ac", "0123456789ad");
+        std::fs::write(file(old), "old text").unwrap();
+        std::fs::write(file(same), body).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let handle = std::fs::File::options()
+            .write(true)
+            .open(file(same))
+            .unwrap();
+        handle.set_modified(long_ago).unwrap();
+        let read = |id: &str| std::fs::read_to_string(file(id)).unwrap();
+        let pull_from_stub = |update: bool| {
+            let (url, rx) = crate::http::tests::recording_stub(body);
+            let into = tmp.path().to_path_buf();
+            async move {
+                let counts = pull(&url, "notes", &into, update, None, None, "", None).await;
+                drop(rx);
+                counts.unwrap()
+            }
+        };
+
+        let plain = pull_from_stub(false).await;
+        assert_eq!((plain.pulled, plain.not_compared), (1, 2));
+        assert_eq!(read(old), "old text");
+        assert!(plain.summary(false).contains("not compared"));
+
+        std::fs::remove_file(file(new)).unwrap();
+        let update = pull_from_stub(true).await;
+        let want = Counts {
+            pulled: 1,
+            updated: 1,
+            unchanged: 1,
+            ..Counts::default()
+        };
+        assert_eq!(update, want);
+        assert_eq!(read(old), body);
+        let mtime = std::fs::metadata(file(same)).unwrap().modified().unwrap();
+        assert_eq!(mtime, long_ago, "an equal file is not written again");
     }
 }
