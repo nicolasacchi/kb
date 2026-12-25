@@ -1435,6 +1435,10 @@ mod tests {
             b"{\"schema\":\"kb-term-launches/1\",\"rev\":1,\"items\":[]}",
         );
         write(
+            paths.term_looked_file(),
+            b"{\"schema\":\"kb-term-looked/1\",\"rev\":1,\"looks\":[]}",
+        );
+        write(
             paths.dispatch_ledger_file(),
             b"{\"seq\":1,\"id\":\"d-1\",\"at\":1,\"kind\":\"send\",\"from\":{\"kind\":\"operator\",\"strength\":\"operator\"}}\n",
         );
@@ -1487,6 +1491,7 @@ mod tests {
             "term-prompts/proj.json",
             "term-commands.json",
             "term-launches.json",
+            "term-looked.json",
             "dispatch/ledger.jsonl",
             "term-pauses/ledger.jsonl",
             "saved-queries.json",

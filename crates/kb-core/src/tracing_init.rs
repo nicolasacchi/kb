@@ -35,14 +35,10 @@ pub const FILE_FILTER_ENV: &str = "KB_LOG_FILE_LEVEL";
 /// it can never touch a foreign file an operator parked in the log dir.
 pub const LOG_FILE_PREFIX: &str = "kb.ndjson";
 
-/// File-layer default: `info` globally, with the lance scanner pinned to
-/// `error` — lance 4.0.0 emits a paired `_score`/`_distance`
-/// auto-projection deprecation WARN on every FTS + vector search, the
-/// same noise both binaries already pin out of their stderr defaults.
-/// `lance::execution` and `lance::file_audit` are pinned to `warn` so
-/// their INFO lines do not flood the ndjson file.
-const DEFAULT_FILE_FILTER: &str =
-    "info,lance::dataset::scanner=error,lance::execution=warn,lance::file_audit=warn";
+/// File-layer default: `info` globally, with `lance::execution` and
+/// `lance::file_audit` pinned to `warn` so their INFO lines do not flood
+/// the ndjson file.
+const DEFAULT_FILE_FILTER: &str = "info,lance::execution=warn,lance::file_audit=warn";
 
 /// L2 — reload handle for the FILE layer's `EnvFilter`, letting
 /// `PUT /api/log-level` flip verbosity without a restart. The handle type

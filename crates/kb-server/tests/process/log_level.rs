@@ -199,7 +199,7 @@ async fn log_level_put_flips_file_verbosity_live() {
     assert_eq!(body["installed"], serde_json::json!(true));
     let filter = body["filter"].as_str().unwrap_or_default();
     assert!(
-        filter.contains("info") && filter.contains("lance::dataset::scanner=error"),
+        filter.contains("info") && filter.contains("lance::execution=warn"),
         "boot default missing from GET: {body}"
     );
 

@@ -36,7 +36,7 @@ use futures::TryStreamExt;
 use lancedb::{
     connect,
     index::{vector::IvfPqIndexBuilder, Index},
-    query::{ExecutableQuery, QueryBase, Select},
+    query::{ExecutableQuery, HasQuery, QueryBase, Select},
     Connection, Table as LanceTable,
 };
 use std::collections::HashMap;
@@ -227,7 +227,7 @@ impl ChunkStore {
     }
 
     /// Replace ALL chunks for `blob_hash`: delete-then-merge_insert (SQ5's
-    /// `upsert_chunks` (`crates/kb-core/src/storage/lance.rs:2604-2627`) idiom) rather than a bare
+    /// `upsert_chunks` (`crates/kb-core/src/storage/lance.rs:2644-2667`) idiom) rather than a bare
     /// merge_insert. A salt bump (a tree-sitter grammar/query version
     /// change) can change the chunk COUNT for unchanged content — a bare
     /// merge_insert would leave the OLD chunk count's trailing rows (e.g.
@@ -378,6 +378,9 @@ impl ChunkStore {
         if let Some(repo) = repo_filter {
             q = q.only_if(filter_eq("repo", repo));
         }
+        // Ask for the distance by name. Today lance also adds it unasked, with
+        // a warning for each search, and says it will stop.
+        q.mut_query().disable_scoring_autoprojection = true;
         let stream = q
             .select(Select::columns(&[
                 "repo",
@@ -385,6 +388,7 @@ impl ChunkStore {
                 "span_start",
                 "span_end",
                 "text",
+                "_distance",
             ]))
             .limit(over_fetch as usize)
             .execute()
@@ -399,7 +403,7 @@ impl ChunkStore {
         // (repo, path).
         let mut best: HashMap<(String, String), ChunkHit> = HashMap::new();
         for batch in &batches {
-            let (Some(repos), Some(paths), Some(starts), Some(ends), Some(texts)) = (
+            let (Some(repos), Some(paths), Some(starts), Some(ends), Some(texts), Some(dists)) = (
                 batch
                     .column_by_name("repo")
                     .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
@@ -415,19 +419,18 @@ impl ChunkStore {
                 batch
                     .column_by_name("text")
                     .and_then(|c| c.as_any().downcast_ref::<StringArray>()),
+                batch
+                    .column_by_name("_distance")
+                    .and_then(|c| c.as_any().downcast_ref::<Float32Array>()),
             ) else {
                 return Err(ChunkStoreError::Lance(
                     "chunk store search: expected column missing or wrong type".into(),
                 ));
             };
-            let dists = batch
-                .column_by_name("_distance")
-                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
             for i in 0..batch.num_rows() {
                 let repo = repos.value(i).to_string();
                 let path = paths.value(i).to_string();
-                let dist = dists.map(|d| d.value(i)).unwrap_or(0.0);
-                let score = 1.0 / (1.0 + dist);
+                let score = 1.0 / (1.0 + dists.value(i));
                 let key = (repo.clone(), path.clone());
                 let better = match best.get(&key) {
                     Some(existing) => score > existing.score,
@@ -635,6 +638,9 @@ mod tests {
         let hits = store.search(&target, 16, 5, None).await.unwrap();
         assert!(!hits.is_empty());
         assert_eq!(hits[0].path, "near.rs", "got: {hits:#?}");
+        // The score is the distance, not a constant.
+        assert!(hits[0].score > 0.99, "got: {hits:#?}");
+        assert!(hits[1].score < 0.9, "got: {hits:#?}");
     }
 
     #[tokio::test]

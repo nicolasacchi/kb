@@ -1257,7 +1257,7 @@ unusual.
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-  `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `term-launches.json`, `term-looked.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
   after a restore each device turns its messages on again, nor `term-open.json`, which says what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate

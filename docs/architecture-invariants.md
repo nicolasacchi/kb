@@ -807,6 +807,11 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
   `rev` never goes back. Storing one launches nothing: the page starts it through
   `POST /api/terms` with that route's checks.
+  *Addendum (2026-12-25): what was looked at.* `<state>/term-looked.json`
+  (`kb-term-looked/1`, the newest look per session, at most 200: a session id, a
+  turn id, a time) follows the same file and lock rules (`looked_lock`,
+  `term.looked` `{rev}`). Looks commute, so a write needs no `If-Match`. The daemon
+  decides nothing with it: no ranking, no registry state, no message reads it.
   *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
   (`kb-term-push/1`) holds the daemon's signing key and one subscription per
   device, at most 20. It has the same file helper and its own lock (`push_lock`),

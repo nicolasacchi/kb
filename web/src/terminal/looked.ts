@@ -8,8 +8,9 @@
 // A visit keeps the mark it began with, so the line "New since you looked" stays where it is while the mark moves on.
 //
 // Marks are kept in this browser (`kb-term-looked`), per session, the most recent MAX_LOOKED of them: a moment and
-// a turn's id, never text. Without storage nothing is remembered and nothing is new. A terminal bound only by its
-// folder has no mark: its session is a guess.
+// a turn's id, never text. `lookedSync.ts` keeps them the same on every device: what is written here and is not with
+// the daemon yet is in `kb-term-looked-unsent`. Without storage nothing is remembered and nothing is new. A terminal
+// bound only by its folder has no mark: its session is a guess.
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { onCover } from "./coverPage";
@@ -18,6 +19,8 @@ import { paneCovered } from "./split/splitPage";
 import { BACK_MS, IDLE_MS, NOBODY, step, type LookedMark, type Presence, type Visit } from "./visit";
 
 export const LOOKED_KEY = "kb-term-looked";
+/** The sessions whose mark the daemon does not have yet; absent while this browser never spoke to one that keeps them. */
+export const UNSENT_KEY = "kb-term-looked-unsent";
 export const MAX_LOOKED = 200;
 // The grammar of the snooze store's session ids (lib/snooze.ts).
 const SID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -71,19 +74,131 @@ export function readMark(sid: string): LookedMark | null {
 
 export function writeMark(sid: string, mark: LookedMark): void {
   if (!SID_RE.test(sid)) return;
+  put(sid, mark);
+  tell?.();
+}
+
+function put(sid: string, mark: LookedMark | null): void {
+  // First that it is unsent, then the mark: another tab never takes it for one the daemon knows.
+  setUnsent((ids) => (mark === null ? ids.delete(sid) : ids.add(sid)));
   const next = new Map(load());
   // The one just looked at goes to the end: the front is the oldest.
   next.delete(sid);
-  next.set(sid, mark);
+  if (mark !== null) next.set(sid, mark);
   store(next);
 }
 
 /** The session's mark is again what it was; null: it had none. */
 export function restoreMark(sid: string, was: LookedMark | null): void {
-  if (was !== null) return writeMark(sid, was);
-  const next = new Map(load());
-  if (next.delete(sid)) store(next);
+  const now = readMark(sid);
+  if (now === null && was === null) return;
+  put(sid, was);
+  if (now !== null) undone.push({ sid, at: now.at, was });
+  tell?.();
 }
+
+// -------------------------------------------------------- the daemon's marks
+
+export interface Undone {
+  readonly sid: string;
+  /** The mark that was taken back. */
+  readonly at: number;
+  readonly was: LookedMark | null;
+}
+
+/** Marks that were taken back and that the daemon may have. In memory: they are sent within moments. */
+let undone: Undone[] = [];
+/** Told of every mark that is written or taken back here (`lookedSync.ts`). */
+let tell: (() => void) | null = null;
+export function onMarkWritten(fn: (() => void) | null): void {
+  tell = fn;
+}
+
+/** Null: this browser never told the daemon, so it has none of the marks. */
+function readUnsent(): Set<string> | null {
+  try {
+    const v: unknown = JSON.parse(window.localStorage.getItem(UNSENT_KEY) ?? "null");
+    return Array.isArray(v) ? new Set(v.filter((s): s is string => typeof s === "string")) : null;
+  } catch {
+    return null;
+  }
+}
+function setUnsent(change: (ids: Set<string>) => void): void {
+  const ids = readUnsent();
+  // While all of them are unsent there is nothing to note.
+  if (ids === null) return;
+  change(ids);
+  storeUnsent(ids);
+}
+function storeUnsent(ids: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(UNSENT_KEY, JSON.stringify([...ids].slice(-MAX_LOOKED)));
+  } catch {
+    // No storage: there are no marks either.
+  }
+}
+
+export interface Outbox {
+  readonly marks: readonly (readonly [string, LookedMark])[];
+  readonly undone: readonly Undone[];
+}
+/** What the daemon has to hear: the marks it does not have, newest last, and those taken back. */
+export function outbox(): Outbox {
+  const unsent = readUnsent();
+  return { marks: [...load()].filter(([sid]) => unsent === null || unsent.has(sid)), undone: [...undone] };
+}
+
+/**
+ * The daemon's marks are the marks, except those it does not have yet: of these the later one counts. `sent` is what
+ * it had been told before it answered; a mark that changed since then is still unsent.
+ */
+export function adoptMarks(theirs: ReadonlyMap<string, LookedMark>, sent?: Outbox): void {
+  const told = new Map(sent?.marks);
+  undone = undone.filter((u) => !sent?.undone.includes(u));
+  const mine = load();
+  const unsent = readUnsent() ?? new Set(mine.keys());
+  for (const sid of [...unsent]) {
+    const mark = mine.get(sid);
+    const known = theirs.get(sid);
+    if (mark === undefined || told.get(sid)?.at === mark.at || (known !== undefined && known.at >= mark.at)) unsent.delete(sid);
+  }
+  const next = new Map(theirs);
+  for (const sid of unsent) next.set(sid, mine.get(sid)!);
+  // Taken back here and not told yet: not from there again.
+  for (const u of undone) {
+    if (next.get(u.sid)?.at !== u.at) continue;
+    if (u.was === null) next.delete(u.sid);
+    else next.set(u.sid, u.was);
+  }
+  storeUnsent(unsent);
+  const sorted = new Map([...next].sort(([, a], [, b]) => a.at - b.at));
+  if (!sameMarks(sorted, mine)) store(sorted);
+}
+
+function sameMarks(a: ReadonlyMap<string, LookedMark>, b: ReadonlyMap<string, LookedMark>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [sid, m] of a) {
+    const o = b.get(sid);
+    if (o === undefined || o.at !== m.at || o.turn !== m.turn) return false;
+  }
+  return true;
+}
+
+let wanted = false;
+/** Something on the page reads marks, or did: only then are the daemon's asked for. */
+export function useMarksWanted(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      wanting.add(fn);
+      return () => {
+        wanting.delete(fn);
+      };
+    },
+    () => wanted,
+    () => false,
+  );
+}
+const wanting = new Set<() => void>();
 
 function store(next: ReadonlyMap<string, LookedMark>): void {
   const kept = [...next].slice(-MAX_LOOKED).map(([id, m]) => [id, m.at, m.turn]);
@@ -102,6 +217,11 @@ function onStorage(e: StorageEvent): void {
 function subscribe(fn: () => void): () => void {
   if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(fn);
+  if (!wanted) {
+    wanted = true;
+    // Not in the middle of the reader's own render or effect.
+    queueMicrotask(() => wanting.forEach((w) => w()));
+  }
   return () => {
     listeners.delete(fn);
     if (listeners.size === 0) window.removeEventListener("storage", onStorage);
@@ -300,5 +420,6 @@ export function __resetLooked(): void {
   readers.clear();
   raw = null;
   marks = new Map();
+  undone = [];
   notify();
 }
