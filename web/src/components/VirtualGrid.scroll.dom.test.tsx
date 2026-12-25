@@ -37,8 +37,8 @@ const stops = () => [...document.querySelectorAll('[data-stop="true"]')].map((a)
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   // jsdom lays nothing out: the scroller is 800 px tall, one column wide.
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(800);
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(300);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(800);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
 });
 afterEach(() => {
   cleanup();
