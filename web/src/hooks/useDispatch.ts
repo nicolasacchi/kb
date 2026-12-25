@@ -4,7 +4,7 @@
 // `["dispatch"]` prefix (and `["sessions", "card"]`, whose `control` lane
 // counts the same rows). No hook here subscribes to anything.
 
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   fetchDispatchList,
@@ -49,7 +49,11 @@ export interface DispatchBoardData {
   status: DispatchStatus;
   /** 401 or 403 when `status` is "denied". */
   deniedStatus: number | null;
+  /** Nothing could be read at all (`status` is "error"). */
   error: string | null;
+  /** A later read failed: the acts shown are the last ones that arrived. */
+  refreshError: string | null;
+  retry: () => void;
   acts: DispatchAct[];
   policy: DispatchPolicy | null;
   /** True while the newest 200 acts did not reach the oldest one (more exist). */
@@ -87,10 +91,21 @@ export function useDispatch(): DispatchBoardData {
     [listData, pendingData],
   );
 
+  const { refetch: rereadList } = list;
+  const { refetch: rereadPending } = pending;
+  const { refetch: rereadPolicy } = policy;
+  const retry = useCallback(() => {
+    void rereadList();
+    void rereadPending();
+    void rereadPolicy();
+  }, [rereadList, rereadPending, rereadPolicy]);
+
   let status: DispatchStatus = "ready";
   let deniedStatus: number | null = null;
+  // An act that waits for the operator must not vanish because one read failed.
+  const failed = list.error ?? pending.error;
   if (list.isPending) status = "loading";
-  else if (list.error) status = "error";
+  else if (list.error && listData === undefined) status = "error";
   else if (listData?.kind === "off") status = "off";
   else if (listData?.kind === "denied") {
     status = "denied";
@@ -99,7 +114,9 @@ export function useDispatch(): DispatchBoardData {
   return {
     status,
     deniedStatus,
-    error: list.error ? String(list.error) : null,
+    error: status === "error" ? String(list.error) : null,
+    refreshError: status === "ready" && failed ? String(failed) : null,
+    retry,
     acts,
     policy: policyData?.kind === "ok" ? policyData.data : null,
     truncated: listData?.kind === "ok" && listData.data.next_cursor !== null,

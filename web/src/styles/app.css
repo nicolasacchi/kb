@@ -195,6 +195,7 @@ select:focus-visible,
 }
 .pill-panel__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--pad-2);
   padding: 4px 8px;
@@ -216,7 +217,7 @@ select:focus-visible,
   background: var(--err);
 }
 .pill-panel__url {
-  flex: 1;
+  flex: 1 1 16ch;
   font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
@@ -230,6 +231,7 @@ select:focus-visible,
 .pill-panel__errs,
 .pill-panel__flight,
 .pill-panel__comments {
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
@@ -2290,10 +2292,26 @@ select:focus-visible,
   /* Width, centring and top padding come from `.kb-page` (D2: the capped
    * column used to be flush-left inside `.view`). */
 }
+/* The view has no side padding, so the page brings its own; the cap grows by it. */
+.settings.kb-page,
+.kb-page--pad {
+  max-width: calc(1100px + 2 * var(--pad-3));
+  padding-inline: var(--pad-3);
+}
 @media (min-width: 1600px) {
   .settings.kb-page {
     max-width: 80rem;
   }
+}
+/* The name of the open panel, for the heading list of a screen reader. */
+.settings__panel-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .settings__header {
   display: flex;
@@ -2354,8 +2372,31 @@ select:focus-visible,
   gap: var(--pad-3);
   align-items: start;
 }
-.settings__select {
+.settings__pick {
   display: none;
+  position: relative;
+}
+.settings__select {
+  display: block;
+  width: 100%;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  appearance: none;
+}
+.settings__select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.settings__pick > svg {
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 12px;
+  color: var(--ink-mute);
+  pointer-events: none;
 }
 .settings__tabs {
   display: flex;
@@ -2422,9 +2463,10 @@ select:focus-visible,
   .settings__tabs {
     display: none;
   }
-  .settings__select {
+  .settings__pick {
     display: block;
-    width: 100%;
+  }
+  .settings__select {
     font-size: 16px; /* kb-literal: 16px stops iOS zooming a focused select */
   }
 }
@@ -3146,10 +3188,9 @@ select:focus-visible,
 }
 .kb-vitals__hint {
   color: var(--ink-mute);
-  opacity: 0.7;
 }
 
-/* W1.pulse — the "Feature census — local only" + zero-hit-queries tab. */
+/* W1.pulse — the feature census + zero-hit-queries tab. */
 .kb-census__empty {
   margin: 0;
   font-size: var(--fs-sm);

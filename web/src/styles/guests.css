@@ -27,11 +27,13 @@
   padding: var(--pad-3);
   box-sizing: border-box;
 }
+/* The margins keep the header as tight as its text; the target stays full size. */
 .kb-guests__back {
   display: inline-flex;
   align-items: center;
   min-height: var(--touch-min);
-  color: var(--ink-mute);
+  margin-block: -8px;
+  color: var(--ink);
 }
 .kb-guests__h2 {
   margin: 0 0 var(--pad-2);
@@ -192,7 +194,7 @@
 .kb-guests__card[data-chip="expired"],
 .kb-guests__card[data-chip="revoked"],
 .kb-guests__card[data-chip="not yet"] {
-  opacity: 0.8;
+  background: transparent;
 }
 .kb-guests__card-head {
   display: flex;

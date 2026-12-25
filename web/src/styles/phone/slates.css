@@ -24,18 +24,14 @@
     gap: 4px;
     min-height: var(--touch-min);
   }
-  :root:root .slate-now__bar--phone .slate-now__title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  :root:root .slate-now__all {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    margin-left: -12px;
   }
-  :root:root .slate-now__n {
-    padding: 0 7px;
-    border: 1px solid var(--rule-hi);
-    border-radius: var(--radius-pill);
-    color: var(--ink-mute);
-    font-size: var(--fs-xs);
-    font-weight: 500;
+  :root:root .slate-board__retry,
+  :root:root .slate-board__folded-btn {
+    min-height: var(--touch-min);
   }
   :root:root .slate-now__act--cell {
     flex: none;
@@ -70,6 +66,7 @@
   :root:root .slate-now__line {
     order: -1;
     flex: 1 1 100%;
+    max-width: none;
   }
   :root:root .slate-now__kind,
   :root:root .slate-now__lane,
@@ -90,6 +87,9 @@
     padding-bottom: 8px;
   }
 
+  :root:root .slate-col {
+    max-width: none;
+  }
   /* Column accordion headers. */
   :root:root .slate-col__accbtn {
     align-items: center;
@@ -163,6 +163,9 @@
     margin-left: auto;
     padding: 0;
   }
+  :root:root .kb-sheet .slate-composer__over {
+    min-height: var(--touch-min);
+  }
   :root:root .kb-sheet .slate-composer__row input,
   :root:root .kb-sheet .slate-composer__row select {
     min-height: var(--touch-min);
@@ -230,9 +233,8 @@
     align-items: center;
     min-height: var(--touch-min);
   }
-  :root:root .slates-row__foryou {
-    display: inline-flex;
-    align-items: center;
+  :root:root .slates-row__foryoulink {
     min-height: var(--touch-min);
+    margin-top: 0;
   }
 }

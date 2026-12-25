@@ -92,7 +92,7 @@ else comes from the daemon over HTTP + SSE.
 | `useUrl` | `() → {params: URLSearchParams, set(key, value\|null), navigate}` | React Router (URL state) |
 | `useDocumentTitle` | `(title, opts?: {bare?: boolean}) → void` — the only writer of `document.title` (the Terminals hub and the terminal page route through it too). Sets `<title> · kb` (`kb` alone for an empty title); `{bare: true}` uses the title verbatim with no ` · kb` suffix (the terminal page's `<name> · <harness> — terminal` when the terminal has an automatic name, else `<harness> · <dir> — terminal`). Prefixed `(n) ` when the attention count is above zero. The count is `setAttentionCount` (sessions blocked on the operator, from live-status) plus `setExtraAttention` (terminals that finished a turn and were not opened since, from the terminal notify host); the same total drives the installed-app badge where the Badging API exists. Restores `kb` on unmount. | — |
 | `usePillState` | `() → {side, collapsed, toggleSide, toggleCollapsed}` — no caller now | localStorage `kb:pill` |
-| `useSlates` | `() → {slates, attention, loading, error}` — the list + the nav chip share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
+| `useSlates` | `() → {slates, attention, loading, error, retry}` — the list + the nav chip share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
 | `useSlateBoard` | `(slug, topic?) → {board, loading, error}` — key `["slate", slug]` (`["slate", slug, topic]` when filtered), `staleTime: Infinity`. | `GET /api/slates/{slug}?view=board` |
 | `useSlateHistory` | `(slug, enabled) → {rows, loading, error}` — key `["slate", slug, "history"]`; `enabled` only while the drawer is open. | `GET /api/slates/{slug}/history` |
 | `useSlatePost` | `(slug, {confirm, toastErr, toastInfo, onOpenHistory}) → (body, ctx?) => Promise<AppendResponse\|null>` — the ONE write, with the 409 friction (`slate-taken` → "post anyway" toast; `slate-live-author` → confirm + resend with `anyway`, except a supersede on a live take, which has no escape) and the `displaced`/`nudge` toasts. | `POST /api/slates/{slug}/posts` |
@@ -180,7 +180,7 @@ core; the worker advances cursors, tabs mirror `kb:lid:<url>`.
 | `artifactHost.ts` | `deriveArtifactHostSuffix`, `artifactOrigin(id, suffix?)`, `isOriginOfArtifact(origin, id, kb, suffix?)` (the per-iframe postMessage check), `isArtifactOrigin(origin, suffix?)` (suffix-only: passes for every artifact iframe), `verifyAgainstIdentity`. |
 | `artifactHref.ts` | `artifactHref(kb, rel, page?) → /a/<kb>/<rel>[?p=N]` — path permalink builder (per-segment encoded). |
 | `time.ts` | `formatHistoryTime(unix, mode?)` — shared by `HistoryTimeline` (FloatingPill consumer retired in v0.12 X1 finish). |
-| `slateGlyphs.ts` | PURE glyph/colour map for the slate board: `KIND_GLYPHS`, `STATE_GLYPHS`, `glyphForKind`, `glyphForLiveness`, `colorForKind`, `opacityForAge`, `authorChip`. Every kind and state has a glyph **and** a word (nothing is conveyed by emoji or colour alone) and every colour is a `tokens.css` custom-property NAME, never a literal. |
+| `slateGlyphs.ts` | PURE icon/colour map for the slate board: `KIND_GLYPHS`, `STATE_GLYPHS`, `glyphForKind`, `glyphForLiveness`, `colorForKind`, `ageStep`, `authorChip`. Every kind and state has an icon name (drawn by `SlateIcon`) **and** a word (nothing is conveyed by icon or colour alone) and every colour is a `tokens.css` custom-property NAME, never a literal. |
 | `slateLanes.ts` | PURE layout engine for the board: `orderCards` (pinned → marks desc → newest, the digest's own order, implemented once), `columnsOf`, `lanesOf`, `nowRows`, `warnRows`, `readingOrder`, `moveCursor`, and `attentionCount`/`totalAttention`/`orderSlates`. The five columns are a VIEW over the projection's seven sections — section membership is never re-derived from `kind`. |
 
 ## Routes (`web/src/routes/`)
@@ -254,6 +254,9 @@ request fails.
 stored in this browser, unencrypted: phone composer drafts
 (`kb.term.draft.<id>`, dropped after 24 h), and conversation notes and
 bookmarks (`kb-term-conv-notes:<sid>`, `kb-term-conv-bookmarks:<sid>`).
+The same holds for unsent comments and answers and for the slate composer's text
+(`kb-draft/1:…`, dropped after seven days). `kb:inbox:seen` is the time of the
+newest comment the inbox has shown.
 Comments and history live on the daemon. The key list here is not complete.
 
 ## Where things connect

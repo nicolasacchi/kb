@@ -4,12 +4,13 @@ import CommentBody from "../CommentBody";
 import { Icon } from "@kb/ui/icons";
 import { MoreSheet } from "@kb/ui/MoreSheet";
 import { useConfirm } from "../ConfirmProvider";
+import SlateIcon from "./SlateIcon";
 import {
+  ageStep,
   authorChip,
   colorForKind,
   glyphForKind,
   glyphForLiveness,
-  opacityForAge,
   STATE_GLYPHS,
 } from "../../lib/slateGlyphs";
 import { codeSearchUrl } from "../../lib/codeLensUrl";
@@ -24,13 +25,13 @@ import type { SlateBoardCard, SlateRefDisplay } from "../../api/slateTypes";
 
 // One card = one post, as the board draws it. EVERY visual device here is a
 // rendering of a field the projection already carries (§4 affordance map):
-// size from `tier`, opacity from `age_secs`, the ring from `marks`, the
+// size from `tier`, the age step from `age_secs`, the ring from `marks`, the
 // badge from `liveness`/`contested`, `(was #n)` from `was`. Nothing is
 // scored, nothing is author-chosen, and nothing here is a fact the CLI
 // cannot print — the CLI just prints it as words.
 //
 // ACCESSIBILITY (§10): the card is an <article>; the kind WORD comes first
-// in reading order and the emoji beside it is aria-hidden, so nothing is
+// in reading order and the icon beside it is aria-hidden, so nothing is
 // conveyed by glyph or colour alone.
 
 export type SlateCardActions = {
@@ -271,7 +272,6 @@ export default function SlateCard({
   const who = authorChip(card.who);
   const isYou = card.who.origin === "human";
   const live = card.liveness ? glyphForLiveness(card.liveness) : null;
-  const opacity = opacityForAge(card.age_secs);
   const refs = card.refs ?? [];
   const isAsk = card.kind === "ask";
   const answered = (card.answers ?? 0) > 0;
@@ -322,8 +322,11 @@ export default function SlateCard({
       data-seq={card.seq}
       data-kind={card.kind}
       data-tier={card.tier}
+      data-age={ageStep(card.age_secs)}
+      // The j/k cursor brings the keyboard along: Tab goes on into this card.
+      tabIndex={-1}
       aria-labelledby={`slate-post-${card.seq}-line`}
-      style={{ opacity, "--slate-kind": colorForKind(card.kind) } as React.CSSProperties}
+      style={{ "--slate-kind": colorForKind(card.kind) } as React.CSSProperties}
     >
       <header className="slate-card__head">
         {/* The kind WORD is first in reading order; the glyph beside it is
@@ -331,7 +334,7 @@ export default function SlateCard({
         <span className="slate-card__kind">
           {!mobile && (
             <span className="slate-card__glyph" aria-hidden="true">
-              {kind.glyph}
+              <SlateIcon name={kind.icon} />
             </span>
           )}
           <span className="slate-card__kindword">{kind.word}</span>
@@ -339,7 +342,7 @@ export default function SlateCard({
         <span className="slate-card__seq">#{card.seq}</span>
         {card.pinned && (
           <span className="slate-card__badge slate-card__badge--pin">
-            {!mobile && <span aria-hidden="true">{STATE_GLYPHS.pin.glyph}</span>}
+            {!mobile && <SlateIcon name={STATE_GLYPHS.pin.icon} />}
             <span className="slate-card__badge-word">{STATE_GLYPHS.pin.word}</span>
           </span>
         )}
@@ -362,13 +365,13 @@ export default function SlateCard({
         )}
         {live && (
           <span className={`slate-card__badge slate-card__badge--${card.liveness}`}>
-            {!mobile && <span aria-hidden="true">{live.glyph}</span>}
+            {!mobile && <SlateIcon name={live.icon} />}
             <span className="slate-card__badge-word">{live.word}</span>
           </span>
         )}
         {card.contested && (
           <span className="slate-card__badge slate-card__badge--contested">
-            {!mobile && <span aria-hidden="true">{STATE_GLYPHS.contested.glyph}</span>}
+            {!mobile && <SlateIcon name={STATE_GLYPHS.contested.icon} />}
             <span className="slate-card__badge-word">{STATE_GLYPHS.contested.word}</span>
           </span>
         )}
@@ -584,7 +587,7 @@ export default function SlateCard({
                 onClick={() => actions.onTake!(card)}
                 title="Accept the handoff — copies the subject and acknowledges the hand"
               >
-                <span aria-hidden="true">{glyphForKind("take").glyph}</span>
+                <SlateIcon name={glyphForKind("take").icon} />
                 <span className="slate-card__act-word">take</span>
               </button>
             )}

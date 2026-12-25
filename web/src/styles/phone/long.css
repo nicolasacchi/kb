@@ -57,6 +57,15 @@
     box-sizing: border-box;
   }
 
+  :root:root .kb-vitals {
+    align-items: center;
+  }
+  :root:root .kb-vitals__n {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+
   /* Segmented buttons ("on", "off") are narrow words: give them width too. */
   :root:root .settings__btn,
   :root:root .settings__btn--sm {
