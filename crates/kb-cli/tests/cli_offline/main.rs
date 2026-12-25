@@ -26,6 +26,7 @@ mod public_mirror;
 mod pull;
 mod push;
 mod reindex;
+mod sessions_handoff;
 mod sessions_scrub;
 mod status;
 mod status_watch;

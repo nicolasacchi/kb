@@ -1,6 +1,6 @@
 //! The Claude Code half of the handoff: locate a raw transcript, read a raw
-//! transcript (or a kb capture's recovered Claude-shaped JSONL, including the
-//! lossy omp-origin ones) into the neutral [`Conversation`], and write a
+//! transcript (or a kb capture's recovered Claude-shaped JSONL, of any harness
+//! kb captures) into the neutral [`Conversation`], and write a
 //! transcript `claude -r <id>` accepts from a [`TransplantPlan`].
 //!
 //! Reader: Claude persists a branching tree (`uuid`/`parentUuid`), so the live
@@ -12,7 +12,8 @@
 //! segment's tail, written AFTER the boundary, as that target; the walk then
 //! continues from the last chain record written before the boundary (see
 //! `chain::live_order`). kb's omp captures carry a `uuid` per line but no
-//! `parentUuid`; those are read in file order.
+//! `parentUuid`, and those of codex, opencode, grok and kimi carry neither;
+//! all of them are read in file order.
 //!
 //! Writer: every rule here exists because `claude -r` (2.1.x) or the API
 //! rejects or silently mangles the file otherwise — a `uuid`/`parentUuid`
@@ -22,7 +23,7 @@
 //! thinking blocks (a foreign signature is a 400 risk), strict user/assistant
 //! alternation, and no orphan tool calls or results.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,9 @@ use sha2::{Digest, Sha256};
 use crate::sessions::chain::is_conversation_type;
 use crate::sessions::chain::{flag, live_order, str_of, type_of};
 
-use super::ir::{Block, Conversation, Harness, Role, SourceKind, Summary, SummaryOrigin, Turn};
+use super::ir::{
+    Block, Conversation, Harness, Role, SourceHarness, SourceKind, Summary, SummaryOrigin, Turn,
+};
 use super::tools::{
     flattened_call_text, flattened_result_text, plan_tool_call, safe_tool_id, ToolPlan,
 };
@@ -168,16 +171,38 @@ fn non_empty(s: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Read a raw Claude transcript, or a kb capture's recovered JSONL (including
-/// omp-origin captures: first line `adapter-meta` with `harness: "omp"`), into
-/// a [`Conversation`].
+/// Read a raw Claude transcript, or a kb capture's recovered JSONL, into a
+/// [`Conversation`]. A capture of another harness names it on its
+/// `adapter-meta` line; its records are Claude-shaped all the same.
 ///
-/// A capture from any other harness is [`HandoffError::NotASession`]; a
-/// transcript without conversation turns is [`HandoffError::Empty`].
+/// A capture from a harness kb never captured is
+/// [`HandoffError::NotASession`]; a transcript without conversation turns is
+/// [`HandoffError::Empty`].
 pub fn read_claude_jsonl(
     jsonl: &str,
     source_kind: SourceKind,
     source_path: Option<&str>,
+) -> Result<Conversation, HandoffError> {
+    read_transcript(jsonl, source_kind, source_path, None)
+}
+
+/// [`read_claude_jsonl`] for a kb capture whose harness the caller also knows
+/// from elsewhere (the envelope's `kb-harness` tag, the daemon's row). It only
+/// counts when the transcript does not name one: captures of opencode once
+/// lost their `adapter-meta` line.
+pub fn read_capture_jsonl(
+    jsonl: &str,
+    known_harness: Option<&str>,
+    source_path: Option<&str>,
+) -> Result<Conversation, HandoffError> {
+    read_transcript(jsonl, SourceKind::Capture, source_path, known_harness)
+}
+
+fn read_transcript(
+    jsonl: &str,
+    source_kind: SourceKind,
+    source_path: Option<&str>,
+    known_harness: Option<&str>,
 ) -> Result<Conversation, HandoffError> {
     let mut records: Vec<Value> = Vec::new();
     let mut unparsable = 0usize;
@@ -199,16 +224,20 @@ pub fn read_claude_jsonl(
     }
 
     let meta = records.iter().find(|r| type_of(r) == "adapter-meta");
-    let harness = match meta.and_then(|m| str_of(m, "harness")) {
-        None | Some("claude") => Harness::Claude,
-        Some("omp") => Harness::Omp,
-        Some(other) => {
-            return Err(HandoffError::NotASession {
-                harness: "claude",
-                reason: format!("capture is from harness `{other}`"),
-            })
-        }
+    let named = meta
+        .and_then(|m| non_empty(str_of(m, "harness")))
+        .or_else(|| non_empty(known_harness));
+    let harness = match named.as_deref() {
+        None => SourceHarness::Claude,
+        // The name itself is transcript text, so the error does not repeat it.
+        Some(name) => SourceHarness::parse(name).ok_or_else(|| HandoffError::NotASession {
+            harness: "claude",
+            reason: "the capture names an unknown harness".to_string(),
+        })?,
     };
+    // Neither omp nor Claude Code: a translation by one of kb's other capture
+    // adapters.
+    let translated = harness.as_target().is_none();
     let session_id = meta
         .and_then(|m| non_empty(str_of(m, "sessionId")))
         .or_else(|| {
@@ -242,6 +271,13 @@ pub fn read_claude_jsonl(
              no images"
                 .to_string(),
         );
+    }
+
+    if translated {
+        notes.push(format!(
+            "kb shortened long tool output when it captured this {} session",
+            harness.as_str()
+        ));
     }
 
     let order = live_order(&records, &mut notes);
@@ -340,6 +376,9 @@ pub fn read_claude_jsonl(
     if turns.is_empty() {
         return Err(HandoffError::Empty { session_id });
     }
+    if translated {
+        separate_tool_ids(&mut turns);
+    }
 
     // Titles: custom-title beats ai-title beats the capture's own slots; the
     // newest line of each kind wins.
@@ -353,7 +392,9 @@ pub fn read_claude_jsonl(
     let title = last_of("custom-title", "customTitle")
         .or_else(|| last_of("ai-title", "aiTitle"))
         .or_else(|| meta.and_then(|m| non_empty(str_of(m, "aiTitle"))))
-        .or_else(|| meta.and_then(|m| non_empty(str_of(m, "title"))));
+        .or_else(|| meta.and_then(|m| non_empty(str_of(m, "title"))))
+        // grok's name for it.
+        .or_else(|| meta.and_then(|m| non_empty(str_of(m, "generated_title"))));
 
     let last_field = |key: &str| records.iter().rev().find_map(|r| non_empty(str_of(r, key)));
     let started_at = turns.iter().find_map(|t| t.timestamp.clone());
@@ -364,7 +405,8 @@ pub fn read_claude_jsonl(
         session_id,
         source_kind,
         source_path: source_path.map(str::to_string),
-        cwd: last_field("cwd"),
+        // The adapters write "unknown" when the harness recorded none.
+        cwd: last_field("cwd").filter(|c| !translated || c.starts_with('/')),
         title,
         git_branch: last_field("gitBranch"),
         model: last_model,
@@ -374,6 +416,39 @@ pub fn read_claude_jsonl(
         turns,
         notes,
     })
+}
+
+/// Give every tool call an id of its own and its result the same one. The
+/// capture adapters fill a missing call id with a constant (or leave it
+/// empty), and both targets refuse a history that holds one id twice. A
+/// result answers the oldest call of its id that has none yet.
+fn separate_tool_ids(turns: &mut [Turn]) {
+    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut waiting: HashMap<String, VecDeque<String>> = HashMap::new();
+    for block in turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
+        match block {
+            Block::ToolCall { id, .. } => {
+                let count = used.entry(id.clone()).or_insert(0);
+                *count += 1;
+                let own = if *count == 1 && !id.is_empty() {
+                    id.clone()
+                } else {
+                    format!("{id}#{count}")
+                };
+                let recorded = std::mem::replace(id, own.clone());
+                waiting.entry(recorded).or_default().push_back(own);
+            }
+            Block::ToolResult { call_id, .. } => {
+                if let Some(own) = waiting
+                    .get_mut(call_id.as_str())
+                    .and_then(VecDeque::pop_front)
+                {
+                    *call_id = own;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Text of a message `content`: a string, or the text blocks joined with a
@@ -1150,16 +1225,18 @@ mod tests {
     }
 
     #[test]
-    fn foreign_capture_and_empty_transcripts_are_errors() {
-        let codex = jsonl(&[
-            json!({"sessionId": "s1", "type": "adapter-meta", "harness": "codex"}),
+    fn unknown_harness_and_empty_transcripts_are_errors() {
+        let unknown = jsonl(&[
+            json!({"sessionId": "s1", "type": "adapter-meta", "harness": "aider"}),
             json!({"sessionId": "s1", "type": "user",
                    "message": {"role": "user", "content": "hi"}}),
         ]);
-        assert!(matches!(
-            read_claude_jsonl(&codex, SourceKind::Capture, None),
-            Err(HandoffError::NotASession { .. })
-        ));
+        let err = read_claude_jsonl(&unknown, SourceKind::Capture, None).unwrap_err();
+        assert!(matches!(err, HandoffError::NotASession { .. }));
+        assert!(
+            !err.to_string().contains("aider"),
+            "nothing of a transcript in an error: {err}"
+        );
         let empty = jsonl(&[json!({"sessionId": "s2", "type": "mode", "mode": "default"})]);
         assert!(matches!(
             read_claude_jsonl(&empty, SourceKind::Raw, None),
@@ -1180,7 +1257,7 @@ mod tests {
             blocks,
         };
         TransplantPlan {
-            source: Harness::Omp,
+            source: SourceHarness::Omp,
             source_session_id: "01a1e4a1-0d74-7548-9455-e37ffe71b0a1".to_string(),
             target: Harness::Claude,
             new_session_id: "99999999-8888-4777-8666-555555555555".to_string(),

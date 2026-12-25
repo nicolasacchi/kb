@@ -3373,16 +3373,20 @@ enum SessionsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Hand a session over to the OTHER harness (omp <-> Claude Code). Default:
+    /// Continue a session of any harness in omp or Claude Code. Default:
     /// a deterministic, LLM-free BRIEF — the new session's first prompt — written
     /// to `$XDG_CACHE_HOME/kb/handoff/` with a copy-paste command. `--transplant`
-    /// places a native session file instead (`claude -r` / `omp -r`). Offline:
-    /// reads the harness's own session files, falling back to the newest kb
-    /// capture (`--from`, default `KB_SESSIONS_DIR`).
+    /// places a native session file instead (`claude -r` / `omp -r`); with
+    /// `--launch` into the harness the session came from, in its own folder, the
+    /// session itself is resumed. Reads the harness's own session files, or
+    /// kb's copy where that goes further, else kb's capture (`--from`,
+    /// `KB_SESSIONS_DIR`, or the daemon).
     Handoff {
-        /// The source session id (full or a unique prefix).
+        /// The source session id (full, or a unique prefix of a session file
+        /// that is on this machine).
         session_id: String,
-        /// Target harness. Default: the other one than the source.
+        /// Target harness. Default: the other one than the source, `claude`
+        /// for a session of neither.
         #[arg(long, value_parser = ["claude", "omp"])]
         to: Option<String>,
         /// Place a native session file the target resumes with `-r`, instead
@@ -3402,9 +3406,14 @@ enum SessionsAction {
         /// Skip the harness's own session files; read the newest kb capture.
         #[arg(long)]
         from_capture: bool,
-        /// Sessions corpus dir for the capture fallback. Default `KB_SESSIONS_DIR`.
+        /// Sessions corpus dir for the capture fallback, and the only place
+        /// looked in. Default `KB_SESSIONS_DIR`, then the daemon.
         #[arg(long)]
         from: Option<PathBuf>,
+        /// Daemon asked for the capture when no corpus dir has it. Default
+        /// `$KB_DAEMON_URL`, else `http://127.0.0.1:4000`.
+        #[arg(long)]
+        daemon: Option<String>,
         /// Claude Code config dir (default `$CLAUDE_CONFIG_DIR`, else `~/.claude`).
         #[arg(long)]
         claude_config_dir: Option<PathBuf>,
@@ -7350,28 +7359,34 @@ async fn run(cli: Cli) -> Result<()> {
                 cwd,
                 from_capture,
                 from,
+                daemon,
                 claude_config_dir,
                 out,
                 print,
                 launch,
                 dry_run,
                 json,
-            } => commands::sessions_handoff::run(commands::sessions_handoff::HandoffArgs {
-                session_id,
-                to,
-                transplant,
-                budget,
-                tail,
-                cwd,
-                from_capture,
-                from,
-                claude_config_dir,
-                out,
-                print,
-                launch,
-                dry_run,
-                json,
-            }),
+            } => {
+                let bearer = read_bearer();
+                let args = commands::sessions_handoff::HandoffArgs {
+                    session_id,
+                    to,
+                    transplant,
+                    budget,
+                    tail,
+                    cwd,
+                    from_capture,
+                    from,
+                    daemon,
+                    claude_config_dir,
+                    out,
+                    print,
+                    launch,
+                    dry_run,
+                    json,
+                };
+                commands::sessions_handoff::run(args, bearer.as_deref()).await
+            }
             SessionsAction::Pull {
                 session_id,
                 from,

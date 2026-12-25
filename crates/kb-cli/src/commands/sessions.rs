@@ -285,17 +285,23 @@ pub(crate) fn segment_chip(row: &serde_json::Value) -> String {
 pub(crate) fn join_chain_bodies(parts: &[String]) -> String {
     let mut out = String::new();
     for (i, body) in parts.iter().enumerate() {
-        for line in body.split_inclusive('\n') {
-            if i > 0 && is_continuation_meta(line) {
-                continue;
-            }
-            out.push_str(line);
-        }
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
+        append_chain_body(&mut out, body, i > 0);
     }
     out
+}
+
+/// One step of [`join_chain_bodies`], for a caller that reads the parts one
+/// after the other and does not want to hold them all.
+pub(crate) fn append_chain_body(out: &mut String, body: &str, continuation: bool) {
+    for line in body.split_inclusive('\n') {
+        if continuation && is_continuation_meta(line) {
+            continue;
+        }
+        out.push_str(line);
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
 }
 
 fn is_continuation_meta(line: &str) -> bool {

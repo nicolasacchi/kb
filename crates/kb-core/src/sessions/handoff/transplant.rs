@@ -8,7 +8,7 @@
 //! user/assistant alternation, per-record timestamps.
 
 use super::brief::{render_brief, summary_origin_label, BriefOptions};
-use super::ir::{Block, Conversation, Harness, Role, Turn};
+use super::ir::{Block, Conversation, Harness, Role, SourceHarness, Turn};
 use super::tools::clip_middle;
 
 /// How a transplant is planned.
@@ -37,7 +37,7 @@ impl TransplantOptions {
 /// A planned transplant, ready for a writer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransplantPlan {
-    pub source: Harness,
+    pub source: SourceHarness,
     pub source_session_id: String,
     pub target: Harness,
     pub new_session_id: String,
@@ -284,7 +284,7 @@ mod tests {
 
     fn conv(turns: Vec<Turn>) -> Conversation {
         Conversation {
-            harness: Harness::Omp,
+            harness: SourceHarness::Omp,
             session_id: "01a1e4a1-0d74-7548-9455-e37ffe71b0a1".to_string(),
             source_kind: SourceKind::Raw,
             source_path: None,

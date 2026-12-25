@@ -25,7 +25,9 @@ use std::time::SystemTime;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
-use super::ir::{Block, Conversation, Harness, Role, SourceKind, Summary, SummaryOrigin, Turn};
+use super::ir::{
+    Block, Conversation, Harness, Role, SourceHarness, SourceKind, Summary, SummaryOrigin, Turn,
+};
 use super::tools::{
     flattened_call_text, flattened_result_text, plan_tool_call, safe_tool_id, ToolPlan,
 };
@@ -537,7 +539,7 @@ pub fn read_omp_session(
     }
 
     Ok(Conversation {
-        harness: Harness::Omp,
+        harness: SourceHarness::Omp,
         session_id,
         source_kind: SourceKind::Raw,
         source_path: source_path.map(str::to_string),
@@ -1319,7 +1321,7 @@ mod tests {
     fn plan() -> TransplantPlan {
         let id = "call_x|fc_y";
         TransplantPlan {
-            source: Harness::Claude,
+            source: SourceHarness::Claude,
             source_session_id: "abcdef12-0000-4000-8000-000000000000".into(),
             target: Harness::Omp,
             new_session_id: "01a1e4a1-0d74-7548-9455-e37ffe71b0a1".into(),
@@ -1690,7 +1692,7 @@ mod tests {
     fn written_tool_result_carries_the_native_tool_name() {
         let id = "toolu_bash1";
         let plan = TransplantPlan {
-            source: Harness::Claude,
+            source: SourceHarness::Claude,
             source_session_id: "abcdef12-0000-4000-8000-000000000000".into(),
             target: Harness::Omp,
             new_session_id: "01a1e4a1-0d74-7548-9455-e37ffe71b0a1".into(),

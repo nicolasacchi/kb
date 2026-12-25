@@ -765,7 +765,7 @@ time of writing (the profiles module is the authority):
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
 | `grok` | `--minimal --no-alt-screen` | none | `-r <sid>` plus `--cwd <cwd>` for an absolute clean cwd | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
 | `opencode` | `--mini` | none | `--session <sid>` | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
-| handoff (`omp` or `claude` target) | none | the target harness's profile env, plus `KB_TERM_ID` | `kb sessions handoff <sid> --to <harness> --transplant --launch --cwd <cwd>` replaces the harness binary | the target harness's | not verified; the cgroup kill is the backstop |
+| handoff (`omp` or `claude` target) | none | the target harness's profile env, plus `KB_TERM_ID` | `kb sessions handoff <sid> --to <harness> --transplant --launch --cwd <cwd>` replaces the harness binary (the session itself when it can be resumed, else a copy) | the target harness's | not verified; the cgroup kill is the backstop |
 
 Fixed rules:
 
@@ -795,7 +795,10 @@ Fixed rules:
   pane `PATH`. The transplant file must be written on the host, which the daemon
   (possibly containerised) never sees, so the pane itself runs the kb CLI; that
   writes a new native session file and `exec`s `claude -r <new>` / `omp -r <new>`
-  in the cwd. The pane env is the target harness's normal profile env (above) plus
+  in the cwd. When the target is the tool the session came from, its own file is
+  on the host, the cwd is the session's folder and it runs nowhere else, nothing
+  is copied and the session itself is resumed under its own id. When the CLI
+  fails it says why in one sentence and waits for Enter. The pane env is the target harness's normal profile env (above) plus
   `KB_TERM_ID`, and the exit sequence is the target's, so the resumed harness runs
   as in any kb-term launch and its beats bind the terminal to the new session.
   Rules, enforced by the server, the runner and the plan alike: `handoff_from` is

@@ -12,7 +12,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// The two harnesses a handoff moves between.
+/// The two harnesses a handoff can continue in. The one it comes FROM is a
+/// [`SourceHarness`], which knows more of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Harness {
@@ -45,6 +46,75 @@ impl Harness {
             Harness::Claude => Harness::Omp,
             Harness::Omp => Harness::Claude,
         }
+    }
+}
+
+/// The harness that recorded a session. Every one kb has ever captured is a
+/// source: its capture is already in the Claude shape, so the one reader
+/// ([`super::claude`]) takes them all. `Kimi` is no longer captured, but its
+/// stored sessions stay readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceHarness {
+    Claude,
+    Omp,
+    Codex,
+    Opencode,
+    Grok,
+    Kimi,
+}
+
+impl SourceHarness {
+    pub const ALL: [SourceHarness; 6] = [
+        SourceHarness::Claude,
+        SourceHarness::Omp,
+        SourceHarness::Codex,
+        SourceHarness::Opencode,
+        SourceHarness::Grok,
+        SourceHarness::Kimi,
+    ];
+
+    /// The lowercase wire token, the one captures and markers carry.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceHarness::Claude => "claude",
+            SourceHarness::Omp => "omp",
+            SourceHarness::Codex => "codex",
+            SourceHarness::Opencode => "opencode",
+            SourceHarness::Grok => "grok",
+            SourceHarness::Kimi => "kimi",
+        }
+    }
+
+    /// Parse a wire token. Exact lowercase match only.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.as_str() == s)
+    }
+
+    /// The same harness as a target, when a handoff can continue in it.
+    pub fn as_target(self) -> Option<Harness> {
+        Harness::parse(self.as_str())
+    }
+
+    /// The default target: the other one of the pair, and Claude Code for a
+    /// session of any other harness.
+    pub fn other(self) -> Harness {
+        self.as_target().map_or(Harness::Claude, Harness::other)
+    }
+}
+
+impl From<Harness> for SourceHarness {
+    fn from(h: Harness) -> Self {
+        match h {
+            Harness::Claude => SourceHarness::Claude,
+            Harness::Omp => SourceHarness::Omp,
+        }
+    }
+}
+
+impl PartialEq<Harness> for SourceHarness {
+    fn eq(&self, other: &Harness) -> bool {
+        *self == SourceHarness::from(*other)
     }
 }
 
@@ -182,7 +252,7 @@ impl Turn {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Conversation {
     /// The harness that produced the transcript.
-    pub harness: Harness,
+    pub harness: SourceHarness,
     /// The source session id (omp header `id`, Claude `sessionId`).
     pub session_id: String,
     pub source_kind: SourceKind,

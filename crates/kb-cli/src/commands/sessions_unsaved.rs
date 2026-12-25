@@ -13,6 +13,7 @@
 //! to an agent's own file.
 
 use anyhow::{bail, Context, Result};
+use kb_core::timeparse::parse_iso_utc;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,9 @@ use std::path::{Path, PathBuf};
 /// How much of the end of a session file is read to find its last entry: the
 /// same bound the extension uses.
 const TAIL_MAX: u64 = 16 * 1024 * 1024;
+
+/// What is read first where one small entry is enough.
+const TAIL_FIRST: u64 = 256 * 1024;
 
 /// Where the copies and notes live: the rule of `kb-hook-lib.sh`
 /// `hook_unsaved_dir`.
@@ -112,7 +116,7 @@ fn is_behind(n: &Note) -> bool {
             return false;
         };
         let key = format!("\"id\":\"{id}\"");
-        return !n.file.exists() || !tail_text(&n.file).contains(&key);
+        return !n.file.exists() || !tail_text(&n.file, TAIL_MAX).contains(&key);
     }
     match n.bytes {
         Some(b) => std::fs::metadata(&n.file).is_ok_and(|m| m.len() == b),
@@ -120,14 +124,14 @@ fn is_behind(n: &Note) -> bool {
     }
 }
 
-/// The end of `p`, at most [`TAIL_MAX`] bytes; empty when it cannot be read.
-fn tail_text(p: &Path) -> String {
+/// The end of `p`, at most `max` bytes; empty when it cannot be read.
+fn tail_text(p: &Path, max: u64) -> String {
     let read = || -> std::io::Result<Vec<u8>> {
         let mut f = std::fs::File::open(p)?;
-        let from = f.metadata()?.len().saturating_sub(TAIL_MAX);
+        let from = f.metadata()?.len().saturating_sub(max);
         f.seek(SeekFrom::Start(from))?;
         let mut buf = Vec::new();
-        f.take(TAIL_MAX).read_to_end(&mut buf)?;
+        f.take(max).read_to_end(&mut buf)?;
         Ok(buf)
     };
     read()
@@ -136,10 +140,47 @@ fn tail_text(p: &Path) -> String {
 }
 
 fn last_entry_id(p: &Path) -> Option<String> {
-    let text = tail_text(p);
+    let text = tail_text(p, TAIL_MAX);
     let line = text.lines().rfind(|l| !l.trim().is_empty())?;
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     v["id"].as_str().map(str::to_string)
+}
+
+/// Unix second of the last entry of the session file `p` that says when it was
+/// written.
+pub(crate) fn last_entry_at(p: &Path) -> Option<i64> {
+    // One entry with a picture can be longer than the first look.
+    [TAIL_FIRST, TAIL_MAX].into_iter().find_map(|max| {
+        tail_text(p, max).lines().rev().find_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            parse_iso_utc(v["timestamp"].as_str()?)
+        })
+    })
+}
+
+/// Of the copies under `dir` of session `id`, the current one and those earlier
+/// runs left, the one that goes furthest, with the time of its last entry.
+pub(crate) fn newest_copy(dir: &Path, id: &str) -> Option<(i64, PathBuf)> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let run = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix(id)?
+                .strip_suffix(".jsonl")?;
+            let ours = run.is_empty()
+                || run
+                    .strip_prefix('.')
+                    .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()));
+            if !ours {
+                return None;
+            }
+            Some((last_entry_at(&path)?, path))
+        })
+        .max()
 }
 
 /// `kb sessions recover <id> --saved-copy [--out FILE]`: the copy kb keeps of a
@@ -245,6 +286,36 @@ mod tests {
         note(tmp.path(), "c-1", "harness=claude\n");
         assert!(still_behind(tmp.path()).is_empty());
         assert!(still_behind(&tmp.path().join("none")).is_empty());
+    }
+
+    #[test]
+    fn the_copy_that_goes_furthest_is_found_among_those_of_the_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = |time: &str| format!("{{\"id\":\"a\",\"timestamp\":\"2026-12-{time}Z\"}}\n");
+        let put = |name: &str, body: String| {
+            let p = tmp.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        assert_eq!(newest_copy(tmp.path(), "s-1"), None);
+        put("s-1.jsonl", format!("{HEAD}{}", entry("21T10:00:00.000")));
+        // Its last entry has no time, and is longer than the first look.
+        let long = "x".repeat(TAIL_FIRST as usize);
+        let left = put(
+            "s-1.1800000000000.jsonl",
+            format!(
+                "{HEAD}{}{{\"id\":\"b\",\"data\":\"{long}\"}}\n",
+                entry("22T10:00:00.000")
+            ),
+        );
+        for other in ["s-10.jsonl", "s-1.x.jsonl", "s-1.note", "s-1.jsonl.9.tmp"] {
+            put(other, entry("23T10:00:00.000"));
+        }
+        assert_eq!(
+            newest_copy(tmp.path(), "s-1"),
+            Some((parse_iso_utc("2026-12-22T10:00:00Z").unwrap(), left))
+        );
+        assert_eq!(newest_copy(&tmp.path().join("none"), "s-1"), None);
     }
 
     #[test]

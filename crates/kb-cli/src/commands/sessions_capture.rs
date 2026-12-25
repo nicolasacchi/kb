@@ -737,7 +737,7 @@ async fn capture_inner(
 const CAPTURE_HEAD_BYTES: u64 = 256 * 1024;
 
 /// The first `sessionId` in a stored capture's transcript.
-fn embedded_session_id(html: &str) -> Option<String> {
+pub(crate) fn embedded_session_id(html: &str) -> Option<String> {
     kb_core::sessions::recover_jsonl_from_capture(html)
         .and_then(|j| kb_core::session_bundle::first_transcript_field(&j, "sessionId"))
 }
@@ -746,7 +746,7 @@ fn embedded_session_id(html: &str) -> Option<String> {
 /// complete line: the first id in whole leading lines is the first id of the
 /// whole transcript. `None` means the head does not say, never that the
 /// capture has no id.
-fn head_session_id(path: &Path) -> Option<String> {
+pub(crate) fn head_session_id(path: &Path) -> Option<String> {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(path)
