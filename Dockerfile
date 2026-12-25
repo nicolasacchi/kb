@@ -1,5 +1,8 @@
-# syntax=docker/dockerfile:1.7
 # Multi-stage build: rust:1.96-trixie builder → debian:trixie-slim runtime.
+#
+# No frontend line (`syntax=`) above: it would pull one more image by a movable
+# tag and let it run this build. The frontend built into BuildKit has every
+# feature used here. scripts/ci/selfcheck.py keeps it that way.
 #
 # Outputs a single image with the `kb` binary at /usr/local/bin/kb and the
 # `kb-embedder` sidecar beside it, plus TWO models (the registry default
@@ -28,11 +31,16 @@
 # glibc floor (a trixie-built binary needs GLIBC_2.38, which bookworm-slim lacks).
 #
 # Every FROM below pins the tag to its resolved multi-arch index digest
-# (`docker buildx imagetools inspect <ref>`'s top-level `Digest:` line), so a
-# workflow re-run of the SAME commit pushes the SAME bits under the SAME
-# `main-<sha12>` tag — a floating tag (rust:1.96-trixie, node:22-bookworm-slim,
-# debian:trixie-slim) can move under us between two CI runs of one commit
-# otherwise. The tag stays alongside the digest for human readability; it is
+# (`docker buildx imagetools inspect <ref>`'s top-level `Digest:` line), so two
+# builds of one commit start from the same base images — a floating tag
+# (rust:1.96-trixie, node:22-bookworm-slim, debian:trixie-slim) can move
+# between them otherwise. Two builds are still NOT bit-identical: `apt-get`
+# installs whatever Debian ships that day, ONNX Runtime comes from a CDN, and
+# timestamps differ. Pinned besides the bases: the crates (Cargo.lock), the npm
+# packages (package-lock.json) and, once its sha256 values are committed, each
+# model (crates/kb-core/model-digests.toml). That is why a published
+# `main-<sha12>` tag is never rebuilt or replaced.
+# The tag stays alongside the digest for human readability; it is
 # not what Docker resolves. To refresh a pin (e.g. an upstream security
 # patch), re-run `docker buildx imagetools inspect <image>:<tag>` and swap in
 # the new digest — node:22-bookworm-slim and debian:trixie-slim each appear
@@ -204,6 +212,9 @@ RUN --mount=type=cache,id=kb-cargo-registry,target=/usr/local/cargo/registry,sha
 # bge-large-en-v1.5 (opt-in via `[defaults] embedding_model`). Do not
 # change the registry default to bge-large: existing 384-dim kbs would
 # need a re-embed.
+# kb-embedder compares each file with the sha256 committed in
+# crates/kb-core/model-digests.toml before it loads one, so a changed download
+# fails this build. A model without an entry there is baked in with a warning.
 # XDG_CACHE_HOME matches the runtime stage, so the cache tree lands at
 # the path the daemon resolves (`<XDG_CACHE_HOME>/kb/models/`).
 # Binary lives at /tmp/kb (cache-mounted target/ is gone after the RUN).

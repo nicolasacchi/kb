@@ -11,8 +11,9 @@
 #
 # Trust: triggers on `push` to main only (never pull_request / workflow_run, so
 # no fork-controlled context), reads with a read-only token, no secrets. The
-# decision script is the one at the pushed sha. Only the build job holds
-# `packages: write`, and only when the decision says promote.
+# decision script is the one at the pushed sha. Only the job that pushes the
+# finished image (image.yml) holds `packages: write`, and only when the
+# decision says promote.
 name: promote-by-tree
 
 on:

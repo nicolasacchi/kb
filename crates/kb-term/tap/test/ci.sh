@@ -15,7 +15,7 @@ if ! bun run --bun tsc --project tsconfig.json --pretty false 2>&1 | tee "$out/t
   {
     echo "ci.sh: the type check of the tap (src, test) failed, so its tests did not run."
     echo "The errors are above and in out/tsc.txt. To repeat it, in crates/kb-term/tap:"
-    echo "  bun install && bun run --bun tsc"
+    echo "  bun install --frozen-lockfile && bun run --bun tsc"
   } >&2
   exit 1
 fi

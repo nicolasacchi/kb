@@ -10,6 +10,7 @@
 use super::{load_config_or_default, resolve_config_path};
 use anyhow::{anyhow, bail, Result};
 use kb_core::embed::{model_info, models_cache_dir, SUPPORTED_MODELS};
+use kb_core::embed_digests;
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
 use std::path::{Path, PathBuf};
@@ -175,7 +176,16 @@ async fn download_model(name: &str, from: Option<&std::path::Path>) -> Result<()
     if !status.success() {
         bail!("failed to download {name} (kb-embedder exited with {status})");
     }
-    println!("✓ {name} ready at {}", cache.display());
+    // kb-embedder compared the files with the committed table and would have
+    // failed on a difference; "ready" must not read as "verified" when the
+    // table has no entry.
+    match embed_digests::pinned(name) {
+        Some(_) => println!("✓ {name} ready and verified at {}", cache.display()),
+        None => {
+            println!("✓ {name} ready at {}", cache.display());
+            println!("  {}", embed_digests::unverified_note(name));
+        }
+    }
     Ok(())
 }
 

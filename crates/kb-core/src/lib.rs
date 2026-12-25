@@ -22,6 +22,7 @@ pub mod corkboard;
 pub mod dispatch;
 pub mod docs_query;
 pub mod embed;
+pub mod embed_digests;
 pub mod embed_ipc;
 pub(crate) mod eml_text;
 pub mod enrich;

@@ -54,8 +54,9 @@ docker run -d --name kb --network host \
 host networking puts it on the host's loopback, so it stays loopback-first,
 needs no token, and passes the `Host` guard. Do not reach for
 `KB_ALLOW_NO_AUTH` to make a port publish work. On Docker Desktop, or to
-publish a port, bind a non-loopback address with a token instead: see
-[Going beyond loopback](#going-beyond-loopback).)
+publish a port, bind a non-loopback address inside the container with a token
+and publish it as `-p 127.0.0.1:4000:4000`. For access from other machines, put
+a reverse proxy in front: see [Going beyond loopback](#going-beyond-loopback).)
 
 (The config volume is writable here so `kb add` — next step — can create
 `kb.toml` inside it; [self-host.md](self-host.md)'s production recipe

@@ -25,6 +25,10 @@
 # This partly reverses the v0.44 A15-3/A15-4 ruling that the SPA is baked into
 # the image from the SAME commit as the daemon. It is allowed for hotfixes ONLY,
 # because the gates above pin the daemon to the commit the SPA was cut from.
+#
+# TWO JOBS: `overlay` runs the gates and the npm build with a read-only token;
+# `publish` holds the package grant and builds nothing. It pulls the base image
+# first, so that the push sends the one new layer and not the whole image again.
 name: spa-hotfix
 
 on:
@@ -59,12 +63,16 @@ jobs:
     permissions:
       actions: read
       contents: read
-      packages: write
+    outputs:
+      base: ${{ steps.build.outputs.base }}
+      ref: ${{ steps.build.outputs.ref }}
+      sum: ${{ steps.build.outputs.sum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
       - name: Validate inputs, ci verdict, ancestry and path allowlist
         id: gate
@@ -111,53 +119,82 @@ jobs:
             echo "version=${VERSION#v}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver: docker-container
-
-      - name: Log in to ghcr.io
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve image name
-        id: img
+      - name: Build + save the overlay
+        # The runner's own Docker builds it: a separate builder would be an
+        # image pulled by a movable tag. The base is read without a login, the
+        # package is public.
+        id: build
         env:
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          echo "image=ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
-      - name: Require the base image on ghcr
-        env:
-          IMAGE: ${{ steps.img.outputs.image }}
           BASE_TAG: ${{ inputs.base_tag }}
-        run: |
-          set -euo pipefail
-          docker buildx imagetools inspect "${IMAGE}:${BASE_TAG}" >/dev/null \
-            || { echo "base image ${IMAGE}:${BASE_TAG} not found on ghcr" >&2; exit 1; }
-
-      - name: Build + push the overlay
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ./Dockerfile.spa-overlay
-          push: true
-          provenance: false
-          build-args: |
-            KB_BASE_IMAGE=${{ steps.img.outputs.image }}:${{ inputs.base_tag }}
-            KB_GIT_SHA=${{ steps.gate.outputs.base12 }}+spa.${{ steps.gate.outputs.head12 }}
-            KB_BUILD_VERSION=${{ steps.gate.outputs.version }}
-          tags: ${{ steps.img.outputs.image }}:spa-hotfix-${{ steps.gate.outputs.base12 }}-${{ steps.gate.outputs.head12 }}
-
-      - name: Report what was published
-        env:
-          IMAGE: ${{ steps.img.outputs.image }}
           BASE12: ${{ steps.gate.outputs.base12 }}
           HEAD12: ${{ steps.gate.outputs.head12 }}
+          VERSION: ${{ steps.gate.outputs.version }}
         run: |
           set -euo pipefail
-          echo "pushed ${IMAGE}:spa-hotfix-${BASE12}-${HEAD12} (base main-${BASE12} + SPA from ${HEAD12})" >> "$GITHUB_STEP_SUMMARY"
+          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          base="${image}:${BASE_TAG}"
+          ref="${image}:spa-hotfix-${BASE12}-${HEAD12}"
+          docker buildx imagetools inspect "$base" >/dev/null \
+            || { echo "base image ${base} not found on ghcr" >&2; exit 1; }
+          docker build --provenance=false \
+            -f Dockerfile.spa-overlay \
+            --build-arg KB_BASE_IMAGE="$base" \
+            --build-arg KB_GIT_SHA="${BASE12}+spa.${HEAD12}" \
+            --build-arg KB_BUILD_VERSION="$VERSION" \
+            -t "$ref" \
+            .
+          mkdir -p "$RUNNER_TEMP/image"
+          docker save -o "$RUNNER_TEMP/image/image.tar" "$ref"
+          sum="$(sha256sum "$RUNNER_TEMP/image/image.tar" | cut -d' ' -f1)"
+          {
+            echo "base=${base}"
+            echo "ref=${ref}"
+            echo "sum=${sum}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the image to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spa-hotfix-image
+          path: ${{ runner.temp }}/image/image.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 3
+
+  publish:
+    name: publish SPA overlay (ghcr.io)
+    needs: overlay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    steps:
+      - name: Fetch the built image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spa-hotfix-image
+          path: image
+
+      - name: Compare it with the build job's sha256
+        env:
+          SUM: ${{ needs.overlay.outputs.sum }}
+        run: printf '%s  image/image.tar\n' "$SUM" | sha256sum -c -
+
+      - name: Push the overlay
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          BASE: ${{ needs.overlay.outputs.base }}
+          REF: ${{ needs.overlay.outputs.ref }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          # Pulled layers keep the digests they have on ghcr, so the push below
+          # finds them there. Without this every host would download the whole
+          # image again for a change of a few megabytes.
+          docker pull "$BASE"
+          docker load -i image/image.tar
+          docker push "$REF"
+          echo "pushed ${REF} (on top of ${BASE})" >> "$GITHUB_STEP_SUMMARY"

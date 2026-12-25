@@ -18,8 +18,7 @@
 #      `dist generate`) using tag/floating action refs and expects to own that
 #      file — re-pinning by hand would drift on every `dist` upgrade. This file
 #      instead mirrors ci.yml's pins and, where possible, uses the preinstalled
-#      `gh` and `docker` CLIs in `run:` steps so there are NO extra actions to
-#      pin at all (only checkout / setup-rust / rust-cache, all from ci.yml).
+#      `gh` and `docker` CLIs in `run:` steps so there are few actions to pin.
 #
 # Runners: GitHub-hosted Ubuntu, with native ubuntu-24.04-arm for arm64.
 # The binary matrix retains the Ubuntu 24.04 build floor described below.
@@ -28,6 +27,25 @@
 # Injection-safety: every `${{ … }}` expression is passed through `env:` and
 # referenced as a shell variable inside `run:` — never interpolated into a
 # command body (see the GitHub Actions workflow-injection guidance).
+#
+# ── Who may write: ONE job, and it builds nothing ────────────────────────────
+# The build jobs (`binaries`, `images`) run every build script, proc-macro and
+# npm tool of the dependency tree. They hold `contents: read`, keep no checkout
+# credential and hand their files over as workflow artefacts plus the sha256
+# values as job outputs. `publish` holds every write grant and the OIDC
+# identity; it checks out nothing and compiles nothing, compares each file with
+# those sha256 values, then attests and uploads. This does not stop a bad
+# dependency from altering the binary it is compiled into; it keeps it away
+# from the token that writes releases and from the signing identity.
+#
+# Nothing here restores a cache: an Actions cache is written by ordinary CI
+# jobs, and a restored binary would be signed without having been built here.
+# What is downloaded ready-made and ends up inside an archive (the Bun runtime
+# in kb-tap) or decides what gets built (the tmux source) is compared with a
+# sha256 committed in the script that fetches it.
+#
+# scripts/ci/selfcheck.py asserts these rules, the first two for every workflow
+# that publishes something (image.yml, spa-hotfix.yml).
 #
 # ── What a `v*` tag ships: ALL THREE halves ──────────────────────────────────
 # One tag, three shipping surfaces, from this one file:
@@ -43,6 +61,10 @@
 # + crates/kb-code-cli) and kb-lip its standalone opt-in LSP->HTTP adapter
 # (crates/kb-lip) — a separate daemon that ships from the same repo and the
 # same tag, never a subcommand of `kb`.
+#
+# `:latest` moves only when a tag push publishes the highest stable version; a
+# release candidate (`v1.2-rc1`), an older line and a manual run push `:<ver>`
+# at most (scripts/ci/release-plan.sh holds the rule).
 #
 # A third archive, `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` (x86_64 Linux
 # only), ships the host-side kb-term runner, client, compiled tap and the pinned
@@ -63,14 +85,17 @@
 # attestation (actions/attest-build-provenance). `gh attestation verify` is
 # documented in docs/packaging.md and run by install.sh when gh is available.
 #
-# Manual runs: `workflow_dispatch` with dry_run exercises ONLY the verify-ci
-# gate (no release, no uploads, no pushes).
+# Draft first: the release stays a draft until every file is attached, so
+# nobody can install a version whose files do not exist yet. A run for an
+# already published release refuses, because users may have verified its files.
 #
-# STATUS: the v0.43 tag (run 34126444096) exercised release creation, asset
-# upload, the ubuntu-24.04-arm leg and the ghcr push on GitHub-hosted runners.
-# The attestation steps and the share/ packing are first exercised by the
-# v0.44 tag. The channels-exist job after the pushes turns the run red if a
-# documented channel does not resolve anonymously.
+# Manual runs: `workflow_dispatch` with dry_run (the default) exercises ONLY
+# the verify-ci gate and the plan (no build, no release, no uploads, no
+# pushes). With dry_run=false on a `v*` tag it rebuilds that tag; replacing the
+# files of a published release also needs overwrite_published=true.
+#
+# The channels-exist job after the publish turns the run red if a documented
+# channel does not resolve anonymously.
 
 name: release
 
@@ -80,13 +105,17 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Only run the verify-ci gate (no release is created or published)"
+        description: "Only run the verify-ci gate and the plan (nothing is built, created or published)"
         type: boolean
         default: true
       sha:
         description: "Commit to check (default: the dispatched ref's head)"
         type: string
         default: ""
+      overwrite_published:
+        description: "Replace the files of an already published release (needs dry_run=false and a v* tag as the ref)"
+        type: boolean
+        default: false
 
 # Least privilege by default; jobs widen as needed.
 # Least privilege: nothing by default; every job below declares its own grants
@@ -146,55 +175,76 @@ jobs:
           fi
           echo "ci.yml has $n successful push run(s) on main or release/* for $SHA"
 
-  # ── 1. Ensure a GitHub Release exists for the tag ──────────────────────────
-  create-release:
-    name: create release
+  # ── 1. What may this run publish? ──────────────────────────────────────────
+  plan:
+    name: plan (what this run may publish)
     needs: verify-ci
-    if: github.event_name == 'push' && !inputs.dry_run
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      notes_file: ${{ steps.plan.outputs.notes_file }}
+      image: ${{ steps.plan.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Ensure the release exists
+      - name: Decide from the event and the tag
+        id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CHECKED_SHA: ${{ inputs.sha || github.sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists — reusing"
-          elif [ -f "packaging/release-notes/${TAG}.md" ]; then
-            # A curated note (--generate-notes is thin on direct-to-main
-            # commits) wins over the generated one.
-            gh release create "$TAG" \
-              --title "kb $TAG" \
-              --notes-file "packaging/release-notes/${TAG}.md" \
-              --verify-tag
-          else
-            gh release create "$TAG" \
-              --title "kb $TAG" \
-              --generate-notes \
-              --verify-tag
-          fi
+          plan="$(scripts/ci/release-plan.sh plan)"
+          printf '%s\n' "$plan"
+          printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
-  # ── 2. Per-target release binaries (kb + kb-embedder) ──────────────────────
+      - name: Refuse a published release before building for hours
+        # This token cannot see a draft (it reads as `none`), so the publish
+        # job asks again with its own.
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}
+        run: scripts/ci/release-plan.sh state
+
+      - name: Refuse to start without a sha256 for the Bun download
+        # The build job would refuse too, after the image job has run for an
+        # hour beside it.
+        if: steps.plan.outputs.publish == 'true'
+        run: scripts/ci/fetch-bun.sh --check-pin
+
+  # ── 2. Per-target release archives (build only, no grants) ─────────────────
   binaries:
     name: binaries (${{ matrix.target }})
-    needs: create-release
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ${{ matrix.runner }}
     # 90 -> 180 when kb-code's three binaries joined this job (see the
     # SAME-JOB note above the kb-code build steps for the measured basis).
     # Still an order of magnitude under GitHub's hard 360-minute per-job cap;
-    # this job uploads release assets and gates nothing, so a generous
-    # ceiling costs nothing and a too-tight one throws away a full compile.
+    # a generous ceiling costs nothing and a too-tight one throws away a full
+    # compile.
     timeout-minutes: 180
     permissions:
-      contents: write
-      # Build-provenance attestation of the tarballs (OIDC + attestations API).
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      # One output per leg: legs that share an output name overwrite each other.
+      sums_x86_64: ${{ steps.sums.outputs.sums_x86_64 }}
+      sums_aarch64: ${{ steps.sums.outputs.sums_aarch64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -217,12 +267,15 @@ jobs:
           # Native arm64 Linux runner (no QEMU cross-compile). Free ONLY for
           # public repos.
           # Verified by the v0.43 release run (arm runner available, ORT
-          # prebuilt found). `fail-fast: false` keeps a failure here from
-          # sinking the x64 leg.
+          # prebuilt found). `fail-fast: false` lets the x64 leg finish when
+          # this one fails, so a re-run of the failed leg is enough; publish
+          # needs both.
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free disk space (drop preinstalled SDKs)
         if: runner.os == 'Linux'
@@ -248,24 +301,6 @@ jobs:
         # rather than a 40-char SHA — kept identical here on purpose.
         uses: ./.github/actions/setup-rust
 
-      - name: Cache cargo + target
-        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          shared-key: release-${{ matrix.target }}
-          # RESTORE-ONLY, for the same reason ci.yml's lint lanes are: this
-          # workflow runs on a TAG ref, and an Actions cache is restorable
-          # only from its own ref or the default branch. The next release is
-          # a different tag, so what a release run saves here is reachable by
-          # nobody but a re-run of the very same tag -- while it still counts
-          # against the repository's 10 GB cap. Measured 2026-11-17: the v0.52.1
-          # run left two entries of ~1.8 GB each (x86_64 + aarch64), taking the
-          # repo to 12.3 GB, and LRU eviction then dropped the entries CI
-          # actually restores (the code, code-drift and code-e2e-fast families
-          # were gone, so code-test/code-drift/code-e2e ran cold). Nothing on
-          # main ever writes a `release-*` key, so restore is a cheap no-op
-          # until one exists; a release build is as cold as it was before.
-          save-if: 'false'
-
       - name: Stamp the build (one sha for the binaries AND the SPAs)
         # build.rs honours KB_BUILD_SHA; vite honours KB_GIT_SHA. Both get the
         # same value so the SPA/daemon drift banner does not fire. The tree is
@@ -280,6 +315,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Build the kb web reader (web/dist)
         working-directory: web
@@ -362,7 +398,6 @@ jobs:
         run: cargo build --release --locked -p kb-lip --bin kb-lip
 
       - name: Package archive
-        id: pkg
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -403,23 +438,15 @@ jobs:
                  kb add ~/.local/share/kb/sample-corpus --kb canon
 
           Verify this archive's provenance:
-            gh attestation verify ${PKG}.tar.gz -R nicolasacchi/kb
+            gh attestation verify ${PKG}.tar.gz -R nicolasacchi/kb \\
+              --signer-workflow nicolasacchi/kb/.github/workflows/release.yml \\
+              --source-ref refs/tags/v${VERSION}
 
           Docs: https://github.com/nicolasacchi/kb
           EOF
           tar -czf "${PKG}.tar.gz" "$PKG"
           # Checksum sidecar (install.sh consumes it).
           sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
-          echo "archive=${PKG}.tar.gz" >> "$GITHUB_OUTPUT"
-
-      - name: Upload assets to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          ARCHIVE: ${{ steps.pkg.outputs.archive }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" "$ARCHIVE" "${ARCHIVE}.sha256" --clobber
 
       - name: Package kb-code archive
         # A SECOND, independent archive — same shape as the kb one above
@@ -430,7 +457,6 @@ jobs:
         #
         # Carries `share/kb-code/web-code/dist` (v0.44 F2), like the kb
         # tarball carries `share/kb/web/dist`.
-        id: pkg_code
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -475,25 +501,14 @@ jobs:
             docker run --network host ghcr.io/nicolasacchi/kb-code:${VERSION}
 
           Verify this archive's provenance:
-            gh attestation verify ${PKG}.tar.gz -R nicolasacchi/kb
+            gh attestation verify ${PKG}.tar.gz -R nicolasacchi/kb \\
+              --signer-workflow nicolasacchi/kb/.github/workflows/release.yml \\
+              --source-ref refs/tags/v${VERSION}
 
           Docs: https://github.com/nicolasacchi/kb
           EOF
           tar -czf "${PKG}.tar.gz" "$PKG"
           sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
-          echo "archive=${PKG}.tar.gz" >> "$GITHUB_OUTPUT"
-
-      - name: Upload kb-code assets to the release
-        # Its OWN step against the SAME release, `--clobber` like the kb
-        # upload — so a re-run of this workflow replaces both archives rather
-        # than 422-ing on an existing asset name.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          ARCHIVE: ${{ steps.pkg_code.outputs.archive }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" "$ARCHIVE" "${ARCHIVE}.sha256" --clobber
 
       # ── kb-term host archive (x86_64 only) ──────────────────────────────
       # Same shape as the kb/kb-code packages above, but the pinned tmux
@@ -502,11 +517,12 @@ jobs:
       # term-int jobs in ci.yml; scripts/package-kb-term.sh does the actual
       # packaging (the same script term-int in ci.yml runs every PR, so a
       # packaging bug shows up before release day).
-      - name: Setup Bun (kb-term tap)
+      - name: Fetch the pinned Bun (kb-term tap)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
+        # `bun build --compile` copies the running Bun into kb-tap, so this
+        # download ships. The script compares it with a committed sha256 before
+        # it unpacks anything; setup-bun would only pin the version.
+        run: scripts/ci/fetch-bun.sh
 
       - name: Build kb-term (runner + client)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -520,11 +536,11 @@ jobs:
           KB_BUILD_VERSION: ${{ github.ref_name }}
         run: cargo build --release --locked -p kb-term --bins
 
-      - name: Install tap dependencies (bun, exact pins)
+      - name: Install tap dependencies (bun, from bun.lock)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           cd crates/kb-term/tap
-          bun install
+          bun install --frozen-lockfile
 
       - name: Build the kb-tap binary
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -536,30 +552,17 @@ jobs:
           bun build --compile --define "KB_TAP_VERSION=\"${GITHUB_REF_NAME#v}\"" \
             src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
 
-      - name: Runner image id (tmux cache key)
+      - name: Build the pinned tmux from its checksum-verified source
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        id: img
-        run: |
-          echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the pinned tmux binary
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tmux-3.7c
-          # The sha256 pin lives inside scripts/ci/build-tmux.sh, so
-          # hashFiles covers the tarball; the image id covers the runner's
-          # libevent and ncurses. No restore-keys: a stale image entry is
-          # a wrong-lib entry.
-          key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
-
-      - name: Build the pinned tmux (or reuse the cache)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        # Without KB_TMUX_REBUILD the script accepts a binary that is already
+        # in place and prints the right version, which proves nothing about
+        # the source the archive's VERSIONS file names.
+        env:
+          KB_TMUX_REBUILD: "1"
         run: scripts/ci/build-tmux.sh
 
       - name: Package kb-term archive
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        id: pkg_term
         env:
           TARGET: ${{ matrix.target }}
           KB_TERMD_BIN: target/release/kb-termd
@@ -574,34 +577,41 @@ jobs:
           export KB_BUN_VERSION="$(cat crates/kb-term/tap/.bun-version)"
           export KB_TMUX_SRC_SHA256="$(sed -n 's/^TMUX_SHA256="\(.*\)"/\1/p' scripts/ci/build-tmux.sh | head -n1)"
           scripts/package-kb-term.sh
-          # package-kb-term.sh writes archive=<name> to GITHUB_OUTPUT.
 
-      - name: Upload kb-term assets to the release
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - name: Collect the release files and their sha256 values
+        id: sums
+        # Archives and checksum sidecars, nothing else. The values leave as a
+        # job output, a channel separate from the files themselves.
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          ARCHIVE: ${{ steps.pkg_term.outputs.archive }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" "$ARCHIVE" "${ARCHIVE}.sha256" --clobber
+          mkdir release-out
+          mv kb-*.tar.gz kb-*.tar.gz.sha256 release-out/
+          {
+            echo "sums_${TARGET%%-*}<<KB_SUMS_END"
+            ( cd release-out && sha256sum -- * )
+            echo "KB_SUMS_END"
+          } | tee -a "$GITHUB_OUTPUT"
 
-      - name: Attest build provenance (all tarballs)
-        # SHA-pinned like every other action here:
-        #   gh api repos/actions/attest-build-provenance/git/ref/tags/v4.2.2
-        #     -> 4d101475d8b20a2381f78447822ac1eab6504dd8 (commit)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Hand the files to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
-            kb-*.tar.gz
+          name: release-${{ matrix.target }}
+          path: release-out/*
+          if-no-files-found: error
+          # A re-run of this leg replaces what its earlier attempt uploaded.
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
 
-  # ── 3. Container images → ghcr.io ──────────────────────────────────────────
-  ghcr:
-    name: ghcr images (kb + kb-code)
-    needs: verify-ci
-    if: github.event_name == 'push' && !inputs.dry_run
+  # ── 3. Container images (build only, no grants) ────────────────────────────
+  images:
+    name: images (kb + kb-code)
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    # Independent of `binaries` — builds the existing repo-root Dockerfile,
+    # Runs beside `binaries` — builds the existing repo-root Dockerfile,
     # BOTH of its runtime targets: `kb-code-runtime` and the default (last)
     # `runtime` stage, which is kb's. Same pair, same Dockerfile and same
     # plain-docker shape build-image.yml publishes on every green main.
@@ -611,17 +621,17 @@ jobs:
     # (v0.40.2 / v0.41 / v0.42); kb-code adds one more cargo invocation on top
     # of the SHARED `workspace` stage. 330 is build-image.yml's own budget for
     # exactly this two-image build, and stays under GitHub's hard 360-minute
-    # per-job cap. This job publishes artifacts and gates nothing, so a
-    # generous ceiling costs nothing and a tight one discards hours of compute.
+    # per-job cap. A generous ceiling costs nothing and a tight one discards
+    # hours of compute.
     timeout-minutes: 330
     permissions:
       contents: read
-      packages: write
-      # Image provenance attestation, pushed to the registry beside the image.
-      id-token: write
-      attestations: write
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Free disk space (drop preinstalled SDKs)
         # The kb image is ~1.7 GB (bakes in the ~1.34 GB bge-large model) on
@@ -638,168 +648,298 @@ jobs:
           docker image prune -af || true
           df -h /
 
-      - name: Log in to ghcr.io
-        # Preinstalled docker CLI + the job's GITHUB_TOKEN — no third-party
-        # login action to pin. packages:write above grants the push. Both values
-        # arrive via env (never interpolated into the command body).
+      # ORDER: kb-code first, then kb — build-image.yml's ordering. kb-code's
+      # build produces the shared `workspace` stage (fetched dep graph +
+      # sources) that kb's build then reuses from the local build cache.
+      #
+      # The tar files go to RUNNER_TEMP, never the workspace: the workspace is
+      # the build context of the second image.
+      - name: Build + save the kb-code image
+        # `--target kb-code-runtime`: the Dockerfile's LAST stage is kb's
+        # `runtime` on purpose (a bare `docker build` must keep shipping kb),
+        # so kb-code is only ever reachable by explicit target.
+        # Same KB_GIT_SHA + KB_BUILD_VERSION build args as kb below — the
+        # `.dockerignore` drops `.git`, so neither builder stage can probe
+        # the sha or the version itself.
+        env:
+          CODE_IMAGE: ${{ needs.plan.outputs.image }}-code
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --short HEAD)"
+          mkdir -p "$RUNNER_TEMP/images"
+          docker build \
+            --target kb-code-runtime \
+            --build-arg KB_GIT_SHA="$sha" \
+            --build-arg KB_BUILD_VERSION="$VERSION" \
+            -t "${CODE_IMAGE}:${VERSION}" \
+            .
+          docker save -o "$RUNNER_TEMP/images/kb-code.tar" "${CODE_IMAGE}:${VERSION}"
+          # The saved copy is what ships; the local one is dead weight in front
+          # of kb's much larger build. `docker image rm` on that one tag, NOT a
+          # `docker image prune -af` or `docker builder prune`: both would drop
+          # base images or the build cache kb's build reuses.
+          docker image rm "${CODE_IMAGE}:${VERSION}" || true
+          # A full runner surfaces as a SIGBUS'd linker or an opaque BuildKit
+          # error, never a clean ENOSPC, so record the headroom here.
+          df -h /
+
+      - name: Build + save the kb image
+        # No `--target`: the Dockerfile's last stage IS kb's runtime.
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --short HEAD)"
+          docker build \
+            --build-arg KB_GIT_SHA="$sha" \
+            --build-arg KB_BUILD_VERSION="$VERSION" \
+            -t "${IMAGE}:${VERSION}" \
+            .
+          docker save -o "$RUNNER_TEMP/images/kb.tar" "${IMAGE}:${VERSION}"
+          df -h /
+
+      - name: Record the sha256 values of the saved images
+        id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<KB_SUMS_END"
+            ( cd "$RUNNER_TEMP/images" && sha256sum -- * )
+            echo "KB_SUMS_END"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the images to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-images
+          path: ${{ runner.temp }}/images/*.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 7
+
+  # ── 4. Publish: the one job with write grants ──────────────────────────────
+  # No checkout, no compiler, no package manager (scripts/ci/selfcheck.py
+  # fails the file otherwise). Every step up to the last leaves the release a
+  # draft, so "re-run failed jobs" resumes a run that broke half way.
+  publish:
+    name: publish (release files + images)
+    needs: [plan, binaries, images]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      # Download this run's artefacts.
+      actions: read
+      # Create, fill and publish the release.
+      contents: write
+      # Push the images.
+      packages: write
+      # Build-provenance attestation (OIDC + attestations API).
+      id-token: write
+      attestations: write
+    env:
+      REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      REF_NAME: ${{ github.ref_name }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      IMAGE: ${{ needs.plan.outputs.image }}
+    steps:
+      - name: Download the built files
+        # The preinstalled gh, so there is no further action to pin.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            gh run download "$GITHUB_RUN_ID" -R "$REPO" -n "release-${target}" -D dist
+          done
+          gh run download "$GITHUB_RUN_ID" -R "$REPO" -n release-images -D images
+          df -h /
+
+      - name: Check every file against the build jobs' sha256 values
+        env:
+          SUMS_X86_64: ${{ needs.binaries.outputs.sums_x86_64 }}
+          SUMS_AARCH64: ${{ needs.binaries.outputs.sums_aarch64 }}
+          SUMS_IMAGES: ${{ needs.images.outputs.sums }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # Same files, same bytes: a file no build job reported is as fatal
+          # as one whose content differs.
+          check() { # $1 directory   $2... sha256sum lines
+            dir="$1"; shift
+            printf '%s\n' "$@" | sed '/^$/d' | sort -k2 > want.txt
+            ( cd "$dir" && sha256sum -- * ) | sort -k2 > got.txt
+            diff -u want.txt got.txt || {
+              echo "${dir}/ does not match the sha256 values of the build jobs" >&2
+              exit 1
+            }
+          }
+          check dist "$SUMS_X86_64" "$SUMS_AARCH64"
+          check images "$SUMS_IMAGES"
+          # The full asset list of a release. A missing archive must stop the
+          # publish, not ship a release without it.
+          x=x86_64-unknown-linux-gnu; a=aarch64-unknown-linux-gnu
+          for name in "kb-${VERSION}-${x}" "kb-${VERSION}-${a}" \
+                      "kb-code-${VERSION}-${x}" "kb-code-${VERSION}-${a}" \
+                      "kb-term-${VERSION}-${x}"; do
+            printf '%s\n' "${name}.tar.gz" "${name}.tar.gz.sha256"
+          done | sort > names.txt
+          ( cd dist && printf '%s\n' * ) | sort | diff -u names.txt -
+          ( cd dist && sha256sum -c -- *.sha256 )
+
+      - name: Fetch the publishing rules and the release note
+        # Two text files of the tagged commit through the API: a checkout
+        # would put the whole build tree beside these grants.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES_FILE: ${{ needs.plan.outputs.notes_file }}
+        run: |
+          set -euo pipefail
+          raw() {
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/${REPO}/contents/$1?ref=${GITHUB_SHA}"
+          }
+          raw scripts/ci/release-plan.sh > release-plan.sh
+          if [ -n "$NOTES_FILE" ]; then raw "$NOTES_FILE" > notes.md; fi
+
+      - name: Open a draft release (or stop at a published one)
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          state="$(bash release-plan.sh state)"
+          echo "release ${REF_NAME}: ${state}"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          if [ "$state" = none ]; then
+            args=(--draft --verify-tag --title "kb ${REF_NAME}")
+            if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
+            # A curated note (--generate-notes is thin on direct-to-main
+            # commits) wins over the generated one.
+            if [ -f notes.md ]; then args+=(--notes-file notes.md); else args+=(--generate-notes); fi
+            gh release create "$REF_NAME" -R "$REPO" "${args[@]}"
+          fi
+
+      - name: Attest build provenance (all tarballs)
+        # SHA-pinned like every other action here:
+        #   gh api repos/actions/attest-build-provenance/git/ref/tags/v4.2.2
+        #     -> 4d101475d8b20a2381f78447822ac1eab6504dd8 (commit)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/kb-*.tar.gz
+
+      - name: Attach the files
+        # --clobber is safe here: the step above stopped unless the release is
+        # a draft or the run was told to overwrite a published one.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          gh release upload "$REF_NAME" -R "$REPO" dist/* --clobber
+          gh release view "$REF_NAME" -R "$REPO" --json assets --jq '.assets[].name' | sort > attached.txt
+          missing="$(comm -23 names.txt attached.txt)"
+          if [ -n "$missing" ]; then
+            printf 'missing on the release:\n%s\n' "$missing" >&2
+            exit 1
+          fi
+
+      - name: Push the version tag of both images
+        id: push
+        # kb-code first: the small image. Both values arrive via env, never
+        # interpolated into the command body. The first push of a NEW package
+        # may create it private; channels-exist reports that.
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
         run: |
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-
-      - name: Resolve image names + version
-        # One place derives all three values the two build steps share, so the
-        # kb and kb-code tags can never be computed from different inputs.
-        # `<image>-code` is the SAME derivation build-image.yml uses for the
-        # sibling package (ghcr.io/nicolasacchi/kb -> …/kb-code). Both
-        # expression values arrive via `env:` and are referenced as shell
-        # variables — never interpolated into the command body.
-        id: img
-        env:
-          REF_NAME: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          IMAGE="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-          {
-            echo "image=${IMAGE}"
-            echo "code_image=${IMAGE}-code"
-            echo "version=${REF_NAME#v}"
-            echo "sha=$(git rev-parse --short HEAD)"
-          } >> "$GITHUB_OUTPUT"
-
-      # ORDER: kb-code first, then kb — build-image.yml's ordering, for its
-      # reasons. kb-code-runtime is the SMALL image (no embedder, no ONNX
-      # Runtime, no 1.34 GB model), so it reaches ghcr.io roughly an hour
-      # sooner this way, and its build produces the shared `workspace` stage
-      # (fetched dep graph + sources) that kb's build then reuses from the
-      # local build cache instead of redoing.
-      - name: Build + push kb-code image
-        id: build_code
-        # `--target kb-code-runtime`: the Dockerfile's LAST stage is kb's
-        # `runtime` on purpose (a bare `docker build` must keep shipping kb),
-        # so kb-code is only ever reachable by explicit target.
-        # Same KB_GIT_SHA + KB_BUILD_VERSION build args as kb below — the
-        # `.dockerignore` drops `.git`, so neither builder stage can probe
-        # the sha or the version itself. KB_BUILD_VERSION is the tag this
-        # job already resolved (`steps.img.outputs.version`, v-stripped);
-        # the sha step above is unchanged.
-        # TODO(verify-after-public): the first push creates a SECOND package,
-        # `kb-code`, which may also land PRIVATE — set it public alongside `kb`
-        # in the repo's Packages settings if `docker pull` should be open.
-        env:
-          CODE_IMAGE: ${{ steps.img.outputs.code_image }}
-          VERSION: ${{ steps.img.outputs.version }}
-          SHA: ${{ steps.img.outputs.sha }}
-        run: |
-          set -euo pipefail
-          docker build \
-            --target kb-code-runtime \
-            --build-arg KB_GIT_SHA="$SHA" \
-            --build-arg KB_BUILD_VERSION="$VERSION" \
-            -t "${CODE_IMAGE}:${VERSION}" \
-            -t "${CODE_IMAGE}:latest" \
-            .
-          docker push "${CODE_IMAGE}:${VERSION}"
-          docker push "${CODE_IMAGE}:latest"
-          # Digest for the provenance attestation below (the local copy is
-          # removed before kb's build).
-          echo "code_digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${CODE_IMAGE}:${VERSION}" | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
-
-      - name: Reclaim disk between the two image builds
-        # The kb-code image is already ON ghcr at this point, so its local
-        # copy is dead weight in front of kb's much larger build. Honest about
-        # the size: kb-code-runtime is the small one (~116 MB compressed), so
-        # this frees a few hundred MB — the real headroom comes from the
-        # widened up-front reclaim above. The step earns its place mainly as
-        # the `df -h /` CHECKPOINT between the two builds: a full runner
-        # surfaces as a SIGBUS'd linker or an opaque BuildKit error, never a
-        # clean ENOSPC, so a recorded free-space figure here is what makes the
-        # next failure diagnosable.
-        #
-        # `docker image rm` on the two tags we just pushed, NOT a blanket
-        # `docker image prune -af`: a blanket -a prune would also drop the base
-        # images kb-code's build pulled (rust:1.96-trixie, node:22-*,
-        # debian:trixie-slim — all four shared with kb's build), forcing a
-        # re-pull, and it edges closer to the BuildKit cache than this job can
-        # afford. That cache is load-bearing: kb's build reuses the shared
-        # `workspace` stage kb-code's build just produced, and losing it means
-        # a full re-fetch + re-compile of the dep graph. Never `docker builder
-        # prune` here.
-        env:
-          CODE_IMAGE: ${{ steps.img.outputs.code_image }}
-          VERSION: ${{ steps.img.outputs.version }}
-        run: |
-          set -euo pipefail
-          docker image rm "${CODE_IMAGE}:${VERSION}" "${CODE_IMAGE}:latest" || true
-          df -h /
-
-      - name: Build + push kb image
-        id: build_kb
-        # No `--target`: the Dockerfile's last stage IS kb's runtime.
-        # Tags: :<version> and :latest, unchanged from before kb-code was
-        # added to this job.
-        # TODO(verify-after-public): ghcr push needs GitHub Packages enabled for
-        # the repo; the first push may create the package as PRIVATE — set it
-        # public in the repo's Packages settings if `docker pull` should be open.
-        env:
-          IMAGE: ${{ steps.img.outputs.image }}
-          VERSION: ${{ steps.img.outputs.version }}
-          SHA: ${{ steps.img.outputs.sha }}
-        run: |
-          set -euo pipefail
-          docker build \
-            --build-arg KB_GIT_SHA="$SHA" \
-            --build-arg KB_BUILD_VERSION="$VERSION" \
-            -t "${IMAGE}:${VERSION}" \
-            -t "${IMAGE}:latest" \
-            .
-          docker push "${IMAGE}:${VERSION}"
-          docker push "${IMAGE}:latest"
-          echo "digest=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${VERSION}" | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
+          push() { # $1 saved image   $2 image name   $3 name of the digest output
+            docker load -i "$1"
+            rm -f "$1"
+            docker push "$2:${VERSION}"
+            digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$2:${VERSION}" | sed 's/.*@//')"
+            [[ "$digest" == sha256:* ]] || { echo "no digest for $2:${VERSION}" >&2; exit 1; }
+            echo "$3=${digest}" >> "$GITHUB_OUTPUT"
+          }
+          push images/kb-code.tar "${IMAGE}-code" code_digest
+          push images/kb.tar "$IMAGE" kb_digest
 
       - name: Attest kb image provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ steps.img.outputs.image }}
-          subject-digest: ${{ steps.build_kb.outputs.digest }}
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.kb_digest }}
           push-to-registry: true
 
       - name: Attest kb-code image provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ steps.img.outputs.code_image }}
-          subject-digest: ${{ steps.build_code.outputs.code_digest }}
+          subject-name: ${{ needs.plan.outputs.image }}-code
+          subject-digest: ${{ steps.push.outputs.code_digest }}
           push-to-registry: true
 
-      - name: Report what was published
+      - name: Move latest (the highest stable version, on a tag push, only)
+        id: latest
+        # Decided now, not in the plan job: a failed publish may be re-run
+        # after a newer version is out.
         env:
-          IMAGE: ${{ steps.img.outputs.image }}
-          CODE_IMAGE: ${{ steps.img.outputs.code_image }}
-          VERSION: ${{ steps.img.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh api --paginate "repos/${REPO}/git/matching-refs/tags/v" --jq '.[].ref' > refs.txt
+          latest="$(bash release-plan.sh latest < refs.txt)"
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+          if [ "$latest" = true ]; then
+            for image in "${IMAGE}-code" "$IMAGE"; do
+              docker tag "${image}:${VERSION}" "${image}:latest"
+              docker push "${image}:latest"
+            done
+          else
+            echo "latest stays where it is"
+          fi
+
+      - name: Publish the draft
+        # LAST: from here on the files are public and a re-run refuses.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.release.outputs.state }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          LATEST: ${{ steps.latest.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if [ "$STATE" != published ]; then
+            gh release edit "$REF_NAME" -R "$REPO" --draft=false \
+              --prerelease="$PRERELEASE" --latest="$LATEST"
+          fi
           {
-            echo "pushed ${CODE_IMAGE}:${VERSION} + :latest"
-            echo "pushed ${IMAGE}:${VERSION} + :latest"
+            echo "release ${REF_NAME} (was: ${STATE}), prerelease=${PRERELEASE}, latest=${LATEST}"
+            echo "pushed ${IMAGE}-code:${VERSION} and ${IMAGE}:${VERSION}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ── 4. The documented channels must resolve for a stranger ─────────────────
+  # ── 5. The documented channels must resolve for a stranger ─────────────────
   # Anonymous probe of :latest and :<this version> for both packages plus the
-  # latest-release lookup install.sh performs. Runs after BOTH publishing jobs;
-  # red here means a channel the README advertises is dead.
+  # latest-release lookup install.sh performs. Red here means a channel the
+  # README advertises is dead.
   channels-exist:
     name: channels exist (anonymous)
-    needs: [binaries, ghcr]
-    if: github.event_name == 'push' && !inputs.dry_run
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Probe ghcr + the latest-release lookup
         env:
           REPO: ${{ github.repository }}

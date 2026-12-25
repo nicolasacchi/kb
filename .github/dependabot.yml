@@ -70,6 +70,11 @@ updates:
       # dependency bump.
       - dependency-name: "fastembed"
         update-types: ["version-update:semver-major"]
+      # hf-hub is fastembed's download client, and kb-core names it only to
+      # fetch pinned model revisions into the same cache. It moves when
+      # fastembed moves it; alone it would be a second copy in the graph.
+      - dependency-name: "hf-hub"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: npm
     directory: "/web"
@@ -175,6 +180,22 @@ updates:
       # /web entry. Minor/patch still flow.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+
+  # kb-tap: installed and compiled with Bun, from bun.lock.
+  - package-ecosystem: bun
+    directory: "/crates/kb-term/tap"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      tap-minor-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Both type packages describe the runtime, not a library: @types/bun
+      # follows .bun-version, @types/node the Node release that Bun implements
+      # (see tsconfig.json). They move together with the Bun pin, by hand.
+      - dependency-name: "@types/bun"
+      - dependency-name: "@types/node"
 
   # The Dockerfile base images (rust, node, debian) are pinned by digest, so
   # nothing moves them except a human; without this entry they rot silently

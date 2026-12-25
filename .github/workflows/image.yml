@@ -1,0 +1,244 @@
+# Builds ONE container image of a commit that already passed ci and pushes it to
+# ghcr.io. Called by build-image.yml, once per image; it decides nothing about
+# WHICH commit may be imaged, that gate is build-image.yml's `if:`.
+#
+# WHY TWO JOBS. The build runs every build script, proc-macro and npm tool of
+# the dependency tree, so its job has a read-only token and keeps no checkout
+# credential. `publish` holds `packages: write`; it checks out nothing and
+# builds nothing. It takes the saved image, compares it with the sha256 the
+# build job reported and pushes it. release.yml works the same way, and
+# scripts/ci/selfcheck.py holds every publishing workflow to that rule.
+#
+# The runner's own Docker does the build. A buildx container builder would be
+# one more image, pulled by a movable tag, that can change what is built.
+#
+# No layer cache on purpose: a cache of a full Rust release build is many GB
+# against the repository's 10 GB Actions-cache cap, which ci.yml's rust-cache
+# entries already live inside. Buying warm image builds by evicting every pull
+# request's compile cache is the wrong trade. It would also let another job
+# decide what goes into a published image.
+name: image
+
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: "Name of the image in job names and artefacts (kb, kb-code)"
+        type: string
+        required: true
+      target:
+        description: "Dockerfile stage to build"
+        type: string
+        required: true
+      suffix:
+        description: "Appended to the ghcr package name ('' or '-code')"
+        type: string
+        required: true
+      sha:
+        description: "Full sha of the commit to image"
+        type: string
+        required: true
+      branch:
+        description: "Branch the commit was pushed to: main, or a hotfix/** branch"
+        type: string
+        required: true
+      promoted_from:
+        description: "Label text of a tree-equivalence promotion; empty = normal path"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# `shell: bash` is GitHub's `bash --noprofile --norc -eo pipefail {0}`; the
+# implicit default (`bash -e {0}`) has NO pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    # Every run starts cold: it compiles the release graph at
+    # CARGO_BUILD_JOBS=2 and, for kb, downloads the 1.34 GB model. A tight
+    # limit would throw away hours of compute.
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.img.outputs.ref }}
+      # Empty when the image was already there: nothing to publish then.
+      sum: ${{ steps.build.outputs.sum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          # describe (below) needs tags and ancestry. Depth 1 would fall
+          # back to a raw sha.
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve image name + tag
+        # TAG SHAPE: main-<sha12> (or hotfix-<sha12> from a hotfix/** branch)
+        # only — no moving `main-latest`. A deployment resolves
+        # `ghcr.io/nicolasacchi/kb:main-$SHA`, never `:latest`, so a moving tag
+        # has no consumer. It would also be non-atomic across TWO images: a
+        # reader pulling both between the two pushes gets a kb/kb-code pair
+        # built from DIFFERENT commits. sha12 matches
+        # `git rev-parse --short=12`, so a checkout can ask for exactly the
+        # image built from the commit it has. Deliberately distinct from
+        # release.yml's :<version>/:latest tags, so continuous main builds
+        # never shadow a real versioned release.
+        #
+        # The sha is the caller's input, NEVER `git rev-parse` / GITHUB_SHA:
+        # see the note in build-image.yml.
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          BRANCH: ${{ inputs.branch }}
+          SUFFIX: ${{ inputs.suffix }}
+        run: |
+          set -euo pipefail
+          # BPH-A3: tag prefix by branch. main -> main-<sha12>; a hotfix/**
+          # branch -> hotfix-<sha12>. Only these two prefixes exist; the `if:`
+          # of build-image.yml admits no other branch. ghcr-gc never deletes
+          # hotfix-*.
+          if [ "$BRANCH" = main ]; then tagp=main; else tagp=hotfix; fi
+          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')${SUFFIX}"
+          sha12="${SHA:0:12}"
+          # Same filter kb-buildstamp's build.rs uses (`--match v[0-9]*`) so
+          # a kb-code-* tag cannot hijack the stamp. `--always` keeps a
+          # tag-less checkout non-empty. Strip one leading v; build.rs does
+          # the same, and identity.version is conventionally bare.
+          version="$(git describe --tags --match 'v[0-9]*' --always --dirty)"
+          {
+            echo "ref=${image}:${tagp}-${sha12}"
+            echo "sha=${sha12}"
+            echo "version=${version#v}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Skip if this image is already published
+        # BPH-A5: a promoted main-<sha12> exists before main's own ci finishes;
+        # the later green-push build of the same sha must not rebuild or
+        # retag it (the promoted one carries the provenance label). Read
+        # without a login: the packages are public.
+        id: exists
+        env:
+          REF: ${{ steps.img.outputs.ref }}
+        run: |
+          if docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "$REF already published; not rebuilding" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk space (drop preinstalled SDKs)
+        if: steps.exists.outputs.present != 'true'
+        # This job builds the whole lance/datafusion graph, bakes in the
+        # ~1.34 GB embedding model (kb only), keeps its image layers and writes
+        # the image once more as a file. A full disk shows up as a SIGBUS'd
+        # linker or an opaque BuildKit failure, not as a clean ENOSPC. Reclaim
+        # ~20 GB of preinstalled toolchains nothing here uses, plus the
+        # preloaded container images. Inline on purpose — no third-party
+        # action to pin/trust. Best-effort: missing dirs are ignored.
+        # If this ever still runs dry, the next lever is relocating docker's
+        # data root onto the runner's larger /mnt volume.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
+                      /usr/local/share/boost || true
+          docker image prune -af || true
+          df -h /
+
+      - name: Build + save the image
+        # The Dockerfile takes KB_GIT_SHA and KB_BUILD_VERSION as build args
+        # because its .dockerignore drops .git — it cannot probe either itself,
+        # and both are required (no "unknown" default). It also already carries
+        # the OCI labels, including org.opencontainers.image.source, which is
+        # what links each ghcr package back to this repository.
+        #
+        # --provenance=false: an attestation would turn each push into an image
+        # index with extra unknown/unknown manifests, which is noise for these
+        # two packages (ghcr-gc.yml prunes by version).
+        if: steps.exists.outputs.present != 'true'
+        id: build
+        env:
+          REF: ${{ steps.img.outputs.ref }}
+          SHA12: ${{ steps.img.outputs.sha }}
+          VERSION: ${{ steps.img.outputs.version }}
+          TARGET: ${{ inputs.target }}
+          PROMOTED_FROM: ${{ inputs.promoted_from }}
+        run: |
+          set -euo pipefail
+          labels=()
+          # BPH-A5: a promoted image says so, in a label a deploy can read.
+          if [ -n "$PROMOTED_FROM" ]; then
+            labels=(--label "io.kb.promoted-from=${PROMOTED_FROM}")
+          fi
+          docker build --provenance=false \
+            --target "$TARGET" \
+            --build-arg KB_GIT_SHA="$SHA12" \
+            --build-arg KB_BUILD_VERSION="$VERSION" \
+            "${labels[@]}" \
+            -t "$REF" \
+            .
+          # RUNNER_TEMP, not the workspace: the workspace is the build context.
+          mkdir -p "$RUNNER_TEMP/image"
+          docker save -o "$RUNNER_TEMP/image/image.tar" "$REF"
+          df -h /
+          sum="$(sha256sum "$RUNNER_TEMP/image/image.tar" | cut -d' ' -f1)"
+          echo "sum=${sum}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the image to the publish job
+        if: steps.exists.outputs.present != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ inputs.label }}
+          path: ${{ runner.temp }}/image/image.tar
+          if-no-files-found: error
+          # A re-run of this job replaces what its earlier attempt uploaded.
+          overwrite: true
+          compression-level: 1
+          retention-days: 3
+
+  publish:
+    name: publish
+    needs: build
+    if: needs.build.outputs.sum != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      packages: write
+    steps:
+      - name: Fetch the built image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ inputs.label }}
+          path: image
+
+      - name: Compare it with the build job's sha256
+        env:
+          SUM: ${{ needs.build.outputs.sum }}
+        run: printf '%s  image/image.tar\n' "$SUM" | sha256sum -c -
+
+      - name: Push the image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          REF: ${{ needs.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          # The build took an hour: a promotion of the same commit may have
+          # pushed this tag meanwhile, and a published tag is never replaced.
+          if docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
+            echo "$REF was published meanwhile; not replaced" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker load -i image/image.tar
+          docker push "$REF"
+          echo "pushed ${REF}" >> "$GITHUB_STEP_SUMMARY"

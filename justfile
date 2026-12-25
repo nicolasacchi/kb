@@ -108,6 +108,9 @@ ci-selfcheck:
     scripts/ci/wire-gates-selftest.sh
     scripts/ci/no-cloud-stack-selftest.sh
     scripts/ci/ort-isolated-selftest.sh
+    scripts/ci/release-plan-selftest.sh
+    scripts/ci/fetch-bun-selftest.sh
+    python3 scripts/ci/model-digests.py --self-test
     scripts/ci/e2e-base-test-selftest.sh
     scripts/ci/e2e-base-test.sh
     scripts/ci/tree-equiv-selftest.sh
@@ -117,6 +120,7 @@ ci-selfcheck:
     scripts/check-pinned-by.sh --self-test
     scripts/check-kt-amendments.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
+    bash plugins/kb-memory/hooks/tests/test-omp-install.sh
 
 # rust-toolchain.toml is the single source of the toolchain version. Jobs get
 # it through the composite action .github/actions/setup-rust, which READS the

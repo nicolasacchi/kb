@@ -93,6 +93,10 @@ fastembed = { version = "5", default-features = false, features = [
     "ort-download-binaries-rustls-tls",
     "hf-hub-rustls-tls",
 ] }
+# The client fastembed downloads models with, named here so that kb can fetch a
+# pinned revision and check the files before fastembed opens them. It must stay
+# the version and the features fastembed uses: both share one cache layout.
+hf-hub = { version = "0.5", default-features = false, features = ["ureq", "rustls-tls"] }
 
 # HTML parsing
 scraper = "0.29"

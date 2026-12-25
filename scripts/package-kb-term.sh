@@ -173,7 +173,9 @@ EOF
       say ""
     fi
     say "Verify this archive's provenance:"
-    say "  gh attestation verify ${name}.tar.gz -R nicolasacchi/kb"
+    say "  gh attestation verify ${name}.tar.gz -R nicolasacchi/kb \\"
+    say "    --signer-workflow nicolasacchi/kb/.github/workflows/release.yml \\"
+    say "    --source-ref refs/tags/v${KB_TERM_VERSION}"
     say ""
     say "Docs: https://github.com/nicolasacchi/kb"
   } > "${pkg}/INSTALL"

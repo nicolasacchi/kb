@@ -21,6 +21,8 @@
 # (g) The static->dynamic retry: a fake tarball whose configure refuses
 #     --enable-static. The build must distclean, wipe the output dir and
 #     rebuild dynamically, leaving LINKAGE=dynamic.
+# (h) KB_TMUX_REBUILD=1 never accepts a binary that is already in place, even
+#     one with the right version and LINKAGE: it goes through the sha gate.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -165,6 +167,23 @@ grep -F "bogus" "${WORK}/f2-stdout.log" "${WORK}/f2-stderr.log" >/dev/null \
 if grep -F "KB_TMUX_BIN" "${WORK}/f-env" >/dev/null; then
   fail "case (f): cached binary was exported despite bogus LINKAGE"
 fi
+
+# (h) a perfect-looking cache under KB_TMUX_REBUILD=1: with the bogus tarball
+# the run must stop at the sha gate, with the cached binary gone.
+mkdir -p "${WORK}/h-out/bin"
+cp "${WORK}/e-out/bin/tmux" "${WORK}/h-out/bin/tmux"
+printf 'static\n' > "${WORK}/h-out/LINKAGE"
+: > "${WORK}/h-env"
+if env KB_TMUX_REBUILD=1 KB_TMUX_URL="file://${WORK}/tmux-3.7c.tar.gz" \
+    KB_TMUX_OUT="${WORK}/h-out" KB_TMUX_WORK="${WORK}/h-work" \
+    GITHUB_ENV="${WORK}/h-env" \
+    bash "${BUILD_TMUX}" >"${WORK}/h-stdout.log" 2>"${WORK}/h-stderr.log"; then
+  fail "case (h): KB_TMUX_REBUILD=1 accepted a cached binary"
+fi
+grep -F "refusing to extract" "${WORK}/h-stderr.log" >/dev/null \
+  || fail "case (h): the source checksum was not checked"
+test ! -e "${WORK}/h-out/bin/tmux" || fail "case (h): the cached binary is still in place"
+test ! -s "${WORK}/h-env" || fail "case (h): a binary was exported"
 
 # (g) static->dynamic retry on a fake tarball. The truncated copy
 # (last `main "$@"` line removed) defines functions but runs nothing,

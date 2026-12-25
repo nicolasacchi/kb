@@ -3444,7 +3444,10 @@ unifies `local-embedder` ON across the shared kb-core rlib and pulls ORT into
 every binary (the `justfile` `ci-workspace` does this; `ci-embedder` covers the
 ORT surface); (c) every match on `EmbedderBackend` needs the `Local` arm gated, or
 it's non-exhaustive with the feature off; (d) `kb model download` shells out to
-`kb-embedder --download-only` (kb-cli links no ORT); (e) ORT binaries are fetched
+`kb-embedder --download-only` (kb-cli links no ORT), and the sidecar compares a
+model's files with the sha256 values in `crates/kb-core/model-digests.toml`
+before ORT opens one (`embed_digests`; a mismatch loads nothing, a model without
+an entry loads with a warning); (e) ORT binaries are fetched
 from a CDN at build — for offline builds set `ORT_LIB_PATH=<dir>`
 (`ORT_LIB_LOCATION` is the deprecated alias; `ORT_STRATEGY` does not exist in ort-sys 2.x) to link a local ONNX Runtime instead.
 

@@ -10,6 +10,10 @@
 //! Run directly only for diagnostics (`echo '...' | kb-embedder
 //! --model X --cache Y`). `--download-only` loads (and thus downloads +
 //! caches) the model then exits, which is how `kb model download` works.
+//! Before the first load of a model its files are compared with the sha256
+//! values committed in `kb-core/model-digests.toml`; on a difference nothing is
+//! loaded and the process ends with an error that says what to do. A model the
+//! table does not list loads with a warning (`kb_core::embed_digests`).
 //! Normal invocation is by the daemon, which sets `nice` on the child via
 //! Unix `pre_exec` (see `kb_core::embed_ipc::IpcBackend::spawn`).
 

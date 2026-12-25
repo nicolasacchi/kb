@@ -23,11 +23,11 @@
 #    `$(go env GOPATH)/bin` if `$GOBIN` is unset, both user-owned by
 #    default):
 #
-#      go install golang.org/x/tools/gopls@latest
+#      go install golang.org/x/tools/gopls@v0.23.0
 #
 #    Make sure that directory is on PATH (`go env GOBIN`/`go env GOPATH`).
 #    For a repo pinned to an older Go toolchain, install a matching gopls
-#    version instead of `@latest` — gopls documents a supported-version
+#    version instead of that one — gopls documents a supported-version
 #    policy tied to recent Go releases.
 #
 # 2. `workspace_root` below MUST be an ABSOLUTE path to the target repo's

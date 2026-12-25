@@ -27,6 +27,49 @@ jobs:
 """
 
 
+GOOD_RELEASE = """name: release
+on: push
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+      - run: scripts/ci/fetch-bun.sh
+      - name: Build
+        run: |
+          npm ci
+          cargo build --release
+      - name: Build tmux
+        env:
+          KB_TMUX_REBUILD: "1"
+        run: scripts/ci/build-tmux.sh
+  publish:
+    # cargo build is what this job must never do
+    permissions:
+      # the release
+      contents: write
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish what cargo build made
+        run: |
+          docker push x
+          docker buildx imagetools inspect x
+          gh release upload v1.2 dist/*
+"""
+
+
 LEGS_TOML = """[lane.main]
 job = "main-test"
 selection = "--workspace --exclude slow"
@@ -366,6 +409,148 @@ class SelfCheck(unittest.TestCase):
         # an entry that exists only in a non-cargo block does not count
         only_npm = good.replace('      - dependency-name: "scraper"\n', "") + '      - dependency-name: "scraper"\n'
         self.assertTrue(any("`scraper`" in x for x in errs_for(only_npm)))
+
+    def release_errs(self, wf, name=selfcheck.RELEASE_WF):
+        """The errors for `wf` as workflow `name`, beside a good release.yml."""
+        d = self.tree()
+        for file, text in ((selfcheck.RELEASE_WF, GOOD_RELEASE), (name, wf)):
+            with open(os.path.join(d, ".github/workflows", file), "w") as fh:
+                fh.write(text)
+        return self.errs(selfcheck.check_publishing, d)
+
+    def test_a_release_job_with_a_grant_may_not_build(self):
+        self.assertEqual(self.release_errs(GOOD_RELEASE), [])
+        for bad in [
+            "cargo build --release",
+            "KB_X=1 cargo +stable install foo",
+            "npm ci",
+            "cd web && npx vite build",
+            "bun install",
+            "make -j4",
+            "sudo apt-get install -y gcc",
+            "docker build -t x .",
+            "docker buildx build .",
+            "docker buildx create --use",
+        ]:
+            e = self.release_errs(GOOD_RELEASE.replace("docker push x", bad))
+            self.assertTrue(any("`publish`" in x and "contents, id-token" in x for x in e), (bad, e))
+        for action in [
+            "./.github/actions/setup-rust",
+            "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+            "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        ]:
+            e = self.release_errs(GOOD_RELEASE + f"      - uses: {action}\n")
+            self.assertTrue(any("`publish`" in x for x in e), (action, e))
+
+    def test_a_release_build_job_may_not_hold_a_grant(self):
+        for grant in ["contents: write", "id-token: write", "packages: write"]:
+            e = self.release_errs(GOOD_RELEASE.replace("      contents: read\n", f"      {grant}\n"))
+            self.assertTrue(any("`build`" in x for x in e), (grant, e))
+        e = self.release_errs(GOOD_RELEASE.replace("    permissions:\n      contents: read\n", "    permissions: write-all\n"))
+        self.assertTrue(any("`build`" in x and "write-all" in x for x in e), e)
+        e = self.release_errs(GOOD_RELEASE.replace("permissions: {}\n", "permissions:\n  contents: write\n"))
+        self.assertTrue(any("workflow-level" in x for x in e), e)
+
+    def test_release_check_is_not_vacuous(self):
+        e = self.release_errs(GOOD_RELEASE.replace(": write", ": read"))
+        self.assertTrue(any("vacuous" in x for x in e), e)
+
+    def test_every_publishing_workflow_is_held_to_the_rule(self):
+        package = GOOD_RELEASE.replace("      contents: write\n      id-token: write\n", "      packages: write\n")
+        self.assertIn("packages: write", package)
+        self.assertEqual(self.release_errs(package, "new-image.yml"), [])
+        e = self.release_errs(package.replace("docker push x", "docker build ."), "new-image.yml")
+        self.assertTrue(any("new-image.yml: job `publish` holds packages write" in x for x in e), e)
+        e = self.release_errs(package + "      - uses: actions/cache@55cc834 # v1\n", "new-image.yml")
+        self.assertTrue(any("new-image.yml: a step uses a cache" in x for x in e), e)
+        # A workflow in which nothing can publish may build and cache as it likes.
+        harmless = package.replace("packages: write", "actions: write").replace("docker push x", "cargo build")
+        self.assertEqual(self.release_errs(harmless, "new-image.yml"), [])
+
+    def test_a_committing_workflow_is_exempt_for_its_commit_grant_only(self):
+        name = selfcheck.COMMITTING_WORKFLOWS[0]
+        commits = GOOD_RELEASE.replace("      id-token: write\n", "").replace("docker push x", "npm install --package-lock-only")
+        self.assertEqual(self.release_errs(commits, name), [])
+        self.assertNotEqual(self.release_errs(commits, "other.yml"), [])
+        e = self.release_errs(commits.replace("contents: write", "contents: write\n      packages: write"), name)
+        self.assertTrue(any(f"{name}: job `publish` holds packages write" in x for x in e), e)
+
+    def test_a_release_takes_only_the_verified_bun(self):
+        fetch = "      - run: scripts/ci/fetch-bun.sh\n"
+        self.assertIn(fetch, GOOD_RELEASE)
+        for bad in (
+            "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0\n",
+            "      - run: scripts/ci/fetch-bun.sh --or-installed\n",
+        ):
+            e = self.release_errs(GOOD_RELEASE.replace(fetch, bad))
+            self.assertTrue(any("nobody compared" in x for x in e), (bad, e))
+        self.assertEqual(self.release_errs(GOOD_RELEASE.replace(fetch, "      - run: scripts/ci/fetch-bun.sh --check-pin\n" + fetch)), [])
+
+    def test_bun_installs_are_frozen_and_have_their_lock(self):
+        frozen = GOOD_WF.replace("echo hi", "bun install --frozen-lockfile")
+        d = self.tree(frozen)
+        self.assertTrue(any("bun.lock is not there" in x for x in self.errs(selfcheck.check_bun_lock, d)))
+        os.makedirs(os.path.join(d, os.path.dirname(selfcheck.TAP_LOCK)))
+        with open(os.path.join(d, selfcheck.TAP_LOCK), "w") as fh:
+            fh.write("{}\n")
+        self.assertEqual(self.errs(selfcheck.check_bun_lock, d), [])
+        with open(os.path.join(d, ".github/workflows/x.yml"), "w") as fh:
+            fh.write(frozen.replace(" --frozen-lockfile", ""))
+        e = self.errs(selfcheck.check_bun_lock, d)
+        self.assertEqual(len(e), 1, e)
+        self.assertIn("without `--frozen-lockfile`", e[0])
+        # no Bun, no lock needed; a comment installs nothing
+        self.assertEqual(self.errs(selfcheck.check_bun_lock, self.tree(GOOD_WF + "      # bun install\n")), [])
+
+    def test_build_tools_are_not_taken_by_a_movable_tag(self):
+        digest = "@sha256:" + "a" * 64
+        buildx = "      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1\n"
+        d = self.tree()
+        for line, count in (("FROM x\n", 0), ("# syntax=docker/dockerfile:1.7\nFROM x\n", 1), (f"# syntax=docker/dockerfile:1.7{digest}\nFROM x\n", 0)):
+            with open(os.path.join(d, "Dockerfile.y"), "w") as fh:
+                fh.write(line)
+            e = self.errs(selfcheck.check_build_tools, d)
+            self.assertEqual(len(e), count, (line, e))
+        self.assertEqual(len(self.errs(selfcheck.check_build_tools, self.tree(GOOD_WF + buildx))), 1)
+        pinned = buildx + f"        with:\n          driver-opts: image=moby/buildkit:v1{digest}\n"
+        self.assertEqual(self.errs(selfcheck.check_build_tools, self.tree(GOOD_WF + pinned)), [])
+
+    def test_a_missing_sha256_is_listed_and_a_present_one_is_not(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        d = self.tree()
+        os.makedirs(os.path.join(d, "scripts/ci"))
+        os.makedirs(os.path.join(d, "crates/kb-core/src"))
+        shutil.copy(os.path.join(here, "../../crates/kb-core/src/embed.rs"), os.path.join(d, "crates/kb-core/src"))
+
+        def notices(bun, table, analyzer):
+            for file, text in (
+                ("scripts/ci/fetch-bun.sh", f'BUN_SHA256="{bun}"\n'),
+                ("Dockerfile", "RUN /tmp/kb model download bge-small-en-v1.5\n"),
+                ("Dockerfile.rust", f'ARG RUST_ANALYZER_SHA256="{analyzer}"\n'),
+                ("crates/kb-core/model-digests.toml", table),
+            ):
+                with open(os.path.join(d, file), "w") as fh:
+                    fh.write(text)
+            return selfcheck.pending(d)
+
+        found = notices("", "", "")
+        for needle in ("Bun has no", "rust-analyzer has no", "model bge-small-en-v1.5 is baked into the published image", "model bge-base-en-v1.5 has no"):
+            self.assertEqual(len([x for x in found if needle in x]), 1, (needle, found))
+        found = notices("a" * 64, '[[model]]\nname = "bge-small-en-v1.5"\n', "a" * 64)
+        self.assertFalse([x for x in found if "Bun" in x or "rust-analyzer" in x or "bge-small-en-v1.5" in x], found)
+        self.assertTrue(found)
+
+    def test_a_release_may_not_use_a_cache(self):
+        for action in ["actions/cache@55cc834", "actions/cache/restore@55cc834", "Swatinem/rust-cache@c8037a8"]:
+            for indent_job in ("  publish:\n", None):
+                step = f"      - uses: {action} # v1\n"
+                wf = GOOD_RELEASE.replace(indent_job, step + indent_job) if indent_job else GOOD_RELEASE + step
+                e = self.release_errs(wf)
+                self.assertTrue(any("uses a cache" in x for x in e), (action, e))
+        for setting in ["persist-credentials: false", "package-manager-cache: false", 'KB_TMUX_REBUILD: "1"']:
+            e = self.release_errs(GOOD_RELEASE.replace(setting, "other: x"))
+            self.assertTrue(any(setting in x for x in e), (setting, e))
 
     def test_nextest_leg_matrix_must_match_the_legs_toml(self):
         d = self.tree()
