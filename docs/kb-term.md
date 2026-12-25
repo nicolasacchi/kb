@@ -1319,6 +1319,17 @@ moves it up the order and puts a pin beside its name.
   Session pages and list rows carry **Continue in terminal** doors to it (shown
   only when the session is resumable and has no live terminal). `/sessions` keeps
   one link to the hub.
+- **Pull requests.** Under the row of a terminal whose agent opened a pull request
+  with `gh pr create` stand its number, title and checks: "3 of 22 checks failed",
+  "14 of 22 checks done", "all 22 checks passed". Each is a link to GitHub. Open ones
+  come first; one that was merged or closed stays for a day; three at most, and the
+  rest is a number. It does not matter in which folder or worktree the agent works: kb
+  reads which pull requests a session opened from its capture, so a new one shows
+  when the turn it was opened in was captured. How they stand comes from kb-code
+  (`[kb.*] code_url`), which asks GitHub at most every 30 s while checks run, for
+  repos it is configured for. Without kb-code only the newest one is there, as a link.
+  One that a subagent opened, or that was opened on the GitHub site, is not known. The
+  cards of [To review](#to-review) have the same line.
 - **On a phone** the hub is one column. The header holds the title, **To review** and three icon
   buttons, **Search in all terminals** (it opens the field), **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
   holding Send to several and End all live). The filter strip is one scrolling line: the needs-you pill is the
