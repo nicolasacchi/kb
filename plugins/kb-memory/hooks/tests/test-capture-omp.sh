@@ -716,6 +716,12 @@ if [ "$(sxq ok '.message.harness_usage.response_id')" = "R1" ] \
 else
   bad "R1 harness_usage wrong: $(sx_line ok)"
 fi
+if [ "$(sxq ok '.message.harness_usage.provider // "none"')" = "prov-x" ] \
+  && [ "$(sxq junk '.message.harness_usage | has("provider")')" = "false" ]; then
+  ok "the provider rides harness_usage; one that is no text is omitted"
+else
+  bad "provider wrong: $(sx_line ok) / $(sx_line junk)"
+fi
 if sx_line ok | grep -q '"usage":{"input_tokens":1040,"output_tokens":50}'; then
   ok "R1 legacy usage unchanged (input folds cacheRead+cacheWrite)"
 else

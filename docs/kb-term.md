@@ -4693,6 +4693,28 @@ Claude, Codex, and omp once its status names the provider of its model. Used up,
 the chip says so with the time it resets. The figures are held in memory only and
 nothing uses them to order or choose an agent.
 
+### Who used it
+
+"Who used it" on the strip of the Terminals page (and beside each plan under "All
+limits") shows the tokens of the last 5 hours or 7 days by session and by project
+(`GET /api/usage-by-session`). kb counts tokens, the plan counts its own way: the
+shares are a guide, and neither figure is turned into the other.
+
+- **Where they come from.** When a session is captured, at the end of a turn, kb
+  sums the usage its messages carry in steps of ten minutes, per model and
+  provider, and stores the sums with the session. A session that has run for days
+  is cut by the time of its messages. Subagents count to their session, once.
+- **Which plan.** omp names the provider of every answer, and its capture hook
+  passes it on: with an older hook, omp's tokens are under "All plans" only.
+  Claude Code counts as Claude, Codex as Codex.
+- **What is not in them**, and the panel says so: the turn under way, agents that
+  report no usage (Grok, OpenCode) or none with a time (Codex reports one sum per
+  session), turns that were cleared or taken back, calls an agent makes on the
+  side (titles, compaction). A session that was forked repeats what it copied.
+- **After the upgrade** the captures of the last eight days are counted once in
+  the background, one file at a time with a pause. Until then they are "not
+  counted yet".
+
 ## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
 
 The daemon decides; the runner stops. Three ops carry the feature, each
