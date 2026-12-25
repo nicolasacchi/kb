@@ -570,6 +570,14 @@ predicate:
   the name is on no page. Without the grant nothing about reading is shown or
   recorded, and Next is a plain link. A GET never moves the place, the
   percentage or the mark; only the forms do. A HEAD records nothing.
+- **Kept copies** (`GET /r/{token}/keep` and `.../d/{id}/keep`, for a device that
+  also works without a network) are no grant: the same gate, budget and
+  refusals, and the same text as the pages (`page_html` renders both). They
+  record NOTHING, whatever the link may do: no visit, no "seen", nothing in the
+  per-link page time. Nothing withheld goes into `rev`, `v` or any other field:
+  both names are hashes of the redacted pages, never of the file, or they would
+  confirm a guess at what a rule hides. A copy outlives a revocation; the link
+  and what the device still wants to send do not.
 
 `Cookie` is read for
 a display preference (text size, article view) only. The gate is
@@ -1147,7 +1155,12 @@ row (idempotent for tab reloads); scroll updates UPDATE the latest open row's
 scroll fields. The `history.recorded` SSE fires ONLY on INSERTs (not bumps or
 scroll) so SPA subscribers don't refetch on every reload — the `is_new_visit`
 flag in `OpenResult` gates the emit; don't push that decision into the route
-handler. One exception: a mark by hand on either surface and a page turn on the
+handler. A page turn that a device reports late is still an INSERT or a bump, but
+of the visit of its own time: the row is dated when the page was turned, and a
+row that went on since keeps its position and its `updated_at`. A late comment is
+the opposite: the comment carries the date it was written, its row here says when
+it arrived, so that whatever asks for news finds it.
+One exception: a mark by hand on either surface and a page turn on the
 reader surface also send it, without an `id` (`history::tell_read`), because
 other open lists would otherwise not learn that the state moved. `history_list`
 sorts `(started_at DESC, id DESC)` for deterministic
@@ -2976,6 +2989,15 @@ percentage. `mark` is `read`, `unread` or NULL. The rules:
 - **`unread` hides the place, it does not delete it** (`ReadingPlace::visible`),
   so clearing the mark brings it back; a page turn, or a later web visit that
   gets somewhere, clears it and starts over. A `read` mark survives rereading.
+- **The newest real time wins, not the last arrival.** A turn or a mark can be
+  reported late, with the time it happened (`ReadingTurn::at`,
+  `reading_mark_late`; the reader's form field `at`, never in the future, at most
+  60 days old). When the place moved or a mark was set after that time, a late
+  turn adds only to `max_pct`, and a late mark is dropped. A late `read` mark
+  still holds over a newer MOVE, because reading on keeps a read mark; a late
+  `unread` does not, because reading on clears it. Otherwise it works as usual
+  and `updated_at` / `moved_at` say when it happened. A row that only holds
+  `answers_seen_at` is nothing newer. Without a time an action is now, as before.
 - **Next is an explicit signal.** The section that ended on the page counts as
   read however short the time was; one that goes on does not until its last page
   is left. A page adds at most 15 minutes.
@@ -4324,7 +4346,7 @@ together, with goldens.
 | Indexer pipeline + anchor lifecycle | `crates/kb-core/src/indexer.rs` |
 | Post-upsert enrichment hooks (session → memory-recall-ledger → memory-link → edge → code-refs → snapshot → list-anchor) | `crates/kb-core/src/enrich.rs` (`EnrichmentHook` + `EnrichCtx` + `default_hooks`) — ordered, best-effort; invoked by `indexer.rs::finish_indexed_doc` after the batched `upsert_docs` commit (GC-B7). See kb-core CLAUDE.md invariant #5 |
 | iframe injection (probe + annotator) | `crates/kb-core/src/iframe.rs` |
-| Reader links (token store, grants, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-core/src/reader_pages.rs` (cuts the sanitised body into pages) + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` + `crates/kb-server/src/routes/boundary.rs` (the shared floor both Hosts call: `grant`, `visible`, `confine`, `snapshot`, `match_token`, `client_ip`) + `crates/kb-core/src/boundary_search.rs` |
+| Reader links (token store, grants, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-core/src/reader_pages.rs` (cuts the sanitised body into pages) + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `routes/reader_keep.rs` (copies a device keeps, forms it sends later) + `crates/kb-cli/src/commands/reader.rs` + `crates/kb-server/src/routes/boundary.rs` (the shared floor both Hosts call: `grant`, `visible`, `confine`, `snapshot`, `match_token`, `client_ip`) + `crates/kb-core/src/boundary_search.rs` |
 | Guest tier (`[guest]`: pure pieces, runtime, surface, operator API, CLI) | `crates/kb-core/src/guest/{mod,text,render,acts,access,drops}.rs` + `crates/kb-core/src/boundary_search.rs` + `crates/kb-core/src/invisible.rs` + `crates/kb-core/src/reader_tokens.rs` (`GUEST` family, `kbg_`, `kb-guest-token/1`) + `crates/kb-server/src/guest_runtime.rs` + `crates/kb-server/src/routes/{guest,guest_api,guest_gate}.rs` + `middleware::guest_boundary` + `crates/kb-cli/src/commands/guest.rs` (+ `guest_live.rs`); tests `crates/kb-server/tests/guest_{boundary,surface,api}.rs`; SPA `web/src/routes/guests.tsx` |
 | Config schema (kb.toml) | `crates/kb-core/src/config.rs` |
 | Fleet status sweep (daemons.toml fan-out) | `crates/kb-cli/src/commands/fleet.rs` (`kb fleet status`; identity/stats/open-errors per daemon) |
