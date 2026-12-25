@@ -1578,6 +1578,9 @@ pub struct SymbolsParams {
     /// every symbol this repo has indexed — NOT the real fuzzy-match lane
     /// (nucleo-backed ranking), which is W2.1's job.
     pub q: Option<String>,
+    /// `1` with `q`: only types and top-level callables and constants, for a
+    /// page that lists them. See [`symbols`].
+    pub top: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1587,19 +1590,44 @@ struct SymbolMatch {
     symbol: Symbol,
 }
 
+/// The `top=1` answer.
+#[derive(Debug, Serialize)]
+struct TopSymbolsOut {
+    repo: String,
+    /// The filter as it was sent.
+    q: String,
+    matches: Vec<SymbolMatch>,
+    /// How many there are before the cap.
+    total: usize,
+}
+
 /// Repo-wide substring query results are capped — a plain Wave-1 scan, not
 /// a ranked/paginated search surface.
 const MAX_SYMBOL_MATCHES: usize = 200;
+
+/// Cap of the `top=1` form: a list a person scrolls, not a download. The
+/// answer's `total` says how much was cut.
+const MAX_TOP_SYMBOLS: usize = 500;
 
 /// `GET /api/symbols?repo=&path=[&ref=]` (per-file) or
 /// `GET /api/symbols?repo=&q=` (repo-wide substring) — exactly one of
 /// `path`/`q` must be given. See the module doc for why this is a pure
 /// store lookup, never an on-demand derive.
+///
+/// `&top=1` with `q` answers the list a symbol browser shows
+/// ([`crate::store::Store::top_symbols_for_repo`]): types first, one row per
+/// path and name, `q` matched against name and path, and `total` beside
+/// `matches`. The plain `q` form gives the first matches of ANY kind in path
+/// order, which on a large repo holds hardly a type.
 pub async fn symbols(
     State(state): State<SharedState>,
     Query(params): Query<SymbolsParams>,
 ) -> Result<Response, ApiError> {
     let (repo, repo_id) = find_repo(&state, &params.repo)?;
+    let top = matches!(
+        params.top.as_deref(),
+        Some("1") | Some("true") | Some("yes")
+    );
     match (&params.path, &params.q) {
         (Some(_), Some(_)) => Err(ApiError::bad_request(
             "pass exactly one of `path` or `q`, not both",
@@ -1649,6 +1677,29 @@ pub async fn symbols(
                         crate::frames::is_working_tree_rev(params.rev.as_deref()),
                     ),
                 })),
+            )
+                .into_response())
+        }
+        (None, Some(q)) if top => {
+            let needle = q.clone();
+            let (rows, total) = state
+                .store
+                .run_blocking(move |store| {
+                    store.top_symbols_for_repo(repo_id, &needle, MAX_TOP_SYMBOLS)
+                })
+                .await?;
+            let matches: Vec<SymbolMatch> = rows
+                .into_iter()
+                .map(|(path, symbol)| SymbolMatch { path, symbol })
+                .collect();
+            Ok((
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(TopSymbolsOut {
+                    repo: params.repo.clone(),
+                    q: q.clone(),
+                    matches,
+                    total,
+                }),
             )
                 .into_response())
         }

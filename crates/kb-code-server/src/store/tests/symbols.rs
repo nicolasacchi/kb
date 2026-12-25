@@ -117,6 +117,135 @@ fn symbols_for_repo_still_shows_fixture_only_salts_with_no_current_sibling() {
     assert_eq!(rows[0].1.name, "x");
 }
 
+fn symbol_of(ordinal: u32, name: &str, kind: &str, line: u32, container: Option<&str>) -> Symbol {
+    Symbol {
+        kind: kind.to_string(),
+        line_start: line,
+        line_end: line,
+        container: container.map(str::to_string),
+        ..sample_symbol(ordinal, name)
+    }
+}
+
+fn listed(rows: &[(String, Symbol)]) -> Vec<(&str, &str, &str)> {
+    rows.iter()
+        .map(|(path, s)| (s.name.as_str(), s.kind.as_str(), path.as_str()))
+        .collect()
+}
+
+#[test]
+fn top_symbols_skip_members_and_put_types_first() {
+    let (_tmp, store) = open_temp();
+    let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+    // Sorts before every other file and holds only rows that are not listed.
+    store
+        .upsert_file(repo, "a/members.rs", "hashA", "rust", 10)
+        .unwrap();
+    let members: Vec<Symbol> = (0..250)
+        .map(|i| symbol_of(i, &format!("m{i}"), "method", i + 1, Some("Far")))
+        .chain([
+            symbol_of(250, "server.port", "key", 300, None),
+            symbol_of(251, "inner", "def", 301, Some("outer")),
+        ])
+        .collect();
+    store.replace_symbols("hashA", "rust@1", &members).unwrap();
+    store
+        .upsert_file(repo, "z/far.rs", "hashZ", "rust", 10)
+        .unwrap();
+    store
+        .replace_symbols(
+            "hashZ",
+            "rust@1",
+            &[
+                symbol_of(0, "alpha", "fn", 1, None),
+                symbol_of(1, "zeta", "struct", 2, None),
+                // A type inside a module is still a type.
+                symbol_of(2, "Beta", "class", 3, Some("Shop")),
+                symbol_of(3, "LIMIT", "const", 4, None),
+                symbol_of(4, "Gamma", "trait", 5, None),
+            ],
+        )
+        .unwrap();
+
+    let (rows, total) = store.top_symbols_for_repo(repo, "", 500).unwrap();
+    assert_eq!(
+        listed(&rows),
+        vec![
+            ("Beta", "class", "z/far.rs"),
+            ("Gamma", "trait", "z/far.rs"),
+            ("zeta", "struct", "z/far.rs"),
+            ("alpha", "fn", "z/far.rs"),
+            ("LIMIT", "const", "z/far.rs"),
+        ]
+    );
+    assert_eq!(total, 5);
+
+    let (rows, total) = store.top_symbols_for_repo(repo, "", 2).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1.container.as_deref(), Some("Shop"));
+    assert_eq!(total, 5, "the total is counted before the cap");
+}
+
+#[test]
+fn top_symbols_give_one_row_per_path_and_name() {
+    let (_tmp, store) = open_temp();
+    let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+    // The same content under two paths, and another repo that must not leak in.
+    store.upsert_file(repo, "a.ts", "hashA", "ts", 10).unwrap();
+    store.upsert_file(repo, "b.ts", "hashA", "ts", 10).unwrap();
+    let other = store.upsert_repo("other", "/tmp/other").unwrap();
+    store
+        .upsert_file(other, "elsewhere.ts", "hashA", "ts", 10)
+        .unwrap();
+    store
+        .replace_symbols(
+            "hashA",
+            "ts@1",
+            &[
+                symbol_of(0, "Shape", "const", 1, None),
+                symbol_of(1, "Shape", "interface", 5, None),
+                symbol_of(2, "Shape", "interface", 9, None),
+            ],
+        )
+        .unwrap();
+
+    let (rows, total) = store.top_symbols_for_repo(repo, "", 500).unwrap();
+    assert_eq!(
+        listed(&rows),
+        vec![
+            ("Shape", "interface", "a.ts"),
+            ("Shape", "interface", "b.ts"),
+        ]
+    );
+    assert_eq!(rows[0].1.line_start, 5, "the first of the two interfaces");
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn top_symbols_match_the_needle_on_name_and_path() {
+    let (_tmp, store) = open_temp();
+    let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+    for (path, hash, name) in [
+        ("billing/one.rs", "h1", "Invoice"),
+        ("billing/two.rs", "h2", "Receipt"),
+        ("orders/three.rs", "h3", "InvoiceLine"),
+    ] {
+        store.upsert_file(repo, path, hash, "rust", 10).unwrap();
+        store
+            .replace_symbols(hash, "rust@1", &[symbol_of(0, name, "struct", 1, None)])
+            .unwrap();
+    }
+    let names = |needle: &str| -> Vec<String> {
+        let (rows, total) = store.top_symbols_for_repo(repo, needle, 500).unwrap();
+        assert_eq!(rows.len(), total);
+        rows.into_iter().map(|(_, s)| s.name).collect()
+    };
+    assert_eq!(names("invoice"), ["Invoice", "InvoiceLine"]);
+    assert_eq!(names("BILLING/"), ["Invoice", "Receipt"]);
+    assert_eq!(names("invoice billing"), ["Invoice"]);
+    assert!(names("100%").is_empty());
+}
+
 #[test]
 fn replace_symbols_purges_only_this_blobs_stale_same_language_rows() {
     // A degenerate/empty file can share ONE blob_hash across DIFFERENT

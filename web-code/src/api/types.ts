@@ -2427,11 +2427,15 @@ export interface SymbolMatch {
   doc: string | null;
 }
 
-/** Repo-wide form of `GET /api/symbols?repo=&q=`. */
-export interface SymbolsSearchOut {
+/** `GET /api/symbols?repo=&q=&top=1`: the types and the top-level callables and constants of a repo. */
+export interface TopSymbolsOut {
   repo: string;
+  /** The filter as it was sent. */
   q: string;
+  /** Types first, then by name, then by path; at most 500, one per path and name. */
   matches: SymbolMatch[];
+  /** How many there are before that cap. */
+  total: number;
 }
 
 /// Per-term inputs for one review file's attention composite.

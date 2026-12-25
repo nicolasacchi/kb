@@ -54,6 +54,24 @@ test.describe("symbol browser (V3.4-C3)", () => {
     await expect(page.locator("[data-kbc-browser-source-open]")).toBeVisible();
   });
 
+  test("the filter searches the whole repo by name and path, and says when nothing matches", async ({ page }) => {
+    await page.goto(`${BASE}/r/${REPO_NAME}/~browser`);
+    const known = page.locator(`[data-kbc-browser-container="${KNOWN_SYMBOL}"]`);
+    const type = page.locator(`[data-kbc-browser-container="${HIER_IMPL_NAME}"]`);
+    await expect(known).toBeVisible({ timeout: 15_000 });
+    await expect(type).toBeVisible();
+
+    const filter = page.locator("[data-kbc-browser-filter]");
+    await filter.fill(HIER_TRAIT_FILE);
+    await expect(known).toHaveCount(0);
+    await expect(type).toBeVisible();
+
+    await filter.fill("no-such-name-anywhere");
+    await expect(page.locator('[data-kbc-browser-pane="containers"] [data-kbc-empty]')).toContainText(
+      "no-such-name-anywhere",
+    );
+  });
+
   test("callers pane lists rows with class badge for a known call target", async ({
     page,
   }) => {

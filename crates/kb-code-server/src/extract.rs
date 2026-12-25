@@ -786,6 +786,29 @@ pub const OUTLINE_ONLY_KINDS: &[&str] = &[
     crate::markdown::KIND_HEADING,
 ];
 
+/// The `map_kind` values a symbol browser lists as a type, nested or not.
+/// `singleton_class` is Ruby's `class << self`. The web app's
+/// `isTypeIshKind` answers the same question for one row, so a new type kind
+/// goes into both. Rust's `mod` is left out: a crate has one per file and
+/// they would bury the types.
+pub const TYPE_KINDS: &[&str] = &[
+    "class",
+    "singleton_class",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "interface",
+    "type",
+    "type_alias",
+    "module",
+];
+
+/// Callables, constants and macros a symbol browser lists beside the types,
+/// but only when nothing contains them. One name per language, as `map_kind`
+/// gives them (`fn` Rust, `def` Python, `func` Go, `function` JS/TS/Bash).
+pub const TOP_LEVEL_KINDS: &[&str] = &["fn", "def", "func", "function", "const", "macro"];
+
 pub fn is_repo_map_symbol(kind: &str) -> bool {
     !OUTLINE_ONLY_KINDS.contains(&kind)
 }

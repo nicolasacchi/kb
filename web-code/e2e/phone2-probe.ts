@@ -390,7 +390,10 @@ const TOUCH_FLOOR = 44;
 export async function expectTapHeight(page: Page, selector: string): Promise<void> {
   const target = page.locator(selector).first();
   await expect(target, `${selector} is rendered`).toBeVisible({ timeout: 15_000 });
-  const box = await target.boundingBox();
-  expect(box, `${selector} has a box`).not.toBeNull();
-  expect(box!.height, `${selector} height`).toBeGreaterThanOrEqual(TOUCH_FLOOR - 0.5);
+  // A page that is still loading may put the real control in the place of the first one at this moment.
+  await expect(async () => {
+    const box = await target.boundingBox();
+    expect(box, `${selector} has a box`).not.toBeNull();
+    expect(box!.height, `${selector} height`).toBeGreaterThanOrEqual(TOUCH_FLOOR - 0.5);
+  }).toPass({ timeout: 5_000 });
 }
