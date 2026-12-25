@@ -197,6 +197,7 @@ fn start_watcher(
     .with_mode(mode);
     let watcher =
         MirrorWatcher::start(cfg, sink.clone() as Arc<dyn MirrorSink>).expect("watcher starts");
+    watcher.wait_armed();
     (sink, watcher)
 }
 
@@ -760,8 +761,9 @@ fn poll_mode_plain_edit_produces_one_upsert() {
     .with_mode(WatchMode::Poll)
     .with_poll_interval(Duration::from_millis(100))
     .with_debounce(Duration::from_millis(200));
-    let _watcher =
+    let watcher =
         MirrorWatcher::start(cfg, sink.clone() as Arc<dyn MirrorSink>).expect("watcher starts");
+    watcher.wait_armed();
 
     assert!(wait_for_call_count_at_least(
         &sink,

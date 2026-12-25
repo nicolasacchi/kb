@@ -1514,7 +1514,7 @@ impl KbHandles {
 
     /// Distinct embedder backends across all kbs, deduped by `Arc`
     /// identity — kbs sharing a model share ONE `Arc<Mutex<Embedder>>`
-    /// (see `shared_embedder`), so the metrics ticker's liveness probe
+    /// (see `Embedders` in lib.rs), so the metrics ticker's liveness probe
     /// checks each subprocess once rather than once per kb. (v0.16
     /// Q-track.)
     pub fn unique_embedders(&self) -> Vec<Arc<Mutex<Embedder>>> {

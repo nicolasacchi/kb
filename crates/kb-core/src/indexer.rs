@@ -3550,7 +3550,9 @@ type EmbedderIdentityCache =
 /// multi-second embed (A3.f8). Both values are fixed for an embedder's
 /// lifetime; the cache keys on the Arc address and validates the entry with
 /// a `Weak` so a freed address reused by a new embedder is never trusted.
-fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
+/// Whoever makes an embedder calls this once before anything can hold its
+/// mutex, so no later call waits.
+pub fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
     static CACHE: std::sync::LazyLock<Mutex<EmbedderIdentityCache>> =
         std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
     let key = Arc::as_ptr(emb) as usize;
