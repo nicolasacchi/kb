@@ -6,7 +6,7 @@ import { useReviewNotes } from "../hooks/useReviewNotes";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { useScrollerRestoration } from "../hooks/useScrollerRestoration";
 import { anchorLabel } from "../lib/commentFmt";
-import { markdownPreview } from "../lib/markdownPreview";
+import { plainMarkdown } from "../lib/plainMarkdown";
 import { buildCiteUrl } from "../lib/quote";
 import { relativeAge } from "../lib/time";
 import { Icon } from "@kb/ui/icons";
@@ -350,7 +350,7 @@ function NoteRow({ row }: { row: ReviewNoteRow }) {
     </span>
   );
 
-  const text = markdownPreview(row.body ?? "");
+  const text = plainMarkdown(row.body ?? "");
   return (
     <li className={`rnotes-note rnotes-note--${row.status}`}>
       {href ? (
