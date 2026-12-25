@@ -1289,8 +1289,11 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     found by FILE NAME in `--from`, else in `KB_SESSIONS_DIR` (only when no name
                                     fits are the 200 newest files looked into), else fetched from the daemon
                                     (`--daemon URL`, default `$KB_DAEMON_URL`, else `http://127.0.0.1:4000`); with
-                                    `--from` nothing else is asked. An id of one part of a long session
-                                    (`<id>-pNN`) means the whole session, joined as `recover --chain` joins it. A
+                                    `--from` no capture is taken from anywhere else. When kb's copy (the daemon's
+                                    capture, or the one kept on this machine of a session omp stopped saving) goes
+                                    more than two minutes further than the session's own file, that copy is the
+                                    source, for the brief too, and the reason is given. An id of one part of a long
+                                    session (`<id>-pNN`) means the whole session, joined as `recover --chain` joins it. A
                                     capture is lossy for every harness but Claude Code (omp: leaf chain only, tool
                                     results capped at 16384 chars); stderr says so. `--from-capture` skips the raw
                                     files. BRIEF (default): deterministic, LLM-free text —
@@ -1320,7 +1323,10 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     started in, that harness would find the file from there, no `--budget` was
                                     given and the session is not running anywhere (Claude Code's
                                     `~/.claude/sessions/<pid>.json`, `omp session lease` from omp 19; without an
-                                    answer, a file written in the last two minutes counts as running). Anything
+                                    answer, a file written in the last two minutes counts as running). A "no" of
+                                    the harness is checked against the files its processes have open and, when the
+                                    daemon has heard from the session, against its kb terminal (or, without one,
+                                    its folder): it runs only while the harness still runs there. Anything
                                     else makes the copy. LINEAGE: every brief and transplant preamble opens with
                                     `[kb-handoff from <harness> session <id>]`; kb reads that marker from the new
                                     session's first prompt as `continued_from` (surfaced as `continued_in` on the

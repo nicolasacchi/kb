@@ -3,6 +3,7 @@
 //! started with is on stdout.
 
 use assert_cmd::Command;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -49,8 +50,13 @@ impl Host {
         path
     }
 
-    /// Exactly the line the terminal runner builds.
+    /// Exactly the line the terminal runner builds, on a host where no daemon
+    /// answers.
     fn launch(&self, sid: &str, cwd: &Path) -> Output {
+        self.launch_with(sid, cwd, "http://127.0.0.1:1")
+    }
+
+    fn launch_with(&self, sid: &str, cwd: &Path, daemon: &str) -> Output {
         Command::cargo_bin("kb")
             .unwrap()
             .args(["sessions", "handoff", sid, "--to", "claude"])
@@ -59,12 +65,55 @@ impl Host {
             .env("HOME", self.root.join("home"))
             .env("PATH", self.root.join("bin"))
             .env("KB_SESSIONS_DIR", self.root.join("corpus"))
-            .env("KB_DAEMON_URL", "http://127.0.0.1:1")
+            .env("KB_DAEMON_URL", daemon)
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .output()
             .unwrap()
     }
+}
+
+/// A daemon whose capture of [`SID`] goes on two days after [`Host::own_file`].
+fn daemon_that_knows_more() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let row = serde_json::json!({
+        "session_id": SID, "harness": "claude", "kb": "sessions",
+        "source_relative": "s.html", "ended_at": 1_794_996_000,
+    });
+    let record = serde_json::json!({
+        "type": "user", "uuid": "u2", "parentUuid": null, "sessionId": SID,
+        "timestamp": "2026-11-18T10:00:00.000Z",
+        "message": {"role": "user", "content": "later words"},
+    });
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head);
+            let path = head.split(' ').nth(1).unwrap_or("");
+            let (status, body) = if path == format!("/api/sessions/{SID}") {
+                ("200 OK", row.to_string())
+            } else if path == format!("/api/sessions/{SID}/raw") {
+                ("200 OK", format!("{record}\n"))
+            } else {
+                ("404 Not Found", String::new())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
 }
 
 fn stdout(out: &Output) -> String {
@@ -95,6 +144,35 @@ fn the_same_tool_in_the_same_folder_gets_the_session_itself() {
     let files = std::fs::read_dir(own.parent().unwrap()).unwrap().count();
     assert_eq!(files, 1, "no copy was placed");
     assert_eq!(std::fs::read(&own).unwrap(), before);
+}
+
+#[test]
+fn a_file_that_stopped_early_goes_on_as_a_copy_of_the_newer_capture() {
+    let host = Host::new();
+    let own = host.own_file();
+    let before = std::fs::read(&own).unwrap();
+    let out = host.launch_with(SID, &host.work(), &daemon_that_knows_more());
+    assert!(out.status.success(), "{out:?}");
+    let copy = std::fs::read_dir(own.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| *path != own)
+        .expect("a copy");
+    assert!(std::fs::read_to_string(&copy)
+        .unwrap()
+        .contains("later words"));
+    assert_eq!(std::fs::read(&own).unwrap(), before);
+    let said = stdout(&out);
+    let new_id = copy.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(
+        said.lines().last(),
+        Some(format!("-r {new_id}").as_str()),
+        "the copy is what is resumed"
+    );
+    assert!(
+        said.contains("a copy:     kb has a newer copy than the session's own file"),
+        "{said}"
+    );
 }
 
 #[test]

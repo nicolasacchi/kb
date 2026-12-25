@@ -3,7 +3,9 @@
 //!
 //! The source is the harness's own session file (omp tree or Claude projects
 //! dir) when there is one, else kb's capture: found by file name in `--from` /
-//! `KB_SESSIONS_DIR`, or fetched from the daemon, which knows every corpus.
+//! `KB_SESSIONS_DIR`, or fetched from the daemon, which knows every corpus. A
+//! tool can stop writing its file and go on working, so a copy of kb's that
+//! goes clearly further than the file is the source instead ([`newer_copy`]).
 //! Three products, the first two built by [`kb_core::sessions::handoff`]:
 //!
 //! * **brief** (default) — deterministic, LLM-free text for the NEW session
@@ -46,6 +48,8 @@ use super::import::{expand_tilde, sanitize_sid};
 use super::session_bundle::{
     resume_hint, whole_session_id, CaptureCorpus, CaptureTranscript, JoinedTranscript,
 };
+use super::session_processes::Processes;
+use super::sessions_unsaved::{last_entry_at, newest_copy, unsaved_dir};
 use crate::http;
 
 /// Fallback for the `version` field of a transplanted Claude transcript when
@@ -56,6 +60,14 @@ const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
 
 /// One transcript can be 80 MB, and the daemon has to decode it first.
 const DAEMON_TIMEOUT_SECS: u64 = 120;
+
+/// How long a question to the daemon may take whose answer only helps to
+/// decide.
+const ASK_DAEMON_TIMEOUT_SECS: u64 = 3;
+
+/// How much further than the session's own file kb's copy must go to be taken
+/// instead. The last seconds of a session can be in one and not in the other.
+const NEWER_BY_SECS: i64 = 120;
 
 /// How long a question to the installed `omp` may take.
 const ASK_OMP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -188,13 +200,20 @@ async fn handoff(args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
             .trim_end_matches('/')
             .to_string(),
         bearer,
+        unsaved_dir: unsaved_dir(),
+        proc_root: PathBuf::from("/proc"),
     };
 
     let raw = find_raw(&args.session_id, &lookup)?;
+    let newer = match &raw {
+        Some(hit) => newer_copy(hit, &lookup).await,
+        None => None,
+    };
     let own = match &raw {
+        Some(_) if args.transplant && newer.is_some() => Some(Err(NEWER_WHY.to_string())),
         Some(hit) if args.transplant => {
             let target = named_target.unwrap_or_else(|| hit.harness().other());
-            Some(own_session(&args, hit, target, &home, cfg_dir.as_deref()).await)
+            Some(own_session(&args, hit, target, &lookup).await)
         }
         _ => None,
     };
@@ -216,9 +235,18 @@ async fn handoff(args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
         }
     }
 
-    let conv = match &raw {
-        Some(hit) => read_raw(hit)?,
-        None => read_capture(&args.session_id, &lookup).await?,
+    let conv = match (&raw, newer) {
+        (Some(hit), Some(newer)) => {
+            let mut conv = read_newer(hit, newer, &lookup).await?;
+            if !args.transplant {
+                // A transplant says it as the reason for the copy.
+                eprintln!("note: {NEWER_WHY}");
+                conv.notes.push(NEWER_WHY.to_string());
+            }
+            conv
+        }
+        (Some(hit), None) => read_raw(hit)?,
+        (None, _) => read_capture(&args.session_id, &lookup).await?,
     };
     let target = named_target.unwrap_or_else(|| conv.harness.other());
     if args.transplant {
@@ -290,6 +318,10 @@ struct SourceLookup<'a> {
     /// Daemon base URL, no trailing slash.
     daemon: String,
     bearer: Option<&'a str>,
+    /// Where kb keeps the sessions omp stopped saving.
+    unsaved_dir: Option<PathBuf>,
+    /// `/proc`.
+    proc_root: PathBuf,
 }
 
 /// A raw harness session file that matched the requested id.
@@ -411,7 +443,10 @@ fn read_raw(hit: &RawHit) -> Result<Conversation> {
 
 /// Read the source conversation out of kb's capture of it.
 async fn read_capture(id: &str, lk: &SourceLookup<'_>) -> Result<Conversation> {
-    let found = load_capture(id, lk).await?;
+    conversation_of(load_capture(id, lk).await?)
+}
+
+fn conversation_of(found: CaptureTranscript) -> Result<Conversation> {
     let mut conv = claude::read_capture_jsonl(
         &found.jsonl,
         found.known_harness.as_deref(),
@@ -484,13 +519,7 @@ enum FromDaemon {
 /// text, joined like `kb sessions recover --chain`.
 async fn capture_from_daemon(id: &str, lk: &SourceLookup<'_>) -> Result<FromDaemon> {
     let client = http::client_for_daemon(DAEMON_TIMEOUT_SECS, lk.bearer, &lk.daemon)?;
-    let url = |id: &str| {
-        format!(
-            "{}/api/sessions/{}",
-            lk.daemon,
-            http::encode_path_segment(id)
-        )
-    };
+    let url = |id: &str| format!("{}{}", lk.daemon, session_path(id));
     let whole = whole_session_id(id);
     let mut names = vec![id];
     if whole != id {
@@ -543,6 +572,93 @@ fn accepted(resp: reqwest::Response) -> Result<reqwest::Response> {
     Ok(resp)
 }
 
+fn session_path(id: &str) -> String {
+    format!("/api/sessions/{}", http::encode_path_segment(id))
+}
+
+/// One quick question to the daemon. No answer, or one kb cannot read, is no
+/// opinion.
+async fn ask_daemon(lk: &SourceLookup<'_>, path: &str) -> Option<serde_json::Value> {
+    let client = http::client_for_daemon(ASK_DAEMON_TIMEOUT_SECS, lk.bearer, &lk.daemon).ok()?;
+    let url = format!("{}{path}", lk.daemon);
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json().await.ok()
+}
+
+// --- kb's copy, when it goes further than the own file -----------------------
+
+/// Why the session's own file is not the source.
+const NEWER_WHY: &str = "kb has a newer copy than the session's own file";
+
+/// A copy of a session that goes on where its own file stops.
+#[derive(Debug, PartialEq)]
+enum Newer {
+    /// Kept on this machine, in omp's own format.
+    Saved(PathBuf),
+    /// The daemon's capture.
+    Captured,
+}
+
+/// The copy that goes clearly further than the session's own file, if kb has
+/// one. A file that does not say when it was written is not compared.
+async fn newer_copy(hit: &RawHit, lk: &SourceLookup<'_>) -> Option<Newer> {
+    let own = last_entry_at(hit.path())?;
+    let saved = match hit {
+        RawHit::Omp(_) => lk
+            .unsaved_dir
+            .as_deref()
+            .and_then(|dir| newest_copy(dir, hit.file_id())),
+        RawHit::Claude(_) => None,
+    };
+    // `--from` names the only place kb's captures may come from.
+    let captured = match lk.from {
+        Some(_) => None,
+        None => captured_until(hit.file_id(), lk).await,
+    };
+    let (until, newer) = match (saved, captured) {
+        // A capture is made from the saved copy and holds less of it.
+        (Some((at, path)), captured) if captured.is_none_or(|c| c <= at) => {
+            (at, Newer::Saved(path))
+        }
+        (_, Some(at)) => (at, Newer::Captured),
+        (_, None) => return None,
+    };
+    (until > own + NEWER_BY_SECS).then_some(newer)
+}
+
+/// Unix second of the last thing said in the daemon's newest capture.
+async fn captured_until(id: &str, lk: &SourceLookup<'_>) -> Option<i64> {
+    let row = ask_daemon(lk, &session_path(id)).await?;
+    // A session captured in parts answers with its first part.
+    let last = row["segment_chain"]
+        .as_array()
+        .and_then(|parts| parts.last()?.as_str())
+        .filter(|last| *last != id);
+    match last {
+        Some(part) => ask_daemon(lk, &session_path(part)).await?["ended_at"].as_i64(),
+        None => row["ended_at"].as_i64(),
+    }
+}
+
+/// Read the copy [`newer_copy`] found. When that fails the own file does not
+/// take its place: the end of the session would be missing without a word.
+async fn read_newer(hit: &RawHit, newer: Newer, lk: &SourceLookup<'_>) -> Result<Conversation> {
+    let read = match newer {
+        Newer::Saved(path) => read_raw(&RawHit::Omp(path)),
+        // From the daemon, which said that it is newer. A corpus on this
+        // machine may hold an older one.
+        Newer::Captured => match capture_from_daemon(hit.file_id(), lk).await {
+            Ok(FromDaemon::Found(found)) => conversation_of(found),
+            Ok(_) => Err(anyhow!("the kb daemon does not hand it over")),
+            Err(e) => Err(e),
+        },
+    };
+    read.map_err(|e| anyhow!("{NEWER_WHY}, but it cannot be used: {e}"))
+}
+
 // --- the session itself ------------------------------------------------------
 
 /// A session its own tool can simply resume.
@@ -564,14 +680,14 @@ async fn own_session(
     args: &HandoffArgs,
     hit: &RawHit,
     target: Harness,
-    home: &Path,
-    cfg_dir: Option<&Path>,
+    lk: &SourceLookup<'_>,
 ) -> std::result::Result<OwnSession, String> {
-    let own = resumable(args, hit, target, home, cfg_dir)?;
-    if is_running(hit, &own.session_id).await {
-        return Err("the session may still be running somewhere else".to_string());
+    let own = resumable(args, hit, target, lk.home, lk.claude_config_dir)?;
+    let held = held_by_tool(hit, &own.session_id, &lk.proc_root).await;
+    match in_use(held, hit, &own, lk).await {
+        Some(why) => Err(why),
+        None => Ok(own),
     }
-    Ok(own)
 }
 
 /// Everything [`own_session`] asks except whether the session is running.
@@ -702,19 +818,76 @@ fn read_identity(hit: &RawHit) -> Option<Identity> {
     }
 }
 
-/// Does a process write this session right now? Each tool keeps its own
-/// record; without an answer from it, a file written in the last moments
-/// counts as in use.
-async fn is_running(hit: &RawHit, session_id: &str) -> bool {
-    let known = match hit {
+/// Does a process write this session right now, by the record the tool itself
+/// keeps? `None` when it keeps none.
+async fn held_by_tool(hit: &RawHit, session_id: &str, proc_root: &Path) -> Option<bool> {
+    match hit {
         // `<config dir>/projects/<slug>/<id>.jsonl`.
         RawHit::Claude(p) => p
             .ancestors()
             .nth(3)
-            .and_then(|cfg| claude_running(&cfg.join("sessions"), session_id, Path::new("/proc"))),
+            .and_then(|cfg| claude_running(&cfg.join("sessions"), session_id, proc_root)),
         RawHit::Omp(_) => omp_running(session_id).await,
-    };
-    known.unwrap_or_else(|| touched_lately(hit.path(), SystemTime::now()))
+    }
+}
+
+/// Why the session counts as running, or `None` when it can be taken over.
+/// The tool's "no" (`held`) is not enough: an omp that stopped writing its file
+/// has let go of it and still goes on. So the open files are looked at, and kb
+/// is asked, which hears from every session at each turn. Only when nobody has
+/// an answer does a file written in the last moments count as in use.
+async fn in_use(
+    held: Option<bool>,
+    hit: &RawHit,
+    own: &OwnSession,
+    lk: &SourceLookup<'_>,
+) -> Option<String> {
+    const MAYBE: &str = "the session may still be running somewhere else";
+    if held == Some(true) {
+        return Some(MAYBE.to_string());
+    }
+    let running = Processes::under(&lk.proc_root);
+    if running.have_open(hit.path()) {
+        return Some("a running process still has files of the session open".to_string());
+    }
+    if running.are_listed() {
+        if let Some(heard) = heard_from(own, lk).await {
+            let tool = own.harness.as_str();
+            return match &heard.term {
+                // The terminal may be gone since kb last heard from it.
+                Some(term) => running
+                    .in_terminal(tool, term)
+                    .then(|| format!("the session is still running in the terminal {term}")),
+                None => running
+                    .in_folder(tool, Path::new(&own.cwd))
+                    .then(|| format!("{tool} is still running in the folder of the session")),
+            };
+        }
+    }
+    (held.is_none() && touched_lately(hit.path(), SystemTime::now())).then(|| MAYBE.to_string())
+}
+
+/// A session kb has heard from and not heard the end of.
+struct Heard {
+    /// The kb terminal it runs in.
+    term: Option<String>,
+}
+
+/// What kb knows of the session from its hooks. A row built from a capture says
+/// nothing about a process.
+async fn heard_from(own: &OwnSession, lk: &SourceLookup<'_>) -> Option<Heard> {
+    let tool = own.harness.as_str();
+    let path = format!("/api/sessions/live-status?harness={tool}");
+    let answer = ask_daemon(lk, &path).await?;
+    let row = answer["sessions"]
+        .as_array()?
+        .iter()
+        .find(|row| row["session_id"].as_str() == Some(own.session_id.as_str()))?;
+    let goes_on = row["confidence"].as_str() == Some("observed")
+        && matches!(row["holder"].as_str(), Some("agent" | "human"));
+    goes_on.then(|| Heard {
+        term: row["term"].as_str().map(str::to_string),
+    })
 }
 
 /// Claude Code keeps `<pid>.json` for each of its processes, naming the
@@ -1378,6 +1551,7 @@ fn emit(
 
 #[cfg(test)]
 mod tests {
+    use super::super::session_processes::fake;
     use super::*;
 
     const OMP_ID: &str = "01a1e4a1-0d74-7548-9455-e37ffe71b0a1";
@@ -1428,6 +1602,8 @@ mod tests {
             sessions_dir: None,
             daemon: NO_DAEMON.to_string(),
             bearer: None,
+            unsaved_dir: None,
+            proc_root: PathBuf::from("/proc"),
         }
     }
 
@@ -1821,9 +1997,9 @@ mod tests {
         let records = home.path().join(".claude/sessions");
         std::fs::create_dir(&records).unwrap();
         let args = args_in(&work);
-        assert!(own_session(&args, &hit, Harness::Claude, home.path(), None)
-            .await
-            .is_ok());
+        let lk = lookup(home.path(), None);
+        let own = own_session(&args, &hit, Harness::Claude, &lk).await;
+        assert!(own.is_ok(), "{own:?}");
         // This test process stands in for the running Claude Code.
         write(
             &records.join("1.json"),
@@ -1832,7 +2008,7 @@ mod tests {
                 std::process::id()
             ),
         );
-        let why = own_session(&args, &hit, Harness::Claude, home.path(), None)
+        let why = own_session(&args, &hit, Harness::Claude, &lk)
             .await
             .unwrap_err();
         assert!(why.contains("running somewhere else"), "{why}");
@@ -2018,6 +2194,190 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("start it with `kb daemon`"));
+    }
+
+    // --- is it running, and which copy is newer ---
+
+    /// An omp session omp calls free, and a `/proc` with nothing in it.
+    fn free_omp_session() -> (tempfile::TempDir, RawHit, OwnSession, PathBuf) {
+        let (home, work, hit) = home_with(Harness::Omp, OMP_ID);
+        let own = resumable(&args_in(&work), &hit, Harness::Omp, home.path(), None).unwrap();
+        let proc_root = home.path().join("proc");
+        std::fs::create_dir(&proc_root).unwrap();
+        (home, hit, own, proc_root)
+    }
+
+    /// The live-status answer of a daemon with one row for [`OMP_ID`].
+    fn live_row(holder: &str, confidence: &str, term: Option<&str>) -> (String, String) {
+        let mut row = serde_json::json!({
+            "session_id": OMP_ID, "harness": "omp", "holder": holder, "confidence": confidence,
+        });
+        if let Some(term) = term {
+            row["term"] = term.into();
+        }
+        (
+            "/api/sessions/live-status?harness=omp".to_string(),
+            serde_json::json!({ "sessions": [row] }).to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_session_kb_has_heard_from_runs_while_its_terminal_does() {
+        let (home, hit, own, proc_root) = free_omp_session();
+        let mut lk = lookup(home.path(), None);
+        lk.proc_root = proc_root.clone();
+        lk.daemon = fake_daemon(vec![live_row("human", "observed", Some("t1"))]).await;
+        // omp in the same folder, but in another terminal: this one was closed.
+        let folder = Path::new(&own.cwd);
+        fake::process(&proc_root, fake::PID, &["omp"], folder, Some("t2"));
+        assert_eq!(in_use(Some(false), &hit, &own, &lk).await, None);
+        // Not even a file written a moment ago speaks against that.
+        assert_eq!(in_use(None, &hit, &own, &lk).await, None);
+        fake::process(&proc_root, fake::PID + 1, &["omp"], folder, Some("t1"));
+        assert_eq!(
+            in_use(Some(false), &hit, &own, &lk).await.as_deref(),
+            Some("the session is still running in the terminal t1")
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_terminal_the_folder_of_the_tool_decides() {
+        let (home, hit, own, proc_root) = free_omp_session();
+        let mut lk = lookup(home.path(), None);
+        lk.proc_root = proc_root.clone();
+        lk.daemon = fake_daemon(vec![live_row("agent", "observed", None)]).await;
+        let (elsewhere, folder) = (Path::new("/"), Path::new(&own.cwd));
+        fake::process(&proc_root, fake::PID, &["omp"], elsewhere, None);
+        assert_eq!(in_use(Some(false), &hit, &own, &lk).await, None);
+        fake::process(&proc_root, fake::PID + 1, &["omp"], folder, None);
+        let why = in_use(Some(false), &hit, &own, &lk).await.unwrap();
+        assert!(why.contains("in the folder of the session"), "{why}");
+        // A session that ended, and one kb only has a capture of.
+        for (holder, confidence) in [("none", "observed"), ("human", "presumed")] {
+            lk.daemon = fake_daemon(vec![live_row(holder, confidence, None)]).await;
+            assert_eq!(in_use(Some(false), &hit, &own, &lk).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_file_of_the_session_is_enough_without_a_daemon() {
+        let (home, hit, own, proc_root) = free_omp_session();
+        let mut lk = lookup(home.path(), None);
+        lk.proc_root = proc_root.clone();
+        assert_eq!(in_use(Some(false), &hit, &own, &lk).await, None);
+        // The fixture was written a moment ago, and nobody has an answer.
+        assert!(in_use(None, &hit, &own, &lk).await.is_some());
+        fake::process(&proc_root, fake::PID, &["omp"], Path::new("/"), None);
+        let folder = hit.path().canonicalize().unwrap().with_extension("");
+        let part = folder.join("Task.jsonl");
+        fake::opens(&proc_root, fake::PID, part.to_str().unwrap());
+        let why = in_use(Some(false), &hit, &own, &lk).await.unwrap();
+        assert!(why.contains("files of the session open"), "{why}");
+    }
+
+    /// The daemon's row of [`OMP_ID`], captured until `ended`.
+    fn captured(ended: i64) -> (String, String) {
+        (
+            format!("/api/sessions/{OMP_ID}"),
+            format!("{{\"harness\":\"omp\",\"ended_at\":{ended}}}"),
+        )
+    }
+
+    /// When the last entry of [`omp_fixture`] was written.
+    fn fixture_end() -> i64 {
+        kb_core::timeparse::parse_iso_utc("2026-11-16T15:00:02.000Z").unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_capture_is_the_source_only_when_it_goes_clearly_further() {
+        let home = tempfile::tempdir().unwrap();
+        let hit = RawHit::Omp(omp_fixture(home.path(), OMP_ID));
+        let mut lk = lookup(home.path(), None);
+        assert_eq!(newer_copy(&hit, &lk).await, None, "no daemon");
+        let end = fixture_end();
+        for (ended, want) in [
+            (end - 9000, None),
+            (end + NEWER_BY_SECS, None),
+            (end + NEWER_BY_SECS + 1, Some(Newer::Captured)),
+        ] {
+            lk.daemon = fake_daemon(vec![captured(ended)]).await;
+            assert_eq!(newer_copy(&hit, &lk).await, want, "{}", ended - end);
+        }
+        // `--from`: no capture from anywhere else.
+        lk.from = Some(home.path().to_path_buf());
+        assert_eq!(newer_copy(&hit, &lk).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_last_part_says_how_far_a_capture_goes_and_all_parts_are_read() {
+        let home = tempfile::tempdir().unwrap();
+        let hit = RawHit::Omp(omp_fixture(home.path(), OMP_ID));
+        let end = fixture_end();
+        let part = format!("{OMP_ID}-p02");
+        let first = serde_json::json!({
+            "harness": "omp", "ended_at": end, "segment_chain": [OMP_ID, part],
+        });
+        let mut lk = lookup(home.path(), None);
+        lk.daemon = fake_daemon(vec![
+            (format!("/api/sessions/{OMP_ID}"), first.to_string()),
+            (
+                format!("/api/sessions/{part}"),
+                format!("{{\"ended_at\":{}}}", end + 9000),
+            ),
+            (
+                format!("/api/sessions/{OMP_ID}/raw"),
+                record(OMP_ID, "first"),
+            ),
+            (format!("/api/sessions/{part}/raw"), record(&part, "two")),
+        ])
+        .await;
+        let newer = newer_copy(&hit, &lk).await.unwrap();
+        assert_eq!(newer, Newer::Captured);
+        let conv = read_newer(&hit, newer, &lk).await.unwrap();
+        assert_eq!(conv.source_kind, SourceKind::Capture);
+        let texts: Vec<String> = conv.turns.iter().map(|t| t.text()).collect();
+        assert_eq!(texts, ["first", "two"]);
+        // The daemon went away in between: that is said, and the shorter own
+        // file is not taken in silence.
+        lk.daemon = NO_DAEMON.to_string();
+        let err = read_newer(&hit, Newer::Captured, &lk).await.unwrap_err();
+        assert!(err.to_string().starts_with(NEWER_WHY), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_copy_saved_on_this_machine_wins_unless_the_capture_goes_further() {
+        let home = tempfile::tempdir().unwrap();
+        let hit = RawHit::Omp(omp_fixture(home.path(), OMP_ID));
+        let dir = home.path().join("unsaved");
+        let copy = dir.join(format!("{OMP_ID}.jsonl"));
+        let own = std::fs::read_to_string(hit.path()).unwrap();
+        write(
+            &copy,
+            &format!(
+                "{own}{{\"type\":\"message\",\"id\":\"u0000002\",\"parentId\":\"u0000001\",\"timestamp\":\"2026-11-18T09:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"two days on\"}}}}\n"
+            ),
+        );
+        let saved_end = kb_core::timeparse::parse_iso_utc("2026-11-18T09:00:00.000Z").unwrap();
+        let mut lk = lookup(home.path(), None);
+        lk.unsaved_dir = Some(dir);
+        assert_eq!(
+            newer_copy(&hit, &lk).await,
+            Some(Newer::Saved(copy.clone())),
+            "no daemon is needed"
+        );
+        for (ended, want) in [
+            (saved_end, Newer::Saved(copy.clone())),
+            (saved_end + 60, Newer::Captured),
+        ] {
+            lk.daemon = fake_daemon(vec![captured(ended)]).await;
+            assert_eq!(newer_copy(&hit, &lk).await, Some(want));
+        }
+        let conv = read_newer(&hit, Newer::Saved(copy.clone()), &lk)
+            .await
+            .unwrap();
+        assert_eq!(conv.session_id, OMP_ID);
+        assert_eq!(conv.source_path.as_deref(), copy.to_str());
+        assert_eq!(conv.turns.last().unwrap().text(), "two days on");
     }
 
     #[test]

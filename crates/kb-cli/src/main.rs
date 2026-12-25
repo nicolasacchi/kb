@@ -3342,8 +3342,9 @@ enum SessionsAction {
     /// to `$XDG_CACHE_HOME/kb/handoff/` with a copy-paste command. `--transplant`
     /// places a native session file instead (`claude -r` / `omp -r`); with
     /// `--launch` into the harness the session came from, in its own folder, the
-    /// session itself is resumed. Reads the harness's own session files, else
-    /// kb's capture (`--from`, `KB_SESSIONS_DIR`, or the daemon).
+    /// session itself is resumed. Reads the harness's own session files, or
+    /// kb's copy where that goes further, else kb's capture (`--from`,
+    /// `KB_SESSIONS_DIR`, or the daemon).
     Handoff {
         /// The source session id (full, or a unique prefix of a session file
         /// that is on this machine).
