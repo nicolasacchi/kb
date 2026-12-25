@@ -598,7 +598,10 @@ mod tests {
         let digest = parse_subagent_jsonl(&child, "Scout");
         let texts = render_sidecar_text_block(&[("Scout".to_string(), child.clone())]).unwrap();
         // The block has the steps: the text beside it is not counted again.
-        let tail = format!("{}{texts}", render_subagents_block(&[digest.clone()]));
+        let tail = format!(
+            "{}{texts}",
+            render_subagents_block(std::slice::from_ref(&digest))
+        );
         let now = usage_of_capture(&capture(&main, &tail)).unwrap();
         assert_eq!(outputs(&now), [(0, 14), (1200, 7)]);
         assert_eq!(now.includes, ["child-1"], "and never the session itself");
