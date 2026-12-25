@@ -281,7 +281,7 @@
   content: "\00b7";
   content: "\00b7" / "";
   flex: none;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kb-hub__facts .kb-hub__ctxmeter {
   flex: none;

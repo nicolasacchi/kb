@@ -11,6 +11,7 @@
 // words (the server's own `note`) rather than letting a number imply a
 // corpus census it never made.
 
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import type { Facets, ScopesOut } from "../../api/types";
 import { setLane, toggleClause, hasClause } from "../../lib/kbcqEdit";
 import type { Lane } from "../../lib/kbcq";
@@ -19,6 +20,10 @@ import { scopeToClause } from "../../lib/scopeClause";
 export interface FacetRailProps {
   query: string;
   facets: Facets | undefined;
+  /// The query asks for facets (`facets:1`), whether or not they are here yet.
+  facetsOn: boolean;
+  /// A search is under way, so missing facets are on their way.
+  searching: boolean;
   /// `GET /api/scopes` — the named `[scopes]` path-glob sets. Undefined
   /// while loading or when the call failed; the rail simply omits the
   /// section rather than showing an empty promise.
@@ -26,7 +31,15 @@ export interface FacetRailProps {
   onQuery: (next: string) => void;
 }
 
-export default function FacetRail({ query, facets, scopes, onQuery }: FacetRailProps) {
+/// Whether the rail has anything to offer: counts somebody asked for, or at
+/// least one named scope the query grammar can express. A rail that could only
+/// say "hidden" and "unavailable" gives its column to the results instead.
+export function facetRailUseful(facetsOn: boolean, scopes: ScopesOut | undefined): boolean {
+  if (facetsOn) return true;
+  return Object.entries(scopes?.scopes ?? {}).some(([name, globs]) => scopeToClause(name, globs).ok);
+}
+
+export default function FacetRail({ query, facets, facetsOn, searching, scopes, onQuery }: FacetRailProps) {
   const scopeNames = Object.keys(scopes?.scopes ?? {}).sort();
   return (
     <aside className="kbc-facets" data-kbc-role="facet-rail" aria-label="facets">
@@ -36,7 +49,7 @@ export default function FacetRail({ query, facets, scopes, onQuery }: FacetRailP
           {facets.groups.length === 0 && <p className="kbc-facets__empty">Nothing on this page to facet by.</p>}
           {facets.groups.map((g) => (
             <section key={g.field} className="kbc-facets__group" data-kbc-facet={g.field}>
-              <h3 className="kbc-facets__label">{g.label}</h3>
+              <h2 className="kbc-facets__label">{g.label}</h2>
               {g.values.map((v) => {
                 const active = g.writes === "clause" && hasClause(query, v.clause);
                 return (
@@ -70,13 +83,15 @@ export default function FacetRail({ query, facets, scopes, onQuery }: FacetRailP
             </section>
           ))}
         </>
+      ) : !facetsOn ? null : searching ? (
+        <LoadingRows rows={5} rowHeight="26px" label="Loading facets" />
       ) : (
-        <p className="kbc-facets__empty">Facets hidden</p>
+        <p className="kbc-facets__empty">Counts to filter by appear with the results.</p>
       )}
 
       {scopeNames.length > 0 && (
         <section className="kbc-facets__group" data-kbc-facet="scope">
-          <h3 className="kbc-facets__label">Scope</h3>
+          <h2 className="kbc-facets__label">Scope</h2>
           {scopeNames.map((name) => {
             const r = scopeToClause(name, scopes?.scopes[name] ?? []);
             if (!r.ok) {
@@ -85,7 +100,7 @@ export default function FacetRail({ query, facets, scopes, onQuery }: FacetRailP
               // exists a partial clause would silently over-match.
               return (
                 <p key={name} className="kbc-facets__refused" title={r.reason}>
-                  {name} — unavailable
+                  {name}: cannot be used as a filter here
                 </p>
               );
             }

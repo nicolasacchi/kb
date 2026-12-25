@@ -850,6 +850,10 @@ pub struct LiveStatusInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub model: Option<String>,
+    // Who serves the model, as omp names it (`anthropic`, `openai-codex`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub context_pct: Option<u8>,
@@ -872,7 +876,9 @@ pub struct LiveStatusInfo {
     pub save: Option<SaveNote>,
 }
 
-fn status_text(t: &str) -> Option<String> {
+/// A one-line name (a model, a branch): trimmed, 1..=[`STATUS_TEXT_MAX_CHARS`]
+/// characters, no control character.
+pub(crate) fn status_text(t: &str) -> Option<String> {
     let t = t.trim();
     let n = t.chars().count();
     if n == 0 || n > STATUS_TEXT_MAX_CHARS || t.chars().any(char::is_control) {
@@ -880,6 +886,14 @@ fn status_text(t: &str) -> Option<String> {
     } else {
         Some(t.to_string())
     }
+}
+
+/// A provider id: 1..=40 characters of `[A-Za-z0-9._-]`.
+pub fn status_provider(t: &str) -> Option<String> {
+    let ok = (1..=40).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    ok.then(|| t.to_string())
 }
 
 fn status_cost(n: f64) -> Option<f64> {
@@ -894,6 +908,7 @@ impl LiveStatusInfo {
     /// True when no field is set.
     pub fn is_empty(&self) -> bool {
         self.model.is_none()
+            && self.provider.is_none()
             && self.context_pct.is_none()
             && self.cost_usd.is_none()
             && self.permission_mode.is_none()
@@ -909,6 +924,10 @@ impl LiveStatusInfo {
         let o = v.as_object()?;
         let s = Self {
             model: o.get("model").and_then(Value::as_str).and_then(status_text),
+            provider: o
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(status_provider),
             context_pct: o
                 .get("context_pct")
                 .and_then(Value::as_f64)
@@ -941,6 +960,7 @@ impl LiveStatusInfo {
     pub fn sanitized(&self) -> Option<Self> {
         let s = Self {
             model: self.model.as_deref().and_then(status_text),
+            provider: self.provider.as_deref().and_then(status_provider),
             context_pct: self.context_pct.filter(|n| *n <= 100),
             cost_usd: self.cost_usd.and_then(status_cost),
             permission_mode: self.permission_mode,
@@ -2382,6 +2402,8 @@ mod tests {
         for bad in [
             json!({"model": "a\nb"}),
             json!({"model": "  "}),
+            json!({"provider": "two words"}),
+            json!({"provider": ""}),
             json!({"context_pct": -1}),
             json!({"context_pct": "NaN"}),
             json!({"cost_usd": 1e9}),
@@ -2394,11 +2416,13 @@ mod tests {
             assert_eq!(LiveStatusInfo::from_wire(&bad), None, "{bad}");
         }
         let all = LiveStatusInfo::from_wire(&json!({
-            "model": " Sonnet ", "context_pct": 0, "cost_usd": 100000, "permission_mode": "bypass",
+            "model": " Sonnet ", "provider": "openai-codex",
+            "context_pct": 0, "cost_usd": 100000, "permission_mode": "bypass",
             "branch": "main", "unknown": true
         }))
         .unwrap();
         assert_eq!(all.model.as_deref(), Some("Sonnet"));
+        assert_eq!(all.provider.as_deref(), Some("openai-codex"));
         assert_eq!(all.context_pct, Some(0));
         assert_eq!(all.cost_usd, Some(100000.0));
         assert_eq!(all.permission_mode, Some(PermissionMode::Bypass));
@@ -2433,6 +2457,7 @@ mod tests {
     fn status_info_sanitized_drops_invalid_fields() {
         let s = LiveStatusInfo {
             model: Some("x".repeat(70)),
+            provider: Some("a@b".into()),
             context_pct: Some(250),
             cost_usd: Some(f64::NAN),
             permission_mode: Some(PermissionMode::Other),
@@ -2442,6 +2467,7 @@ mod tests {
         };
         let c = s.sanitized().unwrap();
         assert_eq!(c.model, None);
+        assert_eq!(c.provider, None);
         assert_eq!(c.context_pct, None);
         assert_eq!(c.cost_usd, None);
         assert_eq!(c.branch.as_deref(), Some("ok"));

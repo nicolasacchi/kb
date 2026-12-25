@@ -15,11 +15,14 @@
 // `tabIndex={0}` + an Enter/Space handler (SVG shapes don't get a native
 // click/keyboard binding for free) + an accessible name identifying the
 // memory, so keyboard and screen-reader users can reach the same
-// click-to-focus interaction mouse users get.
+// click-to-focus interaction mouse users get. The cloud is ONE tab stop:
+// arrows walk the points from left to right, so 50 of them do not stand
+// between the reader and the next section.
 
 import { useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { artifactHref } from "../lib/artifactHref";
 import {
   buildQuadrantPoints,
@@ -38,6 +41,8 @@ const X_CAP_DAYS = 180;
 
 export interface RecallQuadrantScatterProps {
   rows: QuadrantInput[];
+  /** Which memories are plotted, in words. */
+  basis?: string;
   nowUnix: number;
   highSalienceThreshold: number;
   dormantDays: number;
@@ -51,6 +56,7 @@ function pointDescription(p: QuadrantPoint): string {
 
 export default function RecallQuadrantScatter({
   rows,
+  basis,
   nowUnix,
   highSalienceThreshold,
   dormantDays,
@@ -60,10 +66,19 @@ export default function RecallQuadrantScatter({
     () => ({ highSalienceThreshold, dormantDays }),
     [highSalienceThreshold, dormantDays],
   );
+  // In reading order, so an arrow goes to the neighbour the eye expects.
   const points = useMemo(
-    () => buildQuadrantPoints(rows, nowUnix, thresholds),
+    () =>
+      [...buildQuadrantPoints(rows, nowUnix, thresholds)].sort(
+        (a, b) =>
+          Math.min(a.daysSinceRecall ?? X_CAP_DAYS, X_CAP_DAYS) -
+            Math.min(b.daysSinceRecall ?? X_CAP_DAYS, X_CAP_DAYS) || b.salience - a.salience,
+      ),
     [rows, nowUnix, thresholds],
   );
+  const [stopKey, setStopKey] = useState<string | null>(null);
+  const keys = points.map((p) => `${p.kb}:${p.id}`);
+  const stop = rovingStop(keys, stopKey, null);
 
   const xOf = (p: QuadrantPoint) => {
     const days = p.daysSinceRecall ?? X_CAP_DAYS;
@@ -75,25 +90,34 @@ export default function RecallQuadrantScatter({
   const dormantX = PAD + (dormantDays / X_CAP_DAYS) * (WIDTH - 2 * PAD);
   const salienceY = HEIGHT - PAD - highSalienceThreshold * (HEIGHT - 2 * PAD);
 
-  const onPointKeyDown = (e: KeyboardEvent<SVGCircleElement>, p: QuadrantPoint) => {
+  const onPointKeyDown = (e: KeyboardEvent<SVGCircleElement>, p: QuadrantPoint, index: number) => {
     if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
       setFocused(p);
+      return;
     }
+    const key = e.key === "ArrowRight" ? "ArrowDown" : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
+    const next = rovingIndex(key, index, points.length);
+    if (next === null) return;
+    e.preventDefault();
+    e.currentTarget.parentElement
+      ?.querySelectorAll<SVGCircleElement>("circle.kb-mem__quadrant-point")
+      [next]?.focus();
   };
 
   if (rows.length === 0) {
     return (
-      <section className="kb-mem__quadrant" data-testid="recall-quadrant">
-        <h4>Salience × recall quadrant</h4>
+      <section className="kb-mem__quadrant" id="mem-quadrant" tabIndex={-1} data-testid="recall-quadrant">
+        <h2>Salience × recall quadrant</h2>
         <p className="kb-mem__quadrant-empty">no memories to plot.</p>
       </section>
     );
   }
 
   return (
-    <section className="kb-mem__quadrant" data-testid="recall-quadrant">
-      <h4>Salience × recall quadrant</h4>
+    <section className="kb-mem__quadrant" id="mem-quadrant" tabIndex={-1} data-testid="recall-quadrant">
+      <h2>Salience × recall quadrant</h2>
+      {basis && <p className="kb-mem__basis">{basis}</p>}
       <svg
         className="kb-mem__quadrant-svg"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
@@ -115,9 +139,9 @@ export default function RecallQuadrantScatter({
         <text x={PAD} y={HEIGHT - PAD - 4} className="kb-mem__quadrant-quad-label">
           mis-scored
         </text>
-        {points.map((p) => (
+        {points.map((p, i) => (
           <circle
-            key={`${p.kb}:${p.id}`}
+            key={keys[i]}
             className={`kb-mem__quadrant-point kb-mem__quadrant-point--${p.quadrant}${
               focused && focused.id === p.id && focused.kb === p.kb ? " is-focused" : ""
             }`}
@@ -128,9 +152,10 @@ export default function RecallQuadrantScatter({
             data-quadrant={p.quadrant}
             onClick={() => setFocused(p)}
             role="button"
-            tabIndex={0}
+            tabIndex={keys[i] === stop ? 0 : -1}
+            onFocus={() => setStopKey(keys[i])}
             aria-label={pointDescription(p)}
-            onKeyDown={(e) => onPointKeyDown(e, p)}
+            onKeyDown={(e) => onPointKeyDown(e, p, i)}
           >
             <title>{pointDescription(p)}</title>
           </circle>

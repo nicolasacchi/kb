@@ -209,17 +209,19 @@ export default function ContextBar({
 
   if (isMobile) {
     const unsuitable = reading?.unsuitable ?? undefined;
-    const navCaption = (hint: string) =>
+    // A phone has no keys to name, so a row's second line is only ever a fact.
+    const navCaption =
       position !== undefined && total !== undefined
-        ? `${hint} \u00b7 ${position} of ${total.toLocaleString()}`
-        : hint;
+        ? `${position} of ${total.toLocaleString()}`
+        : undefined;
     const act = (a: string) => ({ "data-kb-act": a });
-    const rows: MoreRow[] = [];
+    // The bar cuts a long title; here it can be read whole.
+    const rows: MoreRow[] = [{ kind: "heading", label: title || filename }];
     if (onPrev)
       rows.push({
         label: "Previous artifact",
         icon: <Icon.ArrowUp aria-hidden="true" />,
-        caption: navCaption("j"),
+        caption: navCaption,
         attrs: act("prev"),
         onSelect: onPrev,
       });
@@ -227,7 +229,7 @@ export default function ContextBar({
       rows.push({
         label: "Next artifact",
         icon: <Icon.ArrowDown aria-hidden="true" />,
-        caption: navCaption("k"),
+        caption: navCaption,
         attrs: act("next"),
         onSelect: onNext,
       });
@@ -243,7 +245,7 @@ export default function ContextBar({
       rows.push({
         label: "Reading mode",
         icon: <Icon.Type aria-hidden="true" />,
-        caption: unsuitable ?? "r",
+        caption: unsuitable,
         pressed: reading.pressed,
         disabled: !!unsuitable,
         attrs: act("reading"),
@@ -267,7 +269,6 @@ export default function ContextBar({
       {
         label: anchored ? "Anchored" : "Anchor",
         icon: <Icon.Anchor aria-hidden="true" />,
-        caption: "a",
         pressed: anchored,
         attrs: act("anchor"),
         onSelect: () => toggle(kb, id),
@@ -302,7 +303,6 @@ export default function ContextBar({
     rows.push({
       label: "Full screen",
       icon: <Icon.Expand aria-hidden="true" />,
-      caption: "o",
       attrs: act("fullscreen"),
       onSelect: () => onFullscreen?.(),
     });
@@ -310,7 +310,6 @@ export default function ContextBar({
       rows.push({
         label: "Open bare",
         icon: <Icon.External aria-hidden="true" />,
-        caption: "b",
         href: bareUrl,
         attrs: act("bare"),
       });
@@ -323,7 +322,7 @@ export default function ContextBar({
       },
       {
         label: excluding ? "Excluding\u2026" : "Exclude from index",
-        icon: <Icon.X aria-hidden="true" />,
+        icon: <Icon.EyeOff aria-hidden="true" />,
         danger: true,
         attrs: act("exclude"),
         onSelect: () => void onExclude(),
@@ -334,7 +333,6 @@ export default function ContextBar({
       rows.push({
         label: `Return to ${truncateLabel(flowLabel(newestFirst[0]))}`,
         icon: <Icon.Undo aria-hidden="true" />,
-        caption: "u",
         attrs: act("flow-back"),
         onSelect: flow.onBack,
       });
@@ -452,11 +450,13 @@ export default function ContextBar({
   }
 
   // DK-READER: the desktop bar's More verbs, as one `Menu`. Every row keeps its
-  // `data-kb-act` (attrs) and its key (Keycap); a pressed row carries
-  // aria-pressed plus `is-on`.
-  const deskAct = (a: string, pressed?: boolean): Record<string, string> => ({
+  // `data-kb-act` (attrs) and its key (Keycap); an on/off row is a
+  // menuitemcheckbox (a menuitem may not carry aria-pressed) plus `is-on`.
+  const deskAct = (a: string, on?: boolean): Record<string, string> => ({
     "data-kb-act": a,
-    ...(pressed === undefined ? {} : { "aria-pressed": String(pressed) }),
+    ...(on === undefined
+      ? {}
+      : { role: "menuitemcheckbox", "aria-checked": String(on) }),
   });
   const moreItems: MenuItem[] = [];
   if (reading)

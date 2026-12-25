@@ -875,6 +875,23 @@ GET  /api/kb/presence[?repo=NAME]          OL PRES2: kb's `GET /api/sessions/
                                             caption ("N edits outside
                                             configured repos", "N edits in
                                             ambiguous projects").
+GET  /api/pulls?prs=owner/name/7,…         kbc-pulls/1: how named pull requests
+                                            stand. `pulls`: {repo, number,
+                                            code_repo, title, state (`open`,
+                                            `merged`, `closed`), draft, updated_at,
+                                            checks?: {passed, failed, running,
+                                            failed_names}} (skipped checks count as
+                                            passed; the first 3 names). `unread`:
+                                            {repo, number, reason} for one that
+                                            cannot be read (no configured repo, no
+                                            credential, the forge's error), which
+                                            fails nothing else. 60 at most. An
+                                            answer is kept in memory: 30 s while
+                                            checks run, 60 s else, an hour once
+                                            merged or closed. A malformed list is a
+                                            400 that does not repeat it. On the
+                                            doc-lens CORS set: kb's terminals page
+                                            asks for it.
 GET  /api/session-card?sid=                kbc-session-card/1: one read
                                             answering "what did this session do
                                             on the code side", as four lanes:
@@ -885,9 +902,10 @@ GET  /api/session-card?sid=                kbc-session-card/1: one read
                                             verdict; 20 max), findings
                                             (per-severity authored counts),
                                             presence (file count + newest edit
-                                            age). The one kb-code route on the
-                                            credentialed doc-lens CORS set
-                                            (kb's SPA fetches it cross-origin;
+                                            age). With `/api/pulls` the one kb-code
+                                            route on the credentialed doc-lens
+                                            CORS set beside the doc lens (kb's SPA
+                                            fetches it cross-origin;
                                             kb itself never calls kb-code).
                                             Each lane `{available, caption?,
                                             ...}`: a failing lane never fails
@@ -2073,13 +2091,14 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             and the beat's `pid` equals the
                                             runner's pane pid — never a 400.
                                             STATREG — `event:"status"` is not a lifecycle event: it
-                                            carries an optional `status:{model?, context_pct?,
+                                            carries an optional `status:{model?, provider?, context_pct?,
                                             cost_usd?, permission_mode?, branch?}` merged per field
                                             into an EXISTING registry row (unknown session or
                                             harness mismatch -> `applied:false`; no row is created).
                                             model/branch 1..64 chars, context_pct 0..100, cost_usd
                                             0..100000, permission_mode `default|plan|accept|bypass|
-                                            other`; an invalid field is dropped, never a 400. It never
+                                            other`, provider 1..40 of `[A-Za-z0-9._-]` (who serves the
+                                            model, as omp names it); an invalid field is dropped, never a 400. It never
                                             changes holder, state or lease, is never persisted, and
                                             answers `{ok, session_id, applied, changed}`. Fires
                                             `session.status` `{session_id, harness}` only when the
@@ -2101,6 +2120,13 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             only, never a state input). The session card's `live` lane
                                             carries it as `save`, and its `text` as a sentence, only
                                             while it is `behind`.
+                                            `status.rate_limits:{five_hour?, seven_day?}`, each
+                                            `{used_pct, resets_at}` (0..100, unix seconds no further
+                                            ahead than the window is long), from Claude Code only: the
+                                            plan of its login, not a fact of the session. It is kept
+                                            apart (memory only, no session needed), never rides
+                                            `live-status` or an event, and shows in
+                                            `GET /api/usage-limits`.
                                             Daemon-wide, NOT `{kb}`-scoped (a
                                             beat arrives before any capture
                                             exists to attribute it to).
@@ -3477,7 +3503,8 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
 PUT    /api/terms/{id}/keep                 Pin: the policy never pauses this
                                             terminal. 204. [terminal]
 DELETE /api/terms/{id}/keep                 Unpin. 204. [terminal]
-GET    /api/terms/memory                    The pause policy's view: `{mode, state
+GET    /api/terms/memory                    The pause policy's view: `{mode,
+                                            notify, state
                                             (calm|rising|tight), brake,
                                             nothing_idle, psi_full_avg10,
                                             swap_pct, mem_available_bytes,
@@ -3755,7 +3782,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             session is bound to the
                                             terminal (never per
                                             beat).
-                                            Four more kinds, all
+                                            Five more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
@@ -3767,10 +3794,15 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             command catalogue overlay
                                             changed),
                                             `term.launches` `{rev}` (the
-                                            saved launches changed) and
+                                            saved launches changed),
                                             `term.looked` `{rev}` (a
                                             session was looked at on some
-                                            device). None carries prompt,
+                                            device) and
+                                            `term.quiet` `{rev}` (the
+                                            quiet hours of the push
+                                            devices changed; read them
+                                            with `GET /api/term-push`).
+                                            None carries prompt,
                                             catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
@@ -4806,6 +4838,42 @@ GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to
                                             UNCHANGED (`scope=all`, no
                                             `visible_to`) for compatibility
                                             with every existing caller.
+GET    /api/memory/recall?sort=ORDER[&cursor=…&limit=N&scope=…&project=…&for_kb=…&visible_to=…]
+                                            every memory recall may return, one
+                                            page at a time (the /memory page's
+                                            list). `sort` or `cursor` asks for
+                                            it; without them the route answers
+                                            as above, byte for byte.
+                                            `sort`: `strongest` (salience ×
+                                            decay; also what a bare `cursor=`
+                                            starts), `newest`,
+                                            `last-recalled`,
+                                            `least-recalled`, `unverified`
+                                            (recalled by agents and never
+                                            opened by this user first, as in
+                                            the census). The position in a
+                                            corpus, which recall multiplies in,
+                                            is left out: every hit has rank 0.
+                                            Answer: `{hits, total,
+                                            next_cursor?, ms, degraded?}`;
+                                            `hits` are recall's, `total` counts
+                                            the whole list, `limit` is 50 at
+                                            most and by default. Send
+                                            `next_cursor` back as `cursor`,
+                                            with the same scope and link
+                                            filters; it is opaque, and absent
+                                            on the last page. It carries the
+                                            instant of the first page: decay
+                                            and recalls are read as they were
+                                            then, so a memory added or recalled
+                                            meanwhile moves no other row across
+                                            a page break. A salience edited
+                                            meanwhile can bring its own row
+                                            twice. A corpus that fails leaves
+                                            the page standing and is named in
+                                            `degraded`. 400 for a `q`, an
+                                            unknown `sort`, an unreadable
+                                            cursor or one of another `sort`.
 GET    /api/memory/census?kb=NAME[&offset=N&limit=N&type=TYPE&sort=unverified]
                                             MI-W1.2 — single-kb, uncapped-total
                                             paginated scan of ONE memory
@@ -5446,16 +5514,29 @@ DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             project's slot is free [terminal]
 GET    /api/term-launches                   the saved launches {rev, items:[{id,
                                             name, harness, cwd, renderer?,
-                                            prompt?}]} + ETag "<rev>"; rev 0 and
+                                            prompt?, timer?, timer_set_unix?,
+                                            last?, next_unix?}]} + ETag "<rev>";
+                                            rev 0 and
                                             no items when there are none. One
                                             daemon-wide list (schema
-                                            `kb-term-launches/1`, one 0600 file
+                                            `kb-term-launches/1`, `/2` while an
+                                            item has a timer; one 0600 file
                                             in the state dir, packed by backup),
                                             gated and stored like the prompt
                                             queue; its text is never logged,
-                                            evented or indexed [terminal]
+                                            evented or indexed. `timer` {at
+                                            "HH:MM", days [1 Monday..7], zone
+                                            (IANA)}: the daemon starts it then
+                                            and sends its prompt; `next_unix` is
+                                            when. `last` {due_unix, outcome,
+                                            term?, why?, seen?}: what came of the
+                                            last time; outcome `starting`,
+                                            `sent`, `unsent` (started, the prompt
+                                            did not go), `refused`, `missed`,
+                                            `skipped`, `interrupted` [terminal]
 POST   /api/term-launches                   append {name, harness, cwd,
-                                            renderer?, prompt?}: 201 + the list.
+                                            renderer?, prompt?, timer?}: 201 +
+                                            the list.
                                             name 1..60 characters after trim;
                                             harness, cwd and renderer as in
                                             `POST /api/terms` (`classic` is kept
@@ -5463,14 +5544,20 @@ POST   /api/term-launches                   append {name, harness, cwd,
                                             prompt, and one line. A bad field is
                                             400 `bad-launch`, the 51st 409
                                             `launches-full`. The folder is not
-                                            looked up and nothing is launched. No
+                                            looked up and nothing is launched. A
+                                            `timer` needs claude or omp and a
+                                            prompt that opens no menu. No
                                             If-Match (adds commute) [terminal]
 PATCH  /api/term-launches/{id}              {name?, harness?, cwd?, renderer?,
-                                            prompt?} (>=1): If-Match REQUIRED
+                                            prompt?, timer?, timer_off?, seen?}
+                                            (>=1): If-Match REQUIRED
                                             (428 without, 412 `launches-stale` +
                                             current ETag and a numeric `rev`
                                             when stale); `renderer` `classic` and
-                                            an empty `prompt` clear theirs; a
+                                            an empty `prompt` clear theirs, as
+                                            `timer_off` true does (not beside
+                                            `timer`); `seen` true marks `last` as
+                                            read; a
                                             no-op does not bump, write or emit;
                                             404 `launch-not-found` [terminal]
 DELETE /api/term-launches/{id}              remove one, answer the list;
@@ -5507,33 +5594,140 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             schema is left untouched: 500
                                             `looked-corrupt` (`looked-io` when it
                                             cannot be read or written) [terminal]
+GET    /api/term-pulls                      the pull requests the sessions in the
+                                            terminals opened: {sessions:[{session,
+                                            pulls:[{repo, number}]}]}, oldest
+                                            first, the newest 40 of each. `repo` is
+                                            `owner/name` on github.com. Read from
+                                            the captures (`gh pr create` and the
+                                            address it printed), all parts of a long
+                                            session as one; a session without any is
+                                            left out. How one stands is not here: kb
+                                            asks no forge (kb-code's `/api/pulls`
+                                            does) [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
-                                            finished, created_unix}]}: what a
+                                            finished, always, created_unix}],
+                                            quiet:{rev, on, from, to,
+                                            questions}}: what a
                                             browser subscribes with (made at the
-                                            first call) and the devices that get
-                                            push messages. A device's address and
+                                            first call), the devices that get
+                                            push messages and the quiet hours of
+                                            all of them (below; `always`: this
+                                            device is left out). A device's address and
                                             keys never leave the daemon. Kept in
                                             one 0600 file (`kb-term-push/1`),
                                             not packed by backup [terminal]
 POST   /api/term-push                       {name, endpoint, p256dh, auth,
-                                            finished}: register this browser's
+                                            finished, zone?, always?}: register
+                                            this browser's
                                             `PushSubscription`, 200 {id}. The
                                             same endpoint keeps its id, so this
                                             also changes `finished` (messages at
-                                            the end of a turn too). The endpoint
+                                            the end of a turn too), `zone` (the
+                                            IANA name of its time zone, on whose
+                                            clock the quiet hours are read) and
+                                            `always`; without these two it keeps
+                                            what it had. A zone the daemon does
+                                            not know is passed over; a device
+                                            without one goes by the daemon's
+                                            clock. The endpoint
                                             must be the https address of a push
                                             service: 400 `bad-push-device`; the
                                             21st is 409 `push-devices-full`
                                             [terminal]
+PUT    /api/term-push/quiet                 {on, from, to, questions}: the quiet
+                                            hours of every device. `from` and
+                                            `to` are minutes after midnight, 0 to
+                                            1425 in steps of 15, not the same;
+                                            `from` later than `to` goes over
+                                            midnight. In them a device gets no
+                                            message, but questions where
+                                            `questions` is true, and one message
+                                            at their end. If-Match with the `rev`
+                                            is required (428 without, 412
+                                            `quiet-hours-stale` when it is old).
+                                            200 {rev, on, from, to, questions} +
+                                            ETag; the same again changes nothing.
+                                            400 `bad-quiet-hours` [terminal]
 DELETE /api/term-push/{id}                  forget a device: 204, 404
                                             `push-device-not-found` [terminal]
-POST   /api/term-push/{id}/test             send it a test message now:
+POST   /api/term-push/{id}/test             send it a test message now, also in
+                                            the quiet hours:
                                             {outcome: accepted | gone | refused |
-                                            unreachable, status?}. `gone` also
+                                            unreachable, status?, quiet}; `quiet`:
+                                            other messages to it wait. `gone` also
                                             forgets the device. An unknown schema
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
+GET    /api/usage-by-session                whose tokens the last hours were:
+                                            `?window=5h|7d` (required; anything
+                                            else is 400) and `?provider=` (omp's
+                                            id of a plan; absent: all of them) ->
+                                            {window, from, as_of, provider,
+                                            tokens:{input, output, cache_read,
+                                            cache_write, total}, cost_usd,
+                                            providers:[{provider, tokens}],
+                                            projects:[{project, label, sessions,
+                                            tokens, share_pct, cost_usd}],
+                                            projects_total, sessions:[{session_id,
+                                            name, project, harness, models:[{model,
+                                            provider, tokens}], tokens, share_pct,
+                                            cost_usd, last_at}], sessions_total,
+                                            not_covered:{no_figures:[{harness,
+                                            sessions}], waiting, running,
+                                            older_left_out, unread}}, most tokens
+                                            first, at most 100 of each list, times
+                                            in unix seconds. Cut by the time of the
+                                            messages, in steps of ten minutes:
+                                            `from` is the step the window starts
+                                            in. Subagents, and the parts of a
+                                            session captured in parts, count to
+                                            their session (`session_id` is its
+                                            root) once. `share_pct` is of
+                                            `tokens.total`, the sum of the four
+                                            kinds: a guide, for a plan weighs
+                                            tokens its own way. `cost_usd` only
+                                            where the agent reports a cost per
+                                            answer (omp), else null. A `provider`
+                                            of null: nobody named the plan.
+                                            `no_figures` are sessions whose agent
+                                            reports no usage or no time of it,
+                                            `waiting` captures not counted yet,
+                                            `running` sessions at work now, whose
+                                            turn is counted when it ends. Reads
+                                            stored sums (`sessions.usage_json`,
+                                            V0053) of at most 3000 captures per kb
+                                            (`older_left_out` when there are more),
+                                            never a transcript. `gate_read`,
+                                            `no-store`, in no log. Shown, never
+                                            scored [terminal]
+GET    /api/usage-limits                    how much of each plan signed in on
+                                            the host is used, and when it resets:
+                                            {checked_at, reason, plans:[{provider,
+                                            account, windows:[{window, label,
+                                            shared, used_pct, resets_at,
+                                            fetched_at, source, status}]}]}, times
+                                            in unix seconds. `provider` is omp's id;
+                                            `account` is a short mask (`ab*`), null
+                                            unless the provider has several; no
+                                            address, organisation or error text.
+                                            `window` is `5h`, `7d` or with a model
+                                            family `7d:opus` (`shared` false);
+                                            `used_pct` is 100 only when all is used;
+                                            `status` `ok|exhausted`; `source`
+                                            `omp|claude-code`. The runner asks omp at
+                                            most once in 5 minutes; Claude Code's own
+                                            two windows come with its status beats;
+                                            the newer reading of a window wins and a
+                                            window that has reset is left out.
+                                            `reason` (null when omp was read) is
+                                            `off|not-installed|timed-out|failed|
+                                            unreadable|runner-too-old|
+                                            runner-unreachable`: still a 200, with
+                                            the plans that are known. `gate_read`,
+                                            `no-store`, stored nowhere, not logged.
+                                            Shown, never scored [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:

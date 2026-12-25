@@ -101,5 +101,17 @@ export function takesWhileWorking(harness: string): string | null {
   return row(harness).whileWorking;
 }
 
+/**
+ * The provider (omp's id for it) whose plan a harness runs on. Null: it runs models of many, and only the
+ * status its session reports names the one in use. A harness that is not here: nobody knows.
+ */
+const PLAN_PROVIDERS: Readonly<Record<string, string | null>> = { claude: "anthropic", codex: "openai-codex", omp: null };
+
+/** The provider of the plan a session of `harness` uses, or null when it is not known. */
+export function planProvider(harness: string, reported: string | undefined): string | null {
+  if (!Object.prototype.hasOwnProperty.call(PLAN_PROVIDERS, harness)) return null;
+  return PLAN_PROVIDERS[harness] ?? (reported || null);
+}
+
 /** Why the Conversation view is unavailable in a full-screen Claude (the More row's reason). */
 export const CONV_FULLSCREEN_REASON = "Not available in full screen";

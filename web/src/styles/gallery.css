@@ -395,6 +395,8 @@ body,
 
 /* ═══════════════════════ GALLERY MAIN ═══════════════════════════════ */
 .gallery {
+  /* The box its out-of-flow children (hidden headings) belong to: without one they would stretch the document. */
+  position: relative;
   padding: 32px 32px 80px;
   min-width: 0;
 }
@@ -493,19 +495,6 @@ body,
 .gallery-folder-note:hover .gallery-folder-note__excerpt {
   color: inherit;
 }
-.gallery__error {
-  padding: var(--pad-3);
-  border: 1px solid var(--err);
-  color: var(--err);
-  border-radius: var(--radius-sm);
-  margin-bottom: 16px;
-}
-/* SH.D.5 — the ad-hoc .gallery__loading row is retired in favor of
- * <Loading/> (components/Loading.tsx), which reuses .kb-empty's styling
- * (app.css) instead. app.css still carries an identically-named legacy rule
- * (unowned by this unit) — dead now that gallery.tsx no longer renders this
- * class, left alone rather than touched. */
-
 /* hide legacy gallery toggle (now in topbar) */
 .gallery .gallery__views,
 .gallery .gallery__filter {
@@ -1213,6 +1202,65 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The Library's column is exactly as tall as the page's scroller and lets its content run over, so the grid must not
+ * give up its height to fit: its rows are drawn as the page scrolls, and a shrunken grid ends the page after the first
+ * few. The strip after a list keeps its last row clear of the phone's tab bar and the window's edge. */
+.gallery > .virtual-grid,
+.gallery > .virtual-list,
+.gallery > .gallery-sections {
+  flex: none;
+}
+.gallery > .virtual-list,
+.gallery > .gallery-sections {
+  position: relative;
+}
+.gallery > .virtual-grid::after,
+.gallery > .virtual-list::after,
+.gallery > .gallery-sections::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 1px;
+  height: var(--pad-4);
+}
+@media (max-width: 860px) {
+  .gallery > .virtual-grid::after,
+  .gallery > .virtual-list::after,
+  .gallery > .gallery-sections::after {
+    height: calc(var(--tabbar-h) + var(--pad-3) + env(safe-area-inset-bottom));
+  }
+}
+/* The Index headings' table is for assistive tech; its row must stay sticky in the list, so it is no box of its own. */
+.list-head {
+  display: contents;
+}
+.gallery-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.gallery__wait {
+  height: 50vh;
+}
+.kb-notfound {
+  display: grid;
+  place-items: center;
+  padding: var(--pad-3);
+}
+.kb-notfound__path {
+  overflow-wrap: anywhere;
+}
+/* What the corner dot says, in a word. */
+.kb-card__state {
+  flex: none;
+  color: var(--ink);
 }
 
 /* ═══════════════════════ ANTILIBRARY (W1.gallery) ═════════════════════

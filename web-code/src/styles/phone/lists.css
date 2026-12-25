@@ -1,0 +1,194 @@
+/* The list pages behind the Collections door on a phone: Comments, Hotspots,
+ * Lanes, Recipes, Stacks, Canvas, Boards, Tours and Sets. Written for a wide
+ * table or a one-line row, they either ran past the edge or cut what matters.
+ *
+ * Every rule is `:root:root` strength inside the phone breakpoint: some of
+ * these pages load their own sheet later, with their route. Targets use
+ * `var(--touch-min)`, inputs `var(--fs-input)` (below 16px a phone zooms the
+ * page when the field takes the focus). */
+
+@media (max-width: 860px) {
+  /* ── controls: a finger, and no zoom on focus ───────────────────────── */
+  :root:root .kbc-comments-dash__chip,
+  :root:root .kbc-comments-dash__toggle,
+  :root:root .kbc-comments-dash__more,
+  :root:root .kbc-comments-dash__search,
+  :root:root .kbc-comments-dash__state-select,
+  :root:root .kbc-hotspots__search,
+  :root:root .kbc-hotspots__limit,
+  :root:root .kbc-hotspots__scope,
+  :root:root .kbc-recipes__input,
+  :root:root .kbc-recipes__limit,
+  :root:root .kbc-recipes__go,
+  :root:root .kbc-recipe-cli-bar button,
+  :root:root .kbc-recipe-form__field input,
+  :root:root .kbc-recipe-form__field select,
+  :root:root .kbc-stacks__all-lab,
+  :root:root .kbc-canvas__create input,
+  :root:root .kbc-canvas__create button,
+  :root:root .kbc-canvas__row-name,
+  :root:root .kbc-canvas__row-actions button,
+  :root:root .kbc-canvas__toolbar button,
+  :root:root .kbc-canvas__toolbar input[type="search"],
+  :root:root .kbc-canvas__search-hit,
+  :root:root .kbc-boards__controls select,
+  :root:root .kbc-boards__controls button,
+  :root:root .kbc-tours__controls select,
+  :root:root .kbc-sets__create input,
+  :root:root .kbc-sets__create button,
+  :root:root .kbc-sets__filterchip,
+  :root:root [data-kbc-sets-list] .kbc-sets__row-actions button,
+  :root:root .kbc-sets__add-span input,
+  :root:root .kbc-sets__add-span button {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-comments-dash__search,
+  :root:root .kbc-comments-dash__state-select,
+  :root:root .kbc-hotspots__search,
+  :root:root .kbc-hotspots__limit,
+  :root:root .kbc-hotspots__scope,
+  :root:root .kbc-recipes__input,
+  :root:root .kbc-recipes__limit,
+  :root:root .kbc-recipe-form__field input,
+  :root:root .kbc-recipe-form__field select,
+  :root:root .kbc-canvas__create input,
+  :root:root .kbc-canvas__toolbar input[type="search"],
+  :root:root .kbc-boards__controls select,
+  :root:root .kbc-tours__controls select,
+  :root:root .kbc-sets__create input,
+  :root:root .kbc-sets__add-span input {
+    font-size: var(--fs-input);
+  }
+
+  /* ── Comments: where, then what it says, then how it stands ─────────── */
+  :root:root .kbc-comments-dash__row {
+    flex-wrap: wrap;
+    gap: 0 var(--pad-2);
+  }
+  :root:root .kbc-comments-dash__link {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 2px var(--pad-2);
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-comments-dash__path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root:root .kbc-comments-dash__text {
+    display: -webkit-box;
+    flex: 1 1 100%;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-md);
+  }
+
+  /* ── Hotspots and Lanes: a table row as a card, each number beside the
+        name its column had ─────────────────────────────────────────────── */
+  :root:root .kbc-hotspots__table,
+  :root:root .kbc-hotspots__table tbody,
+  :root:root .kbc-lanes__table,
+  :root:root .kbc-lanes__table tbody {
+    display: block;
+  }
+  :root:root .kbc-hotspots__table thead,
+  :root:root .kbc-lanes__table thead {
+    display: none;
+  }
+  :root:root .kbc-hotspots__table tr,
+  :root:root .kbc-lanes__table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px var(--pad-3);
+    padding: var(--pad-2) var(--pad-2h);
+    border-bottom: 1px solid var(--rule);
+  }
+  :root:root .kbc-hotspots__table tr:last-child,
+  :root:root .kbc-lanes__table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  :root:root .kbc-hotspots__table td,
+  :root:root .kbc-lanes__table td {
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  :root:root .kbc-hotspots__table td[data-label]::before,
+  :root:root .kbc-lanes__table td[data-label]::before {
+    content: attr(data-label) " ";
+    color: var(--ink-dim);
+    font-weight: 400;
+  }
+  :root:root .kbc-hotspots__table td:first-child,
+  :root:root .kbc-lanes__table td:first-child {
+    flex: 1 1 100%;
+  }
+  :root:root .kbc-hotspots__path {
+    display: flex;
+    align-items: center;
+    min-height: var(--touch-min);
+    overflow-wrap: anywhere;
+  }
+  :root:root .kbc-hotspots__score {
+    min-height: var(--touch-min);
+  }
+
+  /* ── Canvas: the list has the screen until a canvas is open ─────────── */
+  :root:root .kbc-canvas--pick .kbc-canvas__main {
+    display: none;
+  }
+  :root:root .kbc-canvas:not(.kbc-canvas--pick) .kbc-canvas__sidebar {
+    max-height: 30vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  /* ── Tours: the title has a line of its own ─────────────────────────── */
+  :root:root .kbc-tours__row {
+    flex-wrap: wrap;
+    gap: 2px var(--pad-2);
+  }
+  :root:root .kbc-tours__row-name,
+  :root:root .kbc-boards__row-name {
+    display: flex;
+    align-items: center;
+    flex: 1 1 100%;
+    min-height: var(--touch-min);
+    overflow-wrap: anywhere;
+  }
+
+  /* ── Sets: the button was beside two fields, past the edge ──────────── */
+  :root:root .kbc-sets__create {
+    flex-direction: column;
+  }
+  :root:root .kbc-sets__create input,
+  :root:root .kbc-sets__add-span-row input {
+    box-sizing: border-box;
+    min-width: 0;
+  }
+  :root:root [data-kbc-sets-list] .kbc-sets__row-name {
+    display: flex;
+    align-items: center;
+    flex: 1 1 100%;
+    min-height: var(--touch-min);
+    overflow-wrap: anywhere;
+  }
+  :root:root [data-kbc-sets-list] .kbc-sets__row-meta {
+    margin-left: 0;
+    white-space: normal;
+  }
+  :root:root [data-kbc-sets-list] .kbc-sets__row-actions {
+    margin-left: auto;
+  }
+  :root:root .kbc-sets__detail-head {
+    flex-wrap: wrap;
+  }
+  :root:root .kbc-sets__span-actions button {
+    width: var(--touch-min);
+    height: var(--touch-min);
+  }
+}

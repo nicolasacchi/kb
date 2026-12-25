@@ -10,14 +10,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import {
-  forgetMemory,
   patchMemorySalience,
   pinMemory,
   type MemoryTriageItem,
 } from "../api/client";
 import { MEMORY_TRIAGE_KEY, useMemoryTriage } from "../hooks/useMemoryTriage";
 import { artifactHref } from "../lib/artifactHref";
+import { groupedNumber } from "../lib/numberText";
+import { useForgetMemory } from "./MemoryActions";
 
 export default function HygieneQueue() {
   const queryClient = useQueryClient();
@@ -28,9 +30,9 @@ export default function HygieneQueue() {
   const refresh = () => void queryClient.invalidateQueries({ queryKey: MEMORY_TRIAGE_KEY });
 
   return (
-    <section className="kb-mem__hygiene" data-testid="hygiene-queue">
-      <h4>Hygiene queue</h4>
-      {q.isPending && <p className="kb-mem__hygiene-loading">loading…</p>}
+    <section className="kb-mem__hygiene" id="mem-hygiene" tabIndex={-1} data-testid="hygiene-queue">
+      <h2>Hygiene queue</h2>
+      {q.isPending && <LoadingRows rows={3} rowHeight="92px" label="Loading the hygiene queue" />}
       {q.isError && (
         <p className="kb-mem__hygiene-err" role="alert">
           triage failed: {String(q.error)}
@@ -44,7 +46,8 @@ export default function HygieneQueue() {
       {q.isSuccess && q.data.items.length > 0 && (
         <>
           <p className="kb-mem__hygiene-scanned">
-            {q.data.scanned} memories scanned, {q.data.items.length} in the queue
+            {q.data.items.length} of the {groupedNumber(q.data.scanned)} memories in all corpora, whatever the list
+            above shows
           </p>
           <ul className="kb-mem__hygiene-list" data-testid="hygiene-queue-list">
             {q.data.items.map((it) => (
@@ -66,6 +69,7 @@ function HygieneRow({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const forget = useForgetMemory(item.kb, item.id, item.title, onChanged);
 
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(true);
@@ -129,7 +133,7 @@ function HygieneRow({
         <button
           type="button"
           disabled={busy}
-          onClick={() => run("forget", () => forgetMemory(item.kb, item.id))}
+          onClick={() => void forget()}
         >
           forget
         </button>

@@ -213,8 +213,8 @@ open`, never truncated (the board scrolls instead). A NOW band sits on
 top; five columns follow section order (HANDS · ASKS · TAKES · FOUND+IDEA
 · TRIED), with a topic swimlane toggle. Card affordances derive from the
 SAME fields the injected digest reads — no second, richer data model:
-size from tier, an emoji-per-kind glyph (`lib/slateGlyphs.ts`, one file,
-the word always shown beside it), age fade, a mark ring, liveness/
+size from tier, an icon per kind (`lib/slateGlyphs.ts`, one file,
+the word always shown beside it), a quieter ink with age, a mark ring, liveness/
 contested badges, `(was #n)` links. A `` ```mermaid `` fence in any
 post's body renders in a sandboxed `<iframe sandbox="allow-scripts">`
 (strict mode, no HTML labels, postMessage-only, never inlined into the

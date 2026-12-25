@@ -181,9 +181,13 @@
   cursor: pointer;
   padding: 0;
 }
-.kbc-desk__stripe-btn:hover {
+.kbc-desk__stripe-btn:hover:not(:disabled) {
   color: var(--ink);
   background: var(--bg-card-hi);
+}
+.kbc-desk__stripe-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .kbc-desk__stripe-btn.is-on {
   color: var(--accent);
@@ -225,11 +229,24 @@
   height: var(--desk-drawer-strip);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 0 6px;
+}
+/* Only the sets scroll: the controls beside them stay in reach. */
+.kbc-desk__drawer-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+}
+.kbc-desk__drawer-name {
+  padding: 0 4px;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
 .kbc-desk__drawer-tab {
   display: inline-flex;
@@ -245,8 +262,9 @@
   background: var(--bg-card-hi);
 }
 .kbc-desk__drawer-tab.is-evicted {
-  opacity: 0.55;
   border-style: dashed;
+  background: transparent;
+  color: var(--ink-mute);
 }
 .kbc-desk__drawer-tab-main {
   display: inline-flex;
@@ -289,9 +307,6 @@
 }
 .kbc-desk__drawer-tab.is-pinned .kbc-desk__drawer-tab-act:first-of-type {
   color: var(--accent);
-}
-.kbc-desk__drawer-bar-spacer {
-  flex: 1 1 auto;
 }
 .kbc-desk__drawer-toggle {
   flex: 0 0 auto;
@@ -390,22 +405,12 @@
 /* --- chips: preset, resize submode, focus-mode status ------------------- */
 
 .kbc-desk__preset-chip {
-  position: absolute;
-  /* V80-R0 — `--desk-rail-pct` (set inline on `.kbc-desk`, Desk.tsx) is
-   * this render's live rail width as a percent of `.kbc-desk`'s own
-   * width (this chip's `position:absolute` containing block) — 0 when
-   * the rail is collapsed, matching the ORIGINAL `--desk-stripe-w`-only
-   * offset exactly for that case. The rail sits BETWEEN the main pane
-   * and the always-present `--desk-stripe-w` icon stripe, so clearing
-   * only the stripe (as before) parked this chip — and the Save-
-   * workspace button inside it — on top of an OPEN rail's own rows
-   * instead of beside them (bookmarks.spec.ts). */
-  right: calc(var(--desk-rail-pct, 0) * 1% + var(--desk-stripe-w) + 8px);
-  bottom: 8px;
-  z-index: var(--z-popover);
+  /* In the results strip, not floating over it (`desk/DeskActions.tsx`). */
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .kbc-desk__preset-btn {
   border: 1px solid var(--rule);
@@ -445,11 +450,22 @@
 .kbc-desk__preset-dirty {
   color: var(--accent);
 }
+.kbc-desk__preset-btn:focus-visible,
+.kbc-desk__save-workspace-btn:focus-visible,
+.kbc-desk__drawer-toggle:focus-visible,
+.kbc-desk__drawer-tab-main:focus-visible,
+.kbc-desk__drawer-tab-act:focus-visible,
+.kbc-desk__preset-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Fixed at the button's own place (set inline): the strip's panel clips what
+ * it holds, and the menu opens upward out of it. */
 .kbc-desk__preset-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
+  position: fixed;
   min-width: 260px;
+  max-width: calc(100vw - 24px);
+  white-space: normal;
   display: flex;
   flex-direction: column;
   background: var(--bg-panel);
@@ -472,7 +488,8 @@
   padding: 6px 10px;
   cursor: pointer;
 }
-.kbc-desk__preset-item:hover {
+.kbc-desk__preset-item:hover,
+.kbc-desk__preset-item:focus-visible {
   background: var(--bg-card-hi);
 }
 .kbc-desk__preset-item.is-on {
@@ -542,27 +559,24 @@
 .kbc-inspector__subject-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
-.kbc-inspector__subject-segs {
+/* What the inspector is about: a shape and a word, never one of three
+ * lit-up labels that look like a switch. */
+.kbc-inspector__subject-kind {
   display: inline-flex;
-  border: 1px solid var(--rule);
-  border-radius: 5px;
-  overflow: hidden;
-}
-.kbc-inspector__subject-seg {
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 1px 5px;
-  color: var(--ink-dim);
-  background: var(--bg-panel-2);
-}
-.kbc-inspector__subject-seg.is-on {
-  color: var(--accent);
-  background: var(--bg-card-hi);
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
   font-weight: 600;
+}
+.kbc-inspector__subject-kind svg {
+  color: var(--accent);
+}
+.kbc-inspector__subject-row > .kbc-inspector__pin {
+  margin-left: auto;
 }
 .kbc-inspector__pin {
   border: none;
@@ -586,15 +600,16 @@
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   color: var(--ink);
+  /* The one place a long name is read whole: it wraps. */
+  overflow-wrap: anywhere;
+}
+.kbc-inspector__subject--phone .kbc-inspector__subject-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kbc-inspector__subject-caption {
-  margin-top: 1px;
-  font-size: var(--fs-sm);
-  color: var(--ink-dim);
-  font-style: italic;
+  min-width: 0;
 }
 
 /* Stacked sections — the All tab's grammar. */

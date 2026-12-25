@@ -56,6 +56,9 @@
   }
 
   /* ── Memory ─────────────────────────────────────────────────────────────────────────────────────────── */
+  :root:root .kb-mem {
+    --mem-row-h: 150px;
+  }
   :root:root .kb-mem__main {
     padding-top: var(--pad-2);
   }
@@ -77,9 +80,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  :root:root .kb-mem__halflife {
-    margin-left: var(--pad-2);
   }
   /* Scope tabs scroll sideways in one 44 px row beside the filter and sort icons. */
   :root:root .kb-mem__bar {
@@ -117,9 +117,6 @@
     min-width: var(--touch-min);
     min-height: var(--touch-min);
   }
-  :root:root .kb-mem__empty--phone {
-    padding: 0;
-  }
   /* A row: the memory leads and is NOT squeezed by a strip; Pin and More are two 44 px icons at its right. */
   :root:root .kb-mem__row {
     padding: var(--pad-2h);
@@ -136,11 +133,49 @@
     align-content: center;
   }
   :root:root .kb-mem__decay-ctl button,
-  :root:root .kb-mem__rollup a {
+  :root:root .kb-mem__rollup a,
+  :root:root .kb-mem__next,
+  :root:root .kb-mem__bar .kb-menu__item,
+  :root:root .kb-mem__hygiene-title,
+  :root:root .kb-mem__hygiene-actions button {
     display: inline-flex;
     align-items: center;
     min-height: var(--touch-min);
     box-sizing: border-box;
+  }
+  :root:root .kb-mem__hygiene-actions button {
+    padding: 0 var(--pad-3);
+  }
+  :root:root .kb-scopeup__row {
+    min-height: var(--touch-min);
+  }
+  /* The chips stay as small as the line they sit in; a finger gets 44 px of them. The margin takes back what the
+     button adds, so the row is as tall as before. */
+  :root:root .kb-mem__links-trigger {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    margin-block: calc((27px - var(--touch-min)) / 2);
+  }
+  /* The link editor opens under the memory's text, not under the chips: they may stand at the right edge. */
+  :root:root .kb-mem__titlecell {
+    position: relative;
+  }
+  :root:root .kb-mem__links {
+    position: static;
+  }
+  :root:root .kb-mem__links-pop {
+    width: calc(100vw - 2 * var(--pad-4));
+    max-width: 320px;
+  }
+  :root:root .kb-mem__links-row,
+  :root:root .kb-mem__links-actions button {
+    min-height: var(--touch-min);
+  }
+
+  /* Lists and Notes begin right under the header, on the same line. */
+  :root:root .kb-lists,
+  :root:root .kb-notes {
+    padding-top: 0;
   }
 
   /* ── Lists index ────────────────────────────────────────────────────────────────────────────────────── */
@@ -258,11 +293,6 @@
     min-height: var(--touch-min);
     width: 100%;
   }
-  /* An empty field is said in words, not by lowering its opacity. */
-  :root:root .kb-listd__desc.is-empty {
-    opacity: 1;
-    color: var(--ink-mute);
-  }
   :root:root .kb-listd__progressrow {
     display: flex;
     flex-wrap: wrap;
@@ -322,22 +352,19 @@
     min-height: var(--touch-min);
     box-sizing: border-box;
   }
-  /* The title (up to two lines in its 44 px box) and the chips stay on ONE line, so a row is not taller than
-   * its read mark and a long folder name ellipsises instead of wrapping under the title. */
-  :root:root .kb-listd__line {
-    flex-wrap: nowrap;
-    align-items: center;
-  }
+  /* The title has the whole width (up to two lines in its 44 px box); the folder and the minutes stand on ONE
+   * line under it, where a long folder ellipsises. */
   :root:root .kb-listd__row a.kb-listd__title,
   :root:root .kb-listd__row span.kb-listd__title {
     flex: 1 1 auto;
     min-width: 0;
-    overflow-wrap: anywhere;
+  }
+  :root:root .kb-listd__meta {
+    flex-wrap: nowrap;
+    margin-top: calc(-1 * var(--pad-1));
   }
   :root:root .kb-listd__folder {
     flex: 0 1 auto;
-    min-width: 0;
-    max-width: 35%;
     white-space: nowrap;
   }
   :root:root .kb-listd__min,
@@ -351,6 +378,50 @@
   }
   :root:root .kb-listd__acts--phone {
     opacity: 1;
+  }
+
+  /* ── Private notes, anchors ── */
+  :root:root .rnotes__search {
+    padding: 0 var(--pad-2h);
+  }
+  :root:root .rnotes__search-input {
+    min-height: var(--touch-min);
+    font-size: var(--fs-input);
+  }
+  :root:root .rnotes__kb-select,
+  :root:root .rnotes__status-btn,
+  :root:root .rnotes__chip,
+  :root:root .rnotes__clear {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .rnotes__kb-select {
+    font-size: var(--fs-input);
+  }
+  :root:root .anchors-view {
+    padding: var(--pad-3) 14px;
+  }
+  :root:root .anchors-view__title {
+    font-size: var(--fs-title);
+  }
+  :root:root .anchors-view__head {
+    align-items: center;
+  }
+  :root:root .anchors-view__tabs button {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .anchors-view__row {
+    padding: 0 0 0 var(--pad-2h);
+  }
+  :root:root .anchors-view__row-link {
+    min-height: var(--touch-min);
+    padding: var(--pad-2) 0;
+  }
+  :root:root .anchors-view__row-x {
+    width: var(--touch-min);
+    height: var(--touch-min);
+    border: 0;
   }
 
   /* ── Notes ──────────────────────────────────────────────────────────────────────────────────────────── */

@@ -18,6 +18,8 @@ export function useSessionCard(
   card: SessionCard | null;
   loading: boolean;
   error: string | null;
+  /** Read the card again after an error. */
+  retry: () => void;
 } {
   const q = useQuery({
     queryKey: SESSION_CARD_KEY(sid),
@@ -32,5 +34,6 @@ export function useSessionCard(
     card: q.data ?? null,
     loading: q.isPending,
     error: q.error ? String(q.error) : null,
+    retry: () => void q.refetch(),
   };
 }

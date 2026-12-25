@@ -144,6 +144,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
     .with_mode(watch_mode);
     let watcher = kb_code_server::mirror::MirrorWatcher::start(mirror_config, Arc::new(index_sink))
         .context("start kb-code live-mirror watcher")?;
+    watcher.wait_armed();
 
     let transcripts_root = config.transcripts.resolved_root();
     let transcripts_watcher = if config.transcripts.enabled {
@@ -221,6 +222,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         trails: config.trails.clone(),
         branches: config.branches.clone(),
         status_index: Arc::new(kb_code_server::git_status::StatusIndex::new()),
+        pulls: Arc::default(),
         semantic: config.semantic,
         semantic_chunk_store: None,
         semantic_embedder: None,

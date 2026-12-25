@@ -60,6 +60,7 @@ import { startTerminal } from "../terminal/launches/startTerminal";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 import { writeMark } from "../terminal/looked";
+import { lastQuestion, noteQuestion } from "../terminal/compare/lastQuestion";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
   id,
@@ -233,7 +234,7 @@ describe("/terminals", () => {
     cleanup();
     m.identity = { terminal_admitted: false };
     mount();
-    expect(screen.getByText("Terminals are not enabled")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Terminals are not enabled" })).toBeTruthy();
     expect(screen.queryByTestId("hub-page")).toBeNull();
   });
 
@@ -1728,6 +1729,26 @@ describe("the door to the To review page", () => {
   it("is there with no terminal at all", () => {
     mount();
     expect(screen.getByTestId("hub-review").textContent).toBe("To review");
+  });
+});
+
+describe("the door to the page that compares answers", () => {
+  const terms = (...ids: string[]): void => {
+    m.terms = { isLoading: false, isError: false, terms: ids.map((id) => term(id)) };
+  };
+
+  it("is there for the last question sent to several, and goes with its terminals", () => {
+    terms("a", "b", "c");
+    const first = mountWithUnmount();
+    expect(screen.queryByTestId("hub-compare")).toBeNull();
+    act(() => noteQuestion({ text: "which one?", at: 1, asked: ["a", "b"], columns: ["a", "b"] }));
+    const door = screen.getByRole("link", { name: "Compare" });
+    expect(door.getAttribute("href")).toBe("/terminals/_compare?t=a,b");
+    first.unmount();
+    terms("a", "c");
+    mount();
+    expect(screen.queryByTestId("hub-compare")).toBeNull();
+    expect(lastQuestion()).toBeNull();
   });
 });
 

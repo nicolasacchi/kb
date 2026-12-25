@@ -89,13 +89,13 @@ export default function Sparkline({
       className={"kbc-spark" + (className ? ` ${className}` : "")}
       data-kbc-sparkline={dataAttr}
       title={tip}
-      aria-label={`${label}: ${tip}`}
     >
       <svg
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
         role="img"
+        aria-label={`${label}: ${tip}`}
       >
         <path d={d} className="kbc-spark__line" fill="none" />
         {buckets.map((b, i) => {

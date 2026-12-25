@@ -34,6 +34,12 @@
   gap: 3px;
   flex: 1;
 }
+/* No room beside the tabs: the toolbar takes the full width under them, not a narrow column of four rows. */
+@container cme (max-width: 460px) {
+  .cme__toolbar:not(.cme__toolbar--phone) {
+    flex: 1 1 100%;
+  }
+}
 .cme__tb-group {
   display: flex;
   align-items: center;

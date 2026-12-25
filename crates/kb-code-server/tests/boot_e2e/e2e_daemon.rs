@@ -450,6 +450,71 @@ async fn symbols_query_finds_a_known_function_by_substring() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn symbols_top_form_finds_types_the_plain_form_cuts_off() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(repo_tmp.path()).unwrap();
+    init_repo(&dir);
+    // More methods than the plain form answers, in the file that sorts first.
+    let methods: String = (0..210)
+        .map(|i| format!("    fn m{i}(&self) {{}}\n"))
+        .collect();
+    std::fs::write(
+        dir.join("a_methods.rs"),
+        format!("impl Far {{\n{methods}}}\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("z_far.rs"), b"struct Far;\nfn free() {}\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "c1"]);
+
+    let (_tmp, base, _task) = boot_with_repo(&dir, "fixture").await;
+    let client = reqwest::Client::new();
+    let ask = |params: Vec<(&'static str, &'static str)>| {
+        let request = client.get(format!("{base}/api/symbols")).query(&params);
+        async move {
+            let body: serde_json::Value = request.send().await.unwrap().json().await.unwrap();
+            body
+        }
+    };
+
+    let ok = wait_until_async(Duration::from_secs(15), || {
+        let methods = ask(vec![("repo", "fixture"), ("q", "m209")]);
+        let far = ask(vec![("repo", "fixture"), ("q", "Far")]);
+        async move {
+            let found = |b: &serde_json::Value| !b["matches"].as_array().unwrap().is_empty();
+            found(&methods.await) && found(&far.await)
+        }
+    })
+    .await;
+    assert!(ok, "expected the initial index walk to index both files");
+
+    // The plain form is what other callers read: same keys, same first 200.
+    let plain = ask(vec![("repo", "fixture"), ("q", "")]).await;
+    let mut keys: Vec<&String> = plain.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["matches", "q", "repo"]);
+    let matches = plain["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 200);
+    assert!(matches.iter().all(|m| m["kind"] == "method"));
+
+    let top = ask(vec![("repo", "fixture"), ("q", ""), ("top", "1")]).await;
+    let names: Vec<&str> = top["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Far", "free"]);
+    assert_eq!(top["total"], 2);
+
+    let by_path = ask(vec![("repo", "fixture"), ("q", "Z_FAR"), ("top", "1")]).await;
+    assert_eq!(by_path["total"], 2);
+    let none = ask(vec![("repo", "fixture"), ("q", "a_meth"), ("top", "1")]).await;
+    assert_eq!(none["total"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleted_file_removes_files_row_but_tree_stays_odb_correct() {
     let _guard = SERIAL.lock().await;
     let repo_tmp = tempfile::tempdir().unwrap();

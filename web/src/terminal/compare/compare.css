@@ -1,0 +1,409 @@
+/* The page that compares answers (ComparePage.tsx): it fills the window, and each column scrolls in itself. The
+ * answers bring the Conversation view's own styles, the field under them those of Send to several. Tokens only. */
+
+.kb-compare {
+  container: kb-compare / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  padding: var(--pad-2h) var(--pad-3);
+}
+.kb-compare--phone {
+  padding: var(--pad-1) var(--pad-3) 0;
+}
+:where(.kb-compare) button {
+  font-family: inherit;
+}
+/* It would lie on the button at the end of the page. */
+:root:has(.kb-compare) .pill-container {
+  display: none;
+}
+
+.kb-compare__top {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+}
+.kb-compare__title {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.kb-compare__count {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
+.kb-compare__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 var(--pad-2h);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-compare__btn svg {
+  width: 16px;
+  height: 16px;
+}
+.kb-compare__btn:hover:not([aria-disabled="true"]) {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  text-decoration: none;
+}
+.kb-compare__btn[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-compare__btn--end {
+  margin-left: auto;
+}
+.kb-compare__btn--go {
+  margin-left: auto;
+  border-color: var(--accent);
+}
+.kb-compare__btn:focus-visible,
+.kb-compare__tab:focus-visible,
+.kb-compare__asked:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* On is a filled mark, not a colour alone. */
+.kb-compare__knob {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--ink-mute);
+  border-radius: var(--radius-pill);
+}
+.kb-compare__switch[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.kb-compare__switch[aria-checked="true"] .kb-compare__knob {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.kb-compare__question {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: var(--pad-1) var(--pad-2);
+  min-width: 0;
+}
+.kb-compare__you {
+  flex: none;
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.kb-compare__asked {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-height: 30dvh;
+  margin: 0;
+  overflow-y: auto;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-compare__asked[data-folded] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.kb-compare--phone .kb-compare__question {
+  flex-wrap: wrap;
+}
+.kb-compare--phone .kb-compare__asked {
+  flex-basis: 100%;
+}
+.kb-compare--phone .kb-compare__asked[data-folded] {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.kb-compare__note {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The names of all columns, where not all of them are in sight: on a phone, and in a window too narrow for them. */
+.kb-compare__strip {
+  display: none;
+  flex: none;
+  gap: var(--pad-1);
+  min-width: 0;
+  padding: 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.kb-compare--phone .kb-compare__strip {
+  display: flex;
+}
+@container kb-compare (max-width: 647px) {
+  .kb-compare__strip {
+    display: flex;
+  }
+}
+@container kb-compare (max-width: 975px) {
+  .kb-compare__strip:has(> :nth-child(3)) {
+    display: flex;
+  }
+}
+@container kb-compare (max-width: 1303px) {
+  .kb-compare__strip:has(> :nth-child(4)) {
+    display: flex;
+  }
+}
+@container kb-compare (max-width: 1631px) {
+  .kb-compare__strip:has(> :nth-child(5)) {
+    display: flex;
+  }
+}
+@container kb-compare (max-width: 1959px) {
+  .kb-compare__strip:has(> :nth-child(6)) {
+    display: flex;
+  }
+}
+.kb-compare__tab {
+  display: inline-flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-compare__tab[aria-current="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-compare__tabname {
+  min-width: 0;
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Equal columns, none narrower than 320 px: more than fit are reached sideways. */
+.kb-compare__cols {
+  display: grid;
+  flex: 1 1 0;
+  grid-auto-columns: minmax(320px, 1fr);
+  grid-auto-flow: column;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--pad-2);
+  min-width: 0;
+  /* In a window that is very low the page itself scrolls, and an answer keeps some lines. */
+  min-height: 14rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.kb-compare--phone .kb-compare__cols {
+  grid-auto-columns: 100%;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.kb-compare__col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+.kb-compare__col:focus-within {
+  border-color: var(--accent-bor);
+}
+.kb-compare__head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+  padding: var(--pad-2) var(--pad-2h);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-compare__name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-compare__facts {
+  display: flex;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-compare__model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-compare__facts > .kb-runbadge {
+  margin-left: auto;
+}
+
+.kb-compare__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--pad-2);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.kb-compare__body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-compare__body > * {
+  flex: none;
+}
+/* The Conversation view's root lies over a terminal; here its text stands in the column, and the column scrolls. */
+.kb-convview.kb-compare__text {
+  position: static;
+  z-index: auto;
+  padding: var(--pad-2h);
+  overflow: visible;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  animation: none;
+}
+/* The end of a wide table is not the way to the next column. */
+.kb-compare__text :is(.kb-cvmd__pre, .kb-cvmd__tablewrap, .katex-display) {
+  overscroll-behavior-x: contain;
+}
+
+.kb-compare__asks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-2h);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+.kb-compare__asks > p,
+.kb-compare__asks > ul {
+  margin: 0;
+}
+.kb-compare__askhead {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  font-weight: 600;
+}
+.kb-compare__askhead svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.kb-compare__acts {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--pad-1);
+  padding: var(--pad-2);
+  border-top: 1px solid var(--rule);
+}
+
+.kb-compare__ask {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--pad-1) var(--pad-2);
+}
+.kb-compare__ask > .kb-many__text {
+  min-height: 36px;
+}
+/* The rules are said once the field is used: until then the answers have the room. */
+.kb-compare__ask:not(:focus-within) > .kb-compare__hint {
+  display: none;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-compare__btn,
+  .kb-compare__tab,
+  .kb-compare__ask > .kb-many__text {
+    min-height: var(--touch-min);
+  }
+  .kb-compare__btn {
+    padding: 0 var(--pad-2);
+  }
+}
+
+@media (forced-colors: active) {
+  .kb-compare__tab[aria-current="true"] {
+    border: 3px solid Highlight;
+  }
+  .kb-compare__switch[aria-checked="true"] .kb-compare__knob {
+    border-color: Highlight;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .kb-compare__btn[aria-disabled="true"] {
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

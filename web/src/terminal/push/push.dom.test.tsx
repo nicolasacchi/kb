@@ -6,13 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import type { TermPushQuiet } from "../../api/generated/TermPushQuiet";
+import type { TermPushQuietWrite } from "../../api/generated/TermPushQuietWrite";
 
 const identity = vi.hoisted(() => ({ admitted: true }));
 vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: identity.admitted }) }));
 
 import PushHost from "./PushHost";
-import PushSection, { CANNOT, TEST_SAID } from "./PushSection";
-import { PUSH_KEY, deviceName, keepSubscribed, registered } from "./device";
+import PushSection, { CANNOT, TEST_SAID, quietNow } from "./PushSection";
+import { PUSH_KEY, deviceName, deviceZone, keepSubscribed, registered } from "./device";
+import { alwaysRings } from "./quietHours";
 
 const KEY = btoa(String.fromCharCode(4, ...new Array<number>(64).fill(7))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const keyBytes = Uint8Array.from([4, ...new Array<number>(64).fill(7)]);
@@ -23,8 +26,12 @@ interface Device {
   finished: boolean;
   created_unix: number;
   endpoint: string;
+  zone?: string;
+  always?: boolean;
 }
 let devices: Device[];
+/** Undefined: a daemon that has no quiet hours yet. */
+let quiet: TermPushQuiet | undefined;
 let nextId: number;
 let testReply: Record<string, unknown>;
 let down: boolean;
@@ -64,6 +71,7 @@ const worker = {
 beforeEach(() => {
   identity.admitted = true;
   devices = [];
+  quiet = { rev: 0, on: false, from: 1380, to: 420, questions: false };
   nextId = 1;
   testReply = { outcome: "accepted" };
   down = false;
@@ -104,11 +112,19 @@ beforeEach(() => {
       const method = init.method ?? "GET";
       if (method === "GET") {
         const shown = devices.map(({ endpoint: _, ...d }) => d);
-        return Response.json({ public_key: KEY, devices: shown });
+        return Response.json({ public_key: KEY, devices: shown, quiet });
+      }
+      if (method === "PUT" && path === "/quiet" && quiet !== undefined) {
+        const seen = new Headers(init.headers).get("If-Match");
+        if (seen !== `"${quiet.rev}"`) return new Response(null, { status: 412 });
+        quiet = { ...(JSON.parse(String(init.body)) as TermPushQuietWrite), rev: quiet.rev + 1 };
+        return Response.json(quiet);
       }
       if (path.endsWith("/test")) return Response.json(testReply);
       if (method === "POST") {
-        const b = JSON.parse(String(init.body)) as { name: string; endpoint: string; finished: boolean };
+        const b = JSON.parse(String(init.body)) as Omit<Device, "id" | "created_unix">;
+        // It refuses what it does not know.
+        if (quiet === undefined && ("zone" in b || "always" in b)) return new Response(null, { status: 400 });
         const known = devices.find((d) => d.endpoint === b.endpoint);
         const d = { id: known?.id ?? `d_${nextId++}`, created_unix: 1_700_000_000, ...b };
         devices = [...devices.filter((x) => x.id !== d.id), d];
@@ -205,6 +221,61 @@ describe("PushSection", () => {
     expect(devices).toEqual([]);
   });
 
+  const idle = (id: string): Promise<void> => waitFor(() => expect(box(id).disabled).toBe(false));
+
+  it("the quiet hours are set for every device, also from one that gets no messages", async () => {
+    section();
+    fireEvent.click(await screen.findByTestId("settings-quiet-on"));
+    await waitFor(() => expect(box("settings-quiet-on").checked).toBe(true));
+    expect(screen.getByTestId<HTMLSelectElement>("settings-quiet-from").value).toBe("1380");
+    await idle("settings-quiet-to");
+    fireEvent.change(screen.getByTestId("settings-quiet-to"), { target: { value: "450" } });
+    await waitFor(() => expect(quiet?.to).toBe(450));
+    await idle("settings-quiet-questions");
+    fireEvent.click(box("settings-quiet-questions"));
+    await waitFor(() => expect(quiet).toEqual({ rev: 3, on: true, from: 1380, to: 450, questions: true }));
+    expect(devices).toEqual([]);
+  });
+
+  it("changed on another device meanwhile: it says so and shows what is there now", async () => {
+    section();
+    await screen.findByTestId("settings-quiet-on");
+    quiet = { rev: 7, on: true, from: 1320, to: 360, questions: false };
+    fireEvent.click(box("settings-quiet-on"));
+    await waitFor(() => expect(screen.getByTestId("settings-push-said").textContent).toContain("Failed"));
+    expect(screen.getByTestId<HTMLSelectElement>("settings-quiet-from").value).toBe("1320");
+    expect(quiet.rev).toBe(7);
+  });
+
+  it("a device says its zone, and that it always rings", async () => {
+    quiet = { rev: 1, on: true, from: 1380, to: 420, questions: false };
+    await turnedOn();
+    expect(devices[0]).toMatchObject({ zone: deviceZone(), always: false });
+    await idle("settings-quiet-always");
+    fireEvent.click(box("settings-quiet-always"));
+    await waitFor(() => expect(devices[0].always).toBe(true));
+    expect(alwaysRings()).toBe(true);
+    expect(made).toBe(1);
+    expect(quiet.rev).toBe(1);
+  });
+
+  it("a test in the quiet hours goes out and says that other messages wait", async () => {
+    quiet = { rev: 1, on: true, from: 1380, to: 420, questions: false };
+    testReply = { outcome: "accepted", quiet: true };
+    await turnedOn();
+    await idle("settings-push-on");
+    fireEvent.click(screen.getByTestId("settings-push-test"));
+    await waitFor(() => expect(screen.getByTestId("settings-push-said").textContent).toBe(TEST_SAID.accepted + quietNow(420)));
+    expect(quietNow(420)).toContain("until 07:00");
+  });
+
+  it("a daemon without quiet hours gets a registration it knows, and none are offered", async () => {
+    quiet = undefined;
+    await turnedOn();
+    expect(devices).toHaveLength(1);
+    expect(screen.queryByTestId("settings-quiet")).toBeNull();
+  });
+
   it("where it cannot work the switch is off and says why", () => {
     vi.stubGlobal("isSecureContext", false);
     section();
@@ -214,8 +285,8 @@ describe("PushSection", () => {
 });
 
 describe("keepSubscribed", () => {
-  const mine = (): void => {
-    localStorage.setItem(PUSH_KEY, JSON.stringify({ id: "d_1", endpoint: "https://push.example.net/old", finished: true }));
+  const mine = (zone: string | undefined = deviceZone()): void => {
+    localStorage.setItem(PUSH_KEY, JSON.stringify({ id: "d_1", endpoint: "https://push.example.net/old", finished: true, zone }));
     devices = [{ id: "d_1", name: "x", finished: true, created_unix: 1, endpoint: "https://push.example.net/old" }];
     nextId = 2;
     permission = "granted";
@@ -234,11 +305,20 @@ describe("keepSubscribed", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("in another time zone it is registered again, under its own id", async () => {
+    mine("Synthetic/Elsewhere");
+    subscription = new FakeSubscription("https://push.example.net/old", keyBytes);
+    await keepSubscribed();
+    expect(devices.map((d) => [d.id, d.zone, d.finished])).toEqual([["d_1", deviceZone(), true]]);
+    expect(registered()?.zone).toBe(deviceZone());
+    expect(made).toBe(0);
+  });
+
   it("one the browser dropped is made again, with the same choice, and takes the old one's place", async () => {
     mine();
     await keepSubscribed();
     expect(devices.map((d) => [d.id, d.endpoint, d.finished])).toEqual([["d_2", "https://push.example.net/1", true]]);
-    expect(registered()).toEqual({ id: "d_2", endpoint: "https://push.example.net/1", finished: true });
+    expect(registered()).toEqual({ id: "d_2", endpoint: "https://push.example.net/1", finished: true, zone: deviceZone() });
   });
 
   it("one the operator removed elsewhere is not brought back", async () => {
@@ -282,6 +362,8 @@ describe("PushHost", () => {
     expect(at).toBe("/terminals/t1");
     tap({ type: "kb-open-terminal", term: null });
     expect(at).toBe("/terminals");
+    tap({ type: "kb-open-terminal", term: null, review: true });
+    expect(at).toBe("/terminals/_review");
   });
 
   it("listens to nobody for a caller without terminals", () => {

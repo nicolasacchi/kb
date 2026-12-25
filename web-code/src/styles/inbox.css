@@ -24,6 +24,8 @@
   justify-content: center;
   min-width: 22px;
   height: 20px;
+  margin-left: var(--pad-2);
+  vertical-align: middle;
   padding: 0 6px;
   border-radius: var(--radius-pill);
   background: var(--accent-bg);
@@ -55,6 +57,12 @@
   cursor: default;
 }
 
+.kbc-inboxpage__empty {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+
 /* ── reviews lane: one `InboxList` per repo group ─────────────────────── */
 .kbc-inboxpage__repo-group {
   margin-bottom: 14px;
@@ -70,7 +78,7 @@
   margin: 0 0 6px;
   font-size: var(--fs-sm);
   font-weight: 600;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-family: var(--font-mono);
 }
 
@@ -108,7 +116,7 @@
   font-size: var(--fs-xs);
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
   border: 1px solid var(--accent-bor);
 }
@@ -194,7 +202,7 @@
 .kbc-inboxpage__kb-row:last-child {
   border-bottom: 0;
 }
-.kbc-inboxpage__kb-row a {
+.kbc-inboxpage__kb-title {
   color: var(--ink);
   text-decoration: none;
   display: inline-flex;
@@ -202,12 +210,24 @@
   gap: 4px;
   flex: 1 1 auto;
   min-width: 0;
+}
+/* The text is its own box: an ellipsis does not work on a flex container, and
+ * the "opens elsewhere" mark after it must not be cut away with the text. */
+.kbc-inboxpage__kb-titletext {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kbc-inboxpage__kb-row a:hover {
+.kbc-inboxpage__kb-title svg {
+  flex: 0 0 auto;
+}
+a.kbc-inboxpage__kb-title:hover {
   color: var(--accent-soft);
+}
+.kbc-inboxpage__kb-fact {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .kbc-inboxpage__kb-excerpt {
   flex: 1 1 auto;
@@ -215,7 +235,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 /* V80-R1 — "the kb lane's degrade caption readable": was `--fs-xs`
  * (12px), same floor as `.kbc-inboxpage__kb-reason` above (the OTHER
@@ -223,6 +243,6 @@
  * `--fs-sm`). */
 .kbc-inboxpage__kb-caption {
   margin: 6px 0 0;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
 }

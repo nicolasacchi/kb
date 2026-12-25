@@ -23,6 +23,7 @@ import { usePeekTrigger } from "../peek";
 import { pauseCopy } from "../pause/pauseCopy";
 import { canResume, endedKind, endedLine } from "../pause/pauseModel";
 import { KeepMark, PausingNote, ResumeButton } from "../pause/RowPause";
+import { PullList } from "../pulls/Pulls";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
@@ -141,9 +142,12 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}
             </span>
           ) : null}
-          <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
-            {headline}
-          </span>
+          {/* How it ended is said already, and one that ended cannot answer. */}
+          {pauseLine !== null && !live ? null : (
+            <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
+              {headline}
+            </span>
+          )}
         </span>
         {phone ? (
           news === null ? null : (
@@ -212,6 +216,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
+      {live ? <PullList sid={term.session_id} name={row.title} now={now} /> : null}
       <ManyNote row={row} />
       <TermAnswer row={row} place="row" onShown={setAnswering} />
     </li>

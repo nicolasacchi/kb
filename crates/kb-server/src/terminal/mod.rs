@@ -38,13 +38,17 @@ pub mod pause;
 pub mod pause_rows;
 pub mod pause_tick;
 pub mod prompts;
+pub mod pulls;
 pub mod push;
 pub mod rebind;
 pub mod runner_client;
 pub mod search;
 pub mod share_file;
 pub mod ticket;
+pub(crate) mod timers;
 pub mod upload;
+pub mod usage_by_session;
+pub mod usage_limits;
 pub(crate) mod when_done;
 pub mod wire;
 pub mod ws;
@@ -84,6 +88,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// Wakes the task that starts the saved launches with a timer. See
+    /// [`timers`].
+    pub(crate) timers: timers::Timers,
     /// The ONE daemon-wide lock around every load-modify-write of what was
     /// looked at (`looked::write`), held like `prompts_lock`.
     pub(crate) looked_lock: tokio::sync::Mutex<()>,
@@ -127,4 +134,7 @@ pub struct TerminalState {
     /// Held by whoever answers an agent's question with a key, around its
     /// read, its compare and its write. In memory only (LF-7); see [`ask`].
     pub(crate) answers: ask::AnswerLocks,
+    /// What Claude Code's status line last said about its plan. In memory
+    /// only (LF-7); see [`usage_limits`].
+    pub(crate) claude_windows: usage_limits::ClaudeWindows,
 }

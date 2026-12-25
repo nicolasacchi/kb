@@ -942,7 +942,7 @@ pub(crate) fn spawn_task(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::dispatch_delivery::{DeliveryService, Op as Act, SubmitOutcome};
     use crate::live_registry::{BlockEffect, LiveRow, ToolUpdate};
@@ -955,8 +955,8 @@ mod tests {
     use std::sync::atomic::Ordering;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-    const TERM: &str = "abcd1234";
-    const SID: &str = "s1";
+    pub(in crate::terminal) const TERM: &str = "abcd1234";
+    pub(in crate::terminal) const SID: &str = "s1";
 
     fn slug() -> SlateSlug {
         SlateSlug::new("proj").unwrap()
@@ -964,8 +964,8 @@ mod tests {
 
     /// A daemon with a runner that answers every call with ok, unless told
     /// otherwise, and what was written into its terminals.
-    struct Rig {
-        state: Arc<KbHandles>,
+    pub(in crate::terminal) struct Rig {
+        pub(in crate::terminal) state: Arc<KbHandles>,
         /// `(op, text or key)` of each call that writes.
         written: Arc<Mutex<Vec<(String, String)>>>,
         /// The reply line by op.
@@ -996,7 +996,7 @@ mod tests {
         clock.fetch_add(secs, Ordering::SeqCst);
     }
 
-    async fn rig() -> Rig {
+    pub(in crate::terminal) async fn rig() -> Rig {
         let tmp = tempfile::tempdir().unwrap();
         let state = daemon(&tmp, "r.sock").await;
         let listener = tokio::net::UnixListener::bind(tmp.path().join("r.sock")).unwrap();
@@ -1045,14 +1045,19 @@ mod tests {
     }
 
     impl Rig {
-        fn refuses(&self, op: &str, code: &str) {
+        pub(in crate::terminal) fn refuses(&self, op: &str, code: &str) {
             let line = format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"no\"}}\n");
+            self.replies.lock().unwrap().insert(op.to_string(), line);
+        }
+
+        pub(in crate::terminal) fn answers(&self, op: &str, data: &str) {
+            let line = format!("{{\"status\":\"ok\",\"data\":{data}}}\n");
             self.replies.lock().unwrap().insert(op.to_string(), line);
         }
 
         /// The texts that went in, each with its Enter, and the Ctrl-U that
         /// dispatch sends before one.
-        fn sent(&self) -> Vec<String> {
+        pub(in crate::terminal) fn sent(&self) -> Vec<String> {
             let g = self.written.lock().unwrap();
             let mut out = Vec::new();
             for (op, what) in g.iter() {
@@ -1134,7 +1139,7 @@ mod tests {
     }
 
     /// The session `sid` in the terminal reports `event`.
-    fn beat(state: &KbHandles, sid: &str, event: &str) -> Option<u64> {
+    pub(in crate::terminal) fn beat(state: &KbHandles, sid: &str, event: &str) -> Option<u64> {
         let now = state.terminals.when_done.now();
         let row = LiveRow {
             session_id: sid.to_string(),

@@ -36,7 +36,7 @@ export function ListProgressBar({ list }: { list: ListSummary }) {
 
 export function listStatsLine(list: ListSummary): string {
   const counts = `${list.read_count}/${list.entry_count} read`;
-  if (list.entry_count === 0) return "empty";
+  if (list.entry_count === 0) return "no documents yet";
   if (list.remaining_minutes > 0)
     return `${counts} · ~${list.remaining_minutes}m left`;
   return counts;
@@ -73,8 +73,8 @@ export default function ListCard({
     }
   };
 
-  const allRead =
-    list.entry_count > 0 && list.read_count === list.entry_count;
+  const empty = list.entry_count === 0;
+  const allRead = !empty && list.read_count === list.entry_count;
 
   // PH2-TRIAGE-A - phone: Pin and More are 44 px icons (archive lives in the sheet) and Continue is one 44 px Play.
   if (isMobile) {
@@ -82,7 +82,7 @@ export default function ListCard({
     return (
       <article className="kb-list-card kb-list-card--phone" data-testid="list-card">
         <header className="kb-list-card__head">
-          <Link className="kb-list-card__title" to={detailHref}>
+          <Link className="kb-list-card__title" to={detailHref} title={list.title}>
             {list.title}
           </Link>
           <span className="kb-list-card__kb">{list.kb}</span>
@@ -120,18 +120,24 @@ export default function ListCard({
           />
         </header>
         {list.description && <p className="kb-list-card__desc">{list.description}</p>}
-        <ListProgressBar list={list} />
+        {!empty && <ListProgressBar list={list} />}
         <footer className="kb-list-card__foot">
           <span className="kb-list-card__stats">{listStatsLine(list)}</span>
-          <IconBtn
-            label="Continue reading"
-            icon={<Icon.Play aria-hidden="true" />}
-            testId="list-card-continue"
-            titleText={continueTitle}
-            className="kb-list-card__continue kb-triage-ibtn"
-            disabled={list.entry_count === 0 || allRead}
-            onClick={() => void onContinue()}
-          />
+          {empty ? (
+            <Link className="kb-list-card__continue kb-triage-wordbtn" to={detailHref}>
+              Add documents
+            </Link>
+          ) : (
+            <IconBtn
+              label="Continue reading"
+              icon={<Icon.Play aria-hidden="true" />}
+              testId="list-card-continue"
+              titleText={continueTitle}
+              className="kb-list-card__continue kb-triage-ibtn"
+              disabled={allRead}
+              onClick={() => void onContinue()}
+            />
+          )}
         </footer>
       </article>
     );
@@ -140,7 +146,7 @@ export default function ListCard({
   return (
     <article className="kb-list-card" data-testid="list-card">
       <header className="kb-list-card__head">
-        <Link className="kb-list-card__title" to={detailHref}>
+        <Link className="kb-list-card__title" to={detailHref} title={list.title}>
           {list.title}
         </Link>
         <span className="kb-list-card__kb">{list.kb}</span>
@@ -165,22 +171,28 @@ export default function ListCard({
       {list.description && (
         <p className="kb-list-card__desc">{list.description}</p>
       )}
-      <ListProgressBar list={list} />
+      {!empty && <ListProgressBar list={list} />}
       <footer className="kb-list-card__foot">
         <span className="kb-list-card__stats">{listStatsLine(list)}</span>
-        <button
-          type="button"
-          className="kb-list-card__continue"
-          onClick={() => void onContinue()}
-          disabled={list.entry_count === 0 || allRead}
-          title={
-            allRead
-              ? "everything read"
-              : "jump to the first unread entry"
-          }
-        >
-          Continue reading
-        </button>
+        {empty ? (
+          <Link className="kb-list-card__continue" to={detailHref}>
+            Add documents
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className="kb-list-card__continue"
+            onClick={() => void onContinue()}
+            disabled={allRead}
+            title={
+              allRead
+                ? "everything read"
+                : "jump to the first unread entry"
+            }
+          >
+            Continue reading
+          </button>
+        )}
       </footer>
     </article>
   );

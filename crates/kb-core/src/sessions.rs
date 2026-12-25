@@ -109,6 +109,10 @@ pub mod checks;
 /// Deterministic per-session stats + the ONE usage dedupe rule (surfaced,
 /// never scored; invariant #11).
 pub mod stats;
+/// The tokens of a session by the time of its messages (`sessions.usage_json`,
+/// V0053): who used the plan in the last hours. Pure; surfaced, never scored
+/// (invariant #11).
+pub mod usage_time;
 /// kb-session-work/1 — the pure, unscored grouping of sessions into pieces
 /// of work by a fixed ladder of named terms (#11: surfaced, never scored).
 pub mod work;
@@ -306,6 +310,9 @@ pub struct SessionActivity {
     pub decisions: Vec<Decision>,
     /// S9 — total tokens (input + output) summed over assistant turns.
     pub token_total: u64,
+    /// The same messages as `token_total`, cut by their time (V0053). Never
+    /// read by the R1 digest.
+    pub usage: usage_time::SessionUsage,
     /// S9 — number of tool calls (tool_use blocks).
     pub tool_calls: u32,
     /// S9 — the model the session ran on (last assistant `model`).
@@ -824,6 +831,7 @@ fn parse_session_activity_lines<S: AsRef<str>>(
     // OL IDEA3 -- check-run / edit tracking (main transcript only).
     let mut check_tracker = checks::Tracker::new();
     let mut usage_ledger = stats::UsageLedger::default();
+    let mut usage_clock = usage_time::UsageClock::default();
 
     for line in lines {
         let line = line.as_ref().trim();
@@ -1002,11 +1010,13 @@ fn parse_session_activity_lines<S: AsRef<str>>(
         }
 
         // ended_at — max event timestamp; also feeds active_secs (R6/D4).
-        if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()) {
-            if let Some(unix) = parse_iso_utc(ts) {
-                act.ended_at = Some(act.ended_at.map_or(unix, |cur| cur.max(unix)));
-                event_times.push(unix);
-            }
+        let at = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(parse_iso_utc);
+        if let Some(unix) = at {
+            act.ended_at = Some(act.ended_at.map_or(unix, |cur| cur.max(unix)));
+            event_times.push(unix);
         }
 
         // file-history-snapshot — the authoritative edited set (LAST wins).
@@ -1102,8 +1112,9 @@ fn parse_session_activity_lines<S: AsRef<str>>(
             }
             // Usage repeats on every content-block record of one message:
             // dedupe through the shared ledger (input + output, cache excluded).
-            usage_ledger.record_record(&v);
+            let read = usage_ledger.record_record(&v);
             act.token_total = usage_ledger.input_plus_output();
+            usage_clock.record(&v, read.as_ref(), at);
             // R3/V0029 — closure tracking: same last-wins substantial/any
             // pair as the standalone `closing_assistant_text`.
             if let Some(text) = closing_candidate_text(&v) {
@@ -1200,6 +1211,7 @@ fn parse_session_activity_lines<S: AsRef<str>>(
     act.user_turns = user_turns;
     act.last_assistant_text = closing_substantial.or(closing_any);
     act.check_runs = check_tracker.finish();
+    act.usage = usage_clock.finish();
     act.active_secs = active_secs(&event_times);
     act.skipped_lines = skipped_lines;
     if skipped_lines > 0 {
@@ -2624,6 +2636,10 @@ pub struct SubagentDigest {
     /// Count of `is_error` tool-results in the sidecar's own transcript.
     #[serde(default)]
     pub errors: u32,
+    /// The sidecar's tokens by the time of its messages. `None` in a block
+    /// written before captures carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<usage_time::SessionUsage>,
 }
 
 /// The envelope's additive subagent digest block — every sidecar the capture
@@ -2664,6 +2680,13 @@ pub(crate) fn parse_subagent_lines<S: AsRef<str>>(
     // for `transcript_agent_id`).
     let (act, agent_id) = parse_session_activity_lines(lines);
     let agent_id = agent_id.unwrap_or_else(|| filename_agent_id.to_string());
+    let mut usage = act.usage;
+    // A transcript an adapter wrote (omp) has an id of its own, and may have a
+    // capture of its own. Claude Code writes a subagent under its parent's id.
+    if act.harness.is_some() {
+        let own_id = act.session_id.filter(|id| lineage::is_plain_token_pub(id));
+        usage.includes.extend(own_id);
+    }
     SubagentDigest {
         agent_id,
         files: act
@@ -2677,6 +2700,7 @@ pub(crate) fn parse_subagent_lines<S: AsRef<str>>(
         tokens: act.token_total,
         tool_calls: act.tool_calls,
         errors: act.error_count,
+        usage: Some(usage),
     }
 }
 
@@ -6133,6 +6157,7 @@ mod tests {
             tokens: 500,
             tool_calls: 12,
             errors: 1,
+            usage: None,
         }];
         let block = render_subagents_block(&agents);
         assert!(block.starts_with(&format!(
@@ -6182,6 +6207,7 @@ mod tests {
                 tokens: 1000,
                 tool_calls: 10,
                 errors: 0,
+                usage: None,
             });
         }
         let block = render_subagents_block(&agents);
@@ -6220,6 +6246,7 @@ mod tests {
             tokens: 10,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let block = render_subagents_block(&agents);
         let html = format!("<pre>x</pre>\n{block}\n");
@@ -6241,6 +6268,7 @@ mod tests {
             tokens: 5,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let block = render_subagents_block(&agents);
         let with_tail = base.replacen("</pre>\n", &format!("</pre>\n{block}\n"), 1);
@@ -6270,6 +6298,7 @@ mod tests {
             tokens: 20,
             tool_calls: 2,
             errors: 0,
+            usage: None,
         }];
         let rewritten = replace_subagents_block(&base, &agents);
         assert_eq!(
@@ -6295,6 +6324,7 @@ mod tests {
             tokens: 1,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let once = replace_subagents_block(&base, &agents_v1);
         let agents_v2 = vec![
@@ -6304,6 +6334,7 @@ mod tests {
                 tokens: 1,
                 tool_calls: 1,
                 errors: 0,
+                usage: None,
             },
             SubagentDigest {
                 agent_id: "a2".to_string(),
@@ -6311,6 +6342,7 @@ mod tests {
                 tokens: 2,
                 tool_calls: 2,
                 errors: 0,
+                usage: None,
             },
         ];
         let twice = replace_subagents_block(&once, &agents_v2);
@@ -6351,6 +6383,7 @@ mod tests {
             tokens: 1,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let rewritten = replace_subagents_block(&with_commits, &agents);
 
@@ -6374,6 +6407,7 @@ mod tests {
             tokens: 1,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let with_block = replace_subagents_block(&base, &agents);
         assert!(extract_subagents_block(&with_block).is_some());
@@ -6734,6 +6768,7 @@ mod tests {
             tokens: 1,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let with_subagents = replace_subagents_block(&base, &digests);
 
@@ -6792,6 +6827,7 @@ mod tests {
             tokens: 5,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let with_subagents = replace_subagents_block(&with_commits, &digests);
 

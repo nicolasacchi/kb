@@ -13,7 +13,7 @@ import type {
 import { readerUrl } from "../../lib/breadcrumbs";
 import { HEADER_ROW, type PaletteCursor } from "../../lib/paletteReducer";
 import { LANE_LABELS, fullSearchUrl, laneRowCount } from "../../lib/searchLanes";
-import { flattenTextRows, formatSessionDate, highlightMatch } from "../../lib/searchRows";
+import { flattenTextRows, formatSessionDate, highlightMatch, openedCaption } from "../../lib/searchRows";
 import { resolveSearchTarget } from "../../lib/searchTargets";
 import { rungForMouse, type RampRung, type RampTarget } from "../../nav/ramp";
 
@@ -42,7 +42,13 @@ export interface SearchSectionProps {
   /// see `lib/searchTargets.ts`'s `"popover"` target kind), or `null`/
   /// `undefined` when none is expanded.
   expandedTranscriptUuid?: string | null;
+  /// What an empty lane says instead of "No matches" (the recents of a repo
+  /// nobody has opened a file in are not a failed search).
+  emptyNote?: string;
   /// Mouse-hover sets the cursor - `row === HEADER_ROW` for the header.
+  /// Fired on a real pointer MOVE, not on enter: a browser also sends "enter"
+  /// when the list scrolls under a pointer at rest, and the arrow keys scroll
+  /// it, so an enter handler would hand the cursor back to the mouse.
   onHover: (row: number) => void;
   /// Fired on a PLAIN (unmodified) click that results in a real navigation
   /// (a header or a "reader"-target row, both real `<Link>`s) - Omnibox
@@ -109,6 +115,7 @@ export default function SearchSection({
   query,
   repo,
   expandedTranscriptUuid,
+  emptyNote = "No matches",
   onHover,
   onNavigate,
   onPopover,
@@ -173,7 +180,7 @@ export default function SearchSection({
         data-kbc-row={i}
         role="option"
         aria-selected={active}
-        onMouseEnter={() => onHover(i)}
+        onMouseMove={active ? undefined : () => onHover(i)}
         onMouseDown={(e) => {
           const rung = rungForMouse(e);
           if (!rung || rung === "here" || !onRamp) return;
@@ -207,7 +214,7 @@ export default function SearchSection({
         data-kbc-row={i}
         role="option"
         aria-selected={active}
-        onMouseEnter={() => onHover(i)}
+        onMouseMove={active ? undefined : () => onHover(i)}
       >
         <span className="kbc-search__title">{primary}</span>
         <span className="kbc-search__meta">{secondary}</span>
@@ -241,7 +248,7 @@ export default function SearchSection({
           role="option"
           aria-selected={active}
           aria-expanded={expanded}
-          onMouseEnter={() => onHover(i)}
+          onMouseMove={active ? undefined : () => onHover(i)}
           onClick={() => onPopover(hit)}
         >
           <span className="kbc-search__title">{hit.snippet}</span>
@@ -268,12 +275,13 @@ export default function SearchSection({
           // client-side list filters highlighted; the server lanes returned
           // a bare score and the row rendered plain text.
           const ranges = fromWire(hit.ranges);
+          const opened = openedCaption(hit);
           return readerRow(
             i,
             basename(hit.path),
             <>
               {hit.repo} · {marked(hit.path, ranges)}
-              {typeof hit.score === "number" ? ` · ${hit.score.toFixed(0)}` : ""}
+              {opened && ` · ${opened}`}
               {reviewChip(hit.repo, hit.path)}
             </>,
           );
@@ -323,7 +331,8 @@ export default function SearchSection({
             i,
             hit.snippet,
             <>
-              {hit.repo} · {hit.path}:{hit.span_start}-{hit.span_end} · {hit.score.toFixed(2)}
+              {hit.repo} · {hit.path}:{hit.span_start}-{hit.span_end} ·{" "}
+              <span title="How close the meaning is, from 0 to 1">{hit.score.toFixed(2)}</span>
               {reviewChip(hit.repo, hit.path)}
             </>,
           ),
@@ -352,7 +361,7 @@ export default function SearchSection({
         data-kbc-role="header"
         role="option"
         aria-selected={headerActive}
-        onMouseEnter={() => onHover(HEADER_ROW)}
+        onMouseMove={headerActive ? undefined : () => onHover(HEADER_ROW)}
         onClick={handleNavClick}
       >
         <span className="kbc-search__header-label">{headerLabel ?? LANE_LABELS[section.lane]}</span>
@@ -370,7 +379,7 @@ export default function SearchSection({
           </div>
         )}
         {!section.unavailable_reason && !section.pending && rowCount === 0 && (
-          <div className="kbc-search__note">No matches</div>
+          <div className="kbc-search__note">{emptyNote}</div>
         )}
         {!section.unavailable_reason && !section.pending && rows()}
       </div>

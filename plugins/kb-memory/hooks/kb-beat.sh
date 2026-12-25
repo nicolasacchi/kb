@@ -119,8 +119,9 @@
 #   (tool start) KB_BEAT_TOOLS / KB_BEAT_TOOLS_MIN_INTERVAL_SECS are read by
 #                                 kb-beat-pretool.sh, not here.
 #   (status) `kb-beat.sh <harness> status` is the ONE producer entry for the typed
-#                                 `status` beat (model, context_pct, cost_usd,
-#                                 permission_mode, branch). stdin is
+#                                 `status` beat (model, provider, context_pct,
+#                                 cost_usd, permission_mode, branch, and the plan
+#                                 windows rate_limits). stdin is
 #                                 {session_id, cwd?, status:{...}}; the
 #                                 statusLine tee (kb-status-tee.sh) and the omp
 #                                 extension both call it. Sends are floored and
@@ -664,12 +665,22 @@ beat_status_normalise() {
         + (if (.since | type) == "number" and .since >= 1000000000 and .since <= 10000000000
            then {since: (.since | floor)} else {} end)
       else null end;
+    def win: if type == "object" and (.used_pct | type) == "number" and .used_pct >= 0 and .used_pct <= 100
+        and (.resets_at | type) == "number" and .resets_at >= 1000000000 and .resets_at <= 10000000000
+      then {used_pct: (if .used_pct == 100 then 100 else ([.used_pct | round, 99] | min) end),
+            resets_at: (.resets_at | floor)}
+      else null end;
+    def lim: if type != "object" then null
+      else {five_hour: (.five_hour | win), seven_day: (.seven_day | win)}
+        | with_entries(select(.value != null))
+        | if length > 0 then . else null end end;
     def ttl: if type != "string" then null
       else (gsub("[\t\r\n]"; " ") | gsub("[\u0001-\u001f\u007f]"; "") | gsub("\\s+"; " ")
             | sub("^ +"; "") | sub(" +$"; "") | .[0:70]
             | if length > 0 then . else null end) end;
     (.status // {}) as $s
     | { model: ($s.model | txt),
+        provider: ($s.provider | if type == "string" and test("^[A-Za-z0-9._-]{1,40}$") then . else null end),
         title: (if $content == 1 then (.title | ttl) else null end),
         context_pct: ($s.context_pct
           | if type == "number" and . >= 0 and . <= 100 then round else null end),
@@ -678,7 +689,8 @@ beat_status_normalise() {
         permission_mode: ($s.permission_mode | pm),
         branch: ($s.branch | txt),
         capture: ($s.capture | cap),
-        save: ($s.save | sav) }
+        save: ($s.save | sav),
+        rate_limits: ($s.rate_limits | lim) }
     | with_entries(select(.value != null))
     | select(length > 0)' 2>/dev/null
 }

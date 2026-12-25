@@ -299,8 +299,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | DELETE | `/api/term-prompts/{project}/{item}` | `terminal::prompts::delete` |
 | PATCH | `/api/term-prompts/{project}/{item}` | `terminal::prompts::patch` |
 | POST | `/api/term-prompts/{project}/{item}/send` | `terminal::prompts::send` |
+| GET | `/api/term-pulls` | `terminal::pulls::list` |
 | GET | `/api/term-push` | `terminal::push::list` |
 | POST | `/api/term-push` | `terminal::push::add` |
+| PUT | `/api/term-push/quiet` | `terminal::push::set_quiet` |
 | DELETE | `/api/term-push/{id}` | `terminal::push::delete` |
 | POST | `/api/term-push/{id}/test` | `terminal::push::test` |
 | GET | `/api/terms` | `routes::terms::list` |
@@ -340,7 +342,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/{id}/viewer-close` | `routes::terms::viewer_close` |
 | GET | `/api/terms/{id}/ws` | `terminal::ws::upgrade` |
 | GET | `/api/turn` | `routes::turn::get` |
+| GET | `/api/usage-by-session` | `terminal::usage_by_session::get` |
+| GET | `/api/usage-limits` | `terminal::usage_limits::get` |
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
-
-_333 routes._

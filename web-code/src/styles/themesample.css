@@ -33,7 +33,8 @@
   flex: 0 0 30px;
   text-align: right;
   font-size: var(--fs-xs);
-  color: var(--ink-dim);
+  /* It stands on the age tints: the dimmer inks fall below 4.5:1 there. */
+  color: var(--ink);
   user-select: none;
 }
 /* Lane Budget: the sign column is PERMANENT — it is the load-bearing cue for

@@ -102,7 +102,7 @@ can never disagree with the timeline). Unlike `unanswered_questions`
 covers every intent and only asks "did a human raise something here that is
 still open" — a resolved question or an agent-opened question both excluded,
 a still-open plain note included. The `~reviews`/`~inbox` landing pages'
-"Reviews awaiting you" rows surface it as a "🙋 N from you" chip
+"Reviews awaiting you" rows surface it as an "N open from you" chip
 (`lib/reviewInbox.ts`'s `inboxReasonChips`), deliberately placed LAST among
 that row's chips since — unlike the others — it plays no part in
 `inbox_score` at all (surfaced-never-scored).
@@ -230,6 +230,7 @@ a verb gives it a meaning of its own.
 | `kb-code timeline` | List the commits that ever touched `PATH:LINE`. | `GET /api/blame/timeline` |  |
 | `kb-code join` | Resolve which session produced a commit. | `GET /api/join/commit` |  |
 | `kb-code session-card` | Print what one session did on the code side. | `GET /api/session-card` |  |
+| `kb-code pulls` | Print how pull requests stand (open, merged or closed, and their checks), each given as `owner/name/number`. | `GET /api/pulls` |  |
 | `kb-code why` | Say which session produced a line, or which sessions dominate a file, with the confidence of the join. | `GET /api/why` |  |
 | `kb-code story` | Print a file's or one symbol's session timeline, oldest first. | `GET /api/story` |  |
 | `kb-code provenance-report` | Measure the commit-to-session join over recent commits: counts by confidence and path, and trailer coverage by week. | `GET /api/provenance-report` |  |
@@ -518,6 +519,7 @@ list is checked against `crates/kb-code-server/src/router.rs`.
 |---|---|---|---|
 | `GET /api/search/files` | `q`, `repo`, `limit` | Fuzzy file-path matches blended with open history. An empty `q` is not an error: it returns the `limit` most recently opened files. | bearer |
 | `GET /api/search/symbols` | `q`, `repo`, `limit` | Fuzzy symbol-name matches. An empty `q` is a 400. | bearer |
+| `GET /api/symbols` | `repo`, `path`, `ref`, or `repo`, `q`, `top` | With `path`: the symbols of one file. With `q`: the first 200 symbols of any kind whose name contains it, in path order. With `q` and `top=1`: only types and top-level callables and constants, types first, then by name, then by path, one row per path and name. There every word of `q` must be in the name or the path, an empty `q` matches all, at most 500 come back in `matches`, and `total` says how many there are. | bearer |
 | `GET /api/search/text` | `repo`, `q`, `regex`, `case` | Streaming search over the repo's working tree. `regex=true` switches from a literal to a pattern; `case=true` makes the match case-sensitive (the default is case-insensitive). | bearer |
 | `GET /api/search/semantic` | `q`, `repo`, `limit` | Embedding search, max-pooled per file. A 400 when `[semantic]` is off or the repo is not enabled for it, never an empty answer. | bearer |
 
@@ -1445,18 +1447,19 @@ fact of its own.
 | `track` | `tracking <branch>` | healthy |
 | `local` | `local <branch>` | healthy |
 | `pin` | `pinned <merge-base>` | amber — a deliberate freeze |
-| absent (a row `classify_base` could not turn into a policy) | `legacy` | amber |
+| absent (a row `classify_base` could not turn into a policy) | `fixed base` | neutral: it only follows no branch |
 
 The `merge-base <sha>` suffix rides beside the chip for every mode EXCEPT
 `pin`, whose own label is already the pinned commit; `base.source` is the
 chip's hover title, spelled with the same labels the CLI's stderr line
 uses, and an unrecognised slug degrades to dashes-turned-spaces rather
-than a guess. A Retrack button is offered for exactly the `pin` and
-`legacy` variants — an actively tracked base needs no fixing — and, on a
-loopback session (`GET /api/repos` says so), it calls the shipped
-`POST /api/reviews/{id}/retrack` with a dry-run toggle (default on); the
-route is loopback-only, so any other session keeps the copy-the-CLI-line
-fallback.
+than a guess. For exactly the `pin` and `fixed base` variants the chip is a
+menu (an actively tracked base needs no fixing): what the state means, then
+"Check what an update would change" (`dry_run`) and "Update the base". On a
+phone the same verbs are in the review's action sheet. Both call
+`POST /api/reviews/{id}/retrack`, which is loopback-only, so they are offered
+only when `GET /api/repos` says this session is on loopback; any other
+session gets a verb that copies the CLI line.
 
 `warnings[]` render as one chip per entry, all on the same amber tone,
 because `BaseWarningOut` carries no severity axis on the wire: the short
@@ -2466,8 +2469,8 @@ Both of the other recurrence reads ship as verbs, not route-only reads:
 [--repo R] [--from UNIX] [--to UNIX] [--json]` (`GET
 /api/reviews/analytics`).
 
-The SPA's Retrack affordance reflects the same boundary: `BaseChip`'s
-button calls `POST /api/reviews/{id}/retrack` on a loopback session and
+The SPA's base menu reflects the same boundary: `BaseChip`'s verbs call
+`POST /api/reviews/{id}/retrack` on a loopback session and
 otherwise COPIES the `kb-code review retrack <id> --dry-run` line — the
 same "copy the exact line an agent would run" posture
 `lib/reviewDoc.ts`'s `composeCommandLine` documents for the loopback-only
@@ -2634,6 +2637,12 @@ routes. Counts come from `GET /api/seq` for sets, workspaces, tours, boards and
 canvas only; a card shows no count until that wire answers, and none for the
 rest.
 
+**Symbol browser** (`/r/<repo>/~browser`). The first pane lists the repo's types,
+then its top-level functions and constants. The filter asks the daemon, so it
+searches the whole repo by name and by path, and several words must all match.
+A list that is cut says so (`500 of 6,231. Type to narrow.`). A symbol opened
+from a link is listed first when it is not among those rows.
+
 **Settings** (`/~settings`, not repo-scoped). Five sections: Appearance (the
 theme picker with kb-code's code/diff sample, contrast and density), Keyboard
 (keymap profile; opens the `?` sheet), Repositories (facts as label/value rows,
@@ -2766,11 +2775,24 @@ state and verdict, findings as a per-severity count of what the session
 authored, and presence as a file count plus the newest edit age. The
 optional `?repo=` filter scopes the commits and reviews lanes (including
 the doc-authored half of reviews); findings and presence are session-scoped
-only and ignore the filter. It is the
-one addition to the credentialed doc-lens CORS set (the five doc-lens routes
-plus this one); the `/api/kb/*` relays above stay off that set.
+only and ignore the filter. With
+`GET /api/pulls` it is the only addition to the credentialed doc-lens CORS set
+(the five doc-lens routes plus these two); the `/api/kb/*` relays above stay off
+that set.
 `kb-code session-card <SID>` renders the same card on the CLI (`--json` for
 the wire body).
+
+**Pull requests by project.** `GET /api/pulls?prs=owner/name/7,owner/name/9`
+(`kbc-pulls/1`, `crates/kb-code-server/src/pull_status.rs`) tells of each named pull
+request whether it is open, merged or closed, and of an open one how many checks
+passed, failed and still run, with the names of the first three that failed. kb's
+Terminals page asks it for the ones its agents opened, so they are named by the
+project on GitHub and not by a repo name of this daemon. Only projects of configured
+repos are read, each with that repo's credential; the project is the review store's,
+else the `origin`'s. One that cannot be read is listed under `unread` with the reason.
+Answers are kept in memory (30 s while checks run, 60 s otherwise, an hour once it is
+merged or closed), so more open pages do not ask GitHub more often. It carries no path,
+no description and no code. `kb-code pulls owner/name/7 …` prints the same.
 
 **Theme family follows kb.** kb stores `theme_family` in its `ui` settings
 (`PATCH /api/settings`). `GET /api/kb/ui` relays `{theme, theme_family}` with
@@ -2797,9 +2819,9 @@ polls it every 15 s while the tab is visible. Nothing is cached or persisted.
 "q" in kb-code", linking to `{code_url}/search?q=` in a new tab when the
 active kb has a `[kb.*] code_url`, and nothing when it does not. kb does not
 query kb-code from the browser for code search: the credentialed doc-lens
-CORS set is the doc-lens read routes plus `/api/session-card` (the one
-addition, itself carrying only counts, shas and review ids/titles — no
-paths, no text), on purpose (any loopback origin passes the CORS
+CORS set is the doc-lens read routes plus `/api/session-card` (which carries
+only counts, shas and review ids/titles — no paths, no text) and `/api/pulls`
+(titles, numbers and states of pull requests), on purpose (any loopback origin passes the CORS
 predicate, so adding the code search route would hand repository contents to
 every page open in the operator's browser), and `/api/kb/search`,
 `/api/kb/ui` and `/api/kb/presence` are asserted absent from it in
@@ -5688,7 +5710,8 @@ persisted — a restart re-derives the same state from a fresh boot walk):
 
 The web UI shows a "catching up…" chip beside the existing watcher badge
 (`RepoCard`/`RepoPill`, `data-kbc-catching-up`) whenever `catching_up` is
-`true`; it disappears once the repo settles.
+`true`; it disappears once the repo settles. Home also names the repos that are
+still indexing in one line beside its "Repos" title.
 
 ### `@ref` frames (D14)
 

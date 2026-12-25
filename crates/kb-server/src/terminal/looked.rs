@@ -2,9 +2,10 @@
 //! (`kb-term-looked/1`, one daemon-owned file).
 //!
 //! A page says when it was looked at and which turn it showed; every page then
-//! knows what is new and what is still to be reviewed. The daemon decides
-//! nothing with it: it keeps the newest look per session, at most
-//! [`MAX_MARKS`] of them.
+//! knows what is new and what is still to be reviewed. The daemon keeps the
+//! newest look per session, at most [`MAX_MARKS`] of them, and decides one thing
+//! with it: what was looked at in the quiet hours is left out of the message at
+//! their end ([`super::push`]).
 //!
 //! Routes (`/api/term-looked`, beside `/api/term-launches` and like it outside
 //! `/api/terms/...`) are terminal-tier routes: every handler runs [`gate`] or

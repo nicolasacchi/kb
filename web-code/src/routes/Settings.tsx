@@ -5,11 +5,14 @@
 // mutation exists. Facts are label/value rows, not tiles.
 
 import { useEffect, useState, type ReactNode } from "react";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
+import { KBC_THEME_FAMILIES } from "@kb/ui/themes/registry.gen";
 import type { IdentityOut, RepoListEntry } from "../api/types";
 import { useCommands } from "../commands/CommandRoot";
 import { KBC_PRESETS, type KbcPreset } from "../commands/registry.gen";
 import { ReviewCredentialSection, ReviewStoreSection } from "../components/home/ReviewStoreSection";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
@@ -18,6 +21,7 @@ import { useIdentity } from "../hooks/useIdentity";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useRepos } from "../hooks/useRepos";
 import { effectiveIntelProviders } from "../lib/diagnostics";
+import { formatCount } from "../lib/format";
 import { loadKeyPreset, loadTheme, loadThemeFamily, saveKeyPreset } from "../lib/prefs";
 import "../styles/home.css";
 import "../styles/settings.css";
@@ -76,12 +80,14 @@ export function AppearanceSection() {
 }
 
 /// PH2-CSHELL — the phone's Appearance: one row naming the colour scheme and
-/// appearance ("nord, dark") that opens the SAME picker the NavSheet's Theme
+/// appearance ("Nord, dark") that opens the SAME picker the NavSheet's Theme
 /// cell opens, as a bottom sheet. Same section hook, same heading.
 export function PhoneAppearanceSection() {
   const [family, setFamily] = useState(() => loadThemeFamily());
   const [theme, setTheme] = useState(() => loadTheme());
   const [open, setOpen] = useState(false);
+  // The name the picker shows, not the id it is stored under.
+  const familyName = KBC_THEME_FAMILIES.find((f) => f.family === family)?.familyName ?? family;
   useEffect(() => {
     const on = () => {
       setFamily(loadThemeFamily());
@@ -101,7 +107,7 @@ export function PhoneAppearanceSection() {
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <span className="kbc-settings__approw-value">{`${family}, ${theme}`}</span>
+        <span className="kbc-settings__approw-value">{`${familyName}, ${theme}`}</span>
         <Icon.Chevron aria-hidden />
       </button>
       <p className="kbc-settings__note">Saved in this browser only.</p>
@@ -177,19 +183,22 @@ export function RepositoriesSection({
   repos,
   loading,
   error,
+  onRetry = () => {},
 }: {
   repos: RepoListEntry[];
   loading?: boolean;
   error?: Error | null;
+  onRetry?: () => void;
 }) {
   return (
     <section className="kbc-settings__section" data-kbc-settings-section="repositories">
       <h2 className="kbc-settings__h2 kbc-section-label">Repositories</h2>
+      {error && (
+        <LoadFailed what="the repos" error={error} onRetry={onRetry} stale={repos.length > 0} headingLevel={3} />
+      )}
       {loading ? (
-        <StateCard size="inline" kind="loading" title="Loading repos…" />
-      ) : error ? (
-        <StateCard size="inline" kind="degraded" title="Couldn't load repos." reason={error.message} />
-      ) : repos.length === 0 ? (
+        <LoadingRows rows={5} rowHeight="32px" label="Loading the repos" />
+      ) : error && repos.length === 0 ? null : repos.length === 0 ? (
         <p className="kbc-settings__note">
           No repos configured. Add one under <code>[[repos]]</code> in <code>kb-code.toml</code>.
         </p>
@@ -204,7 +213,7 @@ export function RepositoriesSection({
                   <code>{r.path}</code>
                 </Row>
                 <Row label="Indexed">
-                  {r.file_count} files · {r.symbol_count} symbols
+                  {formatCount(r.file_count)} files · {formatCount(r.symbol_count)} symbols
                 </Row>
                 <Row label="HEAD">{headLabel(r.head)}</Row>
                 <Row label="Watcher">{r.watcher}</Row>
@@ -298,8 +307,11 @@ export default function Settings() {
   const isMobile = useIsMobile();
   const list = repos.data?.repos ?? [];
   const id: IdentityFacts | undefined = identity.data;
+  // The sections below the repositories wait for them: drawn earlier they
+  // jumped down by a repo's height, and said "not reported" for a moment.
+  const settled = !repos.isLoading && !identity.isLoading;
   return (
-    <div className="kbc-settings kbc-page kbc-page--narrow" id="main" data-kbc-settings>
+    <main className="kbc-settings kbc-page kbc-page--narrow" id="main" data-kbc-settings>
       {/* DK-CODE-A — desktop drops the lede (it restates the title); the phone keeps it. */}
       <PageHeader
         size="title"
@@ -307,7 +319,9 @@ export default function Settings() {
         lede={isMobile ? "How this instrument is set up." : undefined}
       />
       <MetaLine
+        className="kbc-settings__version"
         items={[
+          identity.isLoading && <span aria-hidden="true">{"\u00a0"}</span>,
           id && <span data-kbc-settings-version>kb-code {id.version}</span>,
           id?.build_sha && <span>build {id.build_sha.slice(0, 8)}</span>,
           id?.sibling_protocol && (
@@ -329,9 +343,10 @@ export default function Settings() {
         repos={list}
         loading={repos.isLoading}
         error={(repos.error as Error | null) ?? null}
+        onRetry={() => void repos.refetch()}
       />
-      <ReviewStoreBlock repos={list} remote={id?.remote_mutations} />
-      <SiblingSection identity={id} />
-    </div>
+      {settled && <ReviewStoreBlock repos={list} remote={id?.remote_mutations} />}
+      {settled && <SiblingSection identity={id} />}
+    </main>
   );
 }

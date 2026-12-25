@@ -71,9 +71,16 @@
   cursor: pointer;
   text-decoration: none;
 }
-.kb-statecard__action a {
-  border: 0;
+/* A routed link sits inside the bordered box: the link fills it, so the whole button can be pressed. */
+.kb-statecard__action:has(> a) {
   padding: 0;
+}
+.kb-statecard__action a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 0;
 }
 .kb-statecard__cli {
   display: flex;
@@ -96,6 +103,29 @@
   border: 0;
   padding: var(--pad-1);
   cursor: pointer;
+}
+
+/* Phone: the card keeps off the screen edge also where the page has no margin of its own, and its actions are
+ * full targets. */
+@media (max-width: 860px) {
+  .kb-statecard {
+    box-sizing: border-box;
+    max-width: min(32rem, calc(100% - 2 * var(--pad-2h)));
+  }
+  .kb-statecard__action,
+  .kb-statecard__action a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-statecard__copy {
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
 }
 
 /* size="inline": panel/rail variant. No icon, no card chrome, muted small text. */

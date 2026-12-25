@@ -3,11 +3,13 @@
 // panel's compact row). One thread system per the design thesis: a finding
 // IS an annotation with severity/category/slug — this card is a projection
 // over `ReviewFinding`, not a second comment component.
+import { Link } from "react-router";
 import type { FindingLocation, FindingSeverity, ReviewFinding } from "../../api/types";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { Icon } from "../iconSet";
 import RefCard from "./RefCard";
 import { actChipClass, findingCites, findingTombstoneText } from "../../lib/reviewDoc";
+import { dispositionLabel, severityLabel } from "../../lib/diffFindings";
 import { relativeTime } from "../../lib/format";
 import { reviewDiffHref } from "./ReviewHeader";
 import DispositionMenu from "./DispositionMenu";
@@ -102,14 +104,9 @@ export function findingLocationLabel(location: FindingLocation): string {
   return `${location.path}${suffix}${removedSuffix}`;
 }
 
-/// Deep-link into the diff route for one finding's location — via the
-/// EXISTING `reviewDiffHref(repo, id, file?)` builder signature (this unit
-/// does not extend it). Appends `?line=` when the finding's per-request
-/// `resolution` resolved a concrete line (mirrors `ReviewThreadsCard`'s
-/// `threadHref` idiom exactly). The `finding=` deep-link param is a
-/// SIBLING unit's (U3) upgrade to the diff overlay — this link works today
-/// without it (lands on the file, not yet scrolled+flashed to the exact
-/// finding); U3 adds `?finding=` on top, additively.
+/// Link to one finding in the diff: its file, `?finding=` so the page lands on the finding's own thread, and
+/// the resolved line with its side when there is one. Without `finding=` a finding about a whole file has
+/// nothing to land on, and without `side=` a line is not looked for.
 export function findingDiffHref(
   repo: string,
   reviewId: number,
@@ -117,13 +114,13 @@ export function findingDiffHref(
   ps?: string,
 ): string {
   const base = reviewDiffHref(repo, reviewId, finding.location.path);
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ finding: finding.slug });
   if (ps && ps !== "latest") params.set("ps", ps);
   if (!finding.resolution.orphaned && finding.resolution.line != null) {
     params.set("line", String(finding.resolution.line));
+    params.set("side", finding.location.removed ? "old" : "new");
   }
-  const qs = params.toString();
-  return qs ? `${base}?${qs}` : base;
+  return `${base}?${params.toString()}`;
 }
 
 function copyText(text: string) {
@@ -159,7 +156,7 @@ function SeverityMeta({ finding, showAgentMark = true }: { finding: ReviewFindin
         <span
           className="kbc-finding__blocking"
           data-kbc-finding-blocking
-          title="the reviewer's own call — not derived from severity"
+          title="The reviewer says this must be settled before the change goes in"
         >
           blocking
         </span>
@@ -171,7 +168,7 @@ function SeverityMeta({ finding, showAgentMark = true }: { finding: ReviewFindin
         <span
           className="kbc-finding__tomb"
           data-kbc-finding-tombstone={finding.superseded_by ?? "superseded"}
-          title="still here, still readable, naming its successor — a re-compose never destroys what a human formed a disposition against"
+          title="A newer finding replaced this one. It stays so your answer to it is not lost"
         >
           {findingTombstone(finding)}
         </span>
@@ -304,19 +301,19 @@ export default function FindingCard({ repo, reviewId, finding, ps }: FindingCard
         )}
         {isMobile ? (
           // PH2CREVROOM - "view in diff" is an icon on a phone; same hook, same href.
-          <a
+          <Link
             className="kbc-btn kbc-btn--ghost kbc-finding__diff-icon"
-            href={href}
+            to={href}
             aria-label="View in diff"
             title="View in diff"
             data-kbc-finding-view-in-diff={finding.slug}
           >
             <Icon.OpenInReader />
-          </a>
+          </Link>
         ) : (
-          <a className="kbc-btn kbc-btn--ghost" href={href} data-kbc-finding-view-in-diff={finding.slug}>
+          <Link className="kbc-btn kbc-btn--ghost" to={href} data-kbc-finding-view-in-diff={finding.slug}>
             view in diff →
-          </a>
+          </Link>
         )}
       </div>
     </div>
@@ -330,48 +327,45 @@ export interface FindingRowProps {
   ps?: string;
 }
 
-/// Compact side-panel row (§2 S2's mock `.kbc-frow`): severity/state bar,
-/// slug, location, disposition state — no body text, click-through only.
-/// PRR-U56: wrapped in a `.kbc-frow-row` sibling div so the publish-mark
-/// `<button>` can sit beside the `<a>` (nesting a button inside an anchor is
-/// invalid HTML — see `PublishMarkToggle`'s own doc); the anchor itself is
-/// otherwise byte-identical to before this unit.
+/// Compact side-panel row: how bad it is and what you decided, then the finding's own title, then where it
+/// is. The slug names nothing to a reader, so it is only in the tooltip. The publish mark sits beside the
+/// link, not in it: a button inside an anchor is invalid HTML.
 export function FindingRow({ repo, reviewId, finding, ps }: FindingRowProps) {
   const href = findingDiffHref(repo, reviewId, finding, ps);
   const done = finding.severity === "ok" || finding.disposition?.state === "agree";
-  const barClass =
-    finding.severity === "blocker"
-      ? "bar--blocker"
-      : finding.severity === "concern"
-        ? "bar--concern"
-        : "bar--ok";
   const loc = findingLocationLabel(finding.location);
+  const state = finding.disposition
+    ? dispositionLabel(finding.disposition.state)
+    : finding.severity === "ok"
+      ? "nothing to do"
+      : "open";
   return (
     <div className="kbc-frow-row" data-kbc-finding-row-wrap={finding.slug}>
-      <a
-        href={href}
-        className={"kbc-frow" + (done ? " kbc-frow--done" : "")}
+      <Link
+        to={href}
+        className={`kbc-frow kbc-frow--${finding.severity}` + (done ? " kbc-frow--done" : "")}
+        title={`${finding.title}\n${loc}\n${finding.slug}`}
         data-kbc-finding-row={finding.slug}
       >
-        <span className={`bar ${barClass}`} aria-hidden="true" />
-        {/* V76-R2a — the two-line row: slug line over `path:line` line,
-            both middle-truncatable with the full value on hover, and the
-            disposition chip pinned right, never wrapping mid-token. */}
-        <div className="kbc-frow__body">
-          <div className="slug" title={finding.slug}>
-            {finding.slug}
-          </div>
-          <div className="loc" title={loc}>
-            {loc}
-          </div>
+        <div className="kbc-frow__top">
+          <span className="kbc-frow__sev">
+            {finding.severity === "ok" ? <Icon.Check aria-hidden="true" /> : <Icon.Warn aria-hidden="true" />}
+            {severityLabel(finding.severity)}
+          </span>
+          <span
+            className={`state state--${finding.disposition?.state ?? "open"}`}
+            data-kbc-finding-row-state={finding.disposition?.state ?? "open"}
+          >
+            {state}
+          </span>
         </div>
-        <span
-          className={`state state--${finding.disposition?.state ?? "open"}`}
-          data-kbc-finding-row-state={finding.disposition?.state ?? "open"}
-        >
-          {finding.disposition ? finding.disposition.state : finding.severity === "ok" ? "✓" : "open"}
-        </span>
-      </a>
+        <div className="kbc-frow__title">
+          <ProseBlock text={finding.title} refs={finding.title_refs} repo={repo} reviewId={reviewId} inline nolink />
+        </div>
+        <div className="kbc-frow__loc">
+          <bdi>{loc}</bdi>
+        </div>
+      </Link>
       {eligibleForPublishMark(finding) && (
         <PublishMarkToggle reviewId={reviewId} slug={finding.slug} />
       )}

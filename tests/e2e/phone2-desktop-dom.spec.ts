@@ -172,6 +172,8 @@ async function normalised(page: Page): Promise<string> {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];
       for (const a of [...el.attributes].sort((x, y) => (x.name < y.name ? -1 : 1))) {
+        // Which section is on screen follows the reading place, like `is-on` above.
+        if (a.name === "aria-current" && el.matches(".kb-toc-spy__item")) continue;
         if (KEEP_VALUE.has(a.name)) attrs.push(`${a.name}="${clean(a.name, a.value)}"`);
         else if (a.name.startsWith("aria-") || a.name.startsWith("data-")) attrs.push(a.name);
       }

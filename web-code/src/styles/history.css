@@ -139,7 +139,8 @@
 }
 .kbc-filechange__expand {
   flex: 0 0 auto;
-  width: 20px;
+  width: var(--ctl-h);
+  min-height: var(--ctl-h);
   background: none;
   border: none;
   color: var(--ink-dim);

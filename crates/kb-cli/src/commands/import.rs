@@ -2565,6 +2565,7 @@ mod tests {
             tokens: 5,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let html = wrap_envelope(
             "20260301T090000Z",
@@ -2600,6 +2601,7 @@ mod tests {
             tokens: 5,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let html = wrap_envelope("20260301T090000Z", "sid-123", "a<b>&c", &[], &agents, &[]);
         assert!(kb_core::sessions::extract_commits_block(&html).is_none());
@@ -2628,6 +2630,7 @@ mod tests {
             tokens: 5,
             tool_calls: 1,
             errors: 0,
+            usage: None,
         }];
         let sidecar_texts = vec![("a1".to_string(), "raw a1 sidecar jsonl".to_string())];
         let html = wrap_envelope(

@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { TextFileResult } from "../api/types";
-import { flattenTextRows, formatSessionDate, highlightMatch } from "./searchRows";
+import { flattenTextRows, formatSessionDate, highlightMatch, openedCaption } from "./searchRows";
+
+describe("openedCaption", () => {
+  const now = 1_798_195_603_920;
+
+  it("a recents row says when the file was opened, never the raw time", () => {
+    expect(openedCaption({ score: now - 3 * 60_000 }, now)).toBe("opened 3 minutes ago");
+  });
+
+  it("a match says nothing: its score is a ranking number", () => {
+    expect(openedCaption({ score: 149, tier: "fuzzy" }, now)).toBeNull();
+    // An older daemon sends no tier.
+    expect(openedCaption({ score: 149 }, now)).toBeNull();
+  });
+});
 
 describe("flattenTextRows", () => {
   it("emits one row per match, preserving file then match order", () => {

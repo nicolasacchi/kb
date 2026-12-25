@@ -116,8 +116,37 @@ describe("SessionListRow (worklog)", () => {
     const span = screen.getByTestId("session-row-evidence");
     expect(span.getAttribute("data-verdict")).toBe("verified");
     expect(span.getAttribute("title")).toBe("$ cargo test -p widget");
-    // Words only: no glyph and no verdict-coloured class on the row.
+    // A shape stands before the words; no verdict-coloured class on the row.
     expect(span.className).toBe("");
+    expect(document.querySelector(".kb-ses__row-verdict svg")).not.toBeNull();
+  });
+
+  it("says first what tells it apart, and does not repeat that folder in the facts", () => {
+    render(
+      <MemoryRouter>
+        <ul>
+          <SessionListRow
+            row={mk({ display_name: "You are a builder for a larger piece of work" })}
+            isSelected={false}
+            hint="widget"
+            onSelect={() => {}}
+            onPrefetch={() => {}}
+            onCancelPrefetch={() => {}}
+            presenceSet={new Set()}
+            now={1_800_000_000_000}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    const line = document.querySelector(".kb-ses__row-line1") as HTMLElement;
+    expect(line.firstElementChild).toBe(screen.getByTestId("session-row-hint"));
+    expect(screen.getByTestId("session-row-hint").textContent).toBe("widget");
+    expect(document.querySelector(".kb-ses__row-stats")!.textContent).toBe("claude · 1h · 2 memories");
+  });
+
+  it("prints the last answer as plain words, not as Markdown source", () => {
+    renderRow(mk({ display_name: "Build the widget", outcome: "## Summary\n- **Shipped** `a_b.rs`" }));
+    expect(document.querySelector(".kb-ses__row-preview")!.textContent).toBe("» Summary: Shipped a_b.rs");
   });
 
   it("spells every row verdict and nothing for the quiet ones", () => {
@@ -302,9 +331,10 @@ describe("SessionListRow (phone)", () => {
         </ul>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
-      "working",
-    );
+    // The word is written beside the shape, so the shape itself has no name.
+    const chip = screen.getByTestId("session-presence-chip");
+    expect(chip.querySelector('[data-state="working"]')).not.toBeNull();
+    expect(chip.textContent).toBe("live");
     const follow = screen.getByTestId("session-live-badge-link");
     expect(follow.getAttribute("aria-label")).toBe("follow live session");
     expect(follow.closest("button")).toBeNull();
@@ -411,9 +441,9 @@ describe("SessionListRow (desktop)", () => {
         </ul>
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
-      "working",
-    );
+    const chip = screen.getByTestId("session-presence-chip");
+    expect(chip.querySelector('[data-state="working"]')).not.toBeNull();
+    expect(chip.textContent).toBe("live");
     const follow = screen.getByTestId("session-live-badge-link");
     expect(follow.getAttribute("aria-label")).toBe("follow live session");
     expect(follow.classList.contains("kb-ses__row-follow")).toBe(true);
@@ -424,9 +454,9 @@ describe("SessionListRow (desktop)", () => {
 
   it("a recently captured row is `idle`", () => {
     renderRow(mk({ ended_at: 1_800_000_000 - 60 }));
-    expect(screen.getByTestId("session-presence-chip").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe(
-      "idle",
-    );
+    const chip = screen.getByTestId("session-presence-chip");
+    expect(chip.querySelector('[data-state="idle"]')).not.toBeNull();
+    expect(chip.textContent).toBe("active");
     expect(screen.queryByTestId("session-live-badge-link")).toBeNull();
   });
 

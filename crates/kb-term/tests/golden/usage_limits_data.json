@@ -1,0 +1,1 @@
+{"state":"ok","checked_unix":1700000100,"providers":[{"provider":"anthropic","account":null,"fetched_unix":1700000090,"limits":[{"window":"5h","label":"Claude 5 Hour","shared":true,"used_pct":42,"resets_unix":1700007300,"status":"ok"},{"window":"7d:opus","label":"Claude 7 Day (Opus)","shared":false,"used_pct":100,"resets_unix":null,"status":"exhausted"}]}]}

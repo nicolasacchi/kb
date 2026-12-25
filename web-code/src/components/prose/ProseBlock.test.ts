@@ -93,7 +93,7 @@ function reportMarkup(report: ReviewReport) {
 function commentsApi(joinedFinding?: ReviewFinding): DiffCommentsApi {
   const unexpected = async (): Promise<never> => { throw new Error("Render must not mutate comments"); };
   return {
-    reviewId, ps: "latest", byLine: new Map(), orphansByPath: new Map(),
+    reviewId, ps: "latest", byLine: new Map(), orphansByPath: new Map(), wholeFileByPath: new Map(),
     findingsById: new Map(joinedFinding ? [["annotation", joinedFinding]] : []), overlay: "all",
     onCreate: unexpected, onCreateFinding: unexpected, onReply: unexpected,
     onResolve: unexpected, onDelete: unexpected, onSetSuggestion: unexpected,

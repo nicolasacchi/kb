@@ -649,8 +649,9 @@ export default function ReviewDiffToolbar({
         onSelect: () => setHelpOpen(true),
       },
     ];
+    // Not a <header>: outside a section that is a second page banner beside the app's own bar.
     return (
-      <header
+      <div
         className="kbc-rdiff__toolbar kbc-rdiff__toolbar--phone"
         data-kbc-rdiff-toolbar
         data-kbc-rdiff-phone
@@ -715,12 +716,12 @@ export default function ReviewDiffToolbar({
           onClick={() => setMoreOpen((v) => !v)}
         />
         <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Review diff options" rows={rows} />
-      </header>
+      </div>
     );
   }
 
   return (
-    <header className="kbc-rdiff__toolbar" data-kbc-rdiff-toolbar>
+    <div className="kbc-rdiff__toolbar" data-kbc-rdiff-toolbar>
       <Link
         to={reviewUrl(repo, id)}
         className="kbc-rdiff__back"
@@ -768,6 +769,6 @@ export default function ReviewDiffToolbar({
       >
         <Icon.Keyboard aria-hidden="true" />
       </button>
-    </header>
+    </div>
   );
 }

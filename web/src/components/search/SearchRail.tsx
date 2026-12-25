@@ -1,12 +1,9 @@
 import { useEffect, useState } from "react";
-import {
-  fetchFolders,
-  isAbortError,
-  type FolderNode,
-  type SearchScope,
-} from "../../api/client";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import type { SearchScope } from "../../api/client";
 import FolderTree from "../FolderTree";
-import { useTags } from "../../hooks/useTags";
+import { useFoldersState } from "../../hooks/useFolders";
+import { useTagsState } from "../../hooks/useTags";
 import FilterSection from "./rail/FilterSection";
 import RailToggleGroup, { type ToggleOption } from "./rail/RailToggleGroup";
 import TagFilter from "./rail/TagFilter";
@@ -116,23 +113,10 @@ export default function SearchRail({
   set,
   setMany,
 }: SearchRailProps) {
-  const [folders, setFolders] = useState<FolderNode[]>([]);
-  useEffect(() => {
-    if (!activeKb || scope === "all") {
-      setFolders([]);
-      return;
-    }
-    const ctl = new AbortController();
-    fetchFolders(activeKb, ctl.signal)
-      .then((r) => setFolders(r.folders))
-      .catch((e) => {
-        if (!isAbortError(e)) setFolders([]);
-      });
-    return () => ctl.abort();
-  }, [activeKb, scope]);
-
-  // Tag facet list is per-corpus → only fetch in single-kb scope.
-  const allTags = useTags(scope === "one" ? activeKb : undefined);
+  // Tags and folders are per-corpus → only fetched in single-kb scope.
+  const oneKb = scope === "one" ? activeKb : undefined;
+  const { folders, loading: foldersLoading } = useFoldersState(oneKb);
+  const { tags: allTags, loading: tagsLoading } = useTagsState(oneKb);
 
   const readSet = new Set(read);
   const capsSet = new Set(caps);
@@ -196,12 +180,16 @@ export default function SearchRail({
           count={tags.length + excludeTags.length}
           defaultOpen
         >
-          <TagFilter
-            tags={allTags}
-            include={includeSet}
-            exclude={excludeSet}
-            onCycle={cycleTag}
-          />
+          {tagsLoading ? (
+            <LoadingRows rows={8} rowHeight="27px" label="Loading tags" />
+          ) : (
+            <TagFilter
+              tags={allTags}
+              include={includeSet}
+              exclude={excludeSet}
+              onCycle={cycleTag}
+            />
+          )}
         </FilterSection>
       )}
 
@@ -286,11 +274,15 @@ export default function SearchRail({
       {scope === "one" && (
         <FilterSection id="folder" title="Folder" count={folder ? 1 : 0}>
           <div className="kb-search-rail__folders">
-            <FolderTree
-              nodes={folders}
-              active={folder || null}
-              onSelect={(p) => set("folder", p || null)}
-            />
+            {foldersLoading ? (
+              <LoadingRows rows={6} rowHeight="27px" label="Loading folders" />
+            ) : (
+              <FolderTree
+                nodes={folders}
+                active={folder || null}
+                onSelect={(p) => set("folder", p || null)}
+              />
+            )}
           </div>
         </FilterSection>
       )}

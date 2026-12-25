@@ -122,32 +122,32 @@
   gap: 5px;
   margin-top: 5px;
 }
+/* Words in ink, the hue on the mark and the edge: the hue alone on a pale wash is too faint to read. */
 .kbc-inbox-chip {
+  --reason-hue: var(--ink-mute);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
   padding: 1px 8px;
   border-radius: var(--radius-pill);
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  background: var(--bg-card-hi);
-  color: var(--ink-mute);
-  border: 1px solid var(--rule);
+  font-size: var(--fs-sm);
+  background: color-mix(in srgb, var(--reason-hue) 12%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--reason-hue) 40%, var(--rule));
+}
+.kbc-inbox-chip svg {
+  color: var(--reason-hue);
 }
 .kbc-inbox-chip[data-kbc-inbox-reason="awaiting"] {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent-soft);
-  border-color: var(--accent-bor);
+  --reason-hue: var(--accent);
 }
 .kbc-inbox-chip[data-kbc-inbox-reason="unresolved"] {
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 40%, var(--rule));
+  --reason-hue: var(--warn);
 }
 .kbc-inbox-chip[data-kbc-inbox-reason="head_drift"],
 .kbc-inbox-chip[data-kbc-inbox-reason="verdict_stale"] {
-  background: color-mix(in srgb, var(--red) 12%, transparent);
-  color: var(--red);
-  border-color: color-mix(in srgb, var(--red) 35%, var(--rule));
+  --reason-hue: var(--red);
 }
 
 .kbc-inbox__risk {
@@ -218,7 +218,7 @@
   color: var(--ink-dim);
 }
 .kbc-unreviewed__caption {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   margin: 0 0 8px;
 }

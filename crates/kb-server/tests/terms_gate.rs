@@ -3470,12 +3470,17 @@ async fn term_launches_if_match_flow_and_bounds_over_http() {
 async fn term_looked_has_the_gate_of_the_tier() {
     let url = |addr| format!("{}/api/term-looked", base_url(addr));
     let body = "{\"looks\":[{\"session\":\"s-1\",\"at\":5,\"turn\":null}]}";
+    let pulls = |addr| format!("{}/api/term-pulls", base_url(addr));
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path(), Default::default());
     let c = client();
 
     let (off, addr) = boot(TerminalSection::default(), &fake, false).await;
-    for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+    for req in [
+        c.get(url(addr)),
+        c.post(url(addr)).body(body),
+        c.get(pulls(addr)),
+    ] {
         let req = req
             .header("Origin", origin_header(addr))
             .header("x-kb-intent", "terminal");
@@ -3489,7 +3494,11 @@ async fn term_looked_has_the_gate_of_the_tier() {
         (true, "terminal-token-refused"),
     ] {
         let (on, addr) = boot(enabled_terminal(), &fake, bearer).await;
-        for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+        for req in [
+            c.get(url(addr)),
+            c.post(url(addr)).body(body),
+            c.get(pulls(addr)),
+        ] {
             let mut req = req.header("Origin", origin_header(addr));
             if bearer {
                 req = req
@@ -3669,8 +3678,9 @@ async fn term_launches_emit_exactly_one_text_free_event_per_durable_mutation() {
 }
 
 // ---------------------------------------------------------------------------
-// The devices that get push messages — `/api/term-push[/{id}[/test]]`. Same
-// gate; registering one dials neither the runner nor a push service.
+// The devices that get push messages — `/api/term-push[/{id}[/test]]` and the
+// quiet hours, `/api/term-push/quiet`. Same gate; registering one dials neither
+// the runner nor a push service.
 // ---------------------------------------------------------------------------
 
 const TP_ITEM: &str = "d_0123456789ab";
@@ -3699,7 +3709,9 @@ fn tp_req(
         .header("Content-Type", "application/json")
 }
 
-/// The four routes as `(method, suffix, body)`, each otherwise acceptable.
+const TP_NIGHT: &str = r#"{"on":true,"from":1380,"to":420,"questions":false}"#;
+
+/// The five routes as `(method, suffix, body)`, each otherwise acceptable.
 fn tp_routes() -> Vec<(reqwest::Method, String, String)> {
     vec![
         (reqwest::Method::GET, String::new(), String::new()),
@@ -3708,6 +3720,7 @@ fn tp_routes() -> Vec<(reqwest::Method, String, String)> {
             String::new(),
             tp_body(TP_ENDPOINT, false),
         ),
+        (reqwest::Method::PUT, "/quiet".into(), TP_NIGHT.into()),
         (
             reqwest::Method::DELETE,
             format!("/{TP_ITEM}"),
@@ -3829,6 +3842,89 @@ async fn term_push_registers_a_browser_once_and_never_tells_its_address() {
     let (status, text) = body_text(resp).await;
     assert_eq!(status, 404);
     assert_problem(&text, "push-device-not-found");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn quiet_hours_are_one_setting_for_every_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let put = |if_match: Option<&str>, body: &str| {
+        let mut req = tp_req(&c, reqwest::Method::PUT, addr, "/quiet").body(body.to_string());
+        if let Some(rev) = if_match {
+            req = req.header("If-Match", rev);
+        }
+        req.send()
+    };
+    let list = || async {
+        let resp = tp_req(&c, reqwest::Method::GET, addr, "")
+            .send()
+            .await
+            .unwrap();
+        resp.json::<serde_json::Value>().await.unwrap()
+    };
+    assert_eq!(
+        list().await["quiet"],
+        serde_json::json!({"rev": 0, "on": false, "from": 1380, "to": 420, "questions": false}),
+        "off until somebody turns them on"
+    );
+    let mut stream = c
+        .get(format!("{}/api/events?types=term.quiet", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+
+    let odd = r#"{"on":true,"from":1385,"to":420,"questions":false}"#;
+    let longer = r#"{"on":true,"from":1380,"to":480,"questions":true}"#;
+    for (if_match, body, want, urn) in [
+        (None, TP_NIGHT, 428, "precondition-required"),
+        (Some("\"0\""), odd, 400, "bad-quiet-hours"),
+        (Some("\"0\""), TP_NIGHT, 200, ""),
+        (Some("\"0\""), longer, 412, "quiet-hours-stale"),
+        // The same again changes nothing.
+        (Some("\"1\""), TP_NIGHT, 200, ""),
+        (Some("\"1\""), longer, 200, ""),
+    ] {
+        let (status, text) = body_text(put(if_match, body).await.unwrap()).await;
+        assert_eq!(status, want, "{if_match:?} {body}: {text}");
+        if want != 200 {
+            assert_problem(&text, urn);
+        }
+    }
+    assert_eq!(
+        list().await["quiet"],
+        serde_json::json!({"rev": 2, "on": true, "from": 1380, "to": 480, "questions": true})
+    );
+
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(raw.contains("\"rev\":2") && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("the stream ended early ({other:?}): {raw}"),
+        }
+    }
+    let revs: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+        .map(|event| event["payload"].clone())
+        .filter(|payload| payload["rev"].is_number())
+        .collect();
+    let want = [serde_json::json!({"rev": 1}), serde_json::json!({"rev": 2})];
+    assert_eq!(revs, want, "one event per change: {raw}");
+
+    // A device says its zone, and whether it is left out of them.
+    let known = tp_body(TP_ENDPOINT, false);
+    let mut device: serde_json::Value = serde_json::from_str(&known).unwrap();
+    device["zone"] = "Europe/Rome".into();
+    device["always"] = true.into();
+    let add = tp_req(&c, reqwest::Method::POST, addr, "").body(device.to_string());
+    assert_eq!(add.send().await.unwrap().status().as_u16(), 200);
+    assert_eq!(list().await["devices"][0]["always"], true);
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }
 
@@ -4828,6 +4924,203 @@ async fn search_route_runs_one_search_at_a_time() {
 
 fn err_reply(code: &str, message: &str) -> String {
     format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
+}
+
+// `GET /api/usage-limits` — how much of each plan on the host is used. The
+// merge of its two sources is unit-tested beside it; these are the gate and
+// the whole way from the runner and the beat to the browser.
+
+fn usage_url(addr: std::net::SocketAddr) -> String {
+    format!("{}/api/usage-limits", base_url(addr))
+}
+
+/// The answer to the web app's own request.
+async fn usage_limits(addr: std::net::SocketAddr) -> serde_json::Value {
+    let resp = client()
+        .get(usage_url(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    resp.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn usage_limits_are_terminal_tier_and_a_refused_read_never_dials_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = client().get(usage_url(addr)).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    assert!(body_text(resp).await.1.is_empty());
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let intent = ("x-kb-intent", "terminal");
+    for (headers, urn) in [
+        (vec![], "terminal-intent-required"),
+        (
+            vec![intent, ("Origin", "https://evil.example")],
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("sec-fetch-site", "cross-site")],
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("Authorization", token.as_str())],
+            "terminal-token-refused",
+        ),
+    ] {
+        let mut req = client().get(usage_url(addr));
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{urn}");
+        assert_problem(&body_text(resp).await.1, urn);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn usage_limits_join_the_runner_and_claudes_status_line() {
+    let now = chrono::Utc::now().timestamp();
+    let host = serde_json::json!({
+        "state": "ok", "checked_unix": now - 60, "providers": [
+            {"provider": "openai-codex", "account": null, "fetched_unix": now - 60, "limits": [
+                {"window": "7d", "label": "7 days", "shared": true, "used_pct": 100,
+                 "resets_unix": now + 3600, "status": "exhausted"},
+            ]},
+            {"provider": "anthropic", "account": null, "fetched_unix": now - 60, "limits": [
+                {"window": "5h", "label": "Claude 5 Hour", "shared": true, "used_pct": 10,
+                 "resets_unix": now + 3600, "status": "ok"},
+            ]},
+        ],
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("usage_limits".to_string(), ok_reply(&host.to_string()))].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    // Another harness's figures are not Claude's; a session kb has never seen
+    // still tells the truth about the plan.
+    for (harness, pct) in [("claude", 12), ("codex", 77)] {
+        let beat = serde_json::json!({
+            "v": 1, "session_id": "synthetic", "harness": harness, "event": "status",
+            "at": now.to_string(),
+            "status": {"rate_limits": {"five_hour": {"used_pct": pct, "resets_at": now + 3600}}},
+        });
+        let resp = client()
+            .post(format!("{}/api/sessions/beat", base_url(addr)))
+            .json(&beat)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+    let got = usage_limits(addr).await;
+    assert_eq!(got["reason"], serde_json::Value::Null);
+    assert_eq!(got["plans"][0]["windows"][0]["status"], "exhausted");
+    let claude = &got["plans"][1]["windows"][0];
+    assert_eq!(claude["used_pct"], 12);
+    assert_eq!(claude["source"], "claude-code");
+    assert_eq!(
+        *fake.reqs.lock().unwrap(),
+        [serde_json::json!({"op": "usage_limits"})],
+        "nothing of the request reaches the runner"
+    );
+}
+
+#[tokio::test]
+async fn usage_limits_without_a_reading_are_an_answer_with_a_reason() {
+    let too_old = "bad request: unknown variant `usage_limits`, expected one of `list`, `launch`";
+    for (reply, reason) in [
+        (err_reply("bad-request", too_old), "runner-too-old"),
+        (err_reply("internal", "synthetic"), "failed"),
+        (ok_reply("7"), "unreadable"),
+        (
+            ok_reply(r#"{"state":"not-installed","checked_unix":null,"providers":[]}"#),
+            "not-installed",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), [("usage_limits".to_string(), reply)].into());
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let want = serde_json::json!({"checked_at": null, "reason": reason, "plans": []});
+        assert_eq!(usage_limits(addr).await, want);
+    }
+}
+
+// `GET /api/usage-by-session` — whose tokens the last hours were. The figures
+// are unit-tested beside it; these are the gate and the shape of an empty answer.
+
+#[tokio::test]
+async fn usage_by_session_is_terminal_tier_and_the_gate_answers_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = client()
+        .get(format!("{}/api/usage-by-session?window=5h", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    assert!(body_text(resp).await.1.is_empty());
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    // A query that is wrong too is refused by the gate, not by the query.
+    let url = format!("{}/api/usage-by-session?window=1y", base_url(addr));
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let intent = ("x-kb-intent", "terminal");
+    for (headers, status, urn) in [
+        (vec![], 403, "terminal-intent-required"),
+        (
+            vec![intent, ("Origin", "https://evil.example")],
+            403,
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("Authorization", token.as_str())],
+            403,
+            "terminal-token-refused",
+        ),
+        (vec![intent], 400, "urn:kb:errors:bad-request"),
+    ] {
+        let mut req = client().get(&url);
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{urn}");
+        assert_problem(&body_text(resp).await.1, urn);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn usage_by_session_without_a_session_is_an_empty_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = client()
+        .get(format!(
+            "{}/api/usage-by-session?window=7d&provider=anthropic",
+            base_url(addr)
+        ))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let got: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(got["window"], "7d");
+    assert_eq!(got["provider"], "anthropic");
+    assert_eq!(got["tokens"]["total"], 0);
+    assert_eq!(got["sessions"], serde_json::json!([]));
+    assert_eq!(got["not_covered"]["waiting"], 0);
 }
 
 #[tokio::test]
