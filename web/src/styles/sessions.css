@@ -1435,12 +1435,6 @@
   width: max-content;
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
 }
-/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
-@media (max-width: 860px) {
-  .kb-mem__lens {
-    font: 500 11px/1 var(--font-mono, ui-monospace);
-  }
-}
 .kb-mem__lens-label {
   color: var(--ink-mute);
   text-transform: uppercase;
@@ -1463,16 +1457,16 @@
   color: var(--ink);
 }
 
-/* v0.14 T1 — "from session" sub-line on memory rows. The row's
-   title column becomes a two-line cell when the memory carries a
-   kb_session; clicking the sub-line jumps to /sessions?focus=<sid>.
-   Stays a no-op when session_id is absent (most pre-S1 memories). */
+/* v0.14 T1 — the "origin session" link in a memory's meta line, there when
+   the memory carries a kb_session; it jumps to /sessions?focus=<sid>. */
 
 .kb-mem__titlecell {
   display: flex;
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  /* A very wide window must not make lines nobody can read. */
+  max-width: 104ch;
 }
 /* RA4 — summary gloss (two-line clamp) beneath a memory's title. */
 .kb-mem__summary {
@@ -1485,56 +1479,31 @@
   overflow: hidden;
 }
 /* CT-E4 — agent-hot-human-cold tension badge, the CT-B6 dossier wording
-   inline on the row ("Recalled N× by agents · never opened by you"). Same
-   sub-line slot as .kb-mem__from-session below; warn-toned like
-   .kb-prov__tension. */
+   inline on the row ("Recalled N× by agents · never opened by you"), on a
+   line under the meta; warn-toned like .kb-prov__tension. */
 .kb-mem__tension {
   font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
   color: var(--warn);
 }
-/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
-@media (max-width: 860px) {
-  .kb-mem__tension {
-    font: 500 10.5px/1.2 var(--font-mono, ui-monospace);
-  }
-}
-.kb-mem__from-session {
-  font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
+/* Links among plain words: underlined, so they are not told apart by hover alone. */
+.kb-mem__from-session,
+.kb-mem__provchip {
   color: var(--ink-mute);
-  text-decoration: none;
-}
-/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
-@media (max-width: 860px) {
-  .kb-mem__from-session {
-    font: 500 10px/1.2 var(--font-mono, ui-monospace);
-  }
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 .kb-mem__from-session:hover {
   color: var(--accent);
 }
-.kb-mem__from-session code {
-  color: inherit;
-  font-size: var(--fs-xs);
-}
 
-/* CT-A1 (U3 parse-back) — "Lifted from …" provenance chip, same sub-line
-   slot/shape as .kb-mem__from-session above (mutually exclusive rows —
-   a memory carries an origin session OR a highlight origin, not usually
-   both). BEST-EFFORT deep link only; absent when the origin doc hasn't
-   resolved yet. */
+/* CT-A1 (U3 parse-back) — "Lifted from …", in the meta line beside the origin
+   session (a memory usually carries one or the other). BEST-EFFORT deep link
+   only; absent when the origin doc hasn't resolved yet. */
 .kb-mem__provchip {
-  font: 500 var(--fs-xs)/1.2 var(--font-mono, ui-monospace);
-  color: var(--ink-mute);
-  text-decoration: none;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
-@media (max-width: 860px) {
-  .kb-mem__provchip {
-    font: 500 10px/1.2 var(--font-mono, ui-monospace);
-  }
 }
 .kb-mem__provchip:hover {
   color: var(--accent);

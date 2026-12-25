@@ -85,7 +85,7 @@ else comes from the daemon over HTTP + SSE.
 | `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` — the furthest point and the state as the daemon answers them (`read_pct`, `read_state` on the caller's own open rows), never computed from the newest visit's scroll | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
 | `useReadMark` | `(kb, id, live) → {state, mark, toggle} \| null` — the read state of the open document and the one action on it; also binds `x`. Key `["readingProgress", kb, "doc", id]`. A mark is undone from its toast | `GET …/artifacts/{id}/reading?lite=true`, `PUT …/artifacts/{id}/mark` |
 | `useLiveReading` | the percentage and summary of this session, from `kb:reading`; `furthestPct` in `lib/reading.ts` follows the daemon's `place_after_visit`, so the number on screen is the one the next answer gives | the frame's messages |
-| `useStaleAnchors` | `() → StaleAnchor[]` (oldest-first) | `GET /api/anchors/stale` + anchor SSE |
+| `useStaleAnchors` | `() → {stale, loading, error, reload}` (oldest-first) | `GET /api/anchors/stale` + anchor SSE |
 | `useMetrics` | `(enabled = false) → {requestsLastSec, requestsTotal, storageDepth, storageCapacity, routes[], lastTickAt}` | `metrics.tick` SSE |
 | `useDaemonStatus` | `() → {phase, inFlight, openErrors, openComments, authSuspect, daemons[]}` | `sse.subscribe` (aggregated) |
 | `useArtifactHost` | `useArtifactHostSuffix() → string`; `useIdentity() → Identity\|null` | `GET /api/identity` (cached) |

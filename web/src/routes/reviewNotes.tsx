@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useKbs } from "../hooks/useKbs";
 import { useReviewNotes } from "../hooks/useReviewNotes";
+import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { useScrollerRestoration } from "../hooks/useScrollerRestoration";
 import { anchorLabel } from "../lib/commentFmt";
+import { markdownPreview } from "../lib/markdownPreview";
 import { buildCiteUrl } from "../lib/quote";
 import { relativeAge } from "../lib/time";
-import EmptyState from "../components/EmptyState";
-import Loading from "../components/Loading";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { StateCard } from "@kb/ui/StateCard";
 import type { ReviewNoteRow, ReviewNoteStatus } from "../api/reviewNotes";
 import "../styles/reviewNotes.css";
 
@@ -86,10 +89,17 @@ export default function ReviewNotesRoute() {
   const status: ReviewNoteStatus =
     STATUSES.find((s) => s === rawStatus) ?? "all";
 
-  const { notes, tags: facets, total, truncated, tagsTruncated, loading, error } =
+  const { notes, tags: facets, total, truncated, tagsTruncated, loading, error, refresh } =
     useReviewNotes({ kb: kb || undefined, tags, q, status });
 
   const groups = useMemo(() => groupByArtifact(notes), [notes]);
+
+  // Opening a note leaves the page: Back finds the same row. A phone scrolls
+  // the window, a desktop this element.
+  const { pathname, search } = useLocation();
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  useScrollRestoration(pathname + search);
+  useScrollerRestoration(pageRef, pathname + search, !loading);
 
   // One writer for the whole filter bar: the URL is the single source of
   // truth, so a chip click, the kb select, the status tabs and the search
@@ -111,7 +121,8 @@ export default function ReviewNotesRoute() {
     for (const t of nTags) next.append("tag", t);
     if (nQ.trim()) next.set("q", nQ.trim());
     if (nStatus !== "all") next.set("status", nStatus);
-    setParams(next);
+    // Back undoes a filter, not the letters of a search.
+    setParams(next, { replace: patch.q !== undefined });
   }
 
   const toggleTag = (name: string) =>
@@ -125,14 +136,14 @@ export default function ReviewNotesRoute() {
     kb !== "" || tags.length > 0 || q.trim() !== "" || status !== "all";
 
   return (
-    <div className="rnotes">
+    <div className="rnotes" ref={pageRef}>
       <header className="rnotes__head">
         <h1 className="rnotes__title">
           Review notes
           {total > 0 && <span className="rnotes__count">{total}</span>}
         </h1>
         <p className="rnotes__sub">
-          Comments marked private — for you only. Agents never see these,
+          Comments marked private, for you only. Agents never see these,
           in any export, prompt or count.
         </p>
       </header>
@@ -154,13 +165,12 @@ export default function ReviewNotesRoute() {
             ))}
           </select>
         </div>
-        <div className="rnotes__status" role="tablist" aria-label="note status filter">
+        <div className="rnotes__status" role="group" aria-label="note status filter">
           {STATUSES.map((s) => (
             <button
               key={s}
               type="button"
-              role="tab"
-              aria-selected={status === s}
+              aria-pressed={status === s}
               className={`rnotes__status-btn ${status === s ? "is-active" : ""}`}
               onClick={() => write({ status: s })}
             >
@@ -219,21 +229,30 @@ export default function ReviewNotesRoute() {
       )}
 
       {error && (
-        <div className="rnotes__error" role="alert">
-          Couldn’t load your notes: {error}
-        </div>
+        <StateCard
+          kind="degraded"
+          title="Your notes could not be loaded"
+          reason={error}
+          actions={[{ label: "Try again", onClick: refresh }]}
+        />
       )}
 
-      {loading && <Loading label="loading notes…" />}
+      {loading && <LoadingRows rows={4} rowHeight="112px" label="Loading notes" />}
 
       {!error && !loading && notes.length === 0 && (
-        <EmptyState
-          icon={<Icon.Comment />}
+        <StateCard
+          kind="empty"
+          icon={<Icon.Lock />}
           title={filtered ? "No notes match these filters" : "No private notes yet"}
-          hint={
+          reason={
             filtered
-              ? "Tags are ANDed — a note must carry every one you picked."
-              : "Mark a comment private from the reader’s comments panel to keep it to yourself."
+              ? "A note must carry every tag you picked."
+              : "Open a document, write a comment, and mark it private: it is kept for you alone and listed here."
+          }
+          actions={
+            filtered
+              ? [{ label: "Show all notes", onClick: () => setParams(new URLSearchParams()) }]
+              : undefined
           }
         />
       )}
@@ -248,7 +267,7 @@ export default function ReviewNotesRoute() {
 
       {truncated && (
         <p className="rnotes__trunc">
-          Showing the first {notes.length} notes — narrow the filters to see
+          These are the first {notes.length} notes. Narrow the filters to see
           the rest.
         </p>
       )}
@@ -264,7 +283,9 @@ function NoteGroup({ group }: { group: Group }) {
         <span className="rnotes-card__kb" title={`corpus: ${group.kb}`}>
           {group.kb}
         </span>
-        <span className="rnotes-card__title">{title}</span>
+        <span className="rnotes-card__title" title={title}>
+          {title}
+        </span>
         <span className="rnotes-card__age">{relativeAge(group.latest)}</span>
       </div>
       <ul className="rnotes-card__notes">
@@ -302,8 +323,8 @@ function NoteRow({ row }: { row: ReviewNoteRow }) {
   const meta = (
     <span className="rnotes-note__meta">
       {row.private && (
-        <span className="rnotes-note__lock" title="private — never shown to an agent">
-          🔒
+        <span className="rnotes-note__lock" title="private: never shown to an agent">
+          <Icon.Lock role="img" aria-label="private" />
         </span>
       )}
       <span className={`rnotes-note__status rnotes-note__status--${row.status}`}>
@@ -329,6 +350,7 @@ function NoteRow({ row }: { row: ReviewNoteRow }) {
     </span>
   );
 
+  const text = markdownPreview(row.body);
   return (
     <li className={`rnotes-note rnotes-note--${row.status}`}>
       {href ? (
@@ -337,12 +359,12 @@ function NoteRow({ row }: { row: ReviewNoteRow }) {
           href={href}
           title="open this note in the reader"
         >
-          <span className="rnotes-note__body">{row.body}</span>
+          <span className="rnotes-note__body">{text}</span>
           {meta}
         </a>
       ) : (
         <span className="rnotes-note__link rnotes-note__link--dead" title="artifact no longer indexed">
-          <span className="rnotes-note__body">{row.body}</span>
+          <span className="rnotes-note__body">{text}</span>
           {meta}
         </span>
       )}

@@ -9,18 +9,23 @@
 // is what's under test — the rollback is the risky half: a rejected PATCH
 // must not leave the optimistic value stuck.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import Memory from "./memory";
 import ConfirmProvider from "../components/ConfirmProvider";
-import { useMemories } from "../hooks/useMemories";
+import { useMemories, type UseMemories } from "../hooks/useMemories";
+import { RECALL_CAP } from "../lib/memoryCount";
+import { installMemStorage } from "../lib/memStorage.testutil";
 import {
+  fetchKbs,
   fetchMemoryLineage,
+  fetchMemoryTriage,
   forgetMemory,
   pinMemory,
   patchMemorySalience,
   setMemoryPolicy,
+  type KbSummary,
   type MemoryLineageResponse,
   type RecallHit,
 } from "../api/client";
@@ -52,6 +57,7 @@ vi.mock("../api/client", async (importOriginal) => {
     patchMemorySalience: vi.fn(),
     pinMemory: vi.fn(async () => undefined),
     unpinMemory: vi.fn(async () => undefined),
+    fetchKbs: vi.fn(async () => []),
     forgetMemory: vi.fn(async () => undefined),
     // Mocked so `DecayRail`/`MemoryRow`'s shared `useMemoryPolicy` fetch
     // resolves quietly instead of hitting a real daemon — unrelated to the
@@ -78,6 +84,9 @@ vi.mock("../api/client", async (importOriginal) => {
     fetchCodeRefs: vi.fn(async () => ({ ref_count: 0, never_scanned: true, refs: [] })),
   };
 });
+
+// The route keeps its scroll position and the statistics column in browser storage.
+beforeEach(() => void installMemStorage());
 
 // jsdom's <dialog> doesn't implement showModal() in every version this repo
 // might run under (the lineage viewer opens a native <dialog>).
@@ -120,12 +129,35 @@ function renderMemory(initialEntries: string[] = ["/memory"]) {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <Memory />
-      </MemoryRouter>
+      <ConfirmProvider>
+        <MemoryRouter initialEntries={initialEntries}>
+          <Memory />
+          <Where />
+        </MemoryRouter>
+      </ConfirmProvider>
     </QueryClientProvider>,
   );
 }
+
+/** The address the route wrote. */
+function Where() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="where">{pathname + search}</output>;
+}
+
+function answer(over: Partial<UseMemories> = {}) {
+  vi.mocked(useMemories).mockReturnValue({
+    hits: [HIT],
+    loading: false,
+    refreshing: false,
+    error: null,
+    refresh: vi.fn(),
+    ...over,
+  });
+}
+
+const many = (n: number): RecallHit[] =>
+  Array.from({ length: n }, (_, i) => ({ ...HIT, id: `id-${i}`, title: `Fact ${i}` }));
 
 /// Click the salience button into edit mode, replace the draft value, and
 /// blur (the control commits on blur/Enter — see `SalienceEdit`).
@@ -141,6 +173,7 @@ describe("Memory route — SalienceEdit control + optimistic rollback", () => {
     vi.mocked(useMemories).mockReturnValue({
       hits: [HIT],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -195,6 +228,7 @@ describe("Memory route — MI-W4.1 decay-policy control (hoisted to useMemoryPol
     vi.mocked(useMemories).mockReturnValue({
       hits: [HIT],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -258,6 +292,7 @@ describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () 
     vi.mocked(useMemories).mockReturnValue({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01 }],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -272,6 +307,7 @@ describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () 
     vi.mocked(useMemories).mockReturnValue({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01, recall_count: 2 }],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -288,6 +324,7 @@ describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () 
     vi.mocked(useMemories).mockReturnValue({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01, recall_count: 2 }],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -347,6 +384,7 @@ describe("Memory route — MI-W4.6 → CT-E4 provenance action (widened gate)", 
     vi.mocked(useMemories).mockReturnValue({
       hits: [HIT], // HIT carries no session_id
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -371,6 +409,7 @@ describe("Memory route — MI-W4.6 → CT-E4 provenance action (widened gate)", 
     vi.mocked(useMemories).mockReturnValue({
       hits: [{ ...HIT, session_id: "sid-abc" }],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -403,6 +442,7 @@ describe("Memory route — CT-E4 tension badge + ?sort=unverified", () => {
     vi.mocked(useMemories).mockReturnValue({
       hits,
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -467,6 +507,7 @@ describe("Memory route — MI-W4.7 scope overlap", () => {
         { ...HIT, id: "b", kb: "beta", global: false, linked_kbs: [] },
       ],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -479,11 +520,181 @@ describe("Memory route — MI-W4.7 scope overlap", () => {
     vi.mocked(useMemories).mockReturnValue({
       hits: [],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
     renderMemory();
     expect(screen.getByTestId("scope-overlap-empty")).toBeTruthy();
+  });
+});
+
+describe("Memory route: how many there are", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("a full page says 50 of the real total, and links to each corpus that holds the rest", async () => {
+    vi.mocked(fetchMemoryTriage).mockResolvedValueOnce({
+      items: [],
+      scanned: 1034,
+      high_salience_threshold: 0.7,
+      dormant_days: 60,
+    });
+    vi.mocked(fetchKbs).mockResolvedValueOnce([
+      { name: "facts", memory_scope: "global" },
+      { name: "docs", memory_scope: null },
+    ] as KbSummary[]);
+    answer({ hits: many(RECALL_CAP) });
+    renderMemory();
+    await waitFor(() => expect(screen.getByTestId("memory-count").textContent).toBe("50 of 1,034 memories"));
+    const links = await waitFor(() => {
+      const found = within(screen.getByTestId("memory-rest")).getAllByRole("link");
+      expect(found).toHaveLength(1);
+      return found;
+    });
+    expect(links[0].getAttribute("href")).toBe("/?kb=facts");
+  });
+
+  it("a page that is not full names no other place to look", () => {
+    answer({ hits: many(3) });
+    renderMemory();
+    expect(screen.getByTestId("memory-count").textContent).toBe("3 memories");
+    expect(screen.queryByTestId("memory-rest")).toBeNull();
+  });
+});
+
+describe("Memory route: loading, filtering and coming back", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it("the tools under the list wait for the first answer, so the rows cannot push them away", () => {
+    answer({ hits: [], loading: true });
+    renderMemory();
+    expect(screen.queryByTestId("hygiene-queue")).toBeNull();
+    expect(screen.queryByTestId("scope-overlap")).toBeNull();
+    expect(screen.queryByTestId("memory-empty")).toBeNull();
+  });
+
+  it("while a new filter is answered the old rows stay, and the count says it is searching", () => {
+    answer({ refreshing: true });
+    renderMemory(["/memory?q=pipe"]);
+    expect(screen.getAllByTestId("memory-item")).toHaveLength(1);
+    expect(screen.getByTestId("memory-count").textContent).toBe("searching\u2026");
+  });
+
+  it("the filter goes to the address 250 ms after the last key, and is read back from it", () => {
+    vi.useFakeTimers();
+    answer();
+    renderMemory(["/memory?sort=unverified"]);
+    const input = screen.getByLabelText("filter memories") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "ta" } });
+    fireEvent.change(input, { target: { value: "tabs" } });
+    act(() => void vi.advanceTimersByTime(249));
+    expect(screen.getByTestId("where").textContent).toBe("/memory?sort=unverified");
+    act(() => void vi.advanceTimersByTime(1));
+    expect(screen.getByTestId("where").textContent).toBe("/memory?sort=unverified&q=tabs");
+    cleanup();
+
+    renderMemory(["/memory?q=tabs&scope=global"]);
+    expect((screen.getByLabelText("filter memories") as HTMLInputElement).value).toBe("tabs");
+    expect(vi.mocked(useMemories).mock.lastCall?.slice(0, 2)).toEqual(["global", "tabs"]);
+  });
+
+  it("nothing found under a filter offers the way back to all of them", () => {
+    answer({ hits: [] });
+    renderMemory(["/memory?q=zzz&scope=project"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show all memories" }));
+    expect(screen.getByTestId("where").textContent).toBe("/memory");
+  });
+
+  it("a failed load can be tried again", () => {
+    const refresh = vi.fn();
+    answer({ hits: [], error: "daemon unreachable", refresh });
+    renderMemory();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Memory route: keyboard", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  const titles = () => screen.getAllByRole("link", { name: /^Fact / });
+  const stops = () => titles().map((t) => t.tabIndex);
+
+  it("the list is one tab stop and the arrows move between the memories", () => {
+    answer({ hits: many(3) });
+    renderMemory();
+    expect(stops()).toEqual([0, -1, -1]);
+    titles()[0].focus();
+    fireEvent.keyDown(titles()[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(titles()[1]);
+    expect(stops()).toEqual([-1, 0, -1]);
+    fireEvent.keyDown(titles()[1], { key: "End" });
+    expect(document.activeElement).toBe(titles()[2]);
+  });
+
+  it("the more-actions button puts the keyboard in the strip, and Escape brings it back", () => {
+    answer();
+    renderMemory();
+    const more = screen.getByRole("button", { name: "more actions" });
+    expect(screen.getByTestId("memory-forget").tabIndex).toBe(-1);
+    fireEvent.click(more);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "pin" }));
+    expect(screen.getByTestId("memory-forget").tabIndex).toBe(0);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("Forget on a desktop asks first", async () => {
+    answer();
+    renderMemory();
+    fireEvent.click(screen.getByTestId("memory-forget"));
+    expect(forgetMemory).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector(".confirm__go")!);
+    await waitFor(() => expect(forgetMemory).toHaveBeenCalledWith("mem", HIT.id));
+  });
+});
+
+describe("Memory route: the statistics column", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("closes, and stays closed on the next visit", () => {
+    answer();
+    renderMemory();
+    expect(screen.getByLabelText("memory stats")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("memory-rail-toggle"));
+    expect(screen.queryByLabelText("memory stats")).toBeNull();
+    cleanup();
+
+    renderMemory();
+    expect(screen.queryByLabelText("memory stats")).toBeNull();
+    expect(screen.getByTestId("memory-rail-toggle").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("names no fastest five when every score fades alike", () => {
+    answer({ hits: many(3).map((h) => ({ ...h, decay_k: 0.01 })) });
+    renderMemory();
+    expect(within(screen.getByTestId("decay-rollup")).queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("decay-rollup").textContent).toContain("score halves every ~69d");
+    cleanup();
+
+    answer({ hits: many(3).map((h, i) => ({ ...h, decay_k: i === 1 ? 0.05 : 0.01 })) });
+    renderMemory();
+    const links = within(screen.getByTestId("decay-rollup")).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual(["Fact 1"]);
   });
 });
 
@@ -507,6 +718,7 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
     vi.mocked(useMemories).mockReturnValue({
       hits: [{ ...HIT, session_id: "s-1234567890ab" }],
       loading: false,
+      refreshing: false,
       error: null,
       refresh: vi.fn(),
     });
@@ -559,7 +771,7 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
 
   it("Forget asks first: cancel keeps the memory, confirm calls forgetMemory(kb, id) and refreshes", async () => {
     const refresh = vi.fn();
-    vi.mocked(useMemories).mockReturnValue({ hits: [HIT], loading: false, error: null, refresh });
+    vi.mocked(useMemories).mockReturnValue({ hits: [HIT], loading: false, refreshing: false, error: null, refresh });
     const { container } = renderPhone();
     fireEvent.click(screen.getByTestId("memory-more"));
     fireEvent.click(screen.getByTestId("memory-act-forget"));
@@ -596,7 +808,7 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
   });
 
   it("an empty result is a StateCard that keeps the memory-empty hook", () => {
-    vi.mocked(useMemories).mockReturnValue({ hits: [], loading: false, error: null, refresh: vi.fn() });
+    vi.mocked(useMemories).mockReturnValue({ hits: [], loading: false, refreshing: false, error: null, refresh: vi.fn() });
     renderPhone();
     const empty = screen.getByTestId("memory-empty");
     expect(empty.querySelector(".kb-statecard")).not.toBeNull();

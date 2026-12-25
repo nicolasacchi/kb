@@ -106,6 +106,35 @@ describe("EntryRow on a phone", () => {
   });
 });
 
+describe("EntryRow: what it says", () => {
+  it("the title stands alone on its line, and the folder is whole in its tooltip", () => {
+    const { container } = row(entry({ folder: "a/very/long/folder", est_minutes: 7 }));
+    const line = container.querySelector(".kb-listd__line")!;
+    expect(line.textContent).toBe("First doc");
+    const folder = container.querySelector(".kb-listd__folder")!;
+    expect(line.contains(folder)).toBe(false);
+    expect(folder.getAttribute("title")).toBe("a/very/long/folder");
+  });
+
+  it("a document that left the kb says so in words", () => {
+    row(entry({ tombstone: true, source_relative: undefined }));
+    expect(screen.getByText("no longer in the kb")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("a note that could not be saved comes back into the editor with its text", async () => {
+    phone.on = false;
+    const { h } = row();
+    h.onNote.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "add a note…" }));
+    const box = screen.getByLabelText("entry note");
+    fireEvent.change(box, { target: { value: "read the end first" } });
+    fireEvent.blur(box);
+    const again = (await screen.findByLabelText("entry note")) as HTMLTextAreaElement;
+    expect(again.value).toBe("read the end first");
+  });
+});
+
 describe("EntryRow on a desktop", () => {
   it("is draggable, keeps the hover strip and toggles read on a click", () => {
     phone.on = false;

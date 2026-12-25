@@ -35,7 +35,7 @@ export default function AgentEyeSimulator() {
   const block = q.data ? formatInjectionBlock(q.data.hits) : null;
 
   return (
-    <section className="kb-mem__simulator" data-testid="agent-eye-simulator">
+    <section className="kb-mem__simulator" id="mem-simulator" tabIndex={-1} data-testid="agent-eye-simulator">
       <h4>Agent&rsquo;s-eye simulator</h4>
       <p className="kb-mem__simulator-hint">
         Type a draft prompt to see exactly what the <code>kb-recall</code>{" "}

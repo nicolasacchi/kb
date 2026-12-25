@@ -208,7 +208,8 @@ test("entry remove + list delete (confirm) land back on the index", async ({
   await row.getByRole("button", { name: "remove entry" }).click();
   await expect(page.getByTestId("list-entry")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "delete" }).click();
+  // Exact: the list's own title is a button too (rename), and it holds the word.
+  await page.getByRole("button", { name: "delete", exact: true }).click();
   await page.locator("dialog.confirm .confirm__go").click();
   await expect(page).toHaveURL(/\/lists$/);
   await expect(

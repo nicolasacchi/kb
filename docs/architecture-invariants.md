@@ -4085,6 +4085,13 @@ strict superset of the pre-amendment contract. A future ephemeral param
 (e.g. a sheet-open flag with no URL correlate) would extend the SAME
 declared list, never grow a second mechanism.
 
+**A page that scrolls an element of its own** (the desktop `/memory` and
+`/review-notes`) calls `useScrollerRestoration(ref, key, ready)`
+(`web/src/hooks/useScrollerRestoration.ts`) beside `useScrollRestoration`: the
+same full-URL key, its own `kb:scroll-in:` prefix. The two never share a slot,
+because on a phone the same URL scrolls the window and the element would store
+0 over the offset.
+
 ### 32. Resilience: one promise-based confirm host, one toast surface, route ErrorBoundary (v0.20)
 
 - **`useConfirm()` is the only destructive-prompt path**
