@@ -171,6 +171,8 @@ pub(super) struct Facts {
     pub running: Option<HashSet<String>>,
     /// The terminals that ended with the machine and can be reopened.
     pub reopen: usize,
+    /// A timed launch went wrong and nobody has read that yet.
+    pub timer: bool,
 }
 
 impl Facts {
@@ -179,6 +181,7 @@ impl Facts {
         match held.kind {
             Kind::Asks | Kind::Finished => {}
             Kind::Restarted => return self.reopen > 0,
+            Kind::Notstarted | Kind::Unsent => return self.timer,
             Kind::Test | Kind::Quiet | Kind::Unknown => return false,
         }
         if let (Some(running), Some(term)) = (&self.running, &held.term) {
@@ -243,12 +246,18 @@ pub(super) struct Digest {
     finished: usize,
     asks: usize,
     reopen: usize,
+    /// A timed launch went wrong. The page says which and why.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timer: bool,
     names: Vec<String>,
 }
 
 impl Digest {
     pub(super) fn of(left: &[Held], reopen: usize, name: impl Fn(&Held) -> String) -> Self {
         let restarted = left.iter().any(|h| h.kind == Kind::Restarted);
+        let timer = left
+            .iter()
+            .any(|h| matches!(h.kind, Kind::Notstarted | Kind::Unsent));
         let mut terms: Vec<&Held> = left
             .iter()
             .filter(|h| matches!(h.kind, Kind::Asks | Kind::Finished))
@@ -260,12 +269,13 @@ impl Digest {
             v: 1,
             kind: Kind::Quiet,
             term: match terms.as_slice() {
-                [one] if !restarted => one.term.clone(),
+                [one] if !restarted && !timer => one.term.clone(),
                 _ => None,
             },
             finished: terms.len() - asks,
             asks,
             reopen: if restarted { reopen } else { 0 },
+            timer,
             names: terms.iter().take(MAX_NAMES).map(|h| name(h)).collect(),
         }
     }
@@ -541,6 +551,7 @@ mod tests {
             looks: [("s3".to_string(), 99_999), ("s4".to_string(), 100_000)].into(),
             running: Some([1, 2, 3, 4, 5, 7].map(|n| format!("t{n}")).into()),
             reopen: 0,
+            timer: false,
         };
         let left = vec![
             held(Kind::Asks, 1, 100),
@@ -600,6 +611,19 @@ mod tests {
             (message.term, message.finished, message.reopen),
             (None, 1, 6)
         );
+        // So is a timed launch that went wrong, until somebody has read it.
+        let timed = Held {
+            kind: Kind::Notstarted,
+            ..both[1].clone()
+        };
+        let with_timer = [one[0].clone(), timed.clone()];
+        let message = Digest::of(&with_timer, 0, name);
+        assert_eq!((message.term, message.timer), (None, true));
+        let unread = |timer| Facts {
+            timer,
+            ..Facts::default()
+        };
+        assert!(unread(true).holds(&timed) && !unread(false).holds(&timed));
         let many: Vec<Held> = (0..5).map(|n| held(Kind::Finished, n, 1)).collect();
         assert_eq!(Digest::of(&many, 0, name).names.len(), 3);
     }

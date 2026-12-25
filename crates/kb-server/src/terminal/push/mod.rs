@@ -216,7 +216,7 @@ pub struct TermPushTest {
 struct Message<'a> {
     v: u8,
     kind: Kind,
-    /// Absent in a test and after a restart.
+    /// Absent in a test, after a restart and when a timer started none.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
     /// After a restart: how many terminals can be reopened.
@@ -235,6 +235,10 @@ pub(crate) enum Kind {
     Asks,
     Finished,
     Restarted,
+    /// A saved launch with a timer did not start.
+    Notstarted,
+    /// It started, and its first message did not go.
+    Unsent,
     Test,
     /// The one message at the end of the quiet hours ([`Digest`]).
     Quiet,
@@ -256,6 +260,8 @@ impl Kind {
             Kind::Asks => "asks",
             Kind::Finished => "finished",
             Kind::Restarted => "restarted",
+            Kind::Notstarted => "notstarted",
+            Kind::Unsent => "unsent",
             Kind::Test => "test",
             Kind::Quiet => "quiet",
             Kind::Unknown => "unknown",
@@ -436,7 +442,12 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Restarted | Kind::Test | Kind::Quiet | Kind::Unknown => false,
+        Kind::Restarted
+        | Kind::Notstarted
+        | Kind::Unsent
+        | Kind::Test
+        | Kind::Quiet
+        | Kind::Unknown => false,
     };
     holds.then_some(term)
 }
@@ -552,6 +563,10 @@ async fn wake(state: &Arc<KbHandles>) {
             running.map(|t| t.id.clone()).collect()
         }),
         reopen: if restarted { can_reopen(state) } else { 0 },
+        timer: match with_file(state, super::launches::read_list).await {
+            Ok(Ok(list)) => list.items.iter().any(super::timers::is_news),
+            _ => true,
+        },
     };
     let mut settled = Vec::new();
     for device in devices {
@@ -630,6 +645,30 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
         name: None,
         project: String::new(),
         count: Some(count),
+        at_unix: now_unix(),
+    };
+    say(state, note).await;
+}
+
+/// A timed launch did not go as wanted, and nobody was there to see it. `name` is
+/// the one of the saved launch, `term` its terminal if one started.
+pub(super) async fn say_timer(
+    state: &Arc<KbHandles>,
+    name: &str,
+    term: Option<&str>,
+    unsent: bool,
+) {
+    let note = Note {
+        kind: if unsent {
+            Kind::Unsent
+        } else {
+            Kind::Notstarted
+        },
+        term: term.map(str::to_string),
+        session: None,
+        name: Some(name.to_string()),
+        project: String::new(),
+        count: None,
         at_unix: now_unix(),
     };
     say(state, note).await;

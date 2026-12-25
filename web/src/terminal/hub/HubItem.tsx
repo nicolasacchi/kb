@@ -142,9 +142,12 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}
             </span>
           ) : null}
-          <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
-            {headline}
-          </span>
+          {/* How it ended is said already, and one that ended cannot answer. */}
+          {pauseLine !== null && !live ? null : (
+            <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
+              {headline}
+            </span>
+          )}
         </span>
         {phone ? (
           news === null ? null : (

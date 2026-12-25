@@ -42,6 +42,7 @@ import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
+import { TimerNews } from "../terminal/launches/TimerNews";
 import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
 import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useConfirm } from "../components/ConfirmProvider";
@@ -422,6 +423,7 @@ function HubList(): ReactElement {
           </>
         )}
       </header>
+      <TimerNews now={now} />
       {state}
       {state === null && (
       <>

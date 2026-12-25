@@ -10,10 +10,17 @@ import { firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
 import type { TermLaunch } from "./launchesApi";
 import { MAX_NAME_CHARS } from "./SavedLaunchList";
 import type { LaunchTarget } from "./startTerminal";
+import { sameTimer, timerGap, timerIssue, type TermLaunchTimer } from "./timer";
+import { TimerFields } from "./TimerFields";
 import { CHANGED_ELSEWHERE, DELETED_ELSEWHERE, useLaunchActions, writeRefusal } from "./useLaunches";
 
 const same = (a: TermLaunch, b: TermLaunch): boolean =>
-  a.name === b.name && a.harness === b.harness && a.cwd === b.cwd && a.renderer === b.renderer && a.prompt === b.prompt;
+  a.name === b.name &&
+  a.harness === b.harness &&
+  a.cwd === b.cwd &&
+  a.renderer === b.renderer &&
+  a.prompt === b.prompt &&
+  sameTimer(a.timer, b.timer);
 
 function suggestedName(t: LaunchTarget): string {
   const folder = t.cwd.split("/").filter((p) => p !== "").pop() ?? "/";
@@ -23,18 +30,25 @@ function suggestedName(t: LaunchTarget): string {
 export function SaveLaunch({
   target,
   prompt,
+  formId,
+  onSaved,
   editing,
   onEditing,
 }: {
   target: LaunchTarget;
   /** The first prompt as typed; the caller offers no saving while it has an issue. */
   prompt: string;
+  /** The dialog's own button submits the form. */
+  formId: string;
+  onSaved: () => void;
   /** The saved launch in the form, as it was when it was loaded; null for a new one. */
   editing: TermLaunch | null;
   onEditing: (launch: TermLaunch | null) => void;
 }): ReactElement {
   const acts = useLaunchActions();
   const [name, setName] = useState(() => editing?.name ?? suggestedName(target));
+  const [timer, setTimer] = useState<TermLaunchTimer | null>(() => editing?.timer ?? null);
+  const noTimer = timerIssue(target.harness, prompt);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -59,6 +73,12 @@ export function SaveLaunch({
       setRefusal("Enter a name.");
       return;
     }
+    const gap = timer === null ? null : (noTimer ?? timerGap(timer));
+    if (gap !== null) {
+      setRefusal(gap);
+      return;
+    }
+    const timed = timer === null ? {} : { timer };
     if (editing !== null) {
       const now = acts.current(editing.id);
       if (now === undefined || !same(now, editing)) {
@@ -69,8 +89,16 @@ export function SaveLaunch({
     }
     setBusy(true);
     try {
-      const list = editing === null ? await acts.add(wanted) : await acts.patch(editing.id, wanted);
+      const list =
+        editing === null
+          ? await acts.add({ ...wanted, ...timed })
+          : await acts.patch(editing.id, {
+              ...wanted,
+              ...timed,
+              ...(timer === null && editing.timer !== undefined ? { timer_off: true } : {}),
+            });
       setSaved(wanted.name);
+      onSaved();
       if (editing !== null) onEditing(list.items.find((l) => l.id === editing.id) ?? null);
     } catch (err) {
       setRefusal(writeRefusal(err));
@@ -88,7 +116,7 @@ export function SaveLaunch({
     );
   }
   return (
-    <form className="kb-saved__form" data-testid="launch-save-form" onSubmit={(e) => void save(e)}>
+    <form id={formId} className="kb-saved__form" data-testid="launch-save-form" onSubmit={(e) => void save(e)}>
       <label className="kb-launch__field">
         <span>Name</span>
         <input
@@ -100,9 +128,7 @@ export function SaveLaunch({
           onChange={(e) => setName(e.target.value)}
         />
       </label>
-      <button type="submit" className="kb-launch__btn" data-testid="launch-save-go" disabled={busy}>
-        {editing === null ? "Save" : "Save changes"}
-      </button>
+      <TimerFields timer={timer} issue={noTimer} onChange={setTimer} />
       {refusal !== null && (
         <p role="alert" className="kb-launch__err" data-testid="launch-save-error">
           {refusal}
