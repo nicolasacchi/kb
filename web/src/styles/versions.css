@@ -100,6 +100,25 @@
   padding: 8px 10px;
   color: var(--ink-mute);
 }
+.vp__retry {
+  min-height: var(--ctl-h);
+  margin-left: var(--pad-2);
+  padding: 0 var(--pad-2);
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.vp__retry:hover {
+  border-color: var(--accent);
+}
+@media (pointer: coarse) {
+  .vp__retry {
+    min-height: var(--touch-min);
+  }
+}
 .vp__err {
   padding: 8px 10px;
   color: var(--red);
@@ -196,7 +215,6 @@
 }
 .vp__ln {
   color: var(--ink-mute);
-  opacity: 0.7;
   text-align: right;
   user-select: none;
 }
@@ -289,7 +307,6 @@
 }
 .vp__proof--delete .vp__proof-text {
   text-decoration: line-through;
-  opacity: 0.85;
 }
 
 /* OL TIME2 — the caption strip on a historical render (`?at=`): parent chrome

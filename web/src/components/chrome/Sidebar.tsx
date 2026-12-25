@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Disclosure } from "@kb/ui/Disclosure";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import type { FolderNode } from "../../api/client";
 import { useActiveKb } from "../../hooks/useActiveKb";
 import { useFacets } from "../../hooks/useFacets";
-import { useFolders } from "../../hooks/useFolders";
+import { useFoldersState } from "../../hooks/useFolders";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useKbs } from "../../hooks/useKbs";
-import { useTags } from "../../hooks/useTags";
+import { useTagsState } from "../../hooks/useTags";
 import { useUrl } from "../../hooks/useUrl";
 import { DRAFT_TAG } from "../../lib/draft";
 import { galleryUrl } from "../../lib/galleryUrl";
@@ -101,11 +102,15 @@ function Section({
 export default function Sidebar() {
   const { params, set } = useUrl();
   const phone = useIsMobile();
-  const kbs = useKbs().data ?? [];
+  const kbsQuery = useKbs();
+  const kbs = kbsQuery.data ?? [];
   const activeKb = useActiveKb();
   const activeKbSummary = kbs.find((k) => k.name === activeKb);
-  const tags = useTags(activeKb ?? undefined);
-  const folders = useFolders(activeKb);
+  const { tags, loading: tagsLoading } = useTagsState(activeKb ?? undefined);
+  const { folders, loading: foldersLoading } = useFoldersState(activeKb);
+  // Until the lists are here their room is kept, or every section below them would jump. A daemon without a knowledge
+  // base has nothing on its way.
+  const known = activeKb !== null || kbsQuery.isPending;
   const categories = useFacets(activeKb);
   const [allTags, setAllTags] = useState(false);
 
@@ -153,7 +158,9 @@ export default function Sidebar() {
   return (
     <aside className="kb-side" aria-label="filters">
       <Section phone={phone} id="tags" title="Tags" count={tags.length || undefined} open>
-        {tags.length === 0 ? (
+        {tagsLoading && known ? (
+          <LoadingRows rows={TAG_CAP + 1} rowHeight="26px" label="Loading tags" />
+        ) : tags.length === 0 ? (
           <div className="kb-side__empty" role="status">
             no tags yet
           </div>
@@ -195,11 +202,11 @@ export default function Sidebar() {
          * names. The section header above visually wraps it; the
          * tree's existing rules still apply. */}
         <div className="kb-side__folders">
-          <FolderTree
-            nodes={folders}
-            active={activeFolder}
-            onSelect={(p) => set("folder", p)}
-          />
+          {foldersLoading && known ? (
+            <LoadingRows rows={14} rowHeight="27px" label="Loading folders" />
+          ) : (
+            <FolderTree nodes={folders} active={activeFolder} onSelect={(p) => set("folder", p)} />
+          )}
         </div>
       </Section>
 
@@ -337,7 +344,7 @@ export default function Sidebar() {
         {activeKbSummary ? (
           <span>{activeKbSummary.doc_count.toLocaleString()} artifacts</span>
         ) : (
-          <span>no kbs</span>
+          <span>{known ? "" : "no knowledge base"}</span>
         )}
       </div>
     </aside>

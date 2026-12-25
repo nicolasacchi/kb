@@ -80,7 +80,8 @@ export function reduceDiffKeys(
       return {
         ...state,
         files: nextFiles,
-        cursor: { fileIdx: kept >= 0 ? kept : 0, hunkIdx: 0 },
+        // The same file keeps its hunk: a list that was only sorted again did not move the cursor.
+        cursor: kept >= 0 ? { fileIdx: kept, hunkIdx: state.cursor.hunkIdx } : { fileIdx: 0, hunkIdx: 0 },
       };
     }
     case "nextHunk": {

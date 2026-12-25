@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useIsMobile } from "./useIsMobile";
 
 // v0.13.2 — shared collapse state for the design's right-rail
 // inspectors (PreviewInspector on Detail, AtlasInspector on Atlas).
@@ -7,23 +8,32 @@ import { useCallback, useEffect, useState } from "react";
 //
 // State key: `kb:inspector-collapsed.<surface>` ("true" or "false").
 // Default is false (expanded) — first-time visitors see the rail.
+//
+// The reader has a second key, `<surface>.narrow`, for a window up to
+// DOCK_NARROW_MAX wide: there an open dock leaves the document too little room,
+// so it starts as the icon rail, and what is chosen in the narrow window does
+// not change the wide one.
 
-function read(key: string): boolean {
-  if (typeof localStorage === "undefined") return false;
+export const DOCK_NARROW_MAX = 1100;
+const NARROW_SURFACE = "detail";
+
+function read(slot: string, fallback: boolean): boolean {
+  if (typeof localStorage === "undefined") return fallback;
   try {
-    return localStorage.getItem(`kb:inspector-collapsed.${key}`) === "true";
+    const v = localStorage.getItem(`kb:inspector-collapsed.${slot}`);
+    return v === null ? fallback : v === "true";
   } catch {
-    return false;
+    return fallback;
   }
 }
 
-function write(key: string, value: boolean) {
+function write(slot: string, value: boolean) {
   try {
-    localStorage.setItem(`kb:inspector-collapsed.${key}`, value ? "true" : "false");
+    localStorage.setItem(`kb:inspector-collapsed.${slot}`, value ? "true" : "false");
     // Same-tab subscribers get a custom event (`storage` events only
     // fire cross-tab).
     window.dispatchEvent(
-      new CustomEvent(`kb:inspector-collapsed.${key}`),
+      new CustomEvent(`kb:inspector-collapsed.${slot}`),
     );
   } catch {
     // localStorage might be denied; state still updates this turn,
@@ -36,34 +46,32 @@ export function useInspectorCollapsed(surface: string): {
   toggle: () => void;
   setCollapsed: (next: boolean) => void;
 } {
-  const [collapsed, setLocal] = useState<boolean>(() => read(surface));
+  const narrow = useIsMobile(DOCK_NARROW_MAX) && surface === NARROW_SURFACE;
+  const slot = narrow ? `${surface}.narrow` : surface;
+  const [local, setLocal] = useState(() => ({ slot, value: read(slot, narrow) }));
+  // The window crossed the width: the other key decides from this render on.
+  const collapsed = local.slot === slot ? local.value : read(slot, narrow);
 
   useEffect(() => {
-    const evt = `kb:inspector-collapsed.${surface}`;
-    const onChange = () => setLocal(read(surface));
+    const evt = `kb:inspector-collapsed.${slot}`;
+    const onChange = () => setLocal({ slot, value: read(slot, narrow) });
     window.addEventListener("storage", onChange);
     window.addEventListener(evt, onChange);
     return () => {
       window.removeEventListener("storage", onChange);
       window.removeEventListener(evt, onChange);
     };
-  }, [surface]);
+  }, [slot, narrow]);
 
   const setCollapsed = useCallback(
     (next: boolean) => {
-      setLocal(next);
-      write(surface, next);
+      setLocal({ slot, value: next });
+      write(slot, next);
     },
-    [surface],
+    [slot],
   );
 
-  const toggle = useCallback(() => {
-    setLocal((prev) => {
-      const next = !prev;
-      write(surface, next);
-      return next;
-    });
-  }, [surface]);
+  const toggle = useCallback(() => setCollapsed(!collapsed), [setCollapsed, collapsed]);
 
   return { collapsed, toggle, setCollapsed };
 }

@@ -23,6 +23,16 @@
     max-width: var(--page-w-wide);
     margin-inline: auto;
   }
+  /* In a narrow window the details column takes its width only when it has a session to show: with nothing
+     selected the list has it all. */
+  @media (max-width: 1199px) {
+    :root:root .kb-ses[data-rail="empty"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    :root:root .kb-ses[data-rail="empty"] .kb-ses__rail {
+      display: none;
+    }
+  }
 
   /* ── Head row: title + project pill left, Worklog tabs + Terminals door right ──────────────────────── */
   :root:root .kb-ses__head {
@@ -72,6 +82,25 @@
     flex-wrap: wrap;
     margin-left: 0;
   }
+  :root:root .kb-ses__viewbar .kb-viewbar__cluster:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  /* Below 1200px the bar is two rows from the start: the views, then the filters and the search. The selects
+     arrive with their options, and one row that wraps when they do pushes the whole list down. */
+  @media (max-width: 1199px) {
+    :root:root .kb-ses__viewbar .kb-viewbar__lead {
+      display: none;
+    }
+    :root:root .kb-ses__viewbar .kb-viewbar__clusters,
+    :root:root .kb-ses__viewbar .kb-viewbar__cluster:first-child {
+      flex: 1 0 100%;
+    }
+    :root:root .kb-ses__viewbar .kb-viewbar__cluster:nth-child(2) {
+      padding-left: 0;
+      border-left: 0;
+    }
+  }
   :root:root .kb-ses__viewbar .kb-viewbar__select {
     max-width: 14ch;
     text-overflow: ellipsis;
@@ -86,8 +115,10 @@
   /* ── ONE meta line: count · presence · funnel · project rollup ─────────────────────────────────────── */
   :root:root .kb-ses__metaline {
     display: flex;
-    flex-wrap: wrap;
+    /* One line, whatever arrives late: the long parts are cut and say all of it in their title. */
+    flex-wrap: nowrap;
     align-items: baseline;
+    white-space: nowrap;
     padding: var(--pad-1) var(--pad-3) var(--pad-2);
     border-bottom: 1px solid var(--rule);
     color: var(--ink-mute);
@@ -101,21 +132,29 @@
   :root:root .kb-ses__metaline .kb-ses__presence-strip {
     padding: 0;
   }
-  :root:root .kb-ses__metaline .kb-ses__funnel {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0;
+  :root:root .kb-ses__metaline > * {
+    flex: none;
+  }
+  :root:root .kb-ses__metaline > .kb-ses__funnel {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 0;
+  }
+  :root:root .kb-ses__metaline .kb-ses__funnel-link:focus-visible {
+    outline-offset: -2px;
   }
   :root:root .kb-ses__metaline .kb-ses__funnel-sep {
     margin: 0 var(--pad-2);
   }
-  :root:root .kb-ses__metaline .kb-ses__project {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--pad-2);
+  :root:root .kb-ses__metaline > .kb-ses__project {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 0;
     background: transparent;
     border-bottom: 0;
@@ -131,6 +170,10 @@
   :root:root .kb-ses__row-btn:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+  /* The day head sticks over the list: a row reached with the arrow keys stops below it. */
+  :root:root .kb-ses__row-btn {
+    scroll-margin-top: 28px;
   }
   :root:root .kb-ses__row-presence-mark {
     display: inline-flex;
@@ -164,6 +207,16 @@
     margin: calc(-1 * var(--pad-3)) calc(-1 * var(--pad-3)) var(--pad-2);
     padding: var(--pad-3) var(--pad-3) var(--pad-1);
     background: var(--bg);
+  }
+  :root:root .kb-ses__ins-titlerow {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--pad-2);
+  }
+  :root:root .kb-ses__ins-titlerow h2 {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   :root:root .kb-ses__ins-actions--desk {
     display: flex;
@@ -330,6 +383,13 @@
       flex-direction: column;
       gap: var(--pad-2);
       min-width: 0;
+    }
+    :root:root .kb-sp__asked {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 8;
+      line-clamp: 8;
+      overflow: hidden;
     }
     :root:root .kb-sp__side {
       order: 0;
@@ -521,8 +581,9 @@
   :root:root .kb-nowf__row:last-child {
     border-bottom: 0;
   }
-  :root:root .kb-nowf__row.is-presumed {
-    opacity: 0.7;
+  :root:root .kb-nowf__row.is-presumed .kb-nowf__name {
+    color: var(--ink-mute);
+    font-weight: 400;
   }
   :root:root .kb-nowf__line1,
   :root:root .kb-nowf__line2,
@@ -583,6 +644,9 @@
     color: var(--ink-mute);
     font-weight: 400;
     font-style: italic;
+  }
+  :root:root .kb-nowf__chip--state {
+    gap: var(--pad-1);
   }
   :root:root .kb-nowf__chip {
     display: inline-flex;

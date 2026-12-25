@@ -5,19 +5,6 @@
   margin: 0 auto;
   padding: 32px 16px 64px;
 }
-.kbc-stacks__head {
-  margin-bottom: 16px;
-}
-.kbc-stacks__title {
-  font-size: 24px;
-  margin: 0 0 4px;
-}
-.kbc-stacks__hint {
-  color: var(--ink-mute);
-  margin: 0;
-  font-size: 13px;
-  max-width: 52em;
-}
 .kbc-stacks__filters {
   display: flex;
   flex-wrap: wrap;
@@ -29,7 +16,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ink);
   cursor: pointer;
 }
@@ -49,11 +36,7 @@
 }
 .kbc-stacks__muted {
   color: var(--ink-mute);
-  font-size: 13px;
-}
-.kbc-stacks__error {
-  color: var(--red);
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .kbc-stacks__body {
   display: grid;
@@ -74,7 +57,7 @@
   margin-bottom: 12px;
 }
 .kbc-stacks__card-title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   margin: 0 0 8px;
   color: var(--ink-mute);
   text-transform: uppercase;
@@ -113,7 +96,7 @@
 .kbc-stacks__layer-branch {
   font-family: var(--font-mono, monospace);
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .kbc-stacks__layer-base {
   font-size: var(--fs-sm);
@@ -157,13 +140,13 @@
   margin-bottom: 12px;
 }
 .kbc-stacks__sub {
-  font-size: 16px;
+  font-size: var(--fs-title);
   margin: 0 0 4px;
   font-family: var(--font-mono, monospace);
 }
 .kbc-stacks__diff-meta {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ink-mute);
 }
 .kbc-stacks__files {

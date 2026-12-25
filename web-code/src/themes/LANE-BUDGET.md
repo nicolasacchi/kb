@@ -56,6 +56,7 @@ pass measures against, so the gate and the generator can never disagree.
 | Lane | Severity | Floor |
 |---|---|---|
 | text legibility (WCAG 2.x) | **fail** | 4.5:1 text · 3.0:1 non-text (`--strict` → 7:1 / 4.5:1) |
+| the three inks, on `--accent-bg` too | **fail** | `--ink` 5.8:1 · `--ink-mute` 5.1:1 · `--ink-dim` 4.5:1 |
 | APCA Lc | warn | Lc 30 (reported for every pair; per-theme minimum in the summary) |
 | state separation, normal vision | **fail** | per-pair Oklab distance |
 | CVD-simulated (protan / deutan / tritan) | warn | same floors |

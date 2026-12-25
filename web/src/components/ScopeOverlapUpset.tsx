@@ -30,7 +30,13 @@ export default function ScopeOverlapUpset({
   const maxCount = Math.max(1, ...rows.map((r) => r.count));
 
   return (
-    <section className="kb-scopeup" data-testid="scope-overlap" aria-label="cross-kb scope overlap">
+    <section
+      className="kb-scopeup"
+      id="mem-scope"
+      tabIndex={-1}
+      data-testid="scope-overlap"
+      aria-label="cross-kb scope overlap"
+    >
       <h2 className="kb-scopeup__title">scope overlap</h2>
       {rows.length === 0 ? (
         <p className="kb-scopeup__empty" data-testid="scope-overlap-empty">

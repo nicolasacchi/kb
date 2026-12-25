@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
-import { EditorView, lineNumbers } from "@codemirror/view";
+import { Decoration, EditorView, highlightActiveLineGutter, lineNumbers } from "@codemirror/view";
 import type { CommentOut, Span, Symbol } from "../api/types";
 import { makeByteToUtf16Mapper, spansToDecorationRanges } from "../lib/decorations";
 import { ageOverlayExtension, setAgeOverlayLines } from "../editor/ageOverlay";
@@ -52,14 +52,15 @@ import "../styles/lanes.css";
 // `null`/`undefined` (provenance mode off / annotations still loading)
 // simply means "no markers to show," never a structural difference in the
 // editor's extensions (which would force a full view recreation just to
-// toggle a feature).
+// toggle a feature). The blame gutter is only HIDDEN while it has no feature
+// to show for (`blameLane`), by a class on the wrapper.
 //
 // V80-R2 — audited what draws a hollow "○" that a doc-heavy file (e.g. a
-// module opened at a `//!` block) can show on every VISIBLE line: it is
-// gutter slot four, `commentMarkersFrom`'s `.kbc-comment-dot--<kind>` fill,
+// module opened at a `//!` block) could show on every VISIBLE line: it is
+// gutter slot four, `commentMarkersFrom`'s `.kbc-comment-dot--<kind>` mark,
 // title="prose" (`styles/provenance.css`'s comment: "reading texture, not
-// an alert" — five of the eight comments/1 kinds share that same neutral
-// outline by design). It IS information, not a placeholder default: the
+// an alert", drawn there as one thin line down the block now). It IS
+// information, not a placeholder default: the
 // mark is present ONLY for lines `lib/comments.ts::commentGutterMarkers`
 // puts inside a scanned comment block's `[line_start, line_end]` — an
 // ordinary code line gets no gutter-four mark at all. The visual
@@ -277,6 +278,10 @@ export interface CodeViewProps {
   hoverRepo?: string | null;
   hoverPath?: string | null;
   hoverRef?: string;
+  /// Whether the blame/coverage gutter keeps its room. Defaults to "it has
+  /// marks". The reader passes the features' own switches instead, so the code
+  /// does not move sideways while blame loads.
+  blameLane?: boolean;
   /// V72-J2 (D8) — the CURRENT file's already-fetched comments/1 rows, for
   /// the hover tooltip's freshness-caption/YARD-mismatch enrichment
   /// (`editor/hoverTooltip.ts`'s `findDocCommentForSymbol`). `null`/
@@ -373,6 +378,14 @@ function firstVisibleLineOf(view: EditorView): number {
   return view.state.doc.lineAt(from).number;
 }
 
+/// The line the cursor is on. Not CodeMirror's own `highlightActiveLine`: its
+/// base theme paints a background colour that would replace the age and story
+/// tints of the same line.
+const ACTIVE_LINE = Decoration.line({ class: "kbc-active-line" });
+const activeLineExtension = EditorView.decorations.compute(["selection", "doc"], (state) =>
+  Decoration.set(ACTIVE_LINE.range(state.doc.lineAt(state.selection.main.head).from)),
+);
+
 /// SH.C3/V80-R2 — the reader's base theme. The actual pixel value lives in
 /// ONE place, a CSS custom property set on the CodeView root
 /// (`--code-font-size`, `.kbc-codeview-wrap`'s inline style below) rather
@@ -433,6 +446,7 @@ const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeView(
     fontSize = 13,
     schemaFold = null,
     inlinePeek,
+    blameLane = blameDots != null || coverageMarkers != null,
     hoverRepo = null,
     hoverPath = null,
     hoverRef,
@@ -695,6 +709,9 @@ const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeView(
 
   const dirtyRef = useRef(false);
   const vimStatusRef = useRef<{ mode: string; pending: string } | null>(null);
+  // CodeMirror gives the text the role of a text box, which needs a name.
+  const labelRef = useRef("Code");
+  labelRef.current = hoverPath ? `Code of ${hoverPath}` : "Code";
 
   useEffect(() => {
     const parent = parentRef.current;
@@ -706,7 +723,10 @@ const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeView(
         extensions: [
           EditorView.editable.of(false),
           EditorState.readOnly.of(true),
+          EditorView.contentAttributes.of(() => ({ "aria-label": labelRef.current })),
           lineNumbers(),
+          activeLineExtension,
+          highlightActiveLineGutter(),
           annotGutterHandle.extension,
           blameGutterHandle.extension,
           diagGutterHandle.extension,
@@ -909,6 +929,11 @@ const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeView(
     view.dispatch({ effects: fontSizeCompartment.reconfigure(readerThemeExtension()) });
   }, [fontSize, fontSizeCompartment]);
 
+  // The gutter's width is CodeMirror's to know, and it is told of a change.
+  useEffect(() => {
+    viewRef.current?.requestMeasure();
+  }, [blameLane]);
+
   // V72-I2 — the schema fold, reconfigured in place. `schemaFoldKey` is the
   // VALUE identity of the spec (a fresh object each render would otherwise
   // re-dispatch forever), the same guard `useCommandScope` uses for its ctx.
@@ -951,7 +976,10 @@ const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeView(
   }, []);
 
   return (
-    <div className="kbc-codeview-wrap" style={{ ["--code-font-size" as string]: `${fontSize}px` }}>
+    <div
+      className={"kbc-codeview-wrap" + (blameLane ? "" : " kbc-codeview-wrap--no-blame")}
+      style={{ ["--code-font-size" as string]: `${fontSize}px` }}
+    >
       <StickyContext
         symbols={symbols ?? []}
         firstVisibleLine={firstVisibleLine}

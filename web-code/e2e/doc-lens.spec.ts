@@ -678,7 +678,7 @@ test.describe("sets-from-doc (DCB-W3.C)", () => {
     // The OLD fabricated `"{repo}@{sha}[+dirty]"` label 404d here
     // (`GET /api/file?ref=` → `rev_parse_single` → not found) — this is the
     // empirical proof that no longer happens.
-    await expect(page.locator(".kbc-reader__hint--error")).toHaveCount(0);
+    await expect(page.locator("[data-kbc-file-state]")).toHaveCount(0);
     await expect(page.locator(".kbc-codeview")).toBeVisible({ timeout: 10_000 });
   });
 

@@ -352,7 +352,7 @@ describe("GalleryViewBar on a phone (PHUI2 LIB)", () => {
     setPhone(true);
     const c = mount("/?tags=a", { warn: true });
     expect(c.container.querySelector("span.kb-gallery-viewbar__warn")).toBeNull();
-    fireEvent.click(c.getByRole("button", { name: "query warnings" }));
+    fireEvent.click(c.getByRole("button", { name: /^query warnings, \d+$/ }));
     expect(c.getByRole("dialog").textContent).toContain("bad token");
   });
 

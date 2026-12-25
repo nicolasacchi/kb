@@ -19,6 +19,14 @@
   gap: var(--gap);
   min-width: 0;
   max-width: 920px;
+  /* The box its hidden headings belong to: without one they would stretch the document. */
+  position: relative;
+}
+.kb-search__results {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
 }
 
 /* Query box — a large, focused search field with a leading glyph. Echoes
@@ -162,7 +170,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font: 600 10px/1 var(--font-mono);
+  font: 600 var(--fs-xs) / 1 var(--font-mono);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--ink-dim);
@@ -208,7 +216,7 @@
 }
 .kb-search-saved__hits {
   color: var(--ink-dim);
-  font: 500 11px/1 var(--font-mono);
+  font: 500 var(--fs-xs) / 1 var(--font-mono);
   flex: none;
 }
 .kb-search-saved__x {
@@ -321,10 +329,7 @@
   background: var(--card-accent, var(--accent));
   opacity: 0.7;
 }
-/* W2.6a — roving cursor (`hooks/useRovingCursor.ts`, `routes/search.tsx`).
- * `SearchResultCard.tsx` isn't owned by this phase, so the focus outline
- * rides a thin wrapper div (CSS-class focus, never DOM focus theft — same
- * pattern as gallery.css's `.kb-card--focused`). */
+/* The cursor (`hooks/useRovingCursor.ts`, `routes/search.tsx`) rings the wrapper; the keyboard focus rings the card. */
 .kb-search-card--focused {
   outline: none;
   border-radius: var(--radius-md);
@@ -338,25 +343,32 @@
   box-shadow: var(--shadow-card-hover);
 }
 
+.kb-search-card:has(.kb-search-card__link:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* What it is, where it lives and when it changed: the line a result is told apart by. */
 .kb-search-card__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--pad-2);
+  min-height: 20px;
   margin-bottom: 2px;
+  font: 500 var(--fs-xs) / 1.4 var(--font-mono);
+  color: var(--ink-mute);
 }
 .kb-search-card__folder {
-  font: 500 11px/1.2 var(--font-mono);
-  color: var(--ink-dim);
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kb-search-card__corpus {
   flex: none;
-  font: 600 10px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  line-height: 1;
   color: var(--accent-soft);
   background: var(--accent-bg);
   border: 1px solid var(--accent-bor);
@@ -367,6 +379,22 @@
   margin: 0;
   font: 600 16px/1.3 var(--font-serif);
   color: var(--ink);
+}
+.kb-search-card__link {
+  color: inherit;
+  text-decoration: none;
+}
+.kb-search-card__link:hover {
+  text-decoration: none;
+}
+.kb-search-card__link:focus-visible {
+  outline: none;
+}
+.kb-search-card__link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
 }
 .kb-search-card__snippet {
   margin: 4px 0 0;
@@ -384,16 +412,9 @@
   padding: 0 1px;
 }
 
-.kb-search-card__badges,
-.kb-search-card__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
 .kb-search-card__badge {
-  font: 500 10px/1.4 var(--font-mono);
-  padding: 1px 7px;
+  flex: none;
+  padding: 0 7px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--rule-hi);
   color: var(--ink-mute);
@@ -415,16 +436,11 @@
 
 .kb-search-card__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--pad-2);
-  margin-top: 10px;
-  font: 500 11px/1 var(--font-mono);
-  color: var(--ink-dim);
-}
-.kb-search-card__glyphs {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  gap: 6px var(--pad-2);
+  margin-top: 8px;
+  font-size: var(--fs-xs);
   color: var(--ink-mute);
 }
 .kb-search-card__glyph {
@@ -436,12 +452,9 @@
   width: 13px;
   height: 13px;
 }
-.kb-search-card__glyph-n {
-  font-size: var(--fs-xs);
-  color: var(--ink-dim);
-}
-.kb-search-card__words {
-  color: var(--ink-mute);
+/* Over the link's hit area, which covers the whole card: later in the card, so above it. */
+.kb-search-card__foot .kb-scx {
+  position: relative;
 }
 .kb-search-card__score {
   width: 72px;
@@ -457,16 +470,8 @@
   border-radius: var(--radius-pill);
 }
 .kb-search-card__age {
-  margin-left: auto;
-  color: var(--ink-dim);
-}
-/* FS9 — last-opened recency, grouped with the age at the card's right. */
-.kb-search-card__opened {
-  margin-left: auto;
-  color: var(--ink-dim);
-}
-.kb-search-card__opened + .kb-search-card__age {
-  margin-left: var(--pad-1);
+  flex: none;
+  color: var(--ink);
 }
 
 /* Federated corpus section header. */
@@ -482,14 +487,15 @@
   margin-bottom: var(--pad-2);
 }
 .kb-search-group__name {
+  margin: 0;
   font: 600 12px/1 var(--font-mono);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--ink);
 }
 .kb-search-group__ct {
-  font: 500 11px/1 var(--font-mono);
-  color: var(--ink-dim);
+  font: 500 var(--fs-xs) / 1 var(--font-mono);
+  color: var(--ink-mute);
 }
 
 /* F5 — search filter rail (mode/scope/category/folder/limit). Mirrors the
@@ -633,8 +639,23 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  max-height: 220px;
-  overflow-y: auto;
+}
+.kb-search-rail__tagnot {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-search-rail__more {
+  padding: 3px 7px;
+  border: 0;
+  background: none;
+  color: var(--ink-mute);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-search-rail__more:hover {
+  color: var(--ink);
+  text-decoration: underline;
 }
 .kb-search-rail__tag {
   display: inline-flex;
@@ -713,7 +734,7 @@
   border: 1px solid var(--accent-bor);
   border-radius: var(--radius-sm);
   color: var(--accent-soft);
-  font: 500 11px/1 var(--font-mono);
+  font: 500 var(--fs-xs) / 1 var(--font-mono);
   padding: 4px 8px;
   cursor: pointer;
   transition:
@@ -731,73 +752,6 @@
 .kb-search-card__snippet--match {
   padding-left: 8px;
   border-left: 2px solid var(--card-accent, var(--accent));
-}
-
-/* W1.search item 3 — the score bar becomes a click-to-explain popover
- * trigger. Local stand-in for the shared ScoreExplain primitive (not yet
- * in this worktree — see SearchResultCard.tsx's comment); spans only, so
- * it nests safely inside the card's outer <Link>. */
-.kb-score-pop {
-  position: relative;
-  display: inline-flex;
-}
-.kb-score-pop__trigger {
-  display: inline-flex;
-  cursor: pointer;
-}
-.kb-score-pop__trigger:focus-visible {
-  outline: 2px solid var(--accent-bor);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-.kb-score-pop__panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--z-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 160px;
-  padding: 8px 10px;
-  background: var(--bg-panel);
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
-  font: 500 11px/1.4 var(--font-mono);
-  color: var(--ink-mute);
-  white-space: nowrap;
-}
-.kb-score-pop__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  color: var(--ink);
-}
-.kb-score-pop__total {
-  font-weight: 600;
-}
-.kb-score-pop__terms {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kb-score-pop__term {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.kb-score-pop__term-detail {
-  color: var(--ink-dim);
-}
-.kb-score-pop__foot {
-  color: var(--ink-dim);
-  border-top: 1px solid var(--rule);
-  padding-top: 4px;
-  margin-top: 2px;
 }
 
 /* W1.search item 4 — the rail's "read during" temporal scrubber. */
@@ -854,7 +808,7 @@
   color: var(--ink);
 }
 .kb-zero__probe:disabled {
-  opacity: 0.45;
+  border-style: dashed;
   cursor: default;
 }
 .kb-zero__probe-n {
@@ -870,11 +824,9 @@
 }
 .kb-zero__museum-h,
 .kb-zero-memory__h {
-  font: 600 10px/1 var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-dim);
-  margin-bottom: 8px;
+  font: 600 var(--fs-sm) / 1.3 var(--font-sans);
+  color: var(--ink-mute);
+  margin: 0 0 8px;
 }
 .kb-zero__examples {
   display: flex;
@@ -901,7 +853,7 @@
 }
 .kb-zero__deck-card {
   padding: 8px 12px;
-  max-width: 220px;
+  max-width: 340px;
   background: var(--bg-panel);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);

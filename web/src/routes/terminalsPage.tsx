@@ -583,11 +583,14 @@ export default function TerminalsPageRoute(): ReactElement {
   if (identity === null) return <StateCard kind="loading" title="Loading terminals" />;
   if (identity.terminal_admitted !== true) {
     return (
-      <StateCard
-        kind="refused"
-        title="Terminals are not enabled"
-        reason="This daemon does not admit terminal access for this caller."
-      />
+      <div className="kb-page kb-page--pad">
+        <StateCard
+          kind="refused"
+          headingLevel={1}
+          title="Terminals are not enabled"
+          reason="Either terminals are off in this daemon's config ([terminal] enabled), or the daemon does not accept them from this browser."
+        />
+      </div>
     );
   }
   return <HubList />;

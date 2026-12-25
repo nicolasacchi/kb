@@ -233,7 +233,7 @@ describe("/terminals", () => {
     cleanup();
     m.identity = { terminal_admitted: false };
     mount();
-    expect(screen.getByText("Terminals are not enabled")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Terminals are not enabled" })).toBeTruthy();
     expect(screen.queryByTestId("hub-page")).toBeNull();
   });
 

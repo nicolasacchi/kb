@@ -8,6 +8,7 @@ import { readerUrl } from "../../lib/breadcrumbs";
 import { reviewUrl } from "../../lib/codeUrl";
 import { branchHasOpenReview, reasonChips, sortByAuthorTimeDesc } from "../../lib/branchReasons";
 import { workspacesUrl } from "../../lib/setsUrl";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { Icon } from "../iconSet";
 import { BranchAhead, BranchBehind } from "../history/BranchAheadBehind";
@@ -52,7 +53,8 @@ export default function RankedBranchList({
   }, [prs.data]);
 
   if (suggested.isLoading) {
-    return <div className="kbc-reader__hint">Ranking branches…</div>;
+    // On a phone the list opens folded, so one row is the room it takes.
+    return <LoadingRows rows={isMobile ? 1 : 5} rowHeight="44px" label="Loading suggested branches" />;
   }
   if (suggested.error || !suggested.data) return null;
 

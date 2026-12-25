@@ -24,7 +24,8 @@
 
 /* kb-code Dark — dark · MIT (this repository) · https://github.com/nicolasacchi/kb/blob/main/web-code/src/styles/tokens.css */
 /* The built-in palette: pinned byte-for-byte to web-code/src/styles/tokens.css's own shipped values, so `kb-code` (family `kbc`) is what the SPA renders when no theme is chosen. Anchors carry the four semantic hues the trimmed token set actually defines; cyan/magenta/pink/teal/highlightHigh are in-family fills this catalogue needs for the accent wheel and had no tokens.css equivalent. */
-/* repaired --ink-dim: #6b6360 → #6d6562 (2.94:1 → 3.04:1 vs #1a1a1f, floor 3) */
+/* repaired --ink-mute: #8a857d → #918c84 (4.7:1 → 5.15:1 vs #191b21, floor 5.1) */
+/* repaired --ink-dim: #706865 → #8a827e (3.16:1 → 4.57:1 vs #191b21, floor 4.5) */
 /* authored overrides: --bg-card, --ink-dim, --ink-faint, --accent-soft, --accent-bg, --accent-bor, --intent-flag-fg, --syn-number, --syn-constant, --syn-operator, --syn-property, --syn-label, --syn-escape */
 html:root[data-kbc-theme="kbc-dark"] {
   --accent: #8a7fff;
@@ -71,10 +72,12 @@ html:root[data-kbc-theme="kbc-dark"] {
   --hl-high: #3a3a46;
   --hl-low: #23232a;
   --hl-med: #2c2c36;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.64;
   --ink: #e8e6df;
-  --ink-dim: #726c65;
+  --ink-dim: #88827b;
   --ink-faint: #5a554f;
-  --ink-mute: #8a857d;
+  --ink-mute: #918c84;
   --intent-flag-bg: #d77a6a;
   --intent-flag-fg: #201512;
   --prov-hue-0: #d77a6a;
@@ -94,7 +97,7 @@ html:root[data-kbc-theme="kbc-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #d8a04b;
-  --syn-comment: #8a857d;
+  --syn-comment: #918c84;
   --syn-constant: #d77a6a;
   --syn-constant-builtin: #aaa2ff;
   --syn-escape: #aaa2ff;
@@ -102,10 +105,10 @@ html:root[data-kbc-theme="kbc-dark"] {
   --syn-keyword: #aaa2ff;
   --syn-label: #d8a04b;
   --syn-number: #d77a6a;
-  --syn-operator: #8a857d;
-  --syn-other: #8a857d;
+  --syn-operator: #918c84;
+  --syn-other: #918c84;
   --syn-property: #7aa9ff;
-  --syn-punctuation: #8a857d;
+  --syn-punctuation: #918c84;
   --syn-punctuation-special: #e0a0b8;
   --syn-string: #7eb98f;
   --syn-string-special: #7ac9b9;
@@ -117,8 +120,9 @@ html:root[data-kbc-theme="kbc-dark"] {
 
 /* kb-code Light — light · MIT (this repository) · https://github.com/nicolasacchi/kb/blob/main/web-code/src/styles/tokens.css */
 /* The built-in palette: pinned byte-for-byte to web-code/src/styles/tokens.css's own shipped values, so `kb-code` (family `kbc`) is what the SPA renders when no theme is chosen. Anchors carry the four semantic hues the trimmed token set actually defines; cyan/magenta/pink/teal/highlightHigh are in-family fills this catalogue needs for the accent wheel and had no tokens.css equivalent. */
-/* repaired --ink-mute: #6d685f → #68635b (4.22:1 → 4.52:1 vs #e3e1d7, floor 4.5) */
 /* repaired --accent: #6657f5 → #6150ee (4.14:1 → 4.52:1 vs #ecebe5, floor 4.5) */
+/* repaired --ink-mute: #6d685f → #5e5951 (4.09:1 → 5.14:1 vs #dfdce7, floor 5.1) */
+/* repaired --ink-dim: #817c75 → #66615b (3.06:1 → 4.53:1 vs #dfdce7, floor 4.5) */
 /* authored overrides: --ink-dim, --ink-faint, --accent-soft, --accent-bg, --accent-bor, --syn-number, --syn-constant, --syn-property, --syn-label, --syn-escape */
 html:root[data-kbc-theme="kbc-light"] {
   --accent: #6150ee;
@@ -165,10 +169,12 @@ html:root[data-kbc-theme="kbc-light"] {
   --hl-high: #c9c4b9;
   --hl-low: #e4e1da;
   --hl-med: #d6d2c9;
+  --hue-ink-max: 0.46;
+  --hue-ink-min: 0;
   --ink: #1c1b19;
-  --ink-dim: #8a8376;
+  --ink-dim: #686155;
   --ink-faint: #a39d92;
-  --ink-mute: #68635b;
+  --ink-mute: #5e5951;
   --intent-flag-bg: #954131;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #954131;
@@ -188,7 +194,7 @@ html:root[data-kbc-theme="kbc-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #78541f;
-  --syn-comment: #68635b;
+  --syn-comment: #5e5951;
   --syn-constant: #954131;
   --syn-constant-builtin: #5546e0;
   --syn-escape: #5546e0;
@@ -197,9 +203,9 @@ html:root[data-kbc-theme="kbc-light"] {
   --syn-label: #78541f;
   --syn-number: #954131;
   --syn-operator: #2e6b73;
-  --syn-other: #68635b;
+  --syn-other: #5e5951;
   --syn-property: #385a9a;
-  --syn-punctuation: #68635b;
+  --syn-punctuation: #5e5951;
   --syn-punctuation-special: #8e4a63;
   --syn-string: #366547;
   --syn-string-special: #2f6b5e;
@@ -211,20 +217,20 @@ html:root[data-kbc-theme="kbc-light"] {
 
 /* Flexoki Light — light · MIT · https://github.com/kepano/flexoki */
 /* Surfaces and ink are verbatim Flexoki paper/base-50/100/150/200/300/600 plus black, and the ten accents are the verbatim light-mode 600 series; Flexoki ships no teal or pink slot, so teal reuses cyan-700 and pink reuses magenta-400. */
-/* repaired --warn: #ad8301 → #856400 (2.84:1 → 4.5:1 vs #eae8de, floor 4.5) */
-/* repaired --green: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8de, floor 4.5) */
-/* repaired --ink-mute: #6f6e69 → #696863 (4.16:1 → 4.53:1 vs #eae8de, floor 4.5) */
-/* repaired --ink-dim: #8c8b84 → #86857e (2.79:1 → 3.02:1 vs #eae8de, floor 3) */
-/* repaired --syn-string: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-type: #ad8301 → #856400 (2.84:1 → 4.5:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-number: #bc5215 → #b14801 (3.93:1 → 4.5:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-constant: #bc5215 → #b14801 (3.93:1 → 4.5:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-operator: #24837b → #0a756d (3.71:1 → 4.55:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-punctuation-special: #ce5d97 → #ad3f7a (3.04:1 → 4.52:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-attribute: #ad8301 → #856400 (2.84:1 → 4.5:1 vs #eae8de, floor 4.5) */
-/* repaired --syn-escape: #ce5d97 → #ad3f7a (3.04:1 → 4.52:1 vs #eae8de, floor 4.5) */
-/* repaired --diff-add-fg: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8de, floor 4.5) */
-/* repaired --prov-hue-5: #ad8301 → #a77e00 (2.84:1 → 3.03:1 vs #eae8de, floor 3) */
+/* repaired --warn: #ad8301 → #836300 (2.84:1 → 4.56:1 vs #eae8dd, floor 4.5) */
+/* repaired --green: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8dd, floor 4.5) */
+/* repaired --ink-mute: #6f6e69 → #61605b (4.16:1 → 5.13:1 vs #eae8dd, floor 5.1) */
+/* repaired --ink-dim: #86847e → #6a6862 (3.04:1 → 4.53:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-string: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-type: #ad8301 → #836300 (2.84:1 → 4.56:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-number: #bc5215 → #b04700 (3.92:1 → 4.56:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-constant: #bc5215 → #b04700 (3.92:1 → 4.56:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-operator: #24837b → #0a756d (3.71:1 → 4.52:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-punctuation-special: #ce5d97 → #ad3f7a (3.03:1 → 4.53:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-attribute: #ad8301 → #836300 (2.84:1 → 4.56:1 vs #eae8dd, floor 4.5) */
+/* repaired --syn-escape: #ce5d97 → #ad3f7a (3.03:1 → 4.53:1 vs #eae8dd, floor 4.5) */
+/* repaired --diff-add-fg: #66800b → #597100 (3.67:1 → 4.51:1 vs #eae8dd, floor 4.5) */
+/* repaired --prov-hue-5: #ad8301 → #a77e00 (2.84:1 → 3.04:1 vs #eae8dd, floor 3) */
 html:root[data-kbc-theme="flexoki-light"] {
   --accent: #205ea6;
   --accent-bg: #e7ead4;
@@ -270,10 +276,12 @@ html:root[data-kbc-theme="flexoki-light"] {
   --hl-high: #cecdc3;
   --hl-low: #e6e4d9;
   --hl-med: #dad8ce;
+  --hue-ink-max: 0.49;
+  --hue-ink-min: 0;
   --ink: #100f0f;
-  --ink-dim: #86857e;
-  --ink-faint: #aaa8a0;
-  --ink-mute: #696863;
+  --ink-dim: #6a6862;
+  --ink-faint: #a5a39b;
+  --ink-mute: #61605b;
   --intent-flag-bg: #af3029;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #af3029;
@@ -292,50 +300,51 @@ html:root[data-kbc-theme="flexoki-light"] {
   --shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 12px 28px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.05);
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
-  --syn-attribute: #856400;
-  --syn-comment: #696863;
-  --syn-constant: #b14801;
+  --syn-attribute: #836300;
+  --syn-comment: #61605b;
+  --syn-constant: #b04700;
   --syn-constant-builtin: #5e409d;
   --syn-escape: #ad3f7a;
   --syn-function: #205ea6;
   --syn-keyword: #5e409d;
   --syn-label: #a02f6f;
-  --syn-number: #b14801;
+  --syn-number: #b04700;
   --syn-operator: #0a756d;
-  --syn-other: #696863;
+  --syn-other: #61605b;
   --syn-property: #1c6c66;
-  --syn-punctuation: #696863;
+  --syn-punctuation: #61605b;
   --syn-punctuation-special: #ad3f7a;
   --syn-string: #597100;
   --syn-string-special: #1c6c66;
-  --syn-type: #856400;
+  --syn-type: #836300;
   --syn-variable: #100f0f;
   --trust-hue: #205ea6;
-  --warn: #856400;
+  --warn: #836300;
 }
 
 /* Flexoki Dark — dark · MIT · https://github.com/kepano/flexoki */
 /* Verbatim Flexoki black + base-950/900/850/800/700/500/200 and the dark-mode 400-series accents; only `sunken` (#161514) is chosen, interpolated on Flexoki's own greyscale because black #100f0f is already the family's darkest tone, while teal/pink reuse cyan-300/magenta-300. */
-/* repaired --red: #d14d41 → #de594c (3.9:1 → 4.52:1 vs #1e1d1c, floor 4.5) */
-/* repaired --blue: #4385be → #4789c2 (4.3:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
-/* repaired --ink-dim: #676461 → #6a6764 (2.88:1 → 3.03:1 vs #1e1d1c, floor 3) */
-/* repaired --accent: #4385be → #4789c2 (4.3:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
-/* repaired --syn-function: #4385be → #4789c2 (4.3:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
-/* repaired --diff-del-fg: #d14d41 → #de594c (3.9:1 → 4.52:1 vs #1e1d1c, floor 4.5) */
-/* repaired --diff-mod-fg: #4385be → #4789c2 (4.3:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
+/* repaired --red: #d14d41 → #de594c (3.89:1 → 4.52:1 vs #1e1d1c, floor 4.5) */
+/* repaired --blue: #4385be → #4789c2 (4.28:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
+/* repaired --accent: #4385be → #4789c2 (4.28:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
+/* repaired --ink-mute: #878580 → #918f8a (4.57:1 → 5.21:1 vs #1e1d1c, floor 5.1) */
+/* repaired --ink-dim: #6e6b68 → #878480 (3.18:1 → 4.52:1 vs #1e1d1c, floor 4.5) */
+/* repaired --syn-function: #4385be → #4789c2 (4.28:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
+/* repaired --diff-del-fg: #d14d41 → #de594c (3.89:1 → 4.52:1 vs #1e1d1c, floor 4.5) */
+/* repaired --diff-mod-fg: #4385be → #4789c2 (4.28:1 → 4.51:1 vs #1e1d1c, floor 4.5) */
 html:root[data-kbc-theme="flexoki-dark"] {
   --accent: #4789c2;
   --accent-bg: #21181b;
-  --accent-bor: #3c2938;
+  --accent-bor: #3c2a38;
   --accent-fg: #100f0f;
   --accent-fill: #33638c;
   --accent-fill-fg: #ffffff;
   --accent-soft: #66a8e3;
   --age-band-0: #2d1f25;
   --age-band-1: #2a1e23;
-  --age-band-2: #281c20;
+  --age-band-2: #281c21;
   --age-band-3: #261b1e;
-  --age-band-4: #241a1c;
+  --age-band-4: #241a1d;
   --age-band-5: #21181b;
   --age-band-6: #1f1719;
   --age-band-7: #1d1617;
@@ -368,10 +377,12 @@ html:root[data-kbc-theme="flexoki-dark"] {
   --hl-high: #403e3c;
   --hl-low: #282726;
   --hl-med: #343331;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.65;
   --ink: #cecdc3;
-  --ink-dim: #6a6764;
-  --ink-faint: #4e4b49;
-  --ink-mute: #878580;
+  --ink-dim: #878480;
+  --ink-faint: #53504e;
+  --ink-mute: #918f8a;
   --intent-flag-bg: #de594c;
   --intent-flag-fg: #000000;
   --prov-hue-0: #d14d41;
@@ -391,7 +402,7 @@ html:root[data-kbc-theme="flexoki-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #d0a215;
-  --syn-comment: #878580;
+  --syn-comment: #918f8a;
   --syn-constant: #da702c;
   --syn-constant-builtin: #8b7ec8;
   --syn-escape: #e47da8;
@@ -400,9 +411,9 @@ html:root[data-kbc-theme="flexoki-dark"] {
   --syn-label: #ce5d97;
   --syn-number: #da702c;
   --syn-operator: #3aa99f;
-  --syn-other: #878580;
+  --syn-other: #918f8a;
   --syn-property: #5abdac;
-  --syn-punctuation: #878580;
+  --syn-punctuation: #918f8a;
   --syn-punctuation-special: #e47da8;
   --syn-string: #879a39;
   --syn-string-special: #5abdac;
@@ -414,6 +425,7 @@ html:root[data-kbc-theme="flexoki-dark"] {
 
 /* Modus Operandi — light · GPL-3.0-or-later · https://github.com/protesilaos/modus-themes */
 /* All values are verbatim modus-operandi palette entries (bg-main/bg-dim/bg-inactive/bg-hl-line/bg-active/bg-region/border/fg-dim/fg-main, the named accents, and Modus' dedicated fg-added/fg-removed/fg-changed for diffs); orange/pink/teal reuse red-warmer/magenta-warmer/cyan-cooler since Modus names no such hues. */
+/* repaired --ink-dim: #7f7f7f → #676767 (3.22:1 → 4.55:1 vs #dee7f7, floor 4.5) */
 html:root[data-kbc-theme="modus-operandi"] {
   --accent: #0031a9;
   --accent-bg: #dee7f7;
@@ -459,8 +471,10 @@ html:root[data-kbc-theme="modus-operandi"] {
   --hl-high: #bdbdbd;
   --hl-low: #e0e0e0;
   --hl-med: #c3c3c3;
+  --hue-ink-max: 0.48;
+  --hue-ink-min: 0;
   --ink: #000000;
-  --ink-dim: #7f7f7f;
+  --ink-dim: #676767;
   --ink-faint: #a0a0a0;
   --ink-mute: #595959;
   --intent-flag-bg: #a60000;
@@ -505,6 +519,7 @@ html:root[data-kbc-theme="modus-operandi"] {
 
 /* Modus Vivendi — dark · GPL-3.0-or-later · https://github.com/protesilaos/modus-themes */
 /* Verbatim modus-vivendi values (bg-main/bg-dim/bg-inactive/bg-active/border/fg-dim/fg-main, named accents, fg-added/fg-removed/fg-changed); `sunken` #141414 is chosen (interpolated on Modus' own greyscale) because bg-main is pure black, and orange/violet/magenta/pink/teal reuse red-warmer/magenta-cooler/magenta-warmer/magenta/cyan-cooler. */
+/* repaired --ink-dim: #666666 → #767676 (3.6:1 → 4.54:1 vs #030301, floor 4.5) */
 html:root[data-kbc-theme="modus-vivendi"] {
   --accent: #2fafff;
   --accent-bg: #000206;
@@ -550,8 +565,10 @@ html:root[data-kbc-theme="modus-vivendi"] {
   --hl-high: #646464;
   --hl-low: #303030;
   --hl-med: #535353;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.59;
   --ink: #ffffff;
-  --ink-dim: #666666;
+  --ink-dim: #767676;
   --ink-faint: #414141;
   --ink-mute: #989898;
   --intent-flag-bg: #ff5f5f;
@@ -596,33 +613,35 @@ html:root[data-kbc-theme="modus-vivendi"] {
 
 /* Rosé Pine Dawn — light · MIT · https://github.com/rose-pine/rose-pine-theme */
 /* Every surface/ink value is a verbatim Rosé Pine Dawn role (base, surface, overlay, highlightLow/Med/High, muted, subtle, text) and the accents are its six named colours; Dawn ships no green/blue split, so green and blue both map to pine, teal to foam, magenta to iris and pink to rose, and `scrim` borrows the family's darkest published tone (Rosé Pine main base #191724). */
-/* repaired --warn: #ea9d34 → #955d00 (1.87:1 → 4.57:1 vs #f2e9e1, floor 4.5) */
-/* repaired --red: #b4637a → #9f5067 (3.5:1 → 4.57:1 vs #f2e9e1, floor 4.5) */
-/* repaired --ink-mute: #797593 → #676380 (3.49:1 → 4.57:1 vs #eae5d8, floor 4.5) */
-/* repaired --accent: #907aa9 → #76608e (3.16:1 → 4.56:1 vs #f2e9e1, floor 4.5) */
-/* repaired --syn-keyword: #907aa9 → #725d8a (3.01:1 → 4.57:1 vs #eae5d8, floor 4.5) */
+/* repaired --warn: #ea9d34 → #955d00 (1.87:1 → 4.56:1 vs #f2e9e1, floor 4.5) */
+/* repaired --red: #b4637a → #a05169 (3.5:1 → 4.52:1 vs #f2e9e1, floor 4.5) */
+/* repaired --accent: #907aa9 → #76608e (3.16:1 → 4.57:1 vs #f2e9e1, floor 4.5) */
+/* repaired --ink: #575279 → #555077 (5.68:1 → 5.86:1 vs #eee1d8, floor 5.8) */
+/* repaired --ink-mute: #797593 → #5e5a76 (3.43:1 → 5.12:1 vs #eee1d8, floor 5.1) */
+/* repaired --ink-dim: #8d7a8d → #725f72 (3.09:1 → 4.56:1 vs #eee1d8, floor 4.5) */
+/* repaired --syn-keyword: #907aa9 → #725d8a (3.01:1 → 4.58:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-string-special: #56949f → #306f7a (2.72:1 → 4.54:1 vs #eae5d8, floor 4.5) */
-/* repaired --syn-type: #ea9d34 → #905a00 (1.78:1 → 4.58:1 vs #eae5d8, floor 4.5) */
+/* repaired --syn-type: #ea9d34 → #915b00 (1.78:1 → 4.51:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-number: #d7827e → #9e4f4d (2.26:1 → 4.54:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-constant: #d7827e → #9e4f4d (2.26:1 → 4.54:1 vs #eae5d8, floor 4.5) */
-/* repaired --syn-constant-builtin: #907aa9 → #725d8a (3.01:1 → 4.57:1 vs #eae5d8, floor 4.5) */
+/* repaired --syn-constant-builtin: #907aa9 → #725d8a (3.01:1 → 4.58:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-operator: #56949f → #306f7a (2.72:1 → 4.54:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-punctuation-special: #d7827e → #9e4f4d (2.26:1 → 4.54:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-property: #56949f → #306f7a (2.72:1 → 4.54:1 vs #eae5d8, floor 4.5) */
-/* repaired --syn-attribute: #ea9d34 → #905a00 (1.78:1 → 4.58:1 vs #eae5d8, floor 4.5) */
-/* repaired --syn-label: #907aa9 → #725d8a (3.01:1 → 4.57:1 vs #eae5d8, floor 4.5) */
+/* repaired --syn-attribute: #ea9d34 → #915b00 (1.78:1 → 4.51:1 vs #eae5d8, floor 4.5) */
+/* repaired --syn-label: #907aa9 → #725d8a (3.01:1 → 4.58:1 vs #eae5d8, floor 4.5) */
 /* repaired --syn-escape: #d7827e → #9e4f4d (2.26:1 → 4.54:1 vs #eae5d8, floor 4.5) */
-/* repaired --diff-del-fg: #b4637a → #9f5067 (3.5:1 → 4.57:1 vs #f2e9e1, floor 4.5) */
-/* repaired --diff-mod-fg: #56949f → #34727d (2.86:1 → 4.53:1 vs #f2e9e1, floor 4.5) */
-/* repaired --prov-hue-1: #d7827e → #c26f6b (2.37:1 → 3.05:1 vs #f2e9e1, floor 3) */
-/* repaired --prov-hue-2: #ea9d34 → #bc7700 (1.87:1 → 3.04:1 vs #f2e9e1, floor 3) */
-/* repaired --prov-hue-4: #56949f → #518f9a (2.86:1 → 3.04:1 vs #f2e9e1, floor 3) */
-/* repaired --prov-hue-6: #6a985f → #64925a (2.8:1 → 3.03:1 vs #f2e9e1, floor 3) */
-/* repaired --prov-hue-7: #6f88c4 → #6d85c1 (2.93:1 → 3.03:1 vs #f2e9e1, floor 3) */
+/* repaired --diff-del-fg: #b4637a → #a05169 (3.5:1 → 4.52:1 vs #f2e9e1, floor 4.5) */
+/* repaired --diff-mod-fg: #56949f → #34727d (2.86:1 → 4.55:1 vs #f2e9e1, floor 4.5) */
+/* repaired --prov-hue-1: #d7827e → #c26f6b (2.37:1 → 3.03:1 vs #f2e9e1, floor 3) */
+/* repaired --prov-hue-2: #ea9d34 → #bc7700 (1.87:1 → 3.03:1 vs #f2e9e1, floor 3) */
+/* repaired --prov-hue-4: #56949f → #52909b (2.86:1 → 3.01:1 vs #f2e9e1, floor 3) */
+/* repaired --prov-hue-6: #6a985f → #649259 (2.79:1 → 3.02:1 vs #f2e9e1, floor 3) */
+/* repaired --prov-hue-7: #6f88c4 → #6d86c1 (2.92:1 → 3:1 vs #f2e9e1, floor 3) */
 html:root[data-kbc-theme="rose-pine-dawn"] {
   --accent: #76608e;
   --accent-bg: #eee1d8;
-  --accent-bor: #dbc0bb;
+  --accent-bor: #dbc0ba;
   --accent-fg: #faf4ed;
   --accent-fill: #68547d;
   --accent-fill-fg: #ffffff;
@@ -653,7 +672,7 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
   --diff-del: #b4637a;
   --diff-del-bg: #f3e6db;
   --diff-del-bg-strong: #ecd5c6;
-  --diff-del-fg: #9f5067;
+  --diff-del-fg: #a05169;
   --diff-del-gutter: #e5c4b3;
   --diff-mod: #56949f;
   --diff-mod-bg: #efe9dd;
@@ -664,21 +683,23 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
   --hl-high: #cecacd;
   --hl-low: #f4ede8;
   --hl-med: #dfdad9;
-  --ink: #575279;
-  --ink-dim: #958194;
-  --ink-faint: #b49da5;
-  --ink-mute: #676380;
-  --intent-flag-bg: #9f5067;
+  --hue-ink-max: 0.48;
+  --hue-ink-min: 0;
+  --ink: #555077;
+  --ink-dim: #725f72;
+  --ink-faint: #af98a0;
+  --ink-mute: #5e5a76;
+  --intent-flag-bg: #a05169;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #b4637a;
-  --prov-hue-1: #aa5957;
+  --prov-hue-1: #c26f6b;
   --prov-hue-2: #bc7700;
   --prov-hue-3: #286983;
-  --prov-hue-4: #518f9a;
+  --prov-hue-4: #52909b;
   --prov-hue-5: #907aa9;
-  --prov-hue-6: #64925a;
-  --prov-hue-7: #6d85c1;
-  --red: #9f5067;
+  --prov-hue-6: #649259;
+  --prov-hue-7: #6d86c1;
+  --red: #a05169;
   --rule: #f4ede8;
   --rule-hi: #dfdad9;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 8px 24px rgba(0, 0, 0, 0.06);
@@ -686,8 +707,8 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
   --shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 12px 28px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.05);
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
-  --syn-attribute: #905a00;
-  --syn-comment: #676380;
+  --syn-attribute: #915b00;
+  --syn-comment: #5e5a76;
   --syn-constant: #9e4f4d;
   --syn-constant-builtin: #725d8a;
   --syn-escape: #9e4f4d;
@@ -696,30 +717,30 @@ html:root[data-kbc-theme="rose-pine-dawn"] {
   --syn-label: #725d8a;
   --syn-number: #9e4f4d;
   --syn-operator: #306f7a;
-  --syn-other: #676380;
+  --syn-other: #5e5a76;
   --syn-property: #306f7a;
-  --syn-punctuation: #676380;
+  --syn-punctuation: #5e5a76;
   --syn-punctuation-special: #9e4f4d;
   --syn-string: #286983;
   --syn-string-special: #306f7a;
-  --syn-type: #905a00;
-  --syn-variable: #575279;
+  --syn-type: #915b00;
+  --syn-variable: #555077;
   --trust-hue: #76608e;
   --warn: #955d00;
 }
 
 /* Rosé Pine Moon — dark · MIT · https://github.com/rose-pine/rose-pine-theme */
 /* Verbatim Rosé Pine Moon roles for every surface and ink value plus its six named accents (love/gold/rose/pine/foam/iris); Moon has no tone darker than base, so `sunken`/`scrim` use the family's Rosé Pine main base #191724, and green/blue reuse pine, cyan/teal foam, violet/magenta iris, orange/yellow gold, pink rose. */
-/* repaired --green: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
-/* repaired --red: #eb6f92 → #ee7294 (4.42:1 → 4.55:1 vs #322e4b, floor 4.5) */
-/* repaired --blue: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
-/* repaired --ink-mute: #908caa → #9a96b4 (3.99:1 → 4.51:1 vs #322e4b, floor 4.5) */
-/* repaired --ink-dim: #797692 → #7b7794 (2.96:1 → 3.01:1 vs #322e4b, floor 3) */
-/* repaired --accent-fill: #8d78a6 → #9782b0 (4.01:1 → 4.56:1 vs #232136, floor 4.5) */
-/* repaired --syn-string: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
-/* repaired --syn-function: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
-/* repaired --diff-add-fg: #3e8fb0 → #53a3c5 (3.52:1 → 4.52:1 vs #322e4b, floor 4.5) */
-/* repaired --diff-del-fg: #eb6f92 → #ee7294 (4.42:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --green: #3e8fb0 → #53a3c5 (3.54:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --red: #eb6f92 → #ee7294 (4.44:1 → 4.59:1 vs #322e4b, floor 4.5) */
+/* repaired --blue: #3e8fb0 → #53a3c5 (3.54:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --ink-mute: #908caa → #a5a1c0 (3.97:1 → 5.15:1 vs #332f49, floor 5.1) */
+/* repaired --ink-dim: #827e9b → #9b97b5 (3.29:1 → 4.56:1 vs #332f49, floor 4.5) */
+/* repaired --accent-fill: #8d78a6 → #9782b0 (4:1 → 4.57:1 vs #232136, floor 4.5) */
+/* repaired --syn-string: #3e8fb0 → #53a3c5 (3.54:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --syn-function: #3e8fb0 → #53a3c5 (3.54:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --diff-add-fg: #3e8fb0 → #53a3c5 (3.54:1 → 4.55:1 vs #322e4b, floor 4.5) */
+/* repaired --diff-del-fg: #eb6f92 → #ee7294 (4.44:1 → 4.59:1 vs #322e4b, floor 4.5) */
 html:root[data-kbc-theme="rose-pine-moon"] {
   --accent: #c4a7e7;
   --accent-bg: #332f49;
@@ -730,7 +751,7 @@ html:root[data-kbc-theme="rose-pine-moon"] {
   --accent-soft: #e2caff;
   --age-band-0: #323753;
   --age-band-1: #313550;
-  --age-band-2: #2f334e;
+  --age-band-2: #30334e;
   --age-band-3: #2e314c;
   --age-band-4: #2d2f49;
   --age-band-5: #2c2e47;
@@ -765,10 +786,12 @@ html:root[data-kbc-theme="rose-pine-moon"] {
   --hl-high: #56526e;
   --hl-low: #2a283e;
   --hl-med: #44415a;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.72;
   --ink: #e0def4;
-  --ink-dim: #7b7794;
-  --ink-faint: #615e78;
-  --ink-mute: #9a96b4;
+  --ink-dim: #9b97b5;
+  --ink-faint: #66647e;
+  --ink-mute: #a5a1c0;
   --intent-flag-bg: #ee7294;
   --intent-flag-fg: #000000;
   --prov-hue-0: #eb6f92;
@@ -788,7 +811,7 @@ html:root[data-kbc-theme="rose-pine-moon"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #f6c177;
-  --syn-comment: #9a96b4;
+  --syn-comment: #a5a1c0;
   --syn-constant: #f6c177;
   --syn-constant-builtin: #c4a7e7;
   --syn-escape: #ea9a97;
@@ -797,9 +820,9 @@ html:root[data-kbc-theme="rose-pine-moon"] {
   --syn-label: #c4a7e7;
   --syn-number: #f6c177;
   --syn-operator: #9ccfd8;
-  --syn-other: #9a96b4;
+  --syn-other: #a5a1c0;
   --syn-property: #9ccfd8;
-  --syn-punctuation: #9a96b4;
+  --syn-punctuation: #a5a1c0;
   --syn-punctuation-special: #ea9a97;
   --syn-string: #53a3c5;
   --syn-string-special: #9ccfd8;
@@ -811,35 +834,35 @@ html:root[data-kbc-theme="rose-pine-moon"] {
 
 /* Catppuccin Latte — light · MIT · https://github.com/catppuccin/catppuccin */
 /* All values are verbatim Catppuccin Latte (base/mantle/crust, surface0-2, overlay0, subtext0, text and the named accents: peach=orange, sky=cyan, mauve=violet, pink=magenta, flamingo=pink); `subtle` deliberately uses subtext0 rather than Catppuccin's low-contrast overlay comment tone, which is kept in `muted`, and `scrim` is the family's darkest tone (Mocha crust). */
-/* repaired --warn: #df8e1d → #8c5500 (1.93:1 → 4.5:1 vs #d9dde7, floor 4.5) */
-/* repaired --green: #40a02b → #1c7100 (2.46:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --red: #d20f39 → #c40032 (4:1 → 4.57:1 vs #d9dde7, floor 4.5) */
-/* repaired --blue: #1e66f5 → #0a55e3 (3.62:1 → 4.54:1 vs #d9dde7, floor 4.5) */
-/* repaired --ink-mute: #6c6f85 → #5d6076 (3.64:1 → 4.54:1 vs #d9dde7, floor 4.5) */
-/* repaired --ink-dim: #7e8294 → #797d8e (2.79:1 → 3.03:1 vs #d9dde7, floor 3) */
-/* repaired --accent: #8839ef → #802de5 (3.99:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-keyword: #8839ef → #802de5 (3.99:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-string: #40a02b → #1c7100 (2.46:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-string-special: #179299 → #006d73 (2.76:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-function: #1e66f5 → #0a55e3 (3.62:1 → 4.54:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-type: #df8e1d → #8c5500 (1.93:1 → 4.5:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-number: #fe640b → #a93e00 (2.2:1 → 4.57:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-constant: #fe640b → #a93e00 (2.2:1 → 4.57:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-constant-builtin: #8839ef → #802de5 (3.99:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-operator: #04a5e5 → #006893 (2.06:1 → 4.52:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-punctuation-special: #dd7878 → #a24346 (2.2:1 → 4.53:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-property: #179299 → #006d73 (2.76:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-attribute: #df8e1d → #8c5500 (1.93:1 → 4.5:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-label: #ea76cb → #a33489 (1.94:1 → 4.52:1 vs #d9dde7, floor 4.5) */
-/* repaired --syn-escape: #dd7878 → #a24346 (2.2:1 → 4.53:1 vs #d9dde7, floor 4.5) */
-/* repaired --diff-add-fg: #40a02b → #1c7100 (2.46:1 → 4.51:1 vs #d9dde7, floor 4.5) */
-/* repaired --diff-del-fg: #d20f39 → #c40032 (4:1 → 4.57:1 vs #d9dde7, floor 4.5) */
-/* repaired --diff-mod-fg: #1e66f5 → #0a55e3 (3.62:1 → 4.54:1 vs #d9dde7, floor 4.5) */
-/* repaired --prov-hue-2: #40a02b → #2e9014 (2.46:1 → 3.04:1 vs #d9dde7, floor 3) */
-/* repaired --prov-hue-3: #ea76cb → #c453a7 (1.94:1 → 3.02:1 vs #d9dde7, floor 3) */
-/* repaired --prov-hue-4: #df8e1d → #b26e00 (1.93:1 → 3.02:1 vs #d9dde7, floor 3) */
-/* repaired --prov-hue-5: #04a5e5 → #0086bb (2.06:1 → 3.01:1 vs #d9dde7, floor 3) */
-/* repaired --prov-hue-7: #179299 → #018b92 (2.76:1 → 3.04:1 vs #d9dde7, floor 3) */
+/* repaired --warn: #df8e1d → #8c5500 (1.92:1 → 4.52:1 vs #d9dde7, floor 4.5) */
+/* repaired --green: #40a02b → #1c7100 (2.46:1 → 4.53:1 vs #d9dde7, floor 4.5) */
+/* repaired --red: #d20f39 → #c40032 (3.99:1 → 4.55:1 vs #d9dde7, floor 4.5) */
+/* repaired --blue: #1e66f5 → #0a55e3 (3.61:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --accent: #8839ef → #802de5 (3.98:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --ink-mute: #6c6f85 → #56586d (3.63:1 → 5.13:1 vs #d9dde7, floor 5.1) */
+/* repaired --ink-dim: #797c8e → #5e6072 (3.04:1 → 4.55:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-keyword: #8839ef → #802de5 (3.98:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-string: #40a02b → #1c7100 (2.46:1 → 4.53:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-string-special: #179299 → #006c71 (2.75:1 → 4.57:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-function: #1e66f5 → #0a55e3 (3.61:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-type: #df8e1d → #8c5500 (1.92:1 → 4.52:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-number: #fe640b → #a93e00 (2.19:1 → 4.58:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-constant: #fe640b → #a93e00 (2.19:1 → 4.58:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-constant-builtin: #8839ef → #802de5 (3.98:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-operator: #04a5e5 → #006893 (2.05:1 → 4.54:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-punctuation-special: #dd7878 → #a24346 (2.2:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-property: #179299 → #006c71 (2.75:1 → 4.57:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-attribute: #df8e1d → #8c5500 (1.92:1 → 4.52:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-label: #ea76cb → #a33489 (1.94:1 → 4.53:1 vs #d9dde7, floor 4.5) */
+/* repaired --syn-escape: #dd7878 → #a24346 (2.2:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --diff-add-fg: #40a02b → #1c7100 (2.46:1 → 4.53:1 vs #d9dde7, floor 4.5) */
+/* repaired --diff-del-fg: #d20f39 → #c40032 (3.99:1 → 4.55:1 vs #d9dde7, floor 4.5) */
+/* repaired --diff-mod-fg: #1e66f5 → #0a55e3 (3.61:1 → 4.51:1 vs #d9dde7, floor 4.5) */
+/* repaired --prov-hue-2: #40a02b → #2e9014 (2.46:1 → 3.02:1 vs #d9dde7, floor 3) */
+/* repaired --prov-hue-3: #ea76cb → #c453a7 (1.94:1 → 3:1 vs #d9dde7, floor 3) */
+/* repaired --prov-hue-4: #df8e1d → #b26e00 (1.92:1 → 3.01:1 vs #d9dde7, floor 3) */
+/* repaired --prov-hue-5: #04a5e5 → #0086bb (2.05:1 → 3.01:1 vs #d9dde7, floor 3) */
+/* repaired --prov-hue-7: #179299 → #018b92 (2.75:1 → 3.02:1 vs #d9dde7, floor 3) */
 html:root[data-kbc-theme="catppuccin-latte"] {
   --accent: #802de5;
   --accent-bg: #d6e0f8;
@@ -885,10 +908,12 @@ html:root[data-kbc-theme="catppuccin-latte"] {
   --hl-high: #acb0be;
   --hl-low: #ccd0da;
   --hl-med: #bcc0cc;
+  --hue-ink-max: 0.46;
+  --hue-ink-min: 0;
   --ink: #4c4f69;
-  --ink-dim: #797d8e;
-  --ink-faint: #9b9fad;
-  --ink-mute: #5d6076;
+  --ink-dim: #5e6072;
+  --ink-faint: #969aa8;
+  --ink-mute: #56586d;
   --intent-flag-bg: #c40032;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #d20f39;
@@ -908,7 +933,7 @@ html:root[data-kbc-theme="catppuccin-latte"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #8c5500;
-  --syn-comment: #5d6076;
+  --syn-comment: #56586d;
   --syn-constant: #a93e00;
   --syn-constant-builtin: #802de5;
   --syn-escape: #a24346;
@@ -917,12 +942,12 @@ html:root[data-kbc-theme="catppuccin-latte"] {
   --syn-label: #a33489;
   --syn-number: #a93e00;
   --syn-operator: #006893;
-  --syn-other: #5d6076;
-  --syn-property: #006d73;
-  --syn-punctuation: #5d6076;
+  --syn-other: #56586d;
+  --syn-property: #006c71;
+  --syn-punctuation: #56586d;
   --syn-punctuation-special: #a24346;
   --syn-string: #1c7100;
-  --syn-string-special: #006d73;
+  --syn-string-special: #006c71;
   --syn-type: #8c5500;
   --syn-variable: #4c4f69;
   --trust-hue: #802de5;
@@ -931,13 +956,14 @@ html:root[data-kbc-theme="catppuccin-latte"] {
 
 /* Catppuccin Mocha — dark · MIT · https://github.com/catppuccin/catppuccin */
 /* Every value is a verbatim Catppuccin Mocha entry (base/mantle/crust, surface0-2, overlay0, subtext0, text, and peach=orange, sky=cyan, mauve=violet/accent, pink=magenta, flamingo=pink, teal); `subtle` uses subtext0 rather than Mocha's dimmer overlay comment tone, which is kept in `muted`. */
-/* repaired --accent-fill: #9278b2 → #967bb6 (4.32:1 → 4.53:1 vs #1e1e2e, floor 4.5) */
+/* repaired --ink-dim: #81869e → #9196ae (3.71:1 → 4.56:1 vs #2e2d44, floor 4.5) */
+/* repaired --accent-fill: #9278b2 → #967cb6 (4.34:1 → 4.57:1 vs #1e1e2e, floor 4.5) */
 html:root[data-kbc-theme="catppuccin-mocha"] {
   --accent: #cba6f7;
   --accent-bg: #2e2d44;
   --accent-bor: #4c476a;
   --accent-fg: #1e1e2e;
-  --accent-fill: #967bb6;
+  --accent-fill: #967cb6;
   --accent-fill-fg: #1e1e2e;
   --accent-soft: #e4cfff;
   --age-band-0: #353752;
@@ -977,8 +1003,10 @@ html:root[data-kbc-theme="catppuccin-mocha"] {
   --hl-high: #585b70;
   --hl-low: #313244;
   --hl-med: #45475a;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.71;
   --ink: #cdd6f4;
-  --ink-dim: #81869e;
+  --ink-dim: #9196ae;
   --ink-faint: #65687e;
   --ink-mute: #a6adc8;
   --intent-flag-bg: #f38ba8;
@@ -1024,25 +1052,25 @@ html:root[data-kbc-theme="catppuccin-mocha"] {
 /* GitHub Light — light · MIT · https://github.com/primer/primitives */
 /* Verbatim Primer light primitives (canvas.default/subtle/inset, border.default/muted, scale.gray.3-5, fg.default, and the accent/danger/attention/severe/success/done/sponsors foregrounds); Primer publishes no cyan or teal scale, so cyan reuses the syntax constant blue #0550ae and teal the syntax entity green #116329, and `overlay` is white because GitHub's popovers sit on canvas.default. */
 /* repaired --warn: #9a6700 → #926200 (4.17:1 → 4.54:1 vs #eaeef2, floor 4.5) */
-/* repaired --green: #1a7f37 → #167d35 (4.36:1 → 4.51:1 vs #eaeef2, floor 4.5) */
-/* repaired --blue: #0969da → #0668d9 (4.45:1 → 4.53:1 vs #eaeef2, floor 4.5) */
-/* repaired --ink-mute: #6e7781 → #646d76 (3.9:1 → 4.54:1 vs #eaeef2, floor 4.5) */
-/* repaired --ink-dim: #888f97 → #828991 (2.8:1 → 3.03:1 vs #eaeef2, floor 3) */
-/* repaired --accent: #0969da → #0668d9 (4.45:1 → 4.53:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-keyword: #8250df → #7f4cdb (4.33:1 → 4.56:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-string: #1a7f37 → #167d35 (4.36:1 → 4.51:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-function: #0969da → #0668d9 (4.45:1 → 4.53:1 vs #eaeef2, floor 4.5) */
+/* repaired --green: #1a7f37 → #147b33 (4.36:1 → 4.61:1 vs #eaeef2, floor 4.5) */
+/* repaired --blue: #0969da → #0668d9 (4.45:1 → 4.51:1 vs #eaeef2, floor 4.5) */
+/* repaired --accent: #0969da → #0668d9 (4.45:1 → 4.51:1 vs #eaeef2, floor 4.5) */
+/* repaired --ink-mute: #6e7781 → #5b636d (3.88:1 → 5.19:1 vs #e3eefc, floor 5.1) */
+/* repaired --ink-dim: #81878f → #666c74 (3.09:1 → 4.52:1 vs #e3eefc, floor 4.5) */
+/* repaired --syn-keyword: #8250df → #7f4cdb (4.33:1 → 4.55:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-string: #1a7f37 → #147b33 (4.36:1 → 4.61:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-function: #0969da → #0668d9 (4.45:1 → 4.51:1 vs #eaeef2, floor 4.5) */
 /* repaired --syn-type: #9a6700 → #926200 (4.17:1 → 4.54:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-number: #bc4c00 → #b74a00 (4.32:1 → 4.54:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-constant: #bc4c00 → #b74a00 (4.32:1 → 4.54:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-constant-builtin: #8250df → #7f4cdb (4.33:1 → 4.56:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-punctuation-special: #e85aad → #be3188 (2.77:1 → 4.53:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-number: #bc4c00 → #b74a00 (4.32:1 → 4.51:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-constant: #bc4c00 → #b74a00 (4.32:1 → 4.51:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-constant-builtin: #8250df → #7f4cdb (4.33:1 → 4.55:1 vs #eaeef2, floor 4.5) */
+/* repaired --syn-punctuation-special: #e85aad → #be3188 (2.77:1 → 4.52:1 vs #eaeef2, floor 4.5) */
 /* repaired --syn-attribute: #9a6700 → #926200 (4.17:1 → 4.54:1 vs #eaeef2, floor 4.5) */
 /* repaired --syn-label: #bf3989 → #bb3585 (4.33:1 → 4.55:1 vs #eaeef2, floor 4.5) */
-/* repaired --syn-escape: #e85aad → #be3188 (2.77:1 → 4.53:1 vs #eaeef2, floor 4.5) */
-/* repaired --diff-add-fg: #1a7f37 → #167d35 (4.36:1 → 4.51:1 vs #eaeef2, floor 4.5) */
-/* repaired --diff-mod-fg: #0969da → #0668d9 (4.45:1 → 4.53:1 vs #eaeef2, floor 4.5) */
-/* repaired --prov-hue-3: #e85aad → #e052a5 (2.77:1 → 3.05:1 vs #eaeef2, floor 3) */
+/* repaired --syn-escape: #e85aad → #be3188 (2.77:1 → 4.52:1 vs #eaeef2, floor 4.5) */
+/* repaired --diff-add-fg: #1a7f37 → #147b33 (4.36:1 → 4.61:1 vs #eaeef2, floor 4.5) */
+/* repaired --diff-mod-fg: #0969da → #0668d9 (4.45:1 → 4.51:1 vs #eaeef2, floor 4.5) */
+/* repaired --prov-hue-3: #e85aad → #e153a7 (2.77:1 → 3:1 vs #eaeef2, floor 3) */
 html:root[data-kbc-theme="github-light"] {
   --accent: #0668d9;
   --accent-bg: #e3eefc;
@@ -1059,7 +1087,7 @@ html:root[data-kbc-theme="github-light"] {
   --age-band-5: #e3eefc;
   --age-band-6: #e7f0fd;
   --age-band-7: #ebf2fd;
-  --age-band-8: #eef5fd;
+  --age-band-8: #eef5fe;
   --age-band-9: #f2f7fe;
   --age-tint: 16%;
   --backdrop: rgba(1, 4, 9, 0.4);
@@ -1072,7 +1100,7 @@ html:root[data-kbc-theme="github-light"] {
   --diff-add: #1a7f37;
   --diff-add-bg: #e9f2ea;
   --diff-add-bg-strong: #cfe3d1;
-  --diff-add-fg: #167d35;
+  --diff-add-fg: #147b33;
   --diff-add-gutter: #b6d3b9;
   --diff-del: #cf222e;
   --diff-del-bg: #feebe9;
@@ -1084,20 +1112,22 @@ html:root[data-kbc-theme="github-light"] {
   --diff-mod-bg-strong: #cddffa;
   --diff-mod-fg: #0668d9;
   --diff-mod-gutter: #b2cef6;
-  --green: #167d35;
+  --green: #147b33;
   --hl-high: #afb8c1;
   --hl-low: #d8dee4;
   --hl-med: #d0d7de;
+  --hue-ink-max: 0.5;
+  --hue-ink-min: 0;
   --ink: #1f2328;
-  --ink-dim: #828991;
-  --ink-faint: #a6acb2;
-  --ink-mute: #646d76;
+  --ink-dim: #666c74;
+  --ink-faint: #a1a6ac;
+  --ink-mute: #5b636d;
   --intent-flag-bg: #cf222e;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #cf222e;
   --prov-hue-1: #0969da;
   --prov-hue-2: #116329;
-  --prov-hue-3: #e052a5;
+  --prov-hue-3: #e153a7;
   --prov-hue-4: #9a6700;
   --prov-hue-5: #8250df;
   --prov-hue-6: #bf3989;
@@ -1111,7 +1141,7 @@ html:root[data-kbc-theme="github-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #926200;
-  --syn-comment: #646d76;
+  --syn-comment: #5b636d;
   --syn-constant: #b74a00;
   --syn-constant-builtin: #7f4cdb;
   --syn-escape: #be3188;
@@ -1120,11 +1150,11 @@ html:root[data-kbc-theme="github-light"] {
   --syn-label: #bb3585;
   --syn-number: #b74a00;
   --syn-operator: #0550ae;
-  --syn-other: #646d76;
+  --syn-other: #5b636d;
   --syn-property: #116329;
-  --syn-punctuation: #646d76;
+  --syn-punctuation: #5b636d;
   --syn-punctuation-special: #be3188;
-  --syn-string: #167d35;
+  --syn-string: #147b33;
   --syn-string-special: #116329;
   --syn-type: #926200;
   --syn-variable: #1f2328;
@@ -1134,25 +1164,26 @@ html:root[data-kbc-theme="github-light"] {
 
 /* GitHub Dark — dark · MIT · https://github.com/primer/primitives */
 /* Verbatim Primer dark primitives (canvas.default/subtle/inset, border.muted/default, scale.gray.4-5, fg.default/muted, accent/danger/attention/severe/success/done/sponsors foregrounds and scale.pink.2); Primer has no cyan/teal scale, so cyan reuses the syntax constant blue #79c0ff and teal the syntax tag green #7ee787. */
-/* repaired --blue: #2f81f7 → #3082f8 (4.43:1 → 4.51:1 vs #1a1f26, floor 4.5) */
-/* repaired --accent: #2f81f7 → #3082f8 (4.43:1 → 4.51:1 vs #1a1f26, floor 4.5) */
-/* repaired --syn-function: #2f81f7 → #3082f8 (4.43:1 → 4.51:1 vs #1a1f26, floor 4.5) */
-/* repaired --diff-mod-fg: #2f81f7 → #3082f8 (4.43:1 → 4.51:1 vs #1a1f26, floor 4.5) */
+/* repaired --blue: #2f81f7 → #3284fa (4.42:1 → 4.59:1 vs #1a1f26, floor 4.5) */
+/* repaired --accent: #2f81f7 → #3284fa (4.42:1 → 4.59:1 vs #1a1f26, floor 4.5) */
+/* repaired --ink-dim: #687079 → #7f8891 (3.3:1 → 4.6:1 vs #1a1f26, floor 4.5) */
+/* repaired --syn-function: #2f81f7 → #3284fa (4.42:1 → 4.59:1 vs #1a1f26, floor 4.5) */
+/* repaired --diff-mod-fg: #2f81f7 → #3284fa (4.42:1 → 4.59:1 vs #1a1f26, floor 4.5) */
 html:root[data-kbc-theme="github-dark"] {
-  --accent: #3082f8;
-  --accent-bg: #121d2d;
-  --accent-bor: #1a3256;
+  --accent: #3284fa;
+  --accent-bg: #121d2e;
+  --accent-bor: #1b3357;
   --accent-fg: #000000;
-  --accent-fill: #235eb3;
+  --accent-fill: #245fb4;
   --accent-fill-fg: #ffffff;
-  --accent-soft: #6aa6ff;
-  --age-band-0: #16253d;
+  --accent-soft: #6da7ff;
+  --age-band-0: #16263e;
   --age-band-1: #15243a;
-  --age-band-2: #142237;
-  --age-band-3: #142034;
+  --age-band-2: #152237;
+  --age-band-3: #142134;
   --age-band-4: #131f31;
-  --age-band-5: #121d2d;
-  --age-band-6: #121b2a;
+  --age-band-5: #121d2e;
+  --age-band-6: #121c2b;
   --age-band-7: #111a27;
   --age-band-8: #101824;
   --age-band-9: #101721;
@@ -1163,7 +1194,7 @@ html:root[data-kbc-theme="github-dark"] {
   --bg-card-hi: #1a1f26;
   --bg-panel: #161b22;
   --bg-panel-2: #02060c;
-  --blue: #3082f8;
+  --blue: #3284fa;
   --diff-add: #3fb950;
   --diff-add-bg: #101e2a;
   --diff-add-bg-strong: #0c2f41;
@@ -1177,14 +1208,16 @@ html:root[data-kbc-theme="github-dark"] {
   --diff-mod: #2f81f7;
   --diff-mod-bg: #111b2a;
   --diff-mod-bg-strong: #162741;
-  --diff-mod-fg: #3082f8;
+  --diff-mod-fg: #3284fa;
   --diff-mod-gutter: #1b345a;
   --green: #3fb950;
   --hl-high: #484f58;
   --hl-low: #21262d;
   --hl-med: #30363d;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.65;
   --ink: #e6edf3;
-  --ink-dim: #687079;
+  --ink-dim: #7f8891;
   --ink-faint: #4e545d;
   --ink-mute: #8b949e;
   --intent-flag-bg: #f85149;
@@ -1210,7 +1243,7 @@ html:root[data-kbc-theme="github-dark"] {
   --syn-constant: #db6d28;
   --syn-constant-builtin: #a371f7;
   --syn-escape: #f778ba;
-  --syn-function: #3082f8;
+  --syn-function: #3284fa;
   --syn-keyword: #a371f7;
   --syn-label: #db61a2;
   --syn-number: #db6d28;
@@ -1223,37 +1256,37 @@ html:root[data-kbc-theme="github-dark"] {
   --syn-string-special: #7ee787;
   --syn-type: #d29922;
   --syn-variable: #e6edf3;
-  --trust-hue: #3082f8;
+  --trust-hue: #3284fa;
   --warn: #d29922;
 }
 
 /* GitHub Dark Dimmed — dark · MIT · https://github.com/primer/primitives */
 /* Verbatim Primer dark-dimmed primitives (canvas.default/subtle/inset, border.muted/default, scale.gray.2-5, fg.default/muted/subtle and the dimmed accent/danger/attention/severe/success/done/sponsors/pink values); as in the other GitHub themes cyan and teal are the dimmed syntax constant blue and tag green, since Primer defines neither hue. */
-/* repaired --warn: #c69026 → #cb952d (4.3:1 → 4.57:1 vs #2f363f, floor 4.5) */
-/* repaired --green: #57ab5a → #5cb05f (4.28:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --red: #e5534b → #ff7065 (3.29:1 → 4.5:1 vs #2f363f, floor 4.5) */
-/* repaired --blue: #539bf5 → #58a0fb (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --ink-mute: #768390 → #93a0ae (3.14:1 → 4.57:1 vs #2f363f, floor 4.5) */
-/* repaired --ink-dim: #747f8b → #75818c (3:1 → 3.05:1 vs #2f363f, floor 3) */
-/* repaired --accent: #539bf5 → #58a0fb (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-keyword: #b083f0 → #b588f5 (4.26:1 → 4.53:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-string: #57ab5a → #5cb05f (4.28:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-function: #539bf5 → #58a0fb (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-type: #c69026 → #cb952d (4.3:1 → 4.57:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-number: #cc6b2c → #e78447 (3.31:1 → 4.52:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-constant: #cc6b2c → #e78447 (3.31:1 → 4.52:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-constant-builtin: #b083f0 → #b588f5 (4.26:1 → 4.53:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-punctuation-special: #e275ad → #e87ab2 (4.28:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-attribute: #c69026 → #cb952d (4.3:1 → 4.57:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-label: #c96198 → #e67bb2 (3.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --syn-escape: #e275ad → #e87ab2 (4.28:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --diff-add-fg: #57ab5a → #5cb05f (4.28:1 → 4.54:1 vs #2f363f, floor 4.5) */
-/* repaired --diff-del-fg: #e5534b → #ff7065 (3.29:1 → 4.5:1 vs #2f363f, floor 4.5) */
-/* repaired --diff-mod-fg: #539bf5 → #58a0fb (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
+/* repaired --warn: #c69026 → #ca942b (4.31:1 → 4.52:1 vs #2f363f, floor 4.5) */
+/* repaired --green: #57ab5a → #5cb05f (4.29:1 → 4.55:1 vs #2f363f, floor 4.5) */
+/* repaired --red: #e5534b → #ff7065 (3.3:1 → 4.51:1 vs #2f363f, floor 4.5) */
+/* repaired --blue: #539bf5 → #58a0fb (4.29:1 → 4.56:1 vs #2f363f, floor 4.5) */
+/* repaired --accent: #539bf5 → #58a0fb (4.29:1 → 4.56:1 vs #2f363f, floor 4.5) */
+/* repaired --ink-mute: #768390 → #9caab8 (3.15:1 → 5.15:1 vs #2f363f, floor 5.1) */
+/* repaired --ink-dim: #7b8693 → #94a0ad (3.3:1 → 4.59:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-keyword: #b083f0 → #b588f5 (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-string: #57ab5a → #5cb05f (4.29:1 → 4.55:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-function: #539bf5 → #58a0fb (4.29:1 → 4.56:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-type: #c69026 → #ca942b (4.31:1 → 4.52:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-number: #cc6b2c → #e78447 (3.32:1 → 4.53:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-constant: #cc6b2c → #e78447 (3.32:1 → 4.53:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-constant-builtin: #b083f0 → #b588f5 (4.27:1 → 4.54:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-punctuation-special: #e275ad → #e87ab2 (4.29:1 → 4.57:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-attribute: #c69026 → #ca942b (4.31:1 → 4.52:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-label: #c96198 → #e67bb2 (3.28:1 → 4.56:1 vs #2f363f, floor 4.5) */
+/* repaired --syn-escape: #e275ad → #e87ab2 (4.29:1 → 4.57:1 vs #2f363f, floor 4.5) */
+/* repaired --diff-add-fg: #57ab5a → #5cb05f (4.29:1 → 4.55:1 vs #2f363f, floor 4.5) */
+/* repaired --diff-del-fg: #e5534b → #ff7065 (3.3:1 → 4.51:1 vs #2f363f, floor 4.5) */
+/* repaired --diff-mod-fg: #539bf5 → #58a0fb (4.29:1 → 4.56:1 vs #2f363f, floor 4.5) */
 html:root[data-kbc-theme="github-dark-dimmed"] {
   --accent: #58a0fb;
-  --accent-bg: #293443;
-  --accent-bor: #354b69;
+  --accent-bg: #293444;
+  --accent-bor: #344b6a;
   --accent-fg: #000000;
   --accent-fill: #3f73b5;
   --accent-fill-fg: #ffffff;
@@ -1263,7 +1296,7 @@ html:root[data-kbc-theme="github-dark-dimmed"] {
   --age-band-2: #2c3a4c;
   --age-band-3: #2b3849;
   --age-band-4: #2a3646;
-  --age-band-5: #293443;
+  --age-band-5: #293444;
   --age-band-6: #283241;
   --age-band-7: #27313e;
   --age-band-8: #262f3b;
@@ -1295,10 +1328,12 @@ html:root[data-kbc-theme="github-dark-dimmed"] {
   --hl-high: #545d68;
   --hl-low: #373e47;
   --hl-med: #444c56;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.73;
   --ink: #adbac7;
-  --ink-dim: #75818c;
-  --ink-faint: #5d6671;
-  --ink-mute: #93a0ae;
+  --ink-dim: #94a0ad;
+  --ink-faint: #626b76;
+  --ink-mute: #9caab8;
   --intent-flag-bg: #ff7065;
   --intent-flag-fg: #000000;
   --prov-hue-0: #e5534b;
@@ -1317,8 +1352,8 @@ html:root[data-kbc-theme="github-dark-dimmed"] {
   --shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 14px 30px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
-  --syn-attribute: #cb952d;
-  --syn-comment: #93a0ae;
+  --syn-attribute: #ca942b;
+  --syn-comment: #9caab8;
   --syn-constant: #e78447;
   --syn-constant-builtin: #b588f5;
   --syn-escape: #e87ab2;
@@ -1327,49 +1362,49 @@ html:root[data-kbc-theme="github-dark-dimmed"] {
   --syn-label: #e67bb2;
   --syn-number: #e78447;
   --syn-operator: #6cb6ff;
-  --syn-other: #93a0ae;
+  --syn-other: #9caab8;
   --syn-property: #8ddb8c;
-  --syn-punctuation: #93a0ae;
+  --syn-punctuation: #9caab8;
   --syn-punctuation-special: #e87ab2;
   --syn-string: #5cb05f;
   --syn-string-special: #8ddb8c;
-  --syn-type: #cb952d;
+  --syn-type: #ca942b;
   --syn-variable: #adbac7;
   --trust-hue: #58a0fb;
-  --warn: #cb952d;
+  --warn: #ca942b;
 }
 
 /* Tokyo Night Day — light · MIT · https://github.com/folke/tokyonight.nvim */
 /* Verbatim upstream Tokyo Night Day values (bg, bg_dark, bg_highlight, bg_visual, fg_gutter, terminal_black, comment, fg and the named accents; violet=purple, pink=magenta2); `subtle` is the vendor comment #848cb5, which is known to be low-contrast on this near-white background, and `scrim` uses the family's darkest tone (night bg_dark). */
-/* repaired --warn: #8c6c3e → #725324 (3.09:1 → 4.5:1 vs #c3cef0, floor 4.5) */
-/* repaired --green: #587539 → #446024 (3.33:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --red: #f52a65 → #b10042 (2.48:1 → 4.53:1 vs #c3cef0, floor 4.5) */
-/* repaired --blue: #2e7de9 → #0054b4 (2.56:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --ink: #3760bf → #254ba9 (3.38:1 → 4.55:1 vs #bdc4df, floor 4.5) */
-/* repaired --ink-mute: #848cb5 → #50567c (2.09:1 → 4.5:1 vs #c3cef0, floor 4.5) */
-/* repaired --ink-dim: #717796 → #6c7190 (2.79:1 → 3.03:1 vs #c3cef0, floor 3) */
-/* repaired --accent: #2e7de9 → #0054b4 (2.56:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-keyword: #7847bd → #6e3cb1 (3.9:1 → 4.56:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-string: #587539 → #446024 (3.33:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-string-special: #118c74 → #006452 (2.66:1 → 4.55:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-function: #2e7de9 → #0054b4 (2.56:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-type: #8c6c3e → #725324 (3.09:1 → 4.5:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-number: #b15c00 → #894600 (3.04:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-constant: #b15c00 → #894600 (3.04:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-constant-builtin: #7847bd → #6e3cb1 (3.9:1 → 4.56:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-operator: #007197 → #005f7f (3.51:1 → 4.56:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-punctuation-special: #ff007c → #ae0053 (2.41:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-property: #118c74 → #006452 (2.66:1 → 4.55:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-attribute: #8c6c3e → #725324 (3.09:1 → 4.5:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-label: #9854f1 → #762ac9 (2.75:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --syn-escape: #ff007c → #ae0053 (2.41:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --diff-add-fg: #587539 → #446024 (3.33:1 → 4.54:1 vs #c3cef0, floor 4.5) */
-/* repaired --diff-del-fg: #f52a65 → #b10042 (2.48:1 → 4.53:1 vs #c3cef0, floor 4.5) */
-/* repaired --diff-mod-fg: #2e7de9 → #0054b4 (2.56:1 → 4.57:1 vs #c3cef0, floor 4.5) */
-/* repaired --prov-hue-0: #f52a65 → #e30557 (2.48:1 → 3.02:1 vs #c3cef0, floor 3) */
-/* repaired --prov-hue-1: #2e7de9 → #2070db (2.56:1 → 3.03:1 vs #c3cef0, floor 3) */
+/* repaired --warn: #8c6c3e → #725324 (3.1:1 → 4.5:1 vs #c3cef0, floor 4.5) */
+/* repaired --green: #587539 → #446024 (3.34:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --red: #f52a65 → #b10042 (2.48:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --blue: #2e7de9 → #0054b4 (2.57:1 → 4.58:1 vs #c3cef0, floor 4.5) */
+/* repaired --accent: #2e7de9 → #0054b4 (2.57:1 → 4.58:1 vs #c3cef0, floor 4.5) */
+/* repaired --ink: #3760bf → #1c419d (3.74:1 → 5.85:1 vs #c3cef0, floor 5.8) */
+/* repaired --ink-mute: #848cb5 → #474d73 (2.1:1 → 5.2:1 vs #c3cef0, floor 5.1) */
+/* repaired --ink-dim: #6a708f → #515775 (3.1:1 → 4.51:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-keyword: #7847bd → #6e3cb1 (3.9:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-string: #587539 → #446024 (3.34:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-string-special: #118c74 → #006452 (2.67:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-function: #2e7de9 → #0054b4 (2.57:1 → 4.58:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-type: #8c6c3e → #725324 (3.1:1 → 4.5:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-number: #b15c00 → #894600 (3.05:1 → 4.56:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-constant: #b15c00 → #894600 (3.05:1 → 4.56:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-constant-builtin: #7847bd → #6e3cb1 (3.9:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-operator: #007197 → #005f7f (3.52:1 → 4.56:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-punctuation-special: #ff007c → #b00054 (2.42:1 → 4.51:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-property: #118c74 → #006452 (2.67:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-attribute: #8c6c3e → #725324 (3.1:1 → 4.5:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-label: #9854f1 → #762ac9 (2.75:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --syn-escape: #ff007c → #b00054 (2.42:1 → 4.51:1 vs #c3cef0, floor 4.5) */
+/* repaired --diff-add-fg: #587539 → #446024 (3.34:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --diff-del-fg: #f52a65 → #b10042 (2.48:1 → 4.55:1 vs #c3cef0, floor 4.5) */
+/* repaired --diff-mod-fg: #2e7de9 → #0054b4 (2.57:1 → 4.58:1 vs #c3cef0, floor 4.5) */
+/* repaired --prov-hue-0: #f52a65 → #e30557 (2.48:1 → 3.03:1 vs #c3cef0, floor 3) */
+/* repaired --prov-hue-1: #2e7de9 → #2070db (2.57:1 → 3.05:1 vs #c3cef0, floor 3) */
 /* repaired --prov-hue-6: #9854f1 → #914ce9 (2.75:1 → 3.04:1 vs #c3cef0, floor 3) */
-/* repaired --prov-hue-7: #118c74 → #00826b (2.66:1 → 3.04:1 vs #c3cef0, floor 3) */
+/* repaired --prov-hue-7: #118c74 → #00836c (2.67:1 → 3:1 vs #c3cef0, floor 3) */
 html:root[data-kbc-theme="tokyo-night-day"] {
   --accent: #0054b4;
   --accent-bg: #cbd0e3;
@@ -1377,7 +1412,7 @@ html:root[data-kbc-theme="tokyo-night-day"] {
   --accent-fg: #e9e9ec;
   --accent-fill: #004a9e;
   --accent-fill-fg: #ffffff;
-  --accent-soft: #003f8c;
+  --accent-soft: #003f8b;
   --age-band-0: #bdc4df;
   --age-band-1: #c0c6e0;
   --age-band-2: #c3c9e1;
@@ -1415,10 +1450,12 @@ html:root[data-kbc-theme="tokyo-night-day"] {
   --hl-high: #a8aecb;
   --hl-low: #c4c8da;
   --hl-med: #b7c1e3;
-  --ink: #254ba9;
-  --ink-dim: #6c7190;
-  --ink-faint: #8e93ac;
-  --ink-mute: #50567c;
+  --hue-ink-max: 0.42;
+  --hue-ink-min: 0;
+  --ink: #1c419d;
+  --ink-dim: #515775;
+  --ink-faint: #888da6;
+  --ink-mute: #474d73;
   --intent-flag-bg: #b10042;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #e30557;
@@ -1428,7 +1465,7 @@ html:root[data-kbc-theme="tokyo-night-day"] {
   --prov-hue-4: #b15c00;
   --prov-hue-5: #007197;
   --prov-hue-6: #914ce9;
-  --prov-hue-7: #00826b;
+  --prov-hue-7: #00836c;
   --red: #b10042;
   --rule: #c4c8da;
   --rule-hi: #b7c1e3;
@@ -1438,35 +1475,35 @@ html:root[data-kbc-theme="tokyo-night-day"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #725324;
-  --syn-comment: #50567c;
+  --syn-comment: #474d73;
   --syn-constant: #894600;
   --syn-constant-builtin: #6e3cb1;
-  --syn-escape: #ae0053;
+  --syn-escape: #b00054;
   --syn-function: #0054b4;
   --syn-keyword: #6e3cb1;
   --syn-label: #762ac9;
   --syn-number: #894600;
   --syn-operator: #005f7f;
-  --syn-other: #50567c;
+  --syn-other: #474d73;
   --syn-property: #006452;
-  --syn-punctuation: #50567c;
-  --syn-punctuation-special: #ae0053;
+  --syn-punctuation: #474d73;
+  --syn-punctuation-special: #b00054;
   --syn-string: #446024;
   --syn-string-special: #006452;
   --syn-type: #725324;
-  --syn-variable: #254ba9;
+  --syn-variable: #1c419d;
   --trust-hue: #0054b4;
   --warn: #725324;
 }
 
 /* Tokyo Night — dark · MIT · https://github.com/folke/tokyonight.nvim */
 /* Verbatim upstream Tokyo Night (night) values: bg, bg_float #1f2335, bg_dark, bg_highlight, fg_gutter, terminal_black, dark3, comment, fg and the named accents (purple=violet, magenta, magenta2=pink, teal); `subtle` is the vendor comment #565f89, a known low-contrast tone on this background. */
-/* repaired --ink-mute: #565f89 → #858fbc (2.32:1 → 4.56:1 vs #24293d, floor 4.5) */
-/* repaired --ink-dim: #686f93 → #6b7296 (2.95:1 → 3.05:1 vs #24293d, floor 3) */
-/* repaired --syn-keyword: #9d7cd8 → #a180dc (4.31:1 → 4.52:1 vs #24293d, floor 4.5) */
-/* repaired --syn-constant-builtin: #9d7cd8 → #a180dc (4.31:1 → 4.52:1 vs #24293d, floor 4.5) */
-/* repaired --syn-punctuation-special: #ff007c → #ff4b8b (3.79:1 → 4.54:1 vs #24293d, floor 4.5) */
-/* repaired --syn-escape: #ff007c → #ff4b8b (3.79:1 → 4.54:1 vs #24293d, floor 4.5) */
+/* repaired --ink-mute: #565f89 → #8f99c7 (2.33:1 → 5.17:1 vs #24293d, floor 5.1) */
+/* repaired --ink-dim: #70769b → #898fb5 (3.26:1 → 4.56:1 vs #24293d, floor 4.5) */
+/* repaired --syn-keyword: #9d7cd8 → #a180dc (4.32:1 → 4.55:1 vs #24293d, floor 4.5) */
+/* repaired --syn-constant-builtin: #9d7cd8 → #a180dc (4.32:1 → 4.55:1 vs #24293d, floor 4.5) */
+/* repaired --syn-punctuation-special: #ff007c → #ff4b8b (3.8:1 → 4.54:1 vs #24293d, floor 4.5) */
+/* repaired --syn-escape: #ff007c → #ff4b8b (3.8:1 → 4.54:1 vs #24293d, floor 4.5) */
 html:root[data-kbc-theme="tokyo-night"] {
   --accent: #7aa2f7;
   --accent-bg: #26283b;
@@ -1512,10 +1549,12 @@ html:root[data-kbc-theme="tokyo-night"] {
   --hl-high: #414868;
   --hl-low: #292e42;
   --hl-med: #3b4261;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.69;
   --ink: #c0caf5;
-  --ink-dim: #6b7296;
-  --ink-faint: #525774;
-  --ink-mute: #858fbc;
+  --ink-dim: #898fb5;
+  --ink-faint: #575c79;
+  --ink-mute: #8f99c7;
   --intent-flag-bg: #f7768e;
   --intent-flag-fg: #000000;
   --prov-hue-0: #f7768e;
@@ -1535,7 +1574,7 @@ html:root[data-kbc-theme="tokyo-night"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #e0af68;
-  --syn-comment: #858fbc;
+  --syn-comment: #8f99c7;
   --syn-constant: #ff9e64;
   --syn-constant-builtin: #a180dc;
   --syn-escape: #ff4b8b;
@@ -1544,9 +1583,9 @@ html:root[data-kbc-theme="tokyo-night"] {
   --syn-label: #bb9af7;
   --syn-number: #ff9e64;
   --syn-operator: #7dcfff;
-  --syn-other: #858fbc;
+  --syn-other: #8f99c7;
   --syn-property: #1abc9c;
-  --syn-punctuation: #858fbc;
+  --syn-punctuation: #8f99c7;
   --syn-punctuation-special: #ff4b8b;
   --syn-string: #9ece6a;
   --syn-string-special: #1abc9c;
@@ -1558,37 +1597,37 @@ html:root[data-kbc-theme="tokyo-night"] {
 
 /* Everforest Light (medium) — light · MIT · https://github.com/sainnhe/everforest */
 /* Verbatim Everforest light-medium values (bg0-bg5, bg_dim, grey1/grey2, fg and the seven named accents); Everforest ships one purple and one aqua, so violet/magenta/pink all map to purple and teal to aqua, `subtle` uses grey2 because the vendor comment grey1 is too faint (kept in `muted`), and `scrim` is the family's darkest tone (dark bg_dim). */
-/* repaired --warn: #dfa000 → #8b6200 (1.91:1 → 4.53:1 vs #efebd4, floor 4.5) */
+/* repaired --warn: #dfa000 → #8b6200 (1.91:1 → 4.55:1 vs #efebd4, floor 4.5) */
 /* repaired --green: #8da101 → #627100 (2.42:1 → 4.51:1 vs #efebd4, floor 4.5) */
-/* repaired --red: #f85552 → #cb252d (2.73:1 → 4.55:1 vs #efebd4, floor 4.5) */
-/* repaired --blue: #3a94c5 → #0171a0 (2.81:1 → 4.54:1 vs #efebd4, floor 4.5) */
-/* repaired --ink: #5c6a72 → #536169 (3.96:1 → 4.54:1 vs #d5ddbd, floor 4.5) */
-/* repaired --ink-mute: #829181 → #5f6e5e (2.77:1 → 4.53:1 vs #efebd4, floor 4.5) */
-/* repaired --ink-dim: #848e7c → #808977 (2.85:1 → 3.04:1 vs #efebd4, floor 3) */
+/* repaired --red: #f85552 → #cb252d (2.73:1 → 4.56:1 vs #efebd4, floor 4.5) */
+/* repaired --blue: #3a94c5 → #0171a0 (2.81:1 → 4.52:1 vs #efebd4, floor 4.5) */
 /* repaired --accent: #8da101 → #627100 (2.42:1 → 4.51:1 vs #efebd4, floor 4.5) */
+/* repaired --ink: #5c6a72 → #49575f (4.39:1 → 5.87:1 vs #ece4c9, floor 5.8) */
+/* repaired --ink-mute: #829181 → #536152 (2.61:1 → 5.16:1 vs #ece4c9, floor 5.1) */
+/* repaired --ink-dim: #7b8472 → #5f6857 (3.07:1 → 4.58:1 vs #ece4c9, floor 4.5) */
 /* repaired --syn-keyword: #df69ba → #af3d8e (2.55:1 → 4.51:1 vs #efebd4, floor 4.5) */
 /* repaired --syn-string: #8da101 → #627100 (2.42:1 → 4.51:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-string-special: #35a77c → #007955 (2.51:1 → 4.54:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-function: #3a94c5 → #0171a0 (2.81:1 → 4.54:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-type: #dfa000 → #8b6200 (1.91:1 → 4.53:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-number: #f57d26 → #aa4f00 (2.23:1 → 4.55:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-constant: #f57d26 → #aa4f00 (2.23:1 → 4.55:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-string-special: #35a77c → #007955 (2.51:1 → 4.53:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-function: #3a94c5 → #0171a0 (2.81:1 → 4.52:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-type: #dfa000 → #8b6200 (1.91:1 → 4.55:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-number: #f57d26 → #aa4f00 (2.23:1 → 4.57:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-constant: #f57d26 → #aa4f00 (2.23:1 → 4.57:1 vs #efebd4, floor 4.5) */
 /* repaired --syn-constant-builtin: #df69ba → #af3d8e (2.55:1 → 4.51:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-operator: #35a77c → #007955 (2.51:1 → 4.54:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-operator: #35a77c → #007955 (2.51:1 → 4.53:1 vs #efebd4, floor 4.5) */
 /* repaired --syn-punctuation-special: #df69ba → #af3d8e (2.55:1 → 4.51:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-property: #35a77c → #007955 (2.51:1 → 4.54:1 vs #efebd4, floor 4.5) */
-/* repaired --syn-attribute: #dfa000 → #8b6200 (1.91:1 → 4.53:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-property: #35a77c → #007955 (2.51:1 → 4.53:1 vs #efebd4, floor 4.5) */
+/* repaired --syn-attribute: #dfa000 → #8b6200 (1.91:1 → 4.55:1 vs #efebd4, floor 4.5) */
 /* repaired --syn-label: #df69ba → #af3d8e (2.55:1 → 4.51:1 vs #efebd4, floor 4.5) */
 /* repaired --syn-escape: #df69ba → #af3d8e (2.55:1 → 4.51:1 vs #efebd4, floor 4.5) */
 /* repaired --diff-add-fg: #8da101 → #627100 (2.42:1 → 4.51:1 vs #efebd4, floor 4.5) */
-/* repaired --diff-del-fg: #f85552 → #cb252d (2.73:1 → 4.55:1 vs #efebd4, floor 4.5) */
-/* repaired --diff-mod-fg: #3a94c5 → #0171a0 (2.81:1 → 4.54:1 vs #efebd4, floor 4.5) */
+/* repaired --diff-del-fg: #f85552 → #cb252d (2.73:1 → 4.56:1 vs #efebd4, floor 4.5) */
+/* repaired --diff-mod-fg: #3a94c5 → #0171a0 (2.81:1 → 4.52:1 vs #efebd4, floor 4.5) */
 /* repaired --prov-hue-0: #f85552 → #ef4d4b (2.73:1 → 3:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-1: #f57d26 → #d66600 (2.23:1 → 3.04:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-2: #dfa000 → #b07e00 (1.91:1 → 3:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-3: #8da101 → #7d8f00 (2.42:1 → 3.02:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-4: #35a77c → #1f986e (2.51:1 → 3.03:1 vs #efebd4, floor 3) */
-/* repaired --prov-hue-5: #3a94c5 → #338ebe (2.81:1 → 3.05:1 vs #efebd4, floor 3) */
+/* repaired --prov-hue-5: #3a94c5 → #338ebe (2.81:1 → 3.04:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-6: #df69ba → #d05bac (2.55:1 → 3.03:1 vs #efebd4, floor 3) */
 /* repaired --prov-hue-7: #9786f2 → #8977e2 (2.5:1 → 3.02:1 vs #efebd4, floor 3) */
 html:root[data-kbc-theme="everforest-light"] {
@@ -1604,10 +1643,10 @@ html:root[data-kbc-theme="everforest-light"] {
   --age-band-2: #dce1c3;
   --age-band-3: #dfe3c5;
   --age-band-4: #e3e5c8;
-  --age-band-5: #e6e6cb;
+  --age-band-5: #e6e7cb;
   --age-band-6: #e9e8ce;
   --age-band-7: #edead1;
-  --age-band-8: #f0ecd4;
+  --age-band-8: #f0edd4;
   --age-band-9: #f3efd7;
   --age-tint: 16%;
   --backdrop: rgba(35, 42, 46, 0.4);
@@ -1636,10 +1675,12 @@ html:root[data-kbc-theme="everforest-light"] {
   --hl-high: #bdc3af;
   --hl-low: #e6e2cc;
   --hl-med: #e0dcc7;
-  --ink: #536169;
-  --ink-dim: #808977;
-  --ink-faint: #a3a995;
-  --ink-mute: #5f6e5e;
+  --hue-ink-max: 0.48;
+  --hue-ink-min: 0;
+  --ink: #49575f;
+  --ink-dim: #5f6857;
+  --ink-faint: #9ca18e;
+  --ink-mute: #536152;
   --intent-flag-bg: #cb252d;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #ef4d4b;
@@ -1659,7 +1700,7 @@ html:root[data-kbc-theme="everforest-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #8b6200;
-  --syn-comment: #5f6e5e;
+  --syn-comment: #536152;
   --syn-constant: #aa4f00;
   --syn-constant-builtin: #af3d8e;
   --syn-escape: #af3d8e;
@@ -1668,31 +1709,32 @@ html:root[data-kbc-theme="everforest-light"] {
   --syn-label: #af3d8e;
   --syn-number: #aa4f00;
   --syn-operator: #007955;
-  --syn-other: #5f6e5e;
+  --syn-other: #536152;
   --syn-property: #007955;
-  --syn-punctuation: #5f6e5e;
+  --syn-punctuation: #536152;
   --syn-punctuation-special: #af3d8e;
   --syn-string: #627100;
   --syn-string-special: #007955;
   --syn-type: #8b6200;
-  --syn-variable: #536169;
+  --syn-variable: #49575f;
   --trust-hue: #627100;
   --warn: #8b6200;
 }
 
 /* Everforest Dark (medium) — dark · MIT · https://github.com/sainnhe/everforest */
 /* Verbatim Everforest dark-medium values (bg_dim, bg0-bg4, grey0/grey1, fg and the seven named accents, aqua=cyan); the family has a single purple and a single aqua, so violet/magenta/pink all map to purple and teal reuses aqua, and `subtle` is the vendor comment grey1. */
-/* repaired --red: #e67e80 → #fc9293 (3.58:1 → 4.52:1 vs #3a454a, floor 4.5) */
-/* repaired --ink-mute: #859289 → #a6b3aa (3.02:1 → 4.52:1 vs #3a454a, floor 4.5) */
-/* repaired --accent-fill: #788a5c → #6a7c4e (3.75:1 → 4.56:1 vs #ffffff, floor 4.5) */
-/* repaired --syn-keyword: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-number: #e69875 → #eb9d7a (4.25:1 → 4.51:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-constant: #e69875 → #eb9d7a (4.25:1 → 4.51:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-constant-builtin: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-punctuation-special: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-label: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
-/* repaired --syn-escape: #d699b6 → #dd9fbc (4.24:1 → 4.56:1 vs #3a454a, floor 4.5) */
-/* repaired --diff-del-fg: #e67e80 → #fc9293 (3.58:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --red: #e67e80 → #fc9293 (3.6:1 → 4.54:1 vs #3a454a, floor 4.5) */
+/* repaired --ink-mute: #859289 → #b0beb4 (3.04:1 → 5.1:1 vs #3a454a, floor 5.1) */
+/* repaired --ink-dim: #8a9a95 → #a2b3ae (3.35:1 → 4.5:1 vs #3a454a, floor 4.5) */
+/* repaired --accent-fill: #788a5c → #6a7c4e (3.76:1 → 4.56:1 vs #ffffff, floor 4.5) */
+/* repaired --syn-keyword: #d699b6 → #db9ebb (4.27:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-number: #e69875 → #eb9d7a (4.28:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-constant: #e69875 → #eb9d7a (4.28:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-constant-builtin: #d699b6 → #db9ebb (4.27:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-punctuation-special: #d699b6 → #db9ebb (4.27:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-label: #d699b6 → #db9ebb (4.27:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --syn-escape: #d699b6 → #db9ebb (4.27:1 → 4.52:1 vs #3a454a, floor 4.5) */
+/* repaired --diff-del-fg: #e67e80 → #fc9293 (3.6:1 → 4.54:1 vs #3a454a, floor 4.5) */
 html:root[data-kbc-theme="everforest-dark"] {
   --accent: #a7c080;
   --accent-bg: #34454c;
@@ -1738,10 +1780,12 @@ html:root[data-kbc-theme="everforest-dark"] {
   --hl-high: #4f585e;
   --hl-low: #3d484d;
   --hl-med: #475258;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.81;
   --ink: #d3c6aa;
-  --ink-dim: #83928e;
-  --ink-faint: #697878;
-  --ink-mute: #a6b3aa;
+  --ink-dim: #a2b3ae;
+  --ink-faint: #6e7e7d;
+  --ink-mute: #b0beb4;
   --intent-flag-bg: #fc9293;
   --intent-flag-fg: #000000;
   --prov-hue-0: #e67e80;
@@ -1761,19 +1805,19 @@ html:root[data-kbc-theme="everforest-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #dbbc7f;
-  --syn-comment: #a6b3aa;
+  --syn-comment: #b0beb4;
   --syn-constant: #eb9d7a;
-  --syn-constant-builtin: #dd9fbc;
-  --syn-escape: #dd9fbc;
+  --syn-constant-builtin: #db9ebb;
+  --syn-escape: #db9ebb;
   --syn-function: #7fbbb3;
-  --syn-keyword: #dd9fbc;
-  --syn-label: #dd9fbc;
+  --syn-keyword: #db9ebb;
+  --syn-label: #db9ebb;
   --syn-number: #eb9d7a;
   --syn-operator: #83c092;
-  --syn-other: #a6b3aa;
+  --syn-other: #b0beb4;
   --syn-property: #83c092;
-  --syn-punctuation: #a6b3aa;
-  --syn-punctuation-special: #dd9fbc;
+  --syn-punctuation: #b0beb4;
+  --syn-punctuation-special: #db9ebb;
   --syn-string: #a7c080;
   --syn-string-special: #83c092;
   --syn-type: #dbbc7f;
@@ -1784,25 +1828,25 @@ html:root[data-kbc-theme="everforest-dark"] {
 
 /* Gruvbox Light (medium) — light · MIT · https://github.com/morhetz/gruvbox */
 /* Verbatim Gruvbox light values (bg0, bg0_h, bg0_s, bg1-bg4, fg1 and the faded accent set, plus neutral aqua/purple for teal and magenta); `subtle` is the vendor comment grey #7c6f64, a known low-contrast tone, pink reuses neutral purple because Gruvbox has no pink, and `scrim` is the family's darkest tone bg0_h dark. */
-/* repaired --warn: #b57614 → #885600 (2.76:1 → 4.54:1 vs #ebdbb2, floor 4.5) */
-/* repaired --green: #79740e → #686400 (3.56:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
-/* repaired --ink-mute: #7c6f64 → #6c5f54 (3.56:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
-/* repaired --ink-dim: #8f806f → #897a69 (2.79:1 → 3.03:1 vs #ebdbb2, floor 3) */
-/* repaired --accent: #b57614 → #885600 (2.76:1 → 4.54:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-string: #79740e → #686400 (3.56:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-string-special: #689d6a → #386c3b (2.32:1 → 4.57:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-type: #b57614 → #885600 (2.76:1 → 4.54:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-number: #af3a03 → #ae3901 (4.48:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-constant: #af3a03 → #ae3901 (4.48:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-operator: #427b58 → #336c4a (3.66:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-punctuation-special: #b16286 → #93476b (3.1:1 → 4.57:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-property: #689d6a → #386c3b (2.32:1 → 4.57:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-attribute: #b57614 → #885600 (2.76:1 → 4.54:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-label: #b16286 → #93476b (3.1:1 → 4.57:1 vs #ebdbb2, floor 4.5) */
-/* repaired --syn-escape: #b16286 → #93476b (3.1:1 → 4.57:1 vs #ebdbb2, floor 4.5) */
-/* repaired --diff-add-fg: #79740e → #686400 (3.56:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
-/* repaired --prov-hue-1: #689d6a → #548856 (2.32:1 → 3.05:1 vs #ebdbb2, floor 3) */
-/* repaired --prov-hue-4: #b57614 → #ad6f02 (2.76:1 → 3.05:1 vs #ebdbb2, floor 3) */
+/* repaired --warn: #b57614 → #885600 (2.75:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --green: #79740e → #676200 (3.55:1 → 4.61:1 vs #ebdbb2, floor 4.5) */
+/* repaired --accent: #b57614 → #885600 (2.75:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --ink-mute: #7c6f64 → #63564c (3.55:1 → 5.16:1 vs #ebdbb2, floor 5.1) */
+/* repaired --ink-dim: #897968 → #6d5d4d (3.06:1 → 4.61:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-string: #79740e → #676200 (3.55:1 → 4.61:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-string-special: #689d6a → #386c3b (2.31:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-type: #b57614 → #885600 (2.75:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-number: #af3a03 → #ae3901 (4.46:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-constant: #af3a03 → #ae3901 (4.46:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-operator: #427b58 → #336c4a (3.64:1 → 4.52:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-punctuation-special: #b16286 → #93476b (3.09:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-property: #689d6a → #386c3b (2.31:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-attribute: #b57614 → #885600 (2.75:1 → 4.53:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-label: #b16286 → #93476b (3.09:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
+/* repaired --syn-escape: #b16286 → #93476b (3.09:1 → 4.56:1 vs #ebdbb2, floor 4.5) */
+/* repaired --diff-add-fg: #79740e → #676200 (3.55:1 → 4.61:1 vs #ebdbb2, floor 4.5) */
+/* repaired --prov-hue-1: #689d6a → #558957 (2.31:1 → 3:1 vs #ebdbb2, floor 3) */
+/* repaired --prov-hue-4: #b57614 → #ad6f02 (2.75:1 → 3.03:1 vs #ebdbb2, floor 3) */
 html:root[data-kbc-theme="gruvbox-light"] {
   --accent: #885600;
   --accent-bg: #ecdeb0;
@@ -1832,7 +1876,7 @@ html:root[data-kbc-theme="gruvbox-light"] {
   --diff-add: #79740e;
   --diff-add-bg: #eee4b6;
   --diff-add-bg-strong: #ded4a1;
-  --diff-add-fg: #686400;
+  --diff-add-fg: #676200;
   --diff-add-gutter: #cec58c;
   --diff-del: #9d0006;
   --diff-del-bg: #f1deac;
@@ -1844,23 +1888,25 @@ html:root[data-kbc-theme="gruvbox-light"] {
   --diff-mod-bg-strong: #c6d4a8;
   --diff-mod-fg: #076678;
   --diff-mod-gutter: #a8c59c;
-  --green: #686400;
+  --green: #676200;
   --hl-high: #bdae93;
   --hl-low: #ebdbb2;
   --hl-med: #d5c4a1;
+  --hue-ink-max: 0.46;
+  --hue-ink-min: 0;
   --ink: #3c3836;
-  --ink-dim: #897a69;
-  --ink-faint: #ac9d85;
-  --ink-mute: #6c5f54;
+  --ink-dim: #6d5d4d;
+  --ink-faint: #a79780;
+  --ink-mute: #63564c;
   --intent-flag-bg: #9d0006;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #9d0006;
-  --prov-hue-1: #548856;
+  --prov-hue-1: #558957;
   --prov-hue-2: #076678;
   --prov-hue-3: #b16286;
   --prov-hue-4: #ad6f02;
   --prov-hue-5: #8f3f71;
-  --prov-hue-6: #407956;
+  --prov-hue-6: #427b58;
   --prov-hue-7: #79740e;
   --red: #9d0006;
   --rule: #ebdbb2;
@@ -1871,7 +1917,7 @@ html:root[data-kbc-theme="gruvbox-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #885600;
-  --syn-comment: #6c5f54;
+  --syn-comment: #63564c;
   --syn-constant: #ae3901;
   --syn-constant-builtin: #8f3f71;
   --syn-escape: #93476b;
@@ -1880,11 +1926,11 @@ html:root[data-kbc-theme="gruvbox-light"] {
   --syn-label: #93476b;
   --syn-number: #ae3901;
   --syn-operator: #336c4a;
-  --syn-other: #6c5f54;
+  --syn-other: #63564c;
   --syn-property: #386c3b;
-  --syn-punctuation: #6c5f54;
+  --syn-punctuation: #63564c;
   --syn-punctuation-special: #93476b;
-  --syn-string: #686400;
+  --syn-string: #676200;
   --syn-string-special: #386c3b;
   --syn-type: #885600;
   --syn-variable: #3c3836;
@@ -1894,20 +1940,21 @@ html:root[data-kbc-theme="gruvbox-light"] {
 
 /* Gruvbox Dark (medium) — dark · MIT · https://github.com/morhetz/gruvbox */
 /* Verbatim Gruvbox dark values (bg0_h, bg0, bg1-bg4, gray, fg1 and the bright accent set, with neutral purple/aqua for magenta and teal); `subtle` is the vendor comment gray #928374, the family's known low-contrast comment colour, and pink reuses bright purple since Gruvbox names no pink. */
-/* repaired --red: #fb4934 → #ff7561 (3.47:1 → 4.53:1 vs #3a3634, floor 4.5) */
-/* repaired --blue: #83a598 → #85a79a (4.43:1 → 4.56:1 vs #3a3634, floor 4.5) */
-/* repaired --ink-mute: #928374 → #ad9e8e (3.25:1 → 4.56:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-keyword: #d3869b → #d78a9f (4.35:1 → 4.55:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-string-special: #689d6a → #76ac78 (3.76:1 → 4.51:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-function: #83a598 → #85a79a (4.43:1 → 4.56:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-constant-builtin: #d3869b → #d78a9f (4.35:1 → 4.55:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-punctuation-special: #d3869b → #d78a9f (4.35:1 → 4.55:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-property: #689d6a → #76ac78 (3.76:1 → 4.51:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-label: #b16286 → #d986ab (2.82:1 → 4.51:1 vs #3a3634, floor 4.5) */
-/* repaired --syn-escape: #d3869b → #d78a9f (4.35:1 → 4.55:1 vs #3a3634, floor 4.5) */
-/* repaired --diff-del-fg: #fb4934 → #ff7561 (3.47:1 → 4.53:1 vs #3a3634, floor 4.5) */
-/* repaired --diff-mod-fg: #83a598 → #85a79a (4.43:1 → 4.56:1 vs #3a3634, floor 4.5) */
-/* repaired --prov-hue-2: #b16286 → #b6678b (2.82:1 → 3.01:1 vs #3a3634, floor 3) */
+/* repaired --red: #fb4934 → #ff7561 (3.46:1 → 4.51:1 vs #3c3632, floor 4.5) */
+/* repaired --blue: #83a598 → #85a79a (4.42:1 → 4.53:1 vs #3c3632, floor 4.5) */
+/* repaired --ink-mute: #928374 → #baaa9a (3.16:1 → 5.14:1 vs #3e382e, floor 5.1) */
+/* repaired --ink-dim: #92877b → #aca194 (3.3:1 → 4.57:1 vs #3e382e, floor 4.5) */
+/* repaired --syn-keyword: #d3869b → #d78a9f (4.33:1 → 4.54:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-string-special: #689d6a → #78ad79 (3.75:1 → 4.56:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-function: #83a598 → #85a79a (4.42:1 → 4.53:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-constant-builtin: #d3869b → #d78a9f (4.33:1 → 4.54:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-punctuation-special: #d3869b → #d78a9f (4.33:1 → 4.54:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-property: #689d6a → #78ad79 (3.75:1 → 4.56:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-label: #b16286 → #d986ab (2.81:1 → 4.5:1 vs #3c3632, floor 4.5) */
+/* repaired --syn-escape: #d3869b → #d78a9f (4.33:1 → 4.54:1 vs #3c3632, floor 4.5) */
+/* repaired --diff-del-fg: #fb4934 → #ff7561 (3.46:1 → 4.51:1 vs #3c3632, floor 4.5) */
+/* repaired --diff-mod-fg: #83a598 → #85a79a (4.42:1 → 4.53:1 vs #3c3632, floor 4.5) */
+/* repaired --prov-hue-2: #b16286 → #b6678b (2.81:1 → 3:1 vs #3c3632, floor 3) */
 html:root[data-kbc-theme="gruvbox-dark"] {
   --accent: #fabd2f;
   --accent-bg: #3e382e;
@@ -1953,10 +2000,12 @@ html:root[data-kbc-theme="gruvbox-dark"] {
   --hl-high: #665c54;
   --hl-low: #3c3836;
   --hl-med: #504945;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.74;
   --ink: #ebdbb2;
-  --ink-dim: #897e73;
-  --ink-faint: #6d665e;
-  --ink-mute: #ad9e8e;
+  --ink-dim: #aca194;
+  --ink-faint: #746c64;
+  --ink-mute: #baaa9a;
   --intent-flag-bg: #ff7561;
   --intent-flag-fg: #000000;
   --prov-hue-0: #fb4934;
@@ -1976,7 +2025,7 @@ html:root[data-kbc-theme="gruvbox-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #fabd2f;
-  --syn-comment: #ad9e8e;
+  --syn-comment: #baaa9a;
   --syn-constant: #fe8019;
   --syn-constant-builtin: #d78a9f;
   --syn-escape: #d78a9f;
@@ -1985,12 +2034,12 @@ html:root[data-kbc-theme="gruvbox-dark"] {
   --syn-label: #d986ab;
   --syn-number: #fe8019;
   --syn-operator: #8ec07c;
-  --syn-other: #ad9e8e;
-  --syn-property: #76ac78;
-  --syn-punctuation: #ad9e8e;
+  --syn-other: #baaa9a;
+  --syn-property: #78ad79;
+  --syn-punctuation: #baaa9a;
   --syn-punctuation-special: #d78a9f;
   --syn-string: #b8bb26;
-  --syn-string-special: #76ac78;
+  --syn-string-special: #78ad79;
   --syn-type: #fabd2f;
   --syn-variable: #ebdbb2;
   --trust-hue: #fabd2f;
@@ -1999,24 +2048,25 @@ html:root[data-kbc-theme="gruvbox-dark"] {
 
 /* Nord Light — light · MIT · https://www.nordtheme.com/docs/colors-and-palettes */
 /* Nord publishes no light variant, so this is constructed: surfaces are verbatim Snow Storm (nord6/nord5/nord4) and ink is verbatim Polar Night (nord0 for text, nord3 for the comment `subtle`), while highlightMed/High, muted and all ten accents are chosen — the Frost/Aurora hues darkened along their own hue until they read as text on a near-white background. */
-/* repaired --warn: #8a6d2f → #7a5e1e (3.61:1 → 4.5:1 vs #d8dee9, floor 4.5) */
-/* repaired --green: #5a7247 → #51693e (3.95:1 → 4.53:1 vs #d8dee9, floor 4.5) */
-/* repaired --blue: #46658c → #45648b (4.44:1 → 4.52:1 vs #d8dee9, floor 4.5) */
-/* repaired --accent: #46658c → #45648b (4.44:1 → 4.52:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-string: #5a7247 → #51693e (3.95:1 → 4.53:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-string-special: #3f6f6b → #3a6a66 (4.2:1 → 4.5:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-function: #46658c → #45648b (4.44:1 → 4.52:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-type: #8a6d2f → #7a5e1e (3.61:1 → 4.5:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-number: #a35c38 → #954f2b (3.75:1 → 4.52:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-constant: #a35c38 → #954f2b (3.75:1 → 4.52:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-operator: #3d6b78 → #3b6976 (4.35:1 → 4.5:1 vs #d8dee9, floor 4.5) */
+/* repaired --warn: #8a6d2f → #7a5e1e (3.61:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --green: #5a7247 → #51693e (3.95:1 → 4.52:1 vs #d8dee9, floor 4.5) */
+/* repaired --blue: #46658c → #45648b (4.44:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --accent: #46658c → #45648b (4.44:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --ink-dim: #717a8b → #596272 (3.17:1 → 4.51:1 vs #d7dde7, floor 4.5) */
+/* repaired --syn-string: #5a7247 → #51693e (3.95:1 → 4.52:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-string-special: #3f6f6b → #3a6a66 (4.2:1 → 4.53:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-function: #46658c → #45648b (4.44:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-type: #8a6d2f → #7a5e1e (3.61:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-number: #a35c38 → #954f2b (3.75:1 → 4.53:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-constant: #a35c38 → #954f2b (3.75:1 → 4.53:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-operator: #3d6b78 → #3a6874 (4.35:1 → 4.56:1 vs #d8dee9, floor 4.5) */
 /* repaired --syn-punctuation-special: #a35b78 → #914b68 (3.59:1 → 4.56:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-property: #3f6f6b → #3a6a66 (4.2:1 → 4.5:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-attribute: #8a6d2f → #7a5e1e (3.61:1 → 4.5:1 vs #d8dee9, floor 4.5) */
-/* repaired --syn-label: #8f4f7d → #8b4c79 (4.34:1 → 4.57:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-property: #3f6f6b → #3a6a66 (4.2:1 → 4.53:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-attribute: #8a6d2f → #7a5e1e (3.61:1 → 4.51:1 vs #d8dee9, floor 4.5) */
+/* repaired --syn-label: #8f4f7d → #8b4c79 (4.34:1 → 4.56:1 vs #d8dee9, floor 4.5) */
 /* repaired --syn-escape: #a35b78 → #914b68 (3.59:1 → 4.56:1 vs #d8dee9, floor 4.5) */
-/* repaired --diff-add-fg: #5a7247 → #51693e (3.95:1 → 4.53:1 vs #d8dee9, floor 4.5) */
-/* repaired --diff-mod-fg: #46658c → #45648b (4.44:1 → 4.52:1 vs #d8dee9, floor 4.5) */
+/* repaired --diff-add-fg: #5a7247 → #51693e (3.95:1 → 4.52:1 vs #d8dee9, floor 4.5) */
+/* repaired --diff-mod-fg: #46658c → #45648b (4.44:1 → 4.51:1 vs #d8dee9, floor 4.5) */
 html:root[data-kbc-theme="nord-light"] {
   --accent: #45648b;
   --accent-bg: #d7dde7;
@@ -2062,8 +2112,10 @@ html:root[data-kbc-theme="nord-light"] {
   --hl-high: #aab3c2;
   --hl-low: #d8dee9;
   --hl-med: #c2cad8;
+  --hue-ink-max: 0.46;
+  --hue-ink-min: 0;
   --ink: #2e3440;
-  --ink-dim: #717a8b;
+  --ink-dim: #596272;
   --ink-faint: #9098a6;
   --ink-mute: #4c566a;
   --intent-flag-bg: #a13d47;
@@ -2093,7 +2145,7 @@ html:root[data-kbc-theme="nord-light"] {
   --syn-keyword: #7b5675;
   --syn-label: #8b4c79;
   --syn-number: #954f2b;
-  --syn-operator: #3b6976;
+  --syn-operator: #3a6874;
   --syn-other: #4c566a;
   --syn-property: #3a6a66;
   --syn-punctuation: #4c566a;
@@ -2108,21 +2160,22 @@ html:root[data-kbc-theme="nord-light"] {
 
 /* Nord — dark · MIT · https://www.nordtheme.com/docs/colors-and-palettes */
 /* Verbatim nord0-nord15 throughout (nord7 teal, nord8 cyan/accent, nord9 blue, nord11-15 Aurora); `subtle` is the vendor comment nord3 #4c566a, the family's notoriously low-contrast tone on nord0, `sunken` #292e39 is chosen (nord0 darkened) because nord0 is already the darkest published tone, and violet/magenta/pink all map to nord15, Nord's only purple. */
-/* repaired --red: #bf616a → #f7939b (2.41:1 → 4.51:1 vs #3b4455, floor 4.5) */
-/* repaired --blue: #81a1c1 → #93b4d4 (3.66:1 → 4.55:1 vs #3b4455, floor 4.5) */
-/* repaired --ink-mute: #4c566a → #a5b0c7 (1.33:1 → 4.52:1 vs #3b4455, floor 4.5) */
+/* repaired --red: #bf616a → #f8949c (2.39:1 → 4.53:1 vs #3b4455, floor 4.5) */
+/* repaired --blue: #81a1c1 → #93b4d4 (3.64:1 → 4.53:1 vs #3b4455, floor 4.5) */
+/* repaired --ink-mute: #4c566a → #b0bcd3 (1.33:1 → 5.12:1 vs #3b4455, floor 5.1) */
+/* repaired --ink-dim: #8d97ac → #a7b1c7 (3.34:1 → 4.55:1 vs #3b4455, floor 4.5) */
 /* repaired --accent-fill: #628a96 → #547c87 (3.75:1 → 4.56:1 vs #ffffff, floor 4.5) */
-/* repaired --syn-keyword: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-function: #81a1c1 → #93b4d4 (3.66:1 → 4.55:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-number: #d08770 → #e89d86 (3.46:1 → 4.51:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-constant: #d08770 → #e89d86 (3.46:1 → 4.51:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-constant-builtin: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-punctuation-special: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-label: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
-/* repaired --syn-escape: #b48ead → #cba4c4 (3.48:1 → 4.53:1 vs #3b4455, floor 4.5) */
-/* repaired --diff-del-fg: #bf616a → #f7939b (2.41:1 → 4.51:1 vs #3b4455, floor 4.5) */
-/* repaired --diff-mod-fg: #81a1c1 → #93b4d4 (3.66:1 → 4.55:1 vs #3b4455, floor 4.5) */
-/* repaired --prov-hue-0: #bf616a → #d2727a (2.41:1 → 3.01:1 vs #3b4455, floor 3) */
+/* repaired --syn-keyword: #b48ead → #cca5c5 (3.46:1 → 4.55:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-function: #81a1c1 → #93b4d4 (3.64:1 → 4.53:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-number: #d08770 → #ea9f87 (3.44:1 → 4.57:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-constant: #d08770 → #ea9f87 (3.44:1 → 4.57:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-constant-builtin: #b48ead → #cca5c5 (3.46:1 → 4.55:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-punctuation-special: #b48ead → #cca5c5 (3.46:1 → 4.55:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-label: #b48ead → #cca5c5 (3.46:1 → 4.55:1 vs #3b4455, floor 4.5) */
+/* repaired --syn-escape: #b48ead → #cca5c5 (3.46:1 → 4.55:1 vs #3b4455, floor 4.5) */
+/* repaired --diff-del-fg: #bf616a → #f8949c (2.39:1 → 4.53:1 vs #3b4455, floor 4.5) */
+/* repaired --diff-mod-fg: #81a1c1 → #93b4d4 (3.64:1 → 4.53:1 vs #3b4455, floor 4.5) */
+/* repaired --prov-hue-0: #bf616a → #d3737c (2.39:1 → 3.04:1 vs #3b4455, floor 3) */
 html:root[data-kbc-theme="nord"] {
   --accent: #88c0d0;
   --accent-bg: #394351;
@@ -2157,7 +2210,7 @@ html:root[data-kbc-theme="nord"] {
   --diff-del: #bf616a;
   --diff-del-bg: #363a4d;
   --diff-del-bg-strong: #43405b;
-  --diff-del-fg: #f7939b;
+  --diff-del-fg: #f8949c;
   --diff-del-gutter: #534667;
   --diff-mod: #81a1c1;
   --diff-mod-bg: #363e4c;
@@ -2168,13 +2221,15 @@ html:root[data-kbc-theme="nord"] {
   --hl-high: #4c566a;
   --hl-low: #3b4252;
   --hl-med: #434c5e;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.81;
   --ink: #d8dee9;
-  --ink-dim: #858fa3;
-  --ink-faint: #6c7587;
-  --ink-mute: #a5b0c7;
-  --intent-flag-bg: #f7939b;
+  --ink-dim: #a7b1c7;
+  --ink-faint: #727b8d;
+  --ink-mute: #b0bcd3;
+  --intent-flag-bg: #f8949c;
   --intent-flag-fg: #000000;
-  --prov-hue-0: #d2727a;
+  --prov-hue-0: #d3737c;
   --prov-hue-1: #d08770;
   --prov-hue-2: #ebcb8b;
   --prov-hue-3: #a3be8c;
@@ -2182,7 +2237,7 @@ html:root[data-kbc-theme="nord"] {
   --prov-hue-5: #81a1c1;
   --prov-hue-6: #b48ead;
   --prov-hue-7: #a0cecd;
-  --red: #f7939b;
+  --red: #f8949c;
   --rule: #3b4252;
   --rule-hi: #434c5e;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px rgba(0, 0, 0, 0.4);
@@ -2191,19 +2246,19 @@ html:root[data-kbc-theme="nord"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #ebcb8b;
-  --syn-comment: #a5b0c7;
-  --syn-constant: #e89d86;
-  --syn-constant-builtin: #cba4c4;
-  --syn-escape: #cba4c4;
+  --syn-comment: #b0bcd3;
+  --syn-constant: #ea9f87;
+  --syn-constant-builtin: #cca5c5;
+  --syn-escape: #cca5c5;
   --syn-function: #93b4d4;
-  --syn-keyword: #cba4c4;
-  --syn-label: #cba4c4;
-  --syn-number: #e89d86;
+  --syn-keyword: #cca5c5;
+  --syn-label: #cca5c5;
+  --syn-number: #ea9f87;
   --syn-operator: #88c0d0;
-  --syn-other: #a5b0c7;
+  --syn-other: #b0bcd3;
   --syn-property: #8fbcbb;
-  --syn-punctuation: #a5b0c7;
-  --syn-punctuation-special: #cba4c4;
+  --syn-punctuation: #b0bcd3;
+  --syn-punctuation-special: #cca5c5;
   --syn-string: #a3be8c;
   --syn-string-special: #8fbcbb;
   --syn-type: #ebcb8b;
@@ -2214,47 +2269,48 @@ html:root[data-kbc-theme="nord"] {
 
 /* Kanagawa Lotus — light · MIT · https://github.com/rebelot/kanagawa.nvim */
 /* Verbatim Kanagawa Lotus values (lotusWhite0-4, lotusViolet1/3/4, lotusGray2/3, lotusInk1, lotusRed, lotusOrange, lotusYellow, lotusGreen, lotusTeal1, lotusBlue4, lotusPink, lotusAqua); magenta reuses lotusViolet2 as the nearest named hue, and `scrim` is the family's darkest tone, Wave's sumiInk0. */
-/* repaired --warn: #77713f → #655f2d (3.44:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --green: #6f894e → #4c642a (2.7:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
-/* repaired --red: #c84053 → #af263f (3.36:1 → 4.57:1 vs #dfd8ae, floor 4.5) */
-/* repaired --blue: #4d699b → #425d8f (3.81:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --ink-mute: #716e61 → #605d50 (3.53:1 → 4.57:1 vs #dfd8ae, floor 4.5) */
-/* repaired --ink-dim: #827e6a → #7e7a65 (2.81:1 → 3:1 vs #dfd8ae, floor 3) */
-/* repaired --accent: #4d699b → #425d8f (3.81:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-string: #6f894e → #4c642a (2.7:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-string-special: #597b75 → #43645e (3.21:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-function: #4d699b → #425d8f (3.81:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-type: #77713f → #655f2d (3.44:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-number: #cc6d00 → #904b00 (2.52:1 → 4.55:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-constant: #cc6d00 → #904b00 (2.52:1 → 4.55:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-operator: #4e8ca2 → #25657a (2.59:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-punctuation-special: #b35b79 → #95405f (3.09:1 → 4.57:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-property: #597b75 → #43645e (3.21:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-attribute: #77713f → #655f2d (3.44:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-label: #766b90 → #63587c (3.39:1 → 4.54:1 vs #dfd8ae, floor 4.5) */
-/* repaired --syn-escape: #b35b79 → #95405f (3.09:1 → 4.57:1 vs #dfd8ae, floor 4.5) */
-/* repaired --diff-add-fg: #6f894e → #4c642a (2.7:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
-/* repaired --diff-del-fg: #c84053 → #af263f (3.36:1 → 4.57:1 vs #dfd8ae, floor 4.5) */
-/* repaired --diff-mod-fg: #4d699b → #425d8f (3.81:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
-/* repaired --prov-hue-1: #4e8ca2 → #438197 (2.59:1 → 3:1 vs #dfd8ae, floor 3) */
-/* repaired --prov-hue-4: #cc6d00 → #b96200 (2.52:1 → 3:1 vs #dfd8ae, floor 3) */
+/* repaired --warn: #77713f → #655f2d (3.45:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
+/* repaired --green: #6f894e → #4c642a (2.72:1 → 4.61:1 vs #dfd8ae, floor 4.5) */
+/* repaired --red: #c84053 → #b02840 (3.38:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --blue: #4d699b → #425d8f (3.82:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
+/* repaired --accent: #4d699b → #425d8f (3.82:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
+/* repaired --ink: #545464 → #4c4c5c (5.15:1 → 5.84:1 vs #dfd8ae, floor 5.8) */
+/* repaired --ink-mute: #716e61 → #59564a (3.55:1 → 5.1:1 vs #dfd8ae, floor 5.1) */
+/* repaired --ink-dim: #7d7965 → #615d4a (3.04:1 → 4.59:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-string: #6f894e → #4c642a (2.72:1 → 4.61:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-string-special: #597b75 → #43645e (3.23:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-function: #4d699b → #425d8f (3.82:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-type: #77713f → #655f2d (3.45:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-number: #cc6d00 → #914c00 (2.53:1 → 4.5:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-constant: #cc6d00 → #914c00 (2.53:1 → 4.5:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-operator: #4e8ca2 → #25657a (2.6:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-punctuation-special: #b35b79 → #964160 (3.11:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-property: #597b75 → #43645e (3.23:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-attribute: #77713f → #655f2d (3.45:1 → 4.51:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-label: #766b90 → #63587c (3.41:1 → 4.53:1 vs #dfd8ae, floor 4.5) */
+/* repaired --syn-escape: #b35b79 → #964160 (3.11:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --diff-add-fg: #6f894e → #4c642a (2.72:1 → 4.61:1 vs #dfd8ae, floor 4.5) */
+/* repaired --diff-del-fg: #c84053 → #b02840 (3.38:1 → 4.52:1 vs #dfd8ae, floor 4.5) */
+/* repaired --diff-mod-fg: #4d699b → #425d8f (3.82:1 → 4.56:1 vs #dfd8ae, floor 4.5) */
+/* repaired --prov-hue-1: #4e8ca2 → #438197 (2.6:1 → 3.02:1 vs #dfd8ae, floor 3) */
+/* repaired --prov-hue-4: #cc6d00 → #b96200 (2.53:1 → 3.03:1 vs #dfd8ae, floor 3) */
 html:root[data-kbc-theme="kanagawa-lotus"] {
   --accent: #425d8f;
   --accent-bg: #d1dfaf;
-  --accent-bor: #99c8a5;
+  --accent-bor: #98c8a5;
   --accent-fg: #f2ecbc;
   --accent-fill: #3a527e;
   --accent-fill-fg: #ffffff;
-  --accent-soft: #2d4776;
+  --accent-soft: #2d4677;
   --age-band-0: #bbd6aa;
-  --age-band-1: #bfd8ab;
-  --age-band-2: #c4daac;
+  --age-band-1: #bfd8aa;
+  --age-band-2: #c4daab;
   --age-band-3: #c8dcad;
   --age-band-4: #cdddae;
   --age-band-5: #d1dfaf;
   --age-band-6: #d6e1b0;
   --age-band-7: #dae3b2;
-  --age-band-8: #dfe4b4;
+  --age-band-8: #dfe4b3;
   --age-band-9: #e3e6b5;
   --age-tint: 16%;
   --backdrop: rgba(22, 22, 29, 0.4);
@@ -2272,7 +2328,7 @@ html:root[data-kbc-theme="kanagawa-lotus"] {
   --diff-del: #c84053;
   --diff-del-bg: #eedda6;
   --diff-del-bg-strong: #ebcb8e;
-  --diff-del-fg: #af263f;
+  --diff-del-fg: #b02840;
   --diff-del-gutter: #e9b777;
   --diff-mod: #4d699b;
   --diff-mod-bg: #d8e3b2;
@@ -2283,11 +2339,13 @@ html:root[data-kbc-theme="kanagawa-lotus"] {
   --hl-high: #a09cac;
   --hl-low: #dcd5ac;
   --hl-med: #d5cea3;
-  --ink: #545464;
-  --ink-dim: #7e7a65;
-  --ink-faint: #9f9a7f;
-  --ink-mute: #605d50;
-  --intent-flag-bg: #af263f;
+  --hue-ink-max: 0.45;
+  --hue-ink-min: 0;
+  --ink: #4c4c5c;
+  --ink-dim: #615d4a;
+  --ink-faint: #9b967b;
+  --ink-mute: #59564a;
+  --intent-flag-bg: #b02840;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #c84053;
   --prov-hue-1: #438197;
@@ -2297,7 +2355,7 @@ html:root[data-kbc-theme="kanagawa-lotus"] {
   --prov-hue-5: #766b90;
   --prov-hue-6: #597b75;
   --prov-hue-7: #b35b79;
-  --red: #af263f;
+  --red: #b02840;
   --rule: #dcd5ac;
   --rule-hi: #d5cea3;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 8px 24px rgba(0, 0, 0, 0.06);
@@ -2306,39 +2364,39 @@ html:root[data-kbc-theme="kanagawa-lotus"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #655f2d;
-  --syn-comment: #605d50;
-  --syn-constant: #904b00;
+  --syn-comment: #59564a;
+  --syn-constant: #914c00;
   --syn-constant-builtin: #624c83;
-  --syn-escape: #95405f;
+  --syn-escape: #964160;
   --syn-function: #425d8f;
   --syn-keyword: #624c83;
   --syn-label: #63587c;
-  --syn-number: #904b00;
+  --syn-number: #914c00;
   --syn-operator: #25657a;
-  --syn-other: #605d50;
+  --syn-other: #59564a;
   --syn-property: #43645e;
-  --syn-punctuation: #605d50;
-  --syn-punctuation-special: #95405f;
+  --syn-punctuation: #59564a;
+  --syn-punctuation-special: #964160;
   --syn-string: #4c642a;
   --syn-string-special: #43645e;
   --syn-type: #655f2d;
-  --syn-variable: #545464;
+  --syn-variable: #4c4c5c;
   --trust-hue: #425d8f;
   --warn: #655f2d;
 }
 
 /* Kanagawa Wave — dark · MIT · https://github.com/rebelot/kanagawa.nvim */
 /* Verbatim Kanagawa Wave values (sumiInk0/3/4/5/6, fujiGray, fujiWhite, autumnRed/autumnGreen, surimiOrange, carpYellow, springGreen, springBlue, crystalBlue, oniViolet, sakuraPink, waveRed, waveAqua2); `subtle` is the vendor comment fujiGray #727169, a known low-contrast tone on sumiInk3. */
-/* repaired --red: #c34043 → #f26b69 (2.67:1 → 4.55:1 vs #2d2d3c, floor 4.5) */
-/* repaired --ink-mute: #727169 → #97968d (2.76:1 → 4.55:1 vs #2d2d3c, floor 4.5) */
-/* repaired --ink-dim: #7c746e → #7d756f (2.95:1 → 3:1 vs #2d2d3c, floor 3) */
-/* repaired --syn-keyword: #957fb8 → #a18bc5 (3.88:1 → 4.53:1 vs #2d2d3c, floor 4.5) */
-/* repaired --syn-constant-builtin: #957fb8 → #a18bc5 (3.88:1 → 4.53:1 vs #2d2d3c, floor 4.5) */
-/* repaired --syn-punctuation-special: #e46876 → #eb6e7c (4.22:1 → 4.56:1 vs #2d2d3c, floor 4.5) */
-/* repaired --syn-escape: #e46876 → #eb6e7c (4.22:1 → 4.56:1 vs #2d2d3c, floor 4.5) */
-/* repaired --diff-add-fg: #76946a → #7f9e73 (4.01:1 → 4.54:1 vs #2d2d3c, floor 4.5) */
-/* repaired --diff-del-fg: #c34043 → #f26b69 (2.67:1 → 4.55:1 vs #2d2d3c, floor 4.5) */
-/* repaired --prov-hue-0: #c34043 → #cd494b (2.67:1 → 3:1 vs #2d2d3c, floor 3) */
+/* repaired --red: #c34043 → #f26b69 (2.66:1 → 4.56:1 vs #2d2d3c, floor 4.5) */
+/* repaired --ink-mute: #727169 → #a1a097 (2.76:1 → 5.15:1 vs #2d2d3c, floor 5.1) */
+/* repaired --ink-dim: #847b75 → #9d948e (3.27:1 → 4.55:1 vs #2d2d3c, floor 4.5) */
+/* repaired --syn-keyword: #957fb8 → #a18bc5 (3.87:1 → 4.52:1 vs #2d2d3c, floor 4.5) */
+/* repaired --syn-constant-builtin: #957fb8 → #a18bc5 (3.87:1 → 4.52:1 vs #2d2d3c, floor 4.5) */
+/* repaired --syn-punctuation-special: #e46876 → #eb6e7c (4.21:1 → 4.54:1 vs #2d2d3c, floor 4.5) */
+/* repaired --syn-escape: #e46876 → #eb6e7c (4.21:1 → 4.54:1 vs #2d2d3c, floor 4.5) */
+/* repaired --diff-add-fg: #76946a → #7f9e73 (4:1 → 4.54:1 vs #2d2d3c, floor 4.5) */
+/* repaired --diff-del-fg: #c34043 → #f26b69 (2.66:1 → 4.56:1 vs #2d2d3c, floor 4.5) */
+/* repaired --prov-hue-0: #c34043 → #ce4b4c (2.66:1 → 3.05:1 vs #2d2d3c, floor 3) */
 html:root[data-kbc-theme="kanagawa-wave"] {
   --accent: #7e9cd8;
   --accent-bg: #2b2c3a;
@@ -2384,13 +2442,15 @@ html:root[data-kbc-theme="kanagawa-wave"] {
   --hl-high: #54546d;
   --hl-low: #2a2a37;
   --hl-med: #363646;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.7;
   --ink: #dcd7ba;
-  --ink-dim: #7d756f;
-  --ink-faint: #655a5a;
-  --ink-mute: #97968d;
+  --ink-dim: #9d948e;
+  --ink-faint: #6b5f5e;
+  --ink-mute: #a1a097;
   --intent-flag-bg: #f26b69;
   --intent-flag-fg: #000000;
-  --prov-hue-0: #cd494b;
+  --prov-hue-0: #ce4b4c;
   --prov-hue-1: #e6c384;
   --prov-hue-2: #7e9cd8;
   --prov-hue-3: #d27e99;
@@ -2407,7 +2467,7 @@ html:root[data-kbc-theme="kanagawa-wave"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #e6c384;
-  --syn-comment: #97968d;
+  --syn-comment: #a1a097;
   --syn-constant: #ffa066;
   --syn-constant-builtin: #a18bc5;
   --syn-escape: #eb6e7c;
@@ -2416,9 +2476,9 @@ html:root[data-kbc-theme="kanagawa-wave"] {
   --syn-label: #d27e99;
   --syn-number: #ffa066;
   --syn-operator: #7fb4ca;
-  --syn-other: #97968d;
+  --syn-other: #a1a097;
   --syn-property: #7aa89f;
-  --syn-punctuation: #97968d;
+  --syn-punctuation: #a1a097;
   --syn-punctuation-special: #eb6e7c;
   --syn-string: #98bb6c;
   --syn-string-special: #7aa89f;
@@ -2431,27 +2491,27 @@ html:root[data-kbc-theme="kanagawa-wave"] {
 /* One Light — light · MIT · https://github.com/atom/one-light-syntax */
 /* Verbatim One Light syntax values (background #fafafa, mono-1/2/3 and hue-1 to hue-6-2, plus the theme's #f2f2f2 line and #e5e5e6 selection tones); `subtle` uses mono-2 because One Light's own comment tone mono-3 #a0a1a7 is too faint (kept in `muted`), teal reuses hue-1 cyan and magenta reuses hue-3 purple, and `scrim` is the family's darkest tone (One Dark's border #181a1f). */
 /* repaired --warn: #c18401 → #8c5e00 (2.56:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
-/* repaired --green: #50a14f → #227624 (2.57:1 → 4.57:1 vs #e6e6e7, floor 4.5) */
-/* repaired --red: #e45649 → #bf322a (2.94:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
-/* repaired --blue: #4078f2 → #295ed6 (3.25:1 → 4.56:1 vs #e6e6e7, floor 4.5) */
-/* repaired --ink-mute: #696c77 → #636671 (4.2:1 → 4.57:1 vs #e6e6e7, floor 4.5) */
-/* repaired --ink-dim: #878992 → #81838c (2.8:1 → 3.03:1 vs #e6e6e7, floor 3) */
-/* repaired --accent: #4078f2 → #295ed6 (3.25:1 → 4.56:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-string: #50a14f → #227624 (2.57:1 → 4.57:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-string-special: #0184bc → #006e9d (3.35:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-function: #4078f2 → #295ed6 (3.25:1 → 4.56:1 vs #e6e6e7, floor 4.5) */
+/* repaired --green: #50a14f → #237725 (2.57:1 → 4.51:1 vs #e6e6e7, floor 4.5) */
+/* repaired --red: #e45649 → #bf322a (2.94:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
+/* repaired --blue: #4078f2 → #295ed6 (3.25:1 → 4.59:1 vs #e6e6e7, floor 4.5) */
+/* repaired --accent: #4078f2 → #295ed6 (3.25:1 → 4.59:1 vs #e6e6e7, floor 4.5) */
+/* repaired --ink-mute: #696c77 → #5b5e69 (4.2:1 → 5.18:1 vs #e6e6e7, floor 5.1) */
+/* repaired --ink-dim: #80828b → #656770 (3.07:1 → 4.52:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-string: #50a14f → #237725 (2.57:1 → 4.51:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-string-special: #0184bc → #006e9d (3.35:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-function: #4078f2 → #295ed6 (3.25:1 → 4.59:1 vs #e6e6e7, floor 4.5) */
 /* repaired --syn-type: #c18401 → #8c5e00 (2.56:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-number: #986801 → #8b5e00 (3.9:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-constant: #986801 → #8b5e00 (3.9:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-operator: #0184bc → #006e9d (3.35:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
-/* repaired --syn-property: #0184bc → #006e9d (3.35:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-number: #986801 → #8b5e00 (3.9:1 → 4.55:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-constant: #986801 → #8b5e00 (3.9:1 → 4.55:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-operator: #0184bc → #006e9d (3.35:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
+/* repaired --syn-property: #0184bc → #006e9d (3.35:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
 /* repaired --syn-attribute: #c18401 → #8c5e00 (2.56:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
-/* repaired --diff-add-fg: #50a14f → #227624 (2.57:1 → 4.57:1 vs #e6e6e7, floor 4.5) */
-/* repaired --diff-del-fg: #e45649 → #bf322a (2.94:1 → 4.53:1 vs #e6e6e7, floor 4.5) */
-/* repaired --diff-mod-fg: #4078f2 → #295ed6 (3.25:1 → 4.56:1 vs #e6e6e7, floor 4.5) */
+/* repaired --diff-add-fg: #50a14f → #237725 (2.57:1 → 4.51:1 vs #e6e6e7, floor 4.5) */
+/* repaired --diff-del-fg: #e45649 → #bf322a (2.94:1 → 4.54:1 vs #e6e6e7, floor 4.5) */
+/* repaired --diff-mod-fg: #4078f2 → #295ed6 (3.25:1 → 4.59:1 vs #e6e6e7, floor 4.5) */
 /* repaired --prov-hue-0: #e45649 → #e15347 (2.94:1 → 3.04:1 vs #e6e6e7, floor 3) */
-/* repaired --prov-hue-2: #c18401 → #b07800 (2.56:1 → 3.05:1 vs #e6e6e7, floor 3) */
-/* repaired --prov-hue-3: #50a14f → #439543 (2.57:1 → 3.01:1 vs #e6e6e7, floor 3) */
+/* repaired --prov-hue-2: #c18401 → #b17900 (2.56:1 → 3:1 vs #e6e6e7, floor 3) */
+/* repaired --prov-hue-3: #50a14f → #429342 (2.57:1 → 3.07:1 vs #e6e6e7, floor 3) */
 html:root[data-kbc-theme="one-light"] {
   --accent: #295ed6;
   --accent-bg: #e0e8f8;
@@ -2459,7 +2519,7 @@ html:root[data-kbc-theme="one-light"] {
   --accent-fg: #fafafa;
   --accent-fill: #2453bc;
   --accent-fill-fg: #ffffff;
-  --accent-soft: #1345bb;
+  --accent-soft: #1244bb;
   --age-band-0: #cedcf6;
   --age-band-1: #d2def6;
   --age-band-2: #d5e1f7;
@@ -2481,7 +2541,7 @@ html:root[data-kbc-theme="one-light"] {
   --diff-add: #50a14f;
   --diff-add-bg: #e9f1e9;
   --diff-add-bg-strong: #d5e7d4;
-  --diff-add-fg: #227624;
+  --diff-add-fg: #237725;
   --diff-add-gutter: #c1dcbf;
   --diff-del: #e45649;
   --diff-del-bg: #fbeae8;
@@ -2493,20 +2553,22 @@ html:root[data-kbc-theme="one-light"] {
   --diff-mod-bg-strong: #d0dffb;
   --diff-mod-fg: #295ed6;
   --diff-mod-gutter: #b9d0fb;
-  --green: #227624;
+  --green: #237725;
   --hl-high: #dbdbdc;
   --hl-low: #ededee;
   --hl-med: #e5e5e6;
+  --hue-ink-max: 0.48;
+  --hue-ink-min: 0;
   --ink: #383a42;
-  --ink-dim: #81838c;
-  --ink-faint: #a4a6ac;
-  --ink-mute: #636671;
+  --ink-dim: #656770;
+  --ink-faint: #9fa1a8;
+  --ink-mute: #5b5e69;
   --intent-flag-bg: #bf322a;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #e15347;
   --prov-hue-1: #986801;
-  --prov-hue-2: #b07800;
-  --prov-hue-3: #439543;
+  --prov-hue-2: #b17900;
+  --prov-hue-3: #429342;
   --prov-hue-4: #0184bc;
   --prov-hue-5: #4078f2;
   --prov-hue-6: #a626a4;
@@ -2520,7 +2582,7 @@ html:root[data-kbc-theme="one-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #8c5e00;
-  --syn-comment: #636671;
+  --syn-comment: #5b5e69;
   --syn-constant: #8b5e00;
   --syn-constant-builtin: #a626a4;
   --syn-escape: #ca1243;
@@ -2529,11 +2591,11 @@ html:root[data-kbc-theme="one-light"] {
   --syn-label: #a626a4;
   --syn-number: #8b5e00;
   --syn-operator: #006e9d;
-  --syn-other: #636671;
+  --syn-other: #5b5e69;
   --syn-property: #006e9d;
-  --syn-punctuation: #636671;
+  --syn-punctuation: #5b5e69;
   --syn-punctuation-special: #ca1243;
-  --syn-string: #227624;
+  --syn-string: #237725;
   --syn-string-special: #006e9d;
   --syn-type: #8c5e00;
   --syn-variable: #383a42;
@@ -2544,13 +2606,15 @@ html:root[data-kbc-theme="one-light"] {
 /* One Dark — dark · MIT · https://github.com/atom/one-dark-syntax */
 /* Verbatim One Dark values (background #282c34, UI #21252b, line #2c313a, border #181a1f, selection #3e4451, mono-2 #4b5263, mono-3 comment #5c6370, fg #abb2bf and the eight syntax hues); One ships one purple and one cyan, so violet/magenta/pink all map to #c678dd and teal to #56b6c2, and `subtle` is the vendor comment, a known low-contrast tone. */
 /* repaired --red: #e06c75 → #f88189 (3.51:1 → 4.54:1 vs #353b48, floor 4.5) */
-/* repaired --ink-mute: #5c6370 → #9ea6b4 (1.85:1 → 4.55:1 vs #353b48, floor 4.5) */
-/* repaired --accent-fill: #467eac → #427aa8 (4.34:1 → 4.56:1 vs #ffffff, floor 4.5) */
-/* repaired --syn-keyword: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
-/* repaired --syn-constant-builtin: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
-/* repaired --syn-punctuation-special: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
-/* repaired --syn-label: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
-/* repaired --syn-escape: #c678dd → #d687ed (3.81:1 → 4.56:1 vs #353b48, floor 4.5) */
+/* repaired --ink: #abb2bf → #b4bbc8 (5.27:1 → 5.82:1 vs #353b48, floor 5.8) */
+/* repaired --ink-mute: #5c6370 → #a8b0be (1.86:1 → 5.14:1 vs #353b48, floor 5.1) */
+/* repaired --ink-dim: #858c99 → #9ea6b3 (3.32:1 → 4.58:1 vs #353b48, floor 4.5) */
+/* repaired --accent-fill: #467eac → #427aa8 (4.34:1 → 4.58:1 vs #ffffff, floor 4.5) */
+/* repaired --syn-keyword: #c678dd → #d486ec (3.81:1 → 4.5:1 vs #353b48, floor 4.5) */
+/* repaired --syn-constant-builtin: #c678dd → #d486ec (3.81:1 → 4.5:1 vs #353b48, floor 4.5) */
+/* repaired --syn-punctuation-special: #c678dd → #d486ec (3.81:1 → 4.5:1 vs #353b48, floor 4.5) */
+/* repaired --syn-label: #c678dd → #d486ec (3.81:1 → 4.5:1 vs #353b48, floor 4.5) */
+/* repaired --syn-escape: #c678dd → #d486ec (3.81:1 → 4.5:1 vs #353b48, floor 4.5) */
 /* repaired --diff-del-fg: #e06c75 → #f88189 (3.51:1 → 4.54:1 vs #353b48, floor 4.5) */
 html:root[data-kbc-theme="one-dark"] {
   --accent: #61afef;
@@ -2597,10 +2661,12 @@ html:root[data-kbc-theme="one-dark"] {
   --hl-high: #4b5263;
   --hl-low: #181a1f;
   --hl-med: #3e4451;
-  --ink: #abb2bf;
-  --ink-dim: #7e8592;
-  --ink-faint: #666c77;
-  --ink-mute: #9ea6b4;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.76;
+  --ink: #b4bbc8;
+  --ink-dim: #9ea6b3;
+  --ink-faint: #6b717c;
+  --ink-mute: #a8b0be;
   --intent-flag-bg: #f88189;
   --intent-flag-fg: #000000;
   --prov-hue-0: #e06c75;
@@ -2620,60 +2686,60 @@ html:root[data-kbc-theme="one-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #e5c07b;
-  --syn-comment: #9ea6b4;
+  --syn-comment: #a8b0be;
   --syn-constant: #d19a66;
-  --syn-constant-builtin: #d687ed;
-  --syn-escape: #d687ed;
+  --syn-constant-builtin: #d486ec;
+  --syn-escape: #d486ec;
   --syn-function: #61afef;
-  --syn-keyword: #d687ed;
-  --syn-label: #d687ed;
+  --syn-keyword: #d486ec;
+  --syn-label: #d486ec;
   --syn-number: #d19a66;
   --syn-operator: #56b6c2;
-  --syn-other: #9ea6b4;
+  --syn-other: #a8b0be;
   --syn-property: #56b6c2;
-  --syn-punctuation: #9ea6b4;
-  --syn-punctuation-special: #d687ed;
+  --syn-punctuation: #a8b0be;
+  --syn-punctuation-special: #d486ec;
   --syn-string: #98c379;
   --syn-string-special: #56b6c2;
   --syn-type: #e5c07b;
-  --syn-variable: #abb2bf;
+  --syn-variable: #b4bbc8;
   --trust-hue: #61afef;
   --warn: #e5c07b;
 }
 
 /* Solarized Light — light · MIT · https://github.com/altercation/solarized */
 /* Verbatim Solarized base3/base2/base1/base0/base00/base03 and the eight named accents; `subtle` is the vendor light comment tone base1, notoriously low-contrast on base3, only `surface` #f6efdd is chosen (interpolated base3→base2, since Solarized publishes just two light backgrounds), and pink/teal reuse magenta/cyan. */
-/* repaired --warn: #b58900 → #846300 (2.62:1 → 4.56:1 vs #eee8d5, floor 4.5) */
-/* repaired --green: #859900 → #606f00 (2.62:1 → 4.52:1 vs #eee8d5, floor 4.5) */
+/* repaired --warn: #b58900 → #846300 (2.62:1 → 4.55:1 vs #eee8d5, floor 4.5) */
+/* repaired --green: #859900 → #606f00 (2.62:1 → 4.54:1 vs #eee8d5, floor 4.5) */
 /* repaired --red: #dc322f → #cc1d20 (3.77:1 → 4.55:1 vs #eee8d5, floor 4.5) */
-/* repaired --blue: #268bd2 → #006cac (3:1 → 4.56:1 vs #eee8d5, floor 4.5) */
-/* repaired --ink: #657b83 → #4d636a (3.15:1 → 4.5:1 vs #d3ddbb, floor 4.5) */
-/* repaired --ink-mute: #93a1a1 → #5e6b6b (2.18:1 → 4.5:1 vs #eee8d5, floor 4.5) */
-/* repaired --ink-dim: #7f8d88 → #798782 (2.81:1 → 3.04:1 vs #eee8d5, floor 3) */
-/* repaired --accent: #268bd2 → #006cac (3:1 → 4.56:1 vs #eee8d5, floor 4.5) */
+/* repaired --blue: #268bd2 → #006cac (3:1 → 4.58:1 vs #eee8d5, floor 4.5) */
+/* repaired --accent: #268bd2 → #006cac (3:1 → 4.58:1 vs #eee8d5, floor 4.5) */
+/* repaired --ink: #657b83 → #445960 (3.53:1 → 5.85:1 vs #e6e7c9, floor 5.8) */
+/* repaired --ink-mute: #93a1a1 → #546161 (2.12:1 → 5.1:1 vs #e6e7c9, floor 5.1) */
+/* repaired --ink-dim: #778580 → #5b6964 (3.05:1 → 4.56:1 vs #e6e7c9, floor 4.5) */
 /* repaired --syn-keyword: #6c71c4 → #5d60b2 (3.57:1 → 4.53:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-string: #859900 → #606f00 (2.62:1 → 4.52:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-string-special: #2aa198 → #00756e (2.58:1 → 4.52:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-function: #268bd2 → #006cac (3:1 → 4.56:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-type: #b58900 → #846300 (2.62:1 → 4.56:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-number: #cb4b16 → #bb3e00 (3.76:1 → 4.52:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-constant: #cb4b16 → #bb3e00 (3.76:1 → 4.52:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-string: #859900 → #606f00 (2.62:1 → 4.54:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-string-special: #2aa198 → #00756e (2.58:1 → 4.55:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-function: #268bd2 → #006cac (3:1 → 4.58:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-type: #b58900 → #846300 (2.62:1 → 4.55:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-number: #cb4b16 → #bb3e00 (3.76:1 → 4.51:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-constant: #cb4b16 → #bb3e00 (3.76:1 → 4.51:1 vs #eee8d5, floor 4.5) */
 /* repaired --syn-constant-builtin: #6c71c4 → #5d60b2 (3.57:1 → 4.53:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-operator: #2aa198 → #00756e (2.58:1 → 4.52:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-operator: #2aa198 → #00756e (2.58:1 → 4.55:1 vs #eee8d5, floor 4.5) */
 /* repaired --syn-punctuation-special: #d33682 → #c22274 (3.71:1 → 4.54:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-property: #2aa198 → #00756e (2.58:1 → 4.52:1 vs #eee8d5, floor 4.5) */
-/* repaired --syn-attribute: #b58900 → #846300 (2.62:1 → 4.56:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-property: #2aa198 → #00756e (2.58:1 → 4.55:1 vs #eee8d5, floor 4.5) */
+/* repaired --syn-attribute: #b58900 → #846300 (2.62:1 → 4.55:1 vs #eee8d5, floor 4.5) */
 /* repaired --syn-label: #d33682 → #c22274 (3.71:1 → 4.54:1 vs #eee8d5, floor 4.5) */
 /* repaired --syn-escape: #d33682 → #c22274 (3.71:1 → 4.54:1 vs #eee8d5, floor 4.5) */
-/* repaired --diff-add-fg: #859900 → #606f00 (2.62:1 → 4.52:1 vs #eee8d5, floor 4.5) */
+/* repaired --diff-add-fg: #859900 → #606f00 (2.62:1 → 4.54:1 vs #eee8d5, floor 4.5) */
 /* repaired --diff-del-fg: #dc322f → #cc1d20 (3.77:1 → 4.55:1 vs #eee8d5, floor 4.5) */
-/* repaired --diff-mod-fg: #268bd2 → #006cac (3:1 → 4.56:1 vs #eee8d5, floor 4.5) */
-/* repaired --prov-hue-2: #b58900 → #a87f00 (2.62:1 → 3.02:1 vs #eee8d5, floor 3) */
-/* repaired --prov-hue-3: #859900 → #7b8d00 (2.62:1 → 3.02:1 vs #eee8d5, floor 3) */
-/* repaired --prov-hue-4: #2aa198 → #13958c (2.58:1 → 3.02:1 vs #eee8d5, floor 3) */
+/* repaired --diff-mod-fg: #268bd2 → #006cac (3:1 → 4.58:1 vs #eee8d5, floor 4.5) */
+/* repaired --prov-hue-2: #b58900 → #a87f00 (2.62:1 → 3.01:1 vs #eee8d5, floor 3) */
+/* repaired --prov-hue-3: #859900 → #7b8d00 (2.62:1 → 3.03:1 vs #eee8d5, floor 3) */
+/* repaired --prov-hue-4: #2aa198 → #13958c (2.58:1 → 3:1 vs #eee8d5, floor 3) */
 html:root[data-kbc-theme="solarized-light"] {
   --accent: #006cac;
-  --accent-bg: #e6e7ca;
+  --accent-bg: #e6e7c9;
   --accent-bor: #b3d0ac;
   --accent-fg: #fdf6e3;
   --accent-fill: #005f97;
@@ -2682,9 +2748,9 @@ html:root[data-kbc-theme="solarized-light"] {
   --age-band-0: #d3ddbb;
   --age-band-1: #d7dfbe;
   --age-band-2: #dbe1c1;
-  --age-band-3: #dfe3c4;
-  --age-band-4: #e2e5c7;
-  --age-band-5: #e6e7ca;
+  --age-band-3: #dee3c3;
+  --age-band-4: #e2e5c6;
+  --age-band-5: #e6e7c9;
   --age-band-6: #e9e9cd;
   --age-band-7: #ecebd0;
   --age-band-8: #f0edd3;
@@ -2716,10 +2782,12 @@ html:root[data-kbc-theme="solarized-light"] {
   --hl-high: #839496;
   --hl-low: #eee8d5;
   --hl-med: #93a1a1;
-  --ink: #4d636a;
-  --ink-dim: #798782;
-  --ink-faint: #9da99f;
-  --ink-mute: #5e6b6b;
+  --hue-ink-max: 0.48;
+  --hue-ink-min: 0;
+  --ink: #445960;
+  --ink-dim: #5b6964;
+  --ink-faint: #97a398;
+  --ink-mute: #546161;
   --intent-flag-bg: #cc1d20;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #dc322f;
@@ -2739,7 +2807,7 @@ html:root[data-kbc-theme="solarized-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #846300;
-  --syn-comment: #5e6b6b;
+  --syn-comment: #546161;
   --syn-constant: #bb3e00;
   --syn-constant-builtin: #5d60b2;
   --syn-escape: #c22274;
@@ -2748,47 +2816,48 @@ html:root[data-kbc-theme="solarized-light"] {
   --syn-label: #c22274;
   --syn-number: #bb3e00;
   --syn-operator: #00756e;
-  --syn-other: #5e6b6b;
+  --syn-other: #546161;
   --syn-property: #00756e;
-  --syn-punctuation: #5e6b6b;
+  --syn-punctuation: #546161;
   --syn-punctuation-special: #c22274;
   --syn-string: #606f00;
   --syn-string-special: #00756e;
   --syn-type: #846300;
-  --syn-variable: #4d636a;
+  --syn-variable: #445960;
   --trust-hue: #006cac;
   --warn: #846300;
 }
 
 /* Solarized Dark — dark · MIT · https://github.com/altercation/solarized */
 /* Verbatim Solarized base03/base02/base01/base00/base0 and the eight named accents; `subtle` is the vendor comment base01, the family's notoriously low-contrast tone on base03, only `sunken` #00212b is chosen (base03 darkened, as Solarized publishes just two dark backgrounds), and pink/teal reuse magenta/cyan. */
-/* repaired --warn: #b58900 → #be9218 (4.05:1 → 4.51:1 vs #073642, floor 4.5) */
-/* repaired --green: #859900 → #8da218 (4.06:1 → 4.52:1 vs #073642, floor 4.5) */
-/* repaired --red: #dc322f → #ff665b (2.81:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --warn: #b58900 → #be9218 (4.05:1 → 4.53:1 vs #073642, floor 4.5) */
+/* repaired --green: #859900 → #8da218 (4.06:1 → 4.53:1 vs #073642, floor 4.5) */
+/* repaired --red: #dc322f → #ff665b (2.81:1 → 4.52:1 vs #073642, floor 4.5) */
 /* repaired --blue: #268bd2 → #3f9fe8 (3.53:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --ink: #839496 → #98a9ab (3.52:1 → 4.54:1 vs #004154, floor 4.5) */
-/* repaired --ink-mute: #586e75 → #859da4 (2.42:1 → 4.54:1 vs #073642, floor 4.5) */
 /* repaired --accent: #268bd2 → #3f9fe8 (3.53:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --syn-keyword: #6c71c4 → #8a91e7 (2.97:1 → 4.5:1 vs #073642, floor 4.5) */
-/* repaired --syn-string: #859900 → #8da218 (4.06:1 → 4.52:1 vs #073642, floor 4.5) */
-/* repaired --syn-string-special: #2aa198 → #35a99f (4.12:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --ink: #839496 → #a1b3b5 (4:1 → 5.8:1 vs #003848, floor 5.8) */
+/* repaired --ink-mute: #586e75 → #91a9b0 (2.35:1 → 5.13:1 vs #003848, floor 5.1) */
+/* repaired --ink-dim: #6c878f → #849fa8 (3.31:1 → 4.52:1 vs #003848, floor 4.5) */
+/* repaired --syn-keyword: #6c71c4 → #8a91e7 (2.97:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --syn-string: #859900 → #8da218 (4.06:1 → 4.53:1 vs #073642, floor 4.5) */
+/* repaired --syn-string-special: #2aa198 → #35a99f (4.12:1 → 4.54:1 vs #073642, floor 4.5) */
 /* repaired --syn-function: #268bd2 → #3f9fe8 (3.53:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --syn-type: #b58900 → #be9218 (4.05:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --syn-type: #b58900 → #be9218 (4.05:1 → 4.53:1 vs #073642, floor 4.5) */
 /* repaired --syn-number: #cb4b16 → #f57243 (2.82:1 → 4.56:1 vs #073642, floor 4.5) */
 /* repaired --syn-constant: #cb4b16 → #f57243 (2.82:1 → 4.56:1 vs #073642, floor 4.5) */
-/* repaired --syn-constant-builtin: #6c71c4 → #8a91e7 (2.97:1 → 4.5:1 vs #073642, floor 4.5) */
-/* repaired --syn-operator: #2aa198 → #35a99f (4.12:1 → 4.51:1 vs #073642, floor 4.5) */
-/* repaired --syn-punctuation-special: #d33682 → #fd5fa5 (2.86:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --syn-property: #2aa198 → #35a99f (4.12:1 → 4.51:1 vs #073642, floor 4.5) */
-/* repaired --syn-attribute: #b58900 → #be9218 (4.05:1 → 4.51:1 vs #073642, floor 4.5) */
-/* repaired --syn-label: #d33682 → #fd5fa5 (2.86:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --syn-escape: #d33682 → #fd5fa5 (2.86:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --diff-add-fg: #859900 → #8da218 (4.06:1 → 4.52:1 vs #073642, floor 4.5) */
-/* repaired --diff-del-fg: #dc322f → #ff665b (2.81:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --syn-constant-builtin: #6c71c4 → #8a91e7 (2.97:1 → 4.51:1 vs #073642, floor 4.5) */
+/* repaired --syn-operator: #2aa198 → #35a99f (4.12:1 → 4.54:1 vs #073642, floor 4.5) */
+/* repaired --syn-punctuation-special: #d33682 → #fd5fa5 (2.86:1 → 4.55:1 vs #073642, floor 4.5) */
+/* repaired --syn-property: #2aa198 → #35a99f (4.12:1 → 4.54:1 vs #073642, floor 4.5) */
+/* repaired --syn-attribute: #b58900 → #be9218 (4.05:1 → 4.53:1 vs #073642, floor 4.5) */
+/* repaired --syn-label: #d33682 → #fd5fa5 (2.86:1 → 4.55:1 vs #073642, floor 4.5) */
+/* repaired --syn-escape: #d33682 → #fd5fa5 (2.86:1 → 4.55:1 vs #073642, floor 4.5) */
+/* repaired --diff-add-fg: #859900 → #8da218 (4.06:1 → 4.53:1 vs #073642, floor 4.5) */
+/* repaired --diff-del-fg: #dc322f → #ff665b (2.81:1 → 4.52:1 vs #073642, floor 4.5) */
 /* repaired --diff-mod-fg: #268bd2 → #3f9fe8 (3.53:1 → 4.54:1 vs #073642, floor 4.5) */
-/* repaired --prov-hue-0: #dc322f → #e23934 (2.81:1 → 3:1 vs #073642, floor 3) */
+/* repaired --prov-hue-0: #dc322f → #e23934 (2.81:1 → 3.01:1 vs #073642, floor 3) */
 /* repaired --prov-hue-1: #cb4b16 → #d1501d (2.82:1 → 3.02:1 vs #073642, floor 3) */
-/* repaired --prov-hue-6: #6c71c4 → #6d72c5 (2.97:1 → 3.02:1 vs #073642, floor 3) */
+/* repaired --prov-hue-6: #6c71c4 → #6d72c5 (2.97:1 → 3.01:1 vs #073642, floor 3) */
 /* repaired --prov-hue-7: #d33682 → #d73b86 (2.86:1 → 3.01:1 vs #073642, floor 3) */
 html:root[data-kbc-theme="solarized-dark"] {
   --accent: #3f9fe8;
@@ -2797,7 +2866,7 @@ html:root[data-kbc-theme="solarized-dark"] {
   --accent-fg: #002b36;
   --accent-fill: #2d72a7;
   --accent-fill-fg: #ffffff;
-  --accent-soft: #70bfff;
+  --accent-soft: #71bfff;
   --age-band-0: #004154;
   --age-band-1: #003f52;
   --age-band-2: #003e4f;
@@ -2806,7 +2875,7 @@ html:root[data-kbc-theme="solarized-dark"] {
   --age-band-5: #003848;
   --age-band-6: #003645;
   --age-band-7: #003543;
-  --age-band-8: #003340;
+  --age-band-8: #003341;
   --age-band-9: #00313e;
   --age-tint: 8%;
   --backdrop: rgba(0, 43, 54, 0.6);
@@ -2835,10 +2904,12 @@ html:root[data-kbc-theme="solarized-dark"] {
   --hl-high: #657b83;
   --hl-low: #073642;
   --hl-med: #586e75;
-  --ink: #98a9ab;
-  --ink-dim: #647e87;
-  --ink-faint: #496770;
-  --ink-mute: #859da4;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.72;
+  --ink: #a1b3b5;
+  --ink-dim: #849fa8;
+  --ink-faint: #4f6d76;
+  --ink-mute: #91a9b0;
   --intent-flag-bg: #ff665b;
   --intent-flag-fg: #000000;
   --prov-hue-0: #e23934;
@@ -2858,7 +2929,7 @@ html:root[data-kbc-theme="solarized-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #be9218;
-  --syn-comment: #859da4;
+  --syn-comment: #91a9b0;
   --syn-constant: #f57243;
   --syn-constant-builtin: #8a91e7;
   --syn-escape: #fd5fa5;
@@ -2867,21 +2938,22 @@ html:root[data-kbc-theme="solarized-dark"] {
   --syn-label: #fd5fa5;
   --syn-number: #f57243;
   --syn-operator: #35a99f;
-  --syn-other: #859da4;
+  --syn-other: #91a9b0;
   --syn-property: #35a99f;
-  --syn-punctuation: #859da4;
+  --syn-punctuation: #91a9b0;
   --syn-punctuation-special: #fd5fa5;
   --syn-string: #8da218;
   --syn-string-special: #35a99f;
   --syn-type: #be9218;
-  --syn-variable: #98a9ab;
+  --syn-variable: #a1b3b5;
   --trust-hue: #3f9fe8;
   --warn: #be9218;
 }
 
 /* kb classic Dark — dark · MIT (this repository) · https://github.com/nicolasacchi/kb/blob/main/web/src/styles/tokens.css */
-/* kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts. The AA pass moves two roles (dark --accent-fg, light --accent) and says so in themes.gen.css; authored overrides keep the rest verbatim. */
-/* repaired --ink-dim: #6b6360 → #6d6562 (2.94:1 → 3.04:1 vs #1a1a1f, floor 3) */
+/* kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts, except the roles that were not readable as text: --ink-mute and --ink-dim, dark --accent-fg and light --accent keep their hue and move in lightness up to the contrast floors. Authored overrides keep the rest verbatim. */
+/* repaired --ink-mute: #8a857d → #918c84 (4.7:1 → 5.15:1 vs #191b21, floor 5.1) */
+/* repaired --ink-dim: #706865 → #8a827e (3.16:1 → 4.57:1 vs #191b21, floor 4.5) */
 /* authored overrides: --bg-card, --ink-dim, --ink-faint, --accent-soft, --accent-bg, --accent-bor */
 html:root[data-kbc-theme="kb-classic-dark"] {
   --accent: #8a7fff;
@@ -2928,10 +3000,12 @@ html:root[data-kbc-theme="kb-classic-dark"] {
   --hl-high: #3a3a46;
   --hl-low: #23232a;
   --hl-med: #2c2c36;
+  --hue-ink-max: 1;
+  --hue-ink-min: 0.64;
   --ink: #e8e6df;
-  --ink-dim: #726c65;
+  --ink-dim: #88827b;
   --ink-faint: #5a554f;
-  --ink-mute: #8a857d;
+  --ink-mute: #918c84;
   --intent-flag-bg: #d77a6a;
   --intent-flag-fg: #000000;
   --prov-hue-0: #d77a6a;
@@ -2951,7 +3025,7 @@ html:root[data-kbc-theme="kb-classic-dark"] {
   --shadow-lift: 0 18px 50px rgb(0 0 0 / 0.45);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --syn-attribute: #d8a04b;
-  --syn-comment: #8a857d;
+  --syn-comment: #918c84;
   --syn-constant: #d8a04b;
   --syn-constant-builtin: #aaa2ff;
   --syn-escape: #e0a0b8;
@@ -2960,9 +3034,9 @@ html:root[data-kbc-theme="kb-classic-dark"] {
   --syn-label: #c79ae0;
   --syn-number: #d8a04b;
   --syn-operator: #7ac9d8;
-  --syn-other: #8a857d;
+  --syn-other: #918c84;
   --syn-property: #7ac9b9;
-  --syn-punctuation: #8a857d;
+  --syn-punctuation: #918c84;
   --syn-punctuation-special: #e0a0b8;
   --syn-string: #7eb98f;
   --syn-string-special: #7ac9b9;
@@ -2973,9 +3047,10 @@ html:root[data-kbc-theme="kb-classic-dark"] {
 }
 
 /* kb classic Light — light · MIT (this repository) · https://github.com/nicolasacchi/kb/blob/main/web/src/styles/tokens.css */
-/* kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts. The AA pass moves two roles (dark --accent-fg, light --accent) and says so in themes.gen.css; authored overrides keep the rest verbatim. */
-/* repaired --ink-mute: #6d685f → #68635b (4.22:1 → 4.52:1 vs #e3e1d7, floor 4.5) */
+/* kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts, except the roles that were not readable as text: --ink-mute and --ink-dim, dark --accent-fg and light --accent keep their hue and move in lightness up to the contrast floors. Authored overrides keep the rest verbatim. */
 /* repaired --accent: #6657f5 → #6150ee (4.14:1 → 4.52:1 vs #ecebe5, floor 4.5) */
+/* repaired --ink-mute: #6d685f → #5e5951 (4.09:1 → 5.14:1 vs #dfdce7, floor 5.1) */
+/* repaired --ink-dim: #817c75 → #66615b (3.06:1 → 4.53:1 vs #dfdce7, floor 4.5) */
 /* authored overrides: --ink-dim, --ink-faint, --accent-soft, --accent-bg, --accent-bor */
 html:root[data-kbc-theme="kb-classic-light"] {
   --accent: #6150ee;
@@ -3022,10 +3097,12 @@ html:root[data-kbc-theme="kb-classic-light"] {
   --hl-high: #c9c4b9;
   --hl-low: #e4e1da;
   --hl-med: #d6d2c9;
+  --hue-ink-max: 0.46;
+  --hue-ink-min: 0;
   --ink: #1c1b19;
-  --ink-dim: #8a8376;
+  --ink-dim: #686155;
   --ink-faint: #a39d92;
-  --ink-mute: #68635b;
+  --ink-mute: #5e5951;
   --intent-flag-bg: #954131;
   --intent-flag-fg: #ffffff;
   --prov-hue-0: #954131;
@@ -3045,7 +3122,7 @@ html:root[data-kbc-theme="kb-classic-light"] {
   --shadow-lift: 0 18px 50px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
   --syn-attribute: #78541f;
-  --syn-comment: #68635b;
+  --syn-comment: #5e5951;
   --syn-constant: #78541f;
   --syn-constant-builtin: #5546e0;
   --syn-escape: #8e4a63;
@@ -3054,9 +3131,9 @@ html:root[data-kbc-theme="kb-classic-light"] {
   --syn-label: #7d3f8f;
   --syn-number: #78541f;
   --syn-operator: #2e6b73;
-  --syn-other: #68635b;
+  --syn-other: #5e5951;
   --syn-property: #2f6b5e;
-  --syn-punctuation: #68635b;
+  --syn-punctuation: #5e5951;
   --syn-punctuation-special: #8e4a63;
   --syn-string: #366547;
   --syn-string-special: #2f6b5e;

@@ -8,6 +8,7 @@ import {
   indexThreads,
   reviewBindHintText,
   threadLineKey,
+  threadsOffRows,
 } from "./reviewComments";
 
 function comment(overrides: Partial<ReviewComment> = {}): ReviewComment {
@@ -158,7 +159,7 @@ describe("indexThreads", () => {
     expect(idx.rollup.perFile.get("src/lib.rs")).toEqual({ open: 1, total: 1 });
   });
 
-  it("skips a non-orphaned comment with no resolvable line", () => {
+  it("keeps a comment on no line as a thread about the whole file", () => {
     const idx = indexThreads(
       response([
         comment({
@@ -169,7 +170,42 @@ describe("indexThreads", () => {
     );
     expect(idx.byLine.size).toBe(0);
     expect(idx.orphansByPath.size).toBe(0);
+    expect(idx.wholeFileByPath.get("src/lib.rs")?.map((c) => c.id)).toEqual(["hole"]);
     expect(idx.rollup.perFile.get("src/lib.rs")?.total).toBe(1);
+  });
+});
+
+describe("threadsOffRows", () => {
+  const on = (line: number | null) => ({
+    line,
+    orphaned: false,
+    resolved_against: { ps: 1, sha: "x" },
+  });
+  const rows = [
+    { oldLine: 4, newLine: 5 },
+    { oldLine: 5, newLine: null },
+  ];
+
+  it("returns the threads no shown row can carry, and only those", () => {
+    const idx = indexThreads(
+      response([
+        comment({ id: "shown", resolution: on(5) }),
+        comment({ id: "shown-old", side: "old", resolution: on(5) }),
+        comment({ id: "far", resolution: on(90) }),
+        comment({ id: "wrong-side", side: "old", resolution: on(90) }),
+        comment({ id: "file", resolution: on(null) }),
+      ]),
+    );
+    expect(threadsOffRows(idx, "src/lib.rs", rows).map((c) => c.id)).toEqual([
+      "file",
+      "far",
+      "wrong-side",
+    ]);
+  });
+
+  it("leaves out other files, also one whose name starts the same", () => {
+    const idx = indexThreads(response([comment({ id: "other", resolution: on(90) })], "src/lib.rs.bak"));
+    expect(threadsOffRows(idx, "src/lib.rs", rows)).toEqual([]);
   });
 });
 

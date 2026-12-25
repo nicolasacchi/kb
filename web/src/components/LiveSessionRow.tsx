@@ -8,12 +8,14 @@
 
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { useConversation } from "../hooks/useConversation";
 import { useControlledSessions } from "../hooks/useDispatch";
 import { boardHref } from "../lib/dispatchBoard";
 import { harnessGlyph } from "../lib/sessionChips";
 import { relativeAge } from "../lib/time";
 import { unsavedNote } from "../lib/unsaved";
+import { plainMarkdown } from "../lib/plainMarkdown";
 import { MAX_REQUEST_OPTIONS, rowName, rowRequest } from "../lib/liveRowWire";
 import {
   backgroundLabel,
@@ -110,6 +112,16 @@ const STATE_LABEL: Record<string, string> = {
   presumed_ended: "presumed ended",
 };
 
+/** The shape beside the state's word. A blocked row asks, whatever else its state says. */
+const STATE_MARK: Record<LiveStatusRow["state"], StateMarkState> = {
+  working: "working",
+  stalled: "stalled",
+  waiting: "idle",
+  cold: "idle",
+  finished: "ended",
+  presumed_ended: "ended",
+};
+
 function stateLabel(row: LiveStatusRow): string {
   return isRowBlocked(row)
     ? "needs you"
@@ -163,7 +175,7 @@ export default function LiveSessionRow({
       ? lastToolLabel(row, now)
       : null;
   const background = row.state === "waiting" ? backgroundLabel(row) : null;
-  const lastLine = row.last_line?.trim();
+  const lastLine = row.last_line ? plainMarkdown(row.last_line) : "";
   const waiting = waitingFor(row, req);
   const long = req !== null && (req.text.length > LONG_TEXT || req.text.includes("\n"));
   const showTerm = Boolean(row.term) && terminalAdmitted;
@@ -189,6 +201,7 @@ export default function LiveSessionRow({
           {name.text}
         </span>
         <span className="kb-nowf__chip kb-nowf__chip--state" data-testid="nowf-state">
+          <StateMark state={blocked ? "needs" : STATE_MARK[row.state]} decorative />
           {stateLabel(row)}
           <span className="kb-nowf__age" title="time in this state">
             {" · "}

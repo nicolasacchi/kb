@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Icon } from "./icons";
+import { rovingIndex, rovingStop } from "./rowKeys";
 import { useCloseRequest } from "./useCloseRequest";
 import { KBC_THEME_FAMILIES, KBC_THEMES } from "./themes/registry.gen";
 import {
@@ -161,6 +162,23 @@ export default function ThemePicker({
     if (staged !== controller.family()) controller.preview(staged, a);
   };
 
+  // Inline has no Esc or close to end a preview: leaving the list, by mouse or by keyboard, snaps back to what is
+  // persisted.
+  const endInlinePreview = () => {
+    setStaged(controller.family());
+    controller.revert();
+  };
+
+  // Inline has no window key handler: the list is one tab stop, the arrows move the focus and focus previews.
+  const onInlineListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[data-kbc-theme-family]"));
+    const next = rovingIndex(e.key, rows.indexOf(e.target as HTMLElement), rows.length);
+    if (next === null) return;
+    e.preventDefault();
+    rows[next]?.focus();
+  };
+  const stop = rovingStop(families, staged, null);
+
   const stagedId = resolveThemeId(staged, appearance, prefersLight(), host);
   const stagedEntry = stagedId ? KBC_THEMES.find((t) => t.id === stagedId) : undefined;
 
@@ -207,17 +225,17 @@ export default function ThemePicker({
         ))}
       </div>
 
-      <ul
+      {/* The options are the list's own children: a list item between them breaks the list box for a screen reader. */}
+      <div
         className="kbc-themepicker__list"
         role="listbox"
         aria-label="theme family"
-        onMouseLeave={
+        onKeyDown={inline ? onInlineListKeyDown : undefined}
+        onMouseLeave={inline ? endInlinePreview : undefined}
+        onBlur={
           inline
-            ? () => {
-                // Inline has no Esc/close to end a hover preview: leaving the
-                // list snaps back to what is persisted.
-                setStaged(controller.family());
-                controller.revert();
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) endInlinePreview();
               }
             : undefined
         }
@@ -228,40 +246,40 @@ export default function ThemePicker({
             f.members.find((m) => m.appearance === (appearance === "system" ? "dark" : appearance)) ??
             f.members[0];
           return (
-            <li key={f.family}>
-              <button
-                type="button"
-                className="kbc-themepicker__row"
-                data-kbc-theme-family={f.family}
-                role="option"
-                aria-selected={on}
-                onMouseEnter={() => stage(f.family)}
-                onFocus={() => stage(f.family)}
-                onClick={() => {
-                  stage(f.family);
-                  commit(f.family);
-                  close();
-                }}
-              >
-                <span className="kbc-themepicker__swatches" aria-hidden="true">
-                  <i style={{ background: member.bg }} />
-                  <i style={{ background: member.accent }} />
-                  <i style={{ background: member.ink }} />
+            <button
+              key={f.family}
+              type="button"
+              className="kbc-themepicker__row"
+              data-kbc-theme-family={f.family}
+              role="option"
+              aria-selected={on}
+              tabIndex={f.family === stop ? 0 : -1}
+              onMouseEnter={() => stage(f.family)}
+              onFocus={() => stage(f.family)}
+              onClick={() => {
+                stage(f.family);
+                commit(f.family);
+                close();
+              }}
+            >
+              <span className="kbc-themepicker__swatches" aria-hidden="true">
+                <i style={{ background: member.bg }} />
+                <i style={{ background: member.accent }} />
+                <i style={{ background: member.ink }} />
+              </span>
+              <span className="kbc-themepicker__name">{f.familyName}</span>
+              <span className="kbc-themepicker__variants">
+                {f.members.length === 1 ? f.members[0].appearance : `${f.members.length} variants`}
+              </span>
+              {on && (
+                <span className="kbc-themepicker__check">
+                  <Icon.Check />
                 </span>
-                <span className="kbc-themepicker__name">{f.familyName}</span>
-                <span className="kbc-themepicker__variants">
-                  {f.members.length === 1 ? f.members[0].appearance : `${f.members.length} variants`}
-                </span>
-                {on && (
-                  <span className="kbc-themepicker__check">
-                    <Icon.Check />
-                  </span>
-                )}
-              </button>
-            </li>
+              )}
+            </button>
           );
         })}
-      </ul>
+      </div>
 
       {/* The receipt. A DERIVED value is never presented as an authored one:
           `repaired` is how many roles the AA pass had to move off the
