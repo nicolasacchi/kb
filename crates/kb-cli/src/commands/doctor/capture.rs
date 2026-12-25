@@ -11,30 +11,41 @@
 //!
 //! - one WARN per recently-active session whose newest outcome is `refused` or
 //!   `failed`, naming the cause, the transcript size and the session KEY;
-//! - one WARN per session whose last `ok` capture is older than the last turn
-//!   in its transcript by more than `KB_DOCTOR_CAPTURE_LAG_SECS` (default 1800);
+//! - one WARN per session with a turn that FINISHED after its last `ok` capture
+//!   and has waited for one longer than `KB_DOCTOR_CAPTURE_LAG_SECS` (default
+//!   1800). The oldest such turn counts, so a busy session whose captures
+//!   stopped is reported too;
 //! - one INFO-style PASS line carrying the newest `ok` capture's duration for
 //!   its size: the measurement the 240 s mid-turn interval waits on.
 //!
 //! A marker whose transcript is gone, or whose transcript was last written more
-//! than 24 h ago, is ignored. The lag is measured against the timestamp of the
-//! last user or assistant line, not the file's mtime: the harness appends
-//! bookkeeping lines (titles, modes, file snapshots) long after a turn ended.
-//! For that the END of the transcript is read; neither its path nor any of its
-//! text is printed.
+//! than 24 h ago, is ignored. A turn is finished by a main-chain assistant line
+//! whose `stop_reason` is set and is neither `tool_use` nor `pause_turn`: no
+//! Stop capture can exist before that, and the harness' later bookkeeping lines
+//! (titles, hook summaries, file snapshots) say nothing about a turn. For that
+//! the END of the transcript is read; neither its path nor any of its text is
+//! printed.
+//!
+//! Known limits, all silent rather than wrong:
+//!
+//! - a turn that never finishes (interrupted, crashed, still running) is not
+//!   reported;
+//! - a transcript whose lines carry no `stop_reason` gives no lag row;
+//! - a turn that ends while a capture runs, and whose own capture is then lost,
+//!   stays unnoticed.
 
 use super::HookCheck;
 use kb_core::sessions::{classify_user_text, UserTextClass};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// Default lag (seconds) between a transcript's last write and the last ok
-/// capture before the lag row WARNs.
+/// How long (seconds) a finished turn may wait for a capture before the lag row
+/// WARNs, unless overridden.
 const DEFAULT_LAG_SECS: i64 = 1800;
 /// A transcript untouched for longer than this is not an active session.
 const ACTIVE_WINDOW_SECS: i64 = 86_400;
-/// How much of a transcript's end is read to find its last turn: first this,
-/// then eight times as much, up to [`TAIL_MAX_BYTES`].
+/// How much of a transcript's end is read to reach back to its last capture:
+/// first this, then eight times as much, up to [`TAIL_MAX_BYTES`].
 const TAIL_FIRST_BYTES: u64 = 64 * 1024;
 const TAIL_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -56,9 +67,9 @@ pub(super) struct Observed {
     pub marker: Marker,
     /// Transcript mtime (unix seconds); `None` = the transcript is gone.
     pub transcript_mtime: Option<i64>,
-    /// When its last turn was written (unix seconds); `None` = not looked up
-    /// (nothing was written after the capture) or no turn found.
-    pub last_turn: Option<i64>,
+    /// When the oldest turn after the capture finished (unix seconds); `None` =
+    /// not looked up (nothing was written after the capture) or none did.
+    pub uncaptured_since: Option<i64>,
 }
 
 pub(super) fn parse_marker(key: &str, text: &str) -> Marker {
@@ -102,22 +113,31 @@ fn mtime_secs(p: &Path) -> Option<i64> {
     i64::try_from(d.as_secs()).ok()
 }
 
-/// The timestamp of a transcript line that is part of a turn. `None` for the
-/// harness' bookkeeping lines, a compaction summary and synthetic lines
-/// (`isMeta`, slash-command echoes, API-error notices): none of them is a turn
-/// a capture could have missed.
-fn turn_secs(line: &[u8]) -> Option<i64> {
+/// A transcript line that is part of a turn.
+struct TurnLine {
+    at: i64,
+    /// The line finishes the turn (see the module doc).
+    ends: bool,
+}
+
+/// Parse one transcript line that is part of a turn. `None` for the harness'
+/// bookkeeping lines, a compaction summary and synthetic lines (`isMeta`,
+/// slash-command echoes, API-error notices): none of them is a turn a capture
+/// could have missed.
+fn turn_line(line: &[u8]) -> Option<TurnLine> {
     let v: serde_json::Value = serde_json::from_slice(line).ok()?;
     let flag = |k: &str| v.get(k).and_then(|x| x.as_bool()) == Some(true);
     if flag("isCompactSummary") || flag("isMeta") || flag("isApiErrorMessage") {
         return None;
     }
     let msg = v.get("message")?;
-    match v.get("type")?.as_str()? {
+    let ends = match v.get("type")?.as_str()? {
         "assistant" => {
             if msg.get("model").and_then(|m| m.as_str()) == Some("<synthetic>") {
                 return None;
             }
+            let stop = msg.get("stop_reason").and_then(|s| s.as_str());
+            !flag("isSidechain") && stop.is_some_and(|s| s != "tool_use" && s != "pause_turn")
         }
         "user" => {
             let content = msg.get("content")?;
@@ -129,15 +149,18 @@ fn turn_secs(line: &[u8]) -> Option<i64> {
             if text.is_some_and(|t| classify_user_text(t, false, source) != UserTextClass::Real) {
                 return None;
             }
+            false
         }
         _ => return None,
-    }
+    };
     let at = v.get("timestamp")?.as_str()?;
-    Some(chrono::DateTime::parse_from_rfc3339(at).ok()?.timestamp())
+    let at = chrono::DateTime::parse_from_rfc3339(at).ok()?.timestamp();
+    Some(TurnLine { at, ends })
 }
 
-/// When the last turn of `transcript` was written, looked for from its end.
-fn last_turn_secs(transcript: &Path) -> Option<i64> {
+/// When the oldest turn of `transcript` that finished after `at` did so. Reads
+/// from the end, back to any turn line that is not newer than `at`.
+fn uncaptured_since(transcript: &Path, at: i64) -> Option<i64> {
     let mut f = std::fs::File::open(transcript).ok()?;
     let len = f.metadata().ok()?.len();
     let mut size = TAIL_FIRST_BYTES;
@@ -148,11 +171,17 @@ fn last_turn_secs(transcript: &Path) -> Option<i64> {
         f.by_ref().take(len - start).read_to_end(&mut tail).ok()?;
         // A line cut by the start of the block does not parse; the next,
         // larger block holds it whole.
-        if let Some(at) = tail.rsplit(|b| *b == b'\n').find_map(turn_secs) {
-            return Some(at);
+        let mut since: Option<i64> = None;
+        let mut reached = start == 0 || size >= TAIL_MAX_BYTES;
+        for t in tail.split(|b| *b == b'\n').filter_map(turn_line) {
+            if t.at <= at {
+                reached = true;
+            } else if t.ends {
+                since = Some(since.map_or(t.at, |s| s.min(t.at)));
+            }
         }
-        if start == 0 || size >= TAIL_MAX_BYTES {
-            return None;
+        if reached {
+            return since;
         }
         size *= 8;
     }
@@ -177,16 +206,16 @@ fn observe(cache_dir: &Path, now: i64) -> Vec<Observed> {
         };
         let marker = parse_marker(key, &text);
         let transcript_mtime = marker.transcript.as_deref().and_then(mtime_secs);
-        let last_turn = match (&marker.transcript, marker.at, transcript_mtime) {
+        let uncaptured_since = match (&marker.transcript, marker.at, transcript_mtime) {
             (Some(t), Some(at), Some(tm)) if tm > at && now - tm <= ACTIVE_WINDOW_SECS => {
-                last_turn_secs(t)
+                uncaptured_since(t, at)
             }
             _ => None,
         };
         out.push(Observed {
             marker,
             transcript_mtime,
-            last_turn,
+            uncaptured_since,
         });
     }
     out.sort_by(|a, b| a.marker.key.cmp(&b.marker.key));
@@ -254,18 +283,18 @@ pub(super) fn decide_capture(obs: &[Observed], now: i64, lag_secs: i64) -> Vec<H
             }
             "ok" => {
                 if let Some(at) = m.at {
-                    let behind = o.last_turn.map_or(0, |turn| turn - at);
+                    let behind = o.uncaptured_since.map_or(0, |since| now - since);
                     if behind > lag_secs {
                         rows.push(HookCheck::warn(
                             format!("capture-lag-{}", m.key),
                             format!(
-                                "session {}: last capture is {} min older than its last turn (limit {} min)",
+                                "session {}: a turn that ended {} min ago has not been captured (limit {} min)",
                                 m.key,
                                 behind / 60,
                                 lag_secs / 60,
                             ),
                         ).with_fix(
-                            "enable live capture (KB_CAPTURE_LIVE=1) or check that the Stop hook runs; the capture cadence bounds the Conversation view's freshness",
+                            "check that the Stop hook runs and that `kb` is on its PATH",
                         ));
                     }
                     if newest_ok.is_none_or(|n| n.marker.at.unwrap_or(0) < at) {
@@ -325,7 +354,7 @@ mod tests {
                 transcript: Some(PathBuf::from("/private/path/t.jsonl")),
             },
             transcript_mtime,
-            last_turn: transcript_mtime,
+            uncaptured_since: None,
         }
     }
 
@@ -386,23 +415,31 @@ mod tests {
     }
 
     #[test]
-    fn an_ok_capture_older_than_its_transcript_warns_only_past_the_limit() {
-        let lagging = decide_capture(&[obs("ok", "", NOW - 4000, Some(NOW - 100))], NOW, 1800);
+    fn an_ok_capture_warns_only_when_a_finished_turn_waited_past_the_limit() {
+        let rows = |since: Option<i64>| {
+            let mut o = obs("ok", "", NOW - 9000, Some(NOW - 100));
+            o.uncaptured_since = since;
+            decide_capture(&[o], NOW, 1800)
+        };
+        let lagging = rows(Some(NOW - 3900));
         let w = lagging
             .iter()
             .find(|r| r.status == CheckStatus::Warn)
             .expect("lag WARN");
         assert_eq!(w.id, "capture-lag-sess-1");
-        assert!(w.detail.contains("65 min older"), "{}", w.detail);
-        let fine = decide_capture(&[obs("ok", "", NOW - 1000, Some(NOW - 100))], NOW, 1800);
+        assert!(w.detail.contains("ended 65 min ago"), "{}", w.detail);
+        assert!(!w.detail.contains("/private/path"), "{}", w.detail);
+        let fine = rows(Some(NOW - 900));
         assert!(
             fine.iter().all(|r| r.status != CheckStatus::Warn),
             "{:?}",
             statuses(&fine)
         );
         // exactly at the limit is not past it
-        let edge = decide_capture(&[obs("ok", "", NOW - 1900, Some(NOW - 100))], NOW, 1800);
+        let edge = rows(Some(NOW - 1800));
         assert!(edge.iter().all(|r| r.status != CheckStatus::Warn));
+        // an old capture with no finished turn behind it is not late
+        assert!(rows(None).iter().all(|r| r.status != CheckStatus::Warn));
         assert_eq!(strict_exit_code(&fine, true), 0);
     }
 
@@ -503,17 +540,23 @@ mod tests {
         )
     }
     const USER: &str = r#","message":{"role":"user","content":"hi"}"#;
+    const TOOL_RESULT: &str = r#","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}"#;
     const REPLY: &str = r#","message":{"role":"assistant","model":"m","content":[]}"#;
+    const CALL: &str =
+        r#","message":{"role":"assistant","model":"m","stop_reason":"tool_use","content":[]}"#;
+    const DONE: &str =
+        r#","message":{"role":"assistant","model":"m","stop_reason":"end_turn","content":[]}"#;
 
-    /// The ids of the rows for a transcript of `lines`, captured at `NOW` and
-    /// last written two hours later.
-    fn lag_rows(lines: &[String]) -> Vec<String> {
+    /// The ids of the rows, `now` seconds after the capture, for a transcript
+    /// of `lines` that was just written.
+    fn lag_rows(now: i64, lines: &[String]) -> Vec<String> {
+        let now = NOW + now;
         let tmp = tempfile::tempdir().unwrap();
         let kb = tmp.path().join("kb");
         std::fs::create_dir_all(&kb).unwrap();
         let t = tmp.path().join("t.jsonl");
         std::fs::write(&t, lines.concat()).unwrap();
-        let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW as u64 + 7200);
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
         let f = std::fs::File::options().append(true).open(&t).unwrap();
         f.set_modified(written).unwrap();
         std::fs::write(
@@ -521,7 +564,7 @@ mod tests {
             format!("state=ok\nat={NOW}\ntranscript={}\n", t.display()),
         )
         .unwrap();
-        decide_capture(&observe(tmp.path(), NOW + 7300), NOW + 7300, 1800)
+        decide_capture(&observe(tmp.path(), now), now, 1800)
             .into_iter()
             .map(|r| r.id)
             .collect()
@@ -547,12 +590,90 @@ mod tests {
             "{\"type\":\"last-prompt\",\"lastPrompt\":\"x\"}\n".to_string(),
         ];
         assert_eq!(
-            lag_rows(&[&turns[..], &harness[..]].concat()),
+            lag_rows(10_000, &[&turns[..], &harness[..]].concat()),
             ["capture-outcome"]
         );
         // No turn at all: nothing can be said, so nothing is.
-        assert_eq!(lag_rows(&harness), ["capture-outcome"]);
-        assert_eq!(lag_rows(&["not json\n".to_string()]), ["capture-outcome"]);
+        assert_eq!(lag_rows(10_000, &harness), ["capture-outcome"]);
+        assert_eq!(
+            lag_rows(10_000, &["not json\n".to_string()]),
+            ["capture-outcome"]
+        );
+    }
+
+    #[test]
+    fn a_turn_running_after_a_long_pause_is_not_late() {
+        let resumed = 8 * 3600;
+        let mut lines = vec![
+            line("user", -90, USER),
+            line("assistant", -60, DONE),
+            line("user", resumed, USER),
+            line("assistant", resumed + 10, CALL),
+            line("user", resumed + 30, TOOL_RESULT),
+            line("assistant", resumed + 50, CALL),
+        ];
+        assert_eq!(lag_rows(resumed + 60, &lines), ["capture-outcome"]);
+        // Finished: its own capture has the limit's time to land.
+        let done = resumed + 100;
+        lines.push(line("assistant", done, DONE));
+        assert_eq!(lag_rows(done + 60, &lines), ["capture-outcome"]);
+        assert_eq!(lag_rows(done + 1800, &lines), ["capture-outcome"]);
+        assert_eq!(lag_rows(done + 31 * 60, &lines), ["capture-lag-s1"]);
+    }
+
+    #[test]
+    fn the_oldest_uncaptured_turn_sets_the_lag() {
+        // A busy session whose captures stopped: its newest turn is always
+        // recent.
+        let busy: Vec<String> = (0..=12)
+            .flat_map(|i| {
+                [
+                    line("user", i * 300 - 60, USER),
+                    line("assistant", i * 300 - 10, DONE),
+                ]
+            })
+            .collect();
+        assert_eq!(lag_rows(3650, &busy), ["capture-lag-s1"]);
+        // One short turn soon after the capture, then nothing.
+        let short = [line("user", 240, USER), line("assistant", 300, DONE)];
+        assert_eq!(lag_rows(3600, &short), ["capture-lag-s1"]);
+        // The old finish lies further back than the first block; the newest,
+        // recent one is inside it.
+        let filler = format!(r#","x":"{}""#, "z".repeat(TAIL_FIRST_BYTES as usize));
+        let far = [
+            line("user", -60, USER),
+            line("assistant", 300, DONE),
+            line("attachment", 400, &filler),
+            line("assistant", 3590, DONE),
+        ];
+        assert_eq!(lag_rows(3600, &far), ["capture-lag-s1"]);
+    }
+
+    #[test]
+    fn only_a_main_chain_stop_reason_finishes_a_turn() {
+        let reply = |stop: &str| {
+            format!(r#","message":{{"role":"assistant","model":"m"{stop},"content":[]}}"#)
+        };
+        for stop in ["end_turn", "max_tokens", "stop_sequence"] {
+            let l = line(
+                "assistant",
+                100,
+                &reply(&format!(r#","stop_reason":"{stop}""#)),
+            );
+            assert_eq!(lag_rows(10_000, &[l]), ["capture-lag-s1"], "{stop}");
+        }
+        for rest in [
+            reply(""),
+            reply(r#","stop_reason":null"#),
+            reply(r#","stop_reason":"tool_use""#),
+            reply(r#","stop_reason":"pause_turn""#),
+            format!(r#","isSidechain":true{DONE}"#),
+            format!(r#","isApiErrorMessage":true{DONE}"#),
+            DONE.replace(r#""m""#, r#""<synthetic>""#),
+        ] {
+            let l = line("assistant", 100, &rest);
+            assert_eq!(lag_rows(10_000, &[l]), ["capture-outcome"], "{rest}");
+        }
     }
 
     #[test]
@@ -560,7 +681,7 @@ mod tests {
         // More bookkeeping after the turn than the first and second block hold,
         // and a turn that is larger than the first block itself.
         let long = format!(
-            r#","message":{{"role":"assistant","model":"m","content":[{{"type":"text","text":"{}"}}]}}"#,
+            r#","message":{{"role":"assistant","model":"m","stop_reason":"end_turn","content":[{{"type":"text","text":"{}"}}]}}"#,
             "y".repeat(TAIL_FIRST_BYTES as usize * 2)
         );
         let noise = line(
@@ -571,10 +692,14 @@ mod tests {
         for later in [0, 1, 20] {
             let mut lines = vec![line("user", -90, USER), line("assistant", 6000, &long)];
             lines.extend(std::iter::repeat_n(noise.clone(), later));
-            assert_eq!(lag_rows(&lines), ["capture-lag-s1"], "{later} later lines");
+            assert_eq!(
+                lag_rows(10_000, &lines),
+                ["capture-lag-s1"],
+                "{later} later lines"
+            );
         }
-        // A tool result is part of a turn too.
-        let tool = r#","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}"#;
-        assert_eq!(lag_rows(&[line("user", 6000, tool)]), ["capture-lag-s1"]);
+        // A tool result is part of a turn, but does not finish it.
+        let tool = [line("user", 6000, TOOL_RESULT)];
+        assert_eq!(lag_rows(10_000, &tool), ["capture-outcome"]);
     }
 }

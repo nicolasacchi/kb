@@ -136,6 +136,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
           <PausingNote term={term} />
           <KeepMark term={term} />
           <AttentionMarks termId={term.id} />
+          {term.when_done !== undefined ? (
+            <span className="kb-hub__state" data-testid="hub-when-done">
+              {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}
+            </span>
+          ) : null}
           <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">
             {headline}
           </span>

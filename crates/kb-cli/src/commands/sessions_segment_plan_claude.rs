@@ -17,7 +17,11 @@
 //! * the live-chain walk (`kb_core::sessions::chain::live_order`'s rules: the
 //!   leaf is the last `last-prompt` leaf that resolves, else the last chained
 //!   non-sidechain record; `compact_boundary` continues through
-//!   `logicalParentUuid`),
+//!   `logicalParentUuid`), with one exception on purpose: a boundary whose
+//!   `logicalParentUuid` is not in the file continues from the last chained
+//!   record before it, where `live_order` stops. Here the chain only decides
+//!   where a cut is legal and the parts stay byte-contiguous, so a wrong guess
+//!   loses nothing, while stopping would leave all earlier turns uncuttable,
 //! * the cut legality: a cut is legal only BEFORE a human user record that is
 //!   on the live chain (not a `tool_result` carrier, not `isMeta`, not a
 //!   sidechain or compaction-summary record, not a synthetic `<...>` wrapper)
@@ -242,20 +246,15 @@ fn live_set(entries: &[Entry], metas: &[Meta]) -> Option<Vec<bool>> {
         on[cur] = true;
         let next = match entries[cur].parent.as_deref() {
             Some(p) => by_uuid.get(p).copied(),
-            None => {
-                let target = metas[cur]
-                    .logical
-                    .as_deref()
-                    .and_then(|u| by_uuid.get(quoted(u).as_str()).copied());
-                match target {
-                    // A boundary naming a record written AFTER it: the
-                    // pre-compaction history is what precedes it in the file.
-                    Some(t) if t > cur => {
-                        (0..cur).rev().find(|&i| metas[i].chain && !metas[i].side)
-                    }
-                    other => other,
+            None => metas[cur].logical.as_deref().and_then(|u| {
+                match by_uuid.get(quoted(u).as_str()).copied() {
+                    Some(t) if t <= cur => Some(t),
+                    // A boundary naming a record written AFTER it, or one that
+                    // is not in the file: the pre-compaction history is what
+                    // precedes it in the file.
+                    _ => (0..cur).rev().find(|&i| metas[i].chain && !metas[i].side),
                 }
-            }
+            }),
         };
         match next {
             Some(x) => cur = x,
