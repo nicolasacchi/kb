@@ -718,6 +718,17 @@ fn head(title: &str, p: Prefs, doc_page: bool) -> String {
 
 const FOOT: &str = "</body>\n</html>\n";
 
+/// Part of the revision of a kept copy. Raise it with every change to the
+/// shell, the styles, the links or the forms of a document page: devices then
+/// fetch their copies again.
+pub const DOC_PAGE_REVISION: u32 = 1;
+
+/// About the size of a page whose document part has `body` bytes. The styles
+/// are most of the rest.
+pub fn page_bytes(body: usize) -> usize {
+    STYLE.len() + body
+}
+
 /// Which of the view-control strips to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strip {

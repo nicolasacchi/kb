@@ -124,6 +124,11 @@ any, pins its shape.
    - `kbc-review/1`: the agent-authored review document (YAML
      front matter plus a JSON block, parsed by `review_doc`). `kb validate` has
      no front-matter-document kind yet.
+   - `kb-reader-keep/1`: the two JSON answers of the reader Host for a device
+     that keeps copies (`crates/kb-server/src/routes/reader_keep.rs`), read by
+     an e-reader's own software. Documented in `docs/http-api.md` and pinned by
+     `crates/kb-server/tests/reader_surface.rs`. Register it when a second
+     program reads it.
    - The token and ledger documents the CLI or a host tool writes and the
      daemon reads (or the reverse): `kb-reader-token/1` and
      `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes

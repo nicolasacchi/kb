@@ -29,6 +29,13 @@
 //! a mark; HEAD records nothing. Without the grant Next is a plain link, and
 //! nothing is recorded or shown. The user name never appears on a page.
 //!
+//! KEEPING A COPY. `GET /keep` lists the documents a device may want without a
+//! network, and `GET .../d/<id>/keep` is one of them with all its pages as
+//! JSON. Both record nothing: fetching ahead is not reading. The forms a device
+//! sends later say when it happened (`at`) and carry a name (`ref`), so that
+//! the newest real time wins and nothing is done twice. See
+//! `routes::reader_keep`.
+//!
 //! DISPLAY PREFERENCES. The `Cookie` header is read for ONE thing, the
 //! `kbr_view` text-size/article-view preference ([`view::Prefs`]); it never
 //! reaches the gate. A preference change (`?fs=`, `?am=`) is answered with a
@@ -89,8 +96,9 @@
 //! else's comment, a token whose grant is empty. The only other statuses are
 //! 429 on a budget, a bare 500 when a corpus listing or a store fails, the
 //! 303 of a preference change, of a document opened at its place and of a
-//! form, and, ONLY to a token that holds the grant of the form, a bare empty
-//! 408 and the 409/413/422/429/500 pages of the comment forms.
+//! form, a bare 413 for a document too large to keep, and, ONLY to a token
+//! that holds the grant of the form, a bare empty 408 and the
+//! 409/413/422/429/500 pages of the comment forms.
 //!
 //! LOGS. The token never appears in a log line: the request span records the
 //! path through [`redact_path`] (`/r/_/...`), and the one INFO audit line per
@@ -106,6 +114,7 @@ use crate::routes::boundary::{
 };
 use crate::routes::history::tell_read;
 use crate::routes::reader_comments as rc;
+use crate::routes::reader_keep::{self as rk, Answered, Late, Names};
 use crate::routes::reader_render::{self as view, Links, PrefChange, Prefs, Saved, Show};
 use crate::state::{Boundary, KbContext, KbHandles};
 use axum::{
@@ -122,6 +131,7 @@ use kb_core::reading::{self, ReadMark, ReadRollup, ReadingPlace, ReadingTurn, Tu
 use kb_core::review::{self, Anchor, CommentStatus, ReviewFile, Visibility};
 use kb_core::storage::lance::DocSummary;
 use kb_core::types::KbName;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -192,6 +202,7 @@ struct PageCache {
 
 struct CachedPages {
     pages: Arc<Pages>,
+    names: Names,
     bytes: usize,
     used: u64,
 }
@@ -206,14 +217,14 @@ impl PageCache {
         }
     }
 
-    fn get(&mut self, key: &CacheKey) -> Option<Arc<Pages>> {
+    fn get(&mut self, key: &CacheKey) -> Option<(Arc<Pages>, Names)> {
         self.clock += 1;
         let hit = self.map.get_mut(key)?;
         hit.used = self.clock;
-        Some(Arc::clone(&hit.pages))
+        Some((Arc::clone(&hit.pages), hit.names))
     }
 
-    fn insert(&mut self, key: CacheKey, pages: Arc<Pages>) {
+    fn insert(&mut self, key: CacheKey, pages: Arc<Pages>, names: Names) {
         let bytes = pages.held_bytes();
         // Larger than the whole cache: it would push everything else out and
         // then go itself, on every request.
@@ -223,6 +234,7 @@ impl PageCache {
         self.clock += 1;
         let entry = CachedPages {
             pages,
+            names,
             bytes,
             used: self.clock,
         };
@@ -277,6 +289,8 @@ pub struct ReaderRuntime {
     page_cache: Mutex<PageCache>,
     /// Per token id, so it holds at most as many entries as there are records.
     shown: Mutex<HashMap<String, ShownPage>>,
+    /// The forms with a `ref` that were answered.
+    answered: Arc<Answered>,
     /// Daemon state directory: where last-use is persisted (never the token
     /// directory, which the daemon does not write).
     state_dir: PathBuf,
@@ -416,6 +430,7 @@ impl ReaderRuntime {
             comment_limiter: KeyedLimiter::new(r.comments_per_hour, Duration::from_secs(3600)),
             page_cache: Mutex::new(PageCache::new(PAGE_CACHE_BYTES)),
             shown: Mutex::new(HashMap::new()),
+            answered: Arc::new(Answered::open(state_dir)),
             state_dir: state_dir.to_path_buf(),
             last_used: Mutex::new(LastUsed {
                 map: reader_tokens::read_last_used(&reader_tokens::READER, state_dir),
@@ -502,6 +517,30 @@ fn server_error() -> Response<Body> {
     resp
 }
 
+/// A keep answer. One that is too large is a bare 413.
+fn json(v: &impl serde::Serialize) -> Response<Body> {
+    let Ok(body) = serde_json::to_vec(v) else {
+        return server_error();
+    };
+    if body.len() > rk::MAX_KEPT_BYTES {
+        return too_large_to_keep();
+    }
+    let mut resp = Response::new(Body::from(body));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    apply_headers(&mut resp);
+    resp
+}
+
+fn too_large_to_keep() -> Response<Body> {
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+    apply_headers(&mut resp);
+    resp
+}
+
 fn page(body: String) -> Response<Body> {
     page_status(StatusCode::OK, body)
 }
@@ -526,6 +565,8 @@ enum Route {
     MyComments,
     /// `POST /comments/seen`.
     CommentsSeen,
+    /// The documents a device may keep.
+    Keep,
     Kb(String),
     Search(String),
     /// `(kb, document id, what of it)`.
@@ -538,6 +579,8 @@ enum DocRoute {
     Page,
     Contents,
     Comments,
+    /// All its pages at once, for a device that keeps them.
+    Keep,
     /// `POST .../turn`: the page is read, go to the next one.
     Turn,
     /// `POST .../mark`: mark the document as read or unread.
@@ -556,9 +599,10 @@ impl Route {
     fn is_form(&self) -> bool {
         match self {
             Route::CommentsSeen => true,
-            Route::Doc(_, _, d) => {
-                !matches!(d, DocRoute::Page | DocRoute::Contents | DocRoute::Comments)
-            }
+            Route::Doc(_, _, d) => !matches!(
+                d,
+                DocRoute::Page | DocRoute::Contents | DocRoute::Comments | DocRoute::Keep
+            ),
             _ => false,
         }
     }
@@ -570,11 +614,13 @@ impl Route {
             Route::SearchAll | Route::Search(_) => "search",
             Route::MyComments => "my-comments",
             Route::CommentsSeen => "comments-seen",
+            Route::Keep => "keep-list",
             Route::Kb(_) => "list",
             Route::Doc(_, _, d) => match d {
                 DocRoute::Page => "doc",
                 DocRoute::Contents => "contents",
                 DocRoute::Comments => "comments",
+                DocRoute::Keep => "keep",
                 DocRoute::Turn => "turn",
                 DocRoute::Mark => "mark",
                 DocRoute::Comment => "comment",
@@ -605,7 +651,7 @@ pub(crate) fn doc_id_ok(s: &str) -> bool {
 }
 
 /// Parse what follows the token: nothing, `/search`, `/comments[/seen]`,
-/// `/k/{kb}[/search]`, or a document `/k/{kb}/d/{id}` with one of the tails of
+/// `/keep`, `/k/{kb}[/search]`, or a document `/k/{kb}/d/{id}` with one of the tails of
 /// [`DocRoute`]; each with or without a final slash. Anything else (empty
 /// middle segments, dots, extra segments, bad characters) is `None`.
 fn parse_tail(tail: &str) -> Option<Route> {
@@ -627,6 +673,7 @@ fn parse_tail(tail: &str) -> Option<Route> {
         ["search"] => Some(Route::SearchAll),
         ["comments"] => Some(Route::MyComments),
         ["comments", "seen"] => Some(Route::CommentsSeen),
+        ["keep"] => Some(Route::Keep),
         ["k", kb] if kb_name_ok(kb) => Some(Route::Kb((*kb).to_string())),
         ["k", kb, "search"] if kb_name_ok(kb) => Some(Route::Search((*kb).to_string())),
         ["k", kb, "d", id, rest @ ..] if kb_name_ok(kb) && doc_id_ok(id) => {
@@ -634,6 +681,7 @@ fn parse_tail(tail: &str) -> Option<Route> {
                 [] => DocRoute::Page,
                 ["contents"] => DocRoute::Contents,
                 ["comments"] => DocRoute::Comments,
+                ["keep"] => DocRoute::Keep,
                 ["turn"] => DocRoute::Turn,
                 ["mark"] => DocRoute::Mark,
                 ["comment"] => DocRoute::Comment,
@@ -702,7 +750,7 @@ fn clean_url(route: &Route, links: &Links, uri: &Uri) -> Option<String> {
             }
             _ => return None,
         },
-        Route::CommentsSeen => return None,
+        Route::CommentsSeen | Route::Keep => return None,
     };
     if keep.is_empty() {
         return Some(base);
@@ -981,12 +1029,14 @@ async fn serve(
         (Route::SearchAll, _) => search_page(&req, &grant, None).await,
         (Route::MyComments, _) => my_comments_page(&req, &grant).await,
         (Route::CommentsSeen, _) => comments_seen(&req, &grant).await,
+        (Route::Keep, _) => keep_list(&req, &grant).await,
         (Route::Kb(_), Some(g)) => list_page(&req, g).await,
         (Route::Search(_), Some(g)) => search_page(&req, std::slice::from_ref(g), Some(g)).await,
         (Route::Doc(_, id, of), Some(g)) => match of {
             DocRoute::Page => doc_page(&req, g, id).await,
             DocRoute::Contents => contents_page(&req, g, id).await,
             DocRoute::Comments => doc_comments_page(&req, g, id).await,
+            DocRoute::Keep => keep_doc(&req, g, id).await,
             DocRoute::Turn => turn(&req, g, id, body).await,
             DocRoute::Mark => mark(&req, g, id, body).await,
             DocRoute::Comment => comment_post(&req, g, id, body).await,
@@ -1178,16 +1228,30 @@ impl Shelf<'_> {
     }
 }
 
-async fn home_page(req: &Req<'_>, grant: &[Granted<'_>]) -> Response<Body> {
+/// A document and the shelf it stands on.
+type Pick<'a> = (&'a Shelf<'a>, &'a DocSummary);
+
+async fn open_shelves<'a>(
+    req: &Req<'_>,
+    grant: &'a [Granted<'a>],
+) -> Result<Vec<Shelf<'a>>, Response<Body>> {
     let mut shelves = Vec::with_capacity(grant.len());
     for g in grant {
         let rows = match crate::routes::docs::gallery_snapshot(g.ctx).await {
             Ok((rows, _)) => rows,
-            Err(_) => return server_error(),
+            Err(_) => return Err(server_error()),
         };
         let read = read_in(req, g).await;
         shelves.push(Shelf { g, rows, read });
     }
+    Ok(shelves)
+}
+
+async fn home_page(req: &Req<'_>, grant: &[Granted<'_>]) -> Response<Body> {
+    let shelves = match open_shelves(req, grant).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
     let mut v = view::HomeView::default();
     for s in &shelves {
         let unread = s.read.as_ref().map(|r| {
@@ -1205,15 +1269,15 @@ async fn home_page(req: &Req<'_>, grant: &[Granted<'_>]) -> Response<Body> {
         v.reading = Some(view::HomeReading {
             going_on: going_on(req, &shelves).await,
             answers: Vec::new(),
-            fresh: fresh(req, &shelves).await,
+            fresh: fresh(req, &shelves)
+                .await
+                .into_iter()
+                .take(HOME_NEW)
+                .map(|(s, d)| entry(s.g, d, s.read.as_ref()))
+                .collect(),
         });
     } else {
-        let mut pool: Vec<(&Shelf<'_>, &DocSummary)> = shelves
-            .iter()
-            .flat_map(|s| s.docs().map(move |d| (s, d)))
-            .collect();
-        pool.sort_by(|(_, a), (_, b)| recency(b).cmp(&recency(a)).then_with(|| a.id.cmp(&b.id)));
-        v.recent = pool
+        v.recent = recent(&shelves)
             .into_iter()
             .take(HOME_RECENT)
             .map(|(s, d)| entry(s.g, d, None))
@@ -1243,10 +1307,19 @@ async fn home_page(req: &Req<'_>, grant: &[Granted<'_>]) -> Response<Body> {
     page(view::render_home(req.links, req.prefs, &v))
 }
 
-/// "Continue reading": begun and not finished, the last one opened first,
-/// with the page of the place.
-async fn going_on(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
-    let mut begun: Vec<(i64, &Shelf<'_>, &DocSummary)> = Vec::new();
+/// Every document, the newest first.
+fn recent<'a>(shelves: &'a [Shelf<'a>]) -> Vec<Pick<'a>> {
+    let mut pool: Vec<Pick<'a>> = Vec::new();
+    for s in shelves {
+        pool.extend(s.docs().map(|d| (s, d)));
+    }
+    pool.sort_by(|(_, a), (_, b)| recency(b).cmp(&recency(a)).then_with(|| a.id.cmp(&b.id)));
+    pool
+}
+
+/// Begun and not finished, the last one opened first.
+fn begun<'a>(shelves: &'a [Shelf<'a>]) -> Vec<Pick<'a>> {
+    let mut begun: Vec<(i64, &'a Shelf<'a>, &'a DocSummary)> = Vec::new();
     for s in shelves {
         let Some(read) = &s.read else { continue };
         for d in s.docs() {
@@ -1259,9 +1332,15 @@ async fn going_on(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
         }
     }
     begun.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.id.cmp(&b.2.id)));
+    begun.into_iter().map(|(_, s, d)| (s, d)).collect()
+}
+
+/// "Continue reading", with the page of the place.
+async fn going_on(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
+    let mut begun = begun(shelves);
     begun.truncate(HOME_GOING_ON);
     let mut out = Vec::with_capacity(begun.len());
-    for (_, s, d) in begun {
+    for (s, d) in begun {
         let mut e = entry(s.g, d, s.read.as_ref());
         if let Some(p) = &mut e.progress {
             p.page = place_page(req, s.g, &d.id).await;
@@ -1281,8 +1360,9 @@ async fn place_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Option<(usize, 
 }
 
 /// "New since your last visit": first indexed after the last reading session
-/// ended, in any of the corpora, and not opened yet. Empty on a first visit.
-async fn fresh(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
+/// ended, in any of the corpora, and not opened yet, the newest first. Empty on
+/// a first visit.
+async fn fresh<'a>(req: &Req<'_>, shelves: &'a [Shelf<'a>]) -> Vec<Pick<'a>> {
     let mut since: Option<i64> = None;
     for s in shelves {
         let Some(user) = req.reads_as(s.g) else {
@@ -1296,7 +1376,7 @@ async fn fresh(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
     let Some(since) = since else {
         return Vec::new();
     };
-    let mut found: Vec<(i64, &Shelf<'_>, &DocSummary)> = Vec::new();
+    let mut found: Vec<(i64, &'a Shelf<'a>, &'a DocSummary)> = Vec::new();
     for s in shelves {
         let Some(read) = &s.read else { continue };
         // A row is indexed at or after the first time, so this keeps the
@@ -1321,11 +1401,71 @@ async fn fresh(req: &Req<'_>, shelves: &[Shelf<'_>]) -> Vec<view::DocEntry> {
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.id.cmp(&b.2.id)));
-    found
-        .into_iter()
-        .take(HOME_NEW)
-        .map(|(_, s, d)| entry(s.g, d, s.read.as_ref()))
-        .collect()
+    found.into_iter().map(|(_, s, d)| (s, d)).collect()
+}
+
+/// `GET /keep`: the documents a device may want without a network, from the
+/// same lists as Home. One the reader does not show (too large, for example)
+/// is left out.
+///
+/// The revision and the page of the place need the document in pages. The cost
+/// is bounded: at most 15 documents, none over `max_doc_bytes`, [`rk::AT_ONCE`]
+/// at a time, and from the page cache once they were rendered.
+async fn keep_list(req: &Req<'_>, grant: &[Granted<'_>]) -> Response<Body> {
+    let shelves = match open_shelves(req, grant).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    // Without what he has read this would be the list of another link, and the
+    // device removes what is not listed.
+    if shelves
+        .iter()
+        .any(|s| s.read.is_none() && req.reads_as(s.g).is_some())
+    {
+        return server_error();
+    }
+    let mut picked;
+    if shelves.iter().any(|s| s.read.is_some()) {
+        picked = begun(&shelves);
+        picked.truncate(rk::KEEP_READING);
+        picked.extend(fresh(req, &shelves).await.into_iter().take(rk::KEEP_NEW));
+    } else {
+        picked = recent(&shelves);
+        picked.truncate(rk::KEEP_READING);
+    }
+    let mut docs = Vec::with_capacity(picked.len());
+    for some in picked.chunks(rk::AT_ONCE) {
+        let mut opening = Vec::with_capacity(some.len());
+        for (s, d) in some {
+            opening.push(open_to_keep(req, s.g, &d.id));
+        }
+        for ((s, d), opened) in some.iter().zip(futures::future::join_all(opening).await) {
+            let kept = match opened {
+                Ok(Some(k)) => k,
+                Ok(None) => continue,
+                Err(resp) => return resp,
+            };
+            docs.push(rk::KeepEntry {
+                kb: s.g.name.clone(),
+                id: d.id.clone(),
+                rev: kept.revision(req),
+                pages: kept.pages.pages.len(),
+                page: kept.opens_at(),
+                read: kept.beside.state == Some(ReadState::Read),
+                bytes: kept
+                    .pages
+                    .pages
+                    .iter()
+                    .map(|p| view::page_bytes(p.html.len()))
+                    .sum(),
+                title: kept.doc.title,
+            });
+        }
+    }
+    json(&rk::KeepList {
+        schema: rk::SCHEMA,
+        docs,
+    })
 }
 
 fn query_pair(uri: &Uri, key: &str) -> Option<String> {
@@ -1584,9 +1724,11 @@ struct Loaded {
     title: String,
     /// The pages, or why the document is not shown (a stub page).
     pages: Result<Arc<Pages>, &'static str>,
-    /// Short name of this version of the file, which the forms carry: a page
-    /// or section number means nothing in another version.
+    /// Short name of this version of the text ([`Names::version`]), which the
+    /// forms carry: a page or section number means nothing in another version.
     version: String,
+    /// [`Names::look`]; depends on `root` too.
+    look: u64,
 }
 
 /// Open a document, sanitise it and cut it into pages, from memory when the
@@ -1606,6 +1748,7 @@ async fn load(
         title,
         pages: Err(reason),
         version: String::new(),
+        look: 0,
     };
 
     // The size gate runs on the RAW file, before anything parses it.
@@ -1643,8 +1786,8 @@ async fn load(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key);
-    let pages = match cached {
-        Some(p) => p,
+    let (pages, names) = match cached {
+        Some(hit) => hit,
         None => {
             let Ok(bytes) = tokio::fs::read(&canon).await else {
                 return Err(not_found());
@@ -1678,11 +1821,15 @@ async fn load(
                         print_external_urls: true,
                     },
                 )
-                .map(|body| reader_pages::paginate(&body))
+                .map(|body| {
+                    let pages = reader_pages::paginate(&body);
+                    let names = rk::names_of(&pages);
+                    (Arc::new(pages), names)
+                })
             })
             .await;
-            let pages = match rendered {
-                Ok(Ok(p)) => Arc::new(p),
+            let (pages, names) = match rendered {
+                Ok(Ok(r)) => r,
                 // A strip or rewrite failure is a STUB, never the document.
                 Ok(Err(e)) => {
                     tracing::warn!(target: "kb_server::reader", kb = %g.name, doc = %row.id, error = %e, "reader could not render a document: showing a stub");
@@ -1697,26 +1844,17 @@ async fn load(
             rt.page_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(key, Arc::clone(&pages));
-            pages
+                .insert(key, Arc::clone(&pages), names);
+            (pages, names)
         }
     };
-    let version = version_name(mtime, meta.len(), pages.pages.len());
     Ok(Loaded {
         row,
         title,
         pages: Ok(pages),
-        version,
+        version: format!("{:08x}", names.version),
+        look: names.look,
     })
-}
-
-/// Eight hex digits that differ when the file or the way it is cut differs.
-/// Not a secret and not a checksum: a wrong guess only reopens the document.
-fn version_name(mtime: u128, len: u64, pages: usize) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (mtime, len, pages).hash(&mut h);
-    format!("{:08x}", h.finish() as u32)
 }
 
 /// Where the link's user is in a document. `None` without the reading grant,
@@ -1828,6 +1966,124 @@ fn load_comments(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Result<ReviewFile,
     }
 }
 
+/// What the pages of a document show beside its text.
+struct Beside {
+    place: Option<ReadingPlace>,
+    /// `None` without the reading grant.
+    state: Option<ReadState>,
+    /// The file is newer than the last visit.
+    changed: bool,
+    /// Open comments per section and in all; `None` without the comments
+    /// grant.
+    comments: Option<(HashMap<usize, usize>, usize)>,
+}
+
+/// Read what is still missing of [`Beside`]. Records nothing.
+async fn beside(
+    req: &Req<'_>,
+    g: &Granted<'_>,
+    doc: &Loaded,
+    pages: &Pages,
+    place: Option<ReadingPlace>,
+    state: Option<ReadState>,
+) -> Result<Beside, Response<Body>> {
+    let id = doc.row.id.as_str();
+    let mut changed = false;
+    if let Some(user) = req.reads_as(g) {
+        // The newest open so far: the same question the lists ask for
+        // "changed".
+        match g
+            .ctx
+            .storage
+            .history_web_visits(id.to_string(), user.to_string(), 1)
+            .await
+        {
+            Ok(visits) => {
+                changed = reading::changed_since(
+                    doc.row.mtime_unix,
+                    visits.first().map(|v| v.started_at),
+                );
+            }
+            Err(e) => {
+                store_failed(g, "last visit", &e);
+                return Err(server_error());
+            }
+        }
+    }
+    let comments = req.may_comment(g).then(|| {
+        load_comments(req, g, id)
+            .map(|f| rc::open_counts(&f, pages))
+            .unwrap_or_default()
+    });
+    Ok(Beside {
+        place,
+        state,
+        changed,
+        comments,
+    })
+}
+
+/// Page `n` (from 0) of a document, as it is shown now. Records nothing.
+fn page_html(
+    req: &Req<'_>,
+    g: &Granted<'_>,
+    doc: &Loaded,
+    pages: &Pages,
+    b: &Beside,
+    n: usize,
+    notice: Option<String>,
+) -> String {
+    let id = doc.row.id.as_str();
+    let shown = &pages.pages[n];
+    let mut body_html = Cow::Borrowed(shown.html.as_str());
+    if let Some((per_section, _)) = b.comments.as_ref().filter(|_| !req.prefs.article) {
+        // A section that goes on over the page can be commented on at the
+        // foot of this one too.
+        let mut marks = shown.marks.clone();
+        if let Some(i) = sections_on(pages, n).last() {
+            if !shown.ends.contains(i) {
+                marks.push((shown.html.len(), *i));
+            }
+        }
+        body_html = Cow::Owned(view::with_comment_lines(
+            req.links,
+            &g.name,
+            id,
+            &shown.html,
+            &marks,
+            per_section,
+        ));
+    }
+    view::render_doc(
+        req.links,
+        req.prefs,
+        &view::DocView {
+            kb: g.name.clone(),
+            id: id.to_string(),
+            title: doc.title.clone(),
+            mtime: doc.row.mtime_unix,
+            body_html: body_html.into_owned(),
+            page: n + 1,
+            pages: pages.pages.len(),
+            pct: if n == 0 { 0 } else { pages.pct_after(n - 1) },
+            contents: !pages.sections.is_empty(),
+            reading: b.state.map(|state| view::DocReading {
+                state,
+                changed: b.changed,
+                furthest: b
+                    .place
+                    .as_ref()
+                    .map(|p| pages.page_at_pct(p.max_pct))
+                    .filter(|far| *far > n)
+                    .map(|far| far + 1),
+                version: doc.version.clone(),
+            }),
+            comments: b.comments.as_ref().map(|(_, open)| *open),
+            notice,
+        },
+    )
+}
+
 /// `GET .../d/<id>`: one page of the document. Without `?p` it opens where
 /// [`opens_at`] says, when there is a place.
 async fn doc_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Body> {
@@ -1872,66 +2128,11 @@ async fn doc_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Body> {
         (None, None) => 0,
     };
 
-    let reading = match req.reads_as(g).zip(state) {
-        Some((user, state)) => {
-            // The newest open before this one, which is recorded further down:
-            // the same question the lists ask for "changed".
-            match g
-                .ctx
-                .storage
-                .history_web_visits(id.to_string(), user.to_string(), 1)
-                .await
-            {
-                Ok(visits) => Some(view::DocReading {
-                    state,
-                    changed: reading::changed_since(
-                        doc.row.mtime_unix,
-                        visits.first().map(|v| v.started_at),
-                    ),
-                    furthest: place
-                        .as_ref()
-                        .map(|p| pages.page_at_pct(p.max_pct))
-                        .filter(|far| *far > n)
-                        .map(|far| far + 1),
-                    version: doc.version.clone(),
-                }),
-                Err(e) => {
-                    store_failed(g, "last visit", &e);
-                    return server_error();
-                }
-            }
-        }
-        None => None,
+    // Before the visit is recorded, or the document never looks changed.
+    let beside = match beside(req, g, &doc, pages, place, state).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
     };
-
-    let shown = &pages.pages[n];
-    let mut comments = None;
-    let mut body_html = Cow::Borrowed(shown.html.as_str());
-    if req.may_comment(g) {
-        let (per_section, open) = load_comments(req, g, id)
-            .map(|f| rc::open_counts(&f, pages))
-            .unwrap_or_default();
-        comments = Some(open);
-        if !req.prefs.article {
-            // A section that goes on over the page can be commented on at the
-            // foot of this one too.
-            let mut marks = shown.marks.clone();
-            if let Some(i) = sections_on(pages, n).last() {
-                if !shown.ends.contains(i) {
-                    marks.push((shown.html.len(), *i));
-                }
-            }
-            body_html = Cow::Owned(view::with_comment_lines(
-                req.links,
-                &g.name,
-                id,
-                &shown.html,
-                &marks,
-                &per_section,
-            ));
-        }
-    }
-
     if let Some(user) = req.reads_as(g).filter(|_| !req.head) {
         req.rt.note_shown(&req.rec.id, &g.name, id, n);
         // The visit, for "last opened"; a failure never hides the page.
@@ -1942,24 +2143,109 @@ async fn doc_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Body> {
     let notice = query_pair(req.uri, "n")
         .filter(|v| v == NOTICE_CHANGED)
         .map(|_| "This document changed since the page was opened. This is your place in the new version.".to_string());
-    page(view::render_doc(
-        req.links,
-        req.prefs,
-        &view::DocView {
-            kb: g.name.clone(),
-            id: id.to_string(),
-            title: doc.title.clone(),
-            mtime: doc.row.mtime_unix,
-            body_html: body_html.into_owned(),
-            page: n + 1,
-            pages: count,
-            pct: if n == 0 { 0 } else { pages.pct_after(n - 1) },
-            contents: !pages.sections.is_empty(),
-            reading,
-            comments,
-            notice,
-        },
-    ))
+    page(page_html(req, g, &doc, pages, &beside, n, notice))
+}
+
+/// A document opened for the keep routes.
+struct ToKeep {
+    doc: Loaded,
+    pages: Arc<Pages>,
+    beside: Beside,
+}
+
+/// `None` for a document the reader does not show.
+async fn open_to_keep(
+    req: &Req<'_>,
+    g: &Granted<'_>,
+    id: &str,
+) -> Result<Option<ToKeep>, Response<Body>> {
+    let doc = match load(g, id, DOC_ROOT, req.rt).await {
+        Ok(d) => d,
+        Err(resp) if resp.status() == StatusCode::NOT_FOUND => return Ok(None),
+        Err(resp) => return Err(resp),
+    };
+    let pages = match &doc.pages {
+        Ok(p) => Arc::clone(p),
+        Err(_) => return Ok(None),
+    };
+    let place = place_of(req, g, &doc.row.id).await;
+    let state = read_state(req, g, &doc.row.id).await?;
+    let beside = beside(req, g, &doc, &pages, place, state).await?;
+    Ok(Some(ToKeep { doc, pages, beside }))
+}
+
+impl ToKeep {
+    /// The page the document opens at, from 1.
+    fn opens_at(&self) -> usize {
+        let state = self.beside.state.unwrap_or(ReadState::Unread);
+        let place = self.beside.place.as_ref();
+        place.map_or(0, |p| opens_at(&self.pages, p, state).0) + 1
+    }
+
+    /// Eight hex digits that change when a kept copy would look different:
+    /// with the text, the title, the comments its pages count, the shell of the
+    /// page and what this link may do. Not with what has been read, which
+    /// moves with every page, and not with the date of the file.
+    fn revision(&self, req: &Req<'_>) -> String {
+        let mut h = Sha256::new();
+        h.update(view::DOC_PAGE_REVISION.to_be_bytes());
+        h.update(self.doc.look.to_be_bytes());
+        h.update(req.prefs.cookie_value());
+        h.update([u8::from(self.beside.state.is_some())]);
+        if let Some((per_section, open)) = &self.beside.comments {
+            let mut counts: Vec<(usize, usize)> =
+                per_section.iter().map(|(s, n)| (*s, *n)).collect();
+            counts.sort_unstable();
+            counts.push((usize::MAX, *open));
+            for (section, n) in counts {
+                h.update((section as u64).to_be_bytes());
+                h.update((n as u64).to_be_bytes());
+            }
+        }
+        h.update(&self.doc.title);
+        format!("{:08x}", rk::first_bytes(h) >> 32)
+    }
+}
+
+/// `GET .../keep`: the document with all its pages, each as `?p=N` shows it
+/// now, and its contents page. Records nothing.
+async fn keep_doc(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Body> {
+    let kept = match open_to_keep(req, g, id).await {
+        Ok(Some(k)) => k,
+        Ok(None) => return not_found(),
+        Err(resp) => return resp,
+    };
+    // Both are written for their own URLs, not for this one.
+    let at_doc = Links::new(DOC_ROOT.to_string());
+    let below_doc = Links::new(format!("../{DOC_ROOT}"));
+    let as_page = Req {
+        links: &at_doc,
+        root: DOC_ROOT,
+        ..*req
+    };
+    let ToKeep { doc, pages, beside } = &kept;
+    let contents = contents_html(&below_doc, req.prefs, g, doc, pages, beside.place.as_ref());
+    let mut size = contents.len();
+    let mut html = Vec::with_capacity(pages.pages.len());
+    for n in 0..pages.pages.len() {
+        let page = page_html(&as_page, g, doc, pages, beside, n, None);
+        size += page.len();
+        if size > rk::MAX_KEPT_BYTES {
+            return too_large_to_keep();
+        }
+        html.push(page);
+    }
+    json(&rk::KeptDocument {
+        schema: rk::SCHEMA,
+        kb: g.name.clone(),
+        id: doc.row.id.clone(),
+        title: doc.title.clone(),
+        rev: kept.revision(req),
+        v: doc.version.clone(),
+        page: kept.opens_at(),
+        contents,
+        html,
+    })
 }
 
 /// The value of `?n=` after a page turn that found another file version.
@@ -1975,7 +2261,25 @@ async fn contents_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Bod
         return not_found();
     };
     let place = place_of(req, g, &doc.row.id).await;
-    let here = place.and_then(|p| p.section_id);
+    page(contents_html(
+        req.links,
+        req.prefs,
+        g,
+        &doc,
+        pages,
+        place.as_ref(),
+    ))
+}
+
+fn contents_html(
+    links: &Links,
+    prefs: Prefs,
+    g: &Granted<'_>,
+    doc: &Loaded,
+    pages: &Pages,
+    place: Option<&ReadingPlace>,
+) -> String {
+    let here = place.and_then(|p| p.section_id.as_deref());
     let rows = pages
         .sections
         .iter()
@@ -1985,12 +2289,12 @@ async fn contents_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Bod
             level: s.level,
             page: s.page + 1,
             anchor: reader_pages::section_anchor(i),
-            here: here.is_some() && s.live_id == here,
+            here: here.is_some() && s.live_id.as_deref() == here,
         })
         .collect();
-    page(view::render_contents(
-        req.links,
-        req.prefs,
+    view::render_contents(
+        links,
+        prefs,
         &view::ContentsView {
             kb: g.name.clone(),
             id: doc.row.id.clone(),
@@ -1998,7 +2302,7 @@ async fn contents_page(req: &Req<'_>, g: &Granted<'_>, id: &str) -> Response<Bod
             pages: pages.pages.len(),
             rows,
         },
-    ))
+    )
 }
 
 /// The part of the gate every form shares, after its grant: where the post
@@ -2061,9 +2365,35 @@ async fn read_small_form(req: &Req<'_>, body: Body) -> Result<axum::body::Bytes,
         })
 }
 
+/// The first answer to a form that was sent before under the same `ref`.
+fn answered_before(req: &Req<'_>, late: &Late) -> Option<Response<Body>> {
+    let location = req.rt.answered.find(&req.rec.id, late.name.as_deref()?)?;
+    see_other(&location, None)
+}
+
+/// Remember the answer to a form with a `ref`, before it is sent. Only a form
+/// that worked is remembered: a refused one may be sent again.
+async fn remember(req: &Req<'_>, late: Late, resp: Response<Body>) -> Response<Body> {
+    let location = resp
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    if let (Some(name), Some(location)) = (late.name, location) {
+        let answered = Arc::clone(&req.rt.answered);
+        let (token_id, now) = (req.rec.id.clone(), req.now);
+        let write = move || answered.add(&token_id, &name, &location, now);
+        if let Err(e) = tokio::task::spawn_blocking(write).await {
+            tracing::warn!(target: "kb_server::reader", error = %e, "could not remember an answered reader form");
+        }
+    }
+    resp
+}
+
 /// `POST .../turn`: the page `from` has been read; go to the next one, or
 /// finish the document. Sending it twice gives the same answer and the same
-/// state.
+/// state. One with `at` that was overtaken by something newer adds only to
+/// the furthest point.
 async fn turn(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<Body> {
     let Some(user) = req.reads_as(g) else {
         return not_found();
@@ -2075,6 +2405,10 @@ async fn turn(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    let late = Late::of(&bytes, req.now);
+    if let Some(resp) = answered_before(req, &late) {
+        return resp;
+    }
     let doc = match load(g, id, DOC_ROOT, req.rt).await {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -2105,7 +2439,8 @@ async fn turn(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
             "{}&n={NOTICE_CHANGED}",
             req.links.doc_page(&g.name, id, n + 1)
         );
-        return see_other(&loc, None).unwrap_or_else(server_error);
+        let resp = see_other(&loc, None).unwrap_or_else(server_error);
+        return remember(req, late, resp).await;
     }
     let left = from - 1;
     let page = &pages.pages[left];
@@ -2138,22 +2473,29 @@ async fn turn(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
                 })
             })
             .collect(),
-        page_ms: req.rt.shown_for(&req.rec.id, &g.name, id, left),
+        // How long a kept page was open is not known.
+        page_ms: match late.at {
+            Some(_) => 0,
+            None => req.rt.shown_for(&req.rec.id, &g.name, id, left),
+        },
         now: req.now,
+        at: late.at,
     };
     if let Err(e) = g.ctx.storage.reading_turn(turn).await {
         store_failed(g, "page turn", &e);
         return server_error();
     }
     tell_read(g.ctx, id, user);
-    if last {
+    let resp = if last {
         to_page(req.links, g, id, count, "kbr-end")
     } else {
         to_page(req.links, g, id, from + 1, "")
-    }
+    };
+    remember(req, late, resp).await
 }
 
-/// `POST .../mark`: mark the document as read or as unread by hand.
+/// `POST .../mark`: mark the document as read or as unread by hand. One with
+/// `at` gives way to a newer mark.
 async fn mark(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<Body> {
     let Some(user) = req.reads_as(g) else {
         return not_found();
@@ -2169,6 +2511,10 @@ async fn mark(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
     let Some(to) = to else {
         return not_found();
     };
+    let late = Late::of(&bytes, req.now);
+    if let Some(resp) = answered_before(req, &late) {
+        return resp;
+    }
     let doc = match load(g, id, DOC_ROOT, req.rt).await {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -2177,12 +2523,12 @@ async fn mark(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
     let Ok(pages) = &doc.pages else {
         return not_found();
     };
-    if let Err(e) = g
-        .ctx
-        .storage
-        .reading_mark(id, user, Some(to), req.now)
-        .await
-    {
+    let storage = &g.ctx.storage;
+    let marked = match late.at {
+        Some(at) => storage.reading_mark_late(id, user, to, at).await,
+        None => storage.reading_mark(id, user, Some(to), req.now).await,
+    };
+    if let Err(e) = marked {
         store_failed(g, "mark", &e);
         return server_error();
     }
@@ -2191,7 +2537,8 @@ async fn mark(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> Response<
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, pages.pages.len());
-    to_page(req.links, g, id, from, "")
+    let resp = to_page(req.links, g, id, from, "");
+    remember(req, late, resp).await
 }
 
 /// Up to when the answers in each document count as seen: the last visit to
@@ -2579,6 +2926,10 @@ async fn comment_post(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> R
         Ok(b) => b,
         Err(e) => return refusal.unread_body(e),
     };
+    let late = Late::of(&bytes, req.now);
+    if let Some(resp) = answered_before(req, &late) {
+        return resp;
+    }
     // The section is a number in one version of the file. In any other version
     // it may be another heading, so it is not guessed.
     let named = rc::form_value(&bytes, "s");
@@ -2597,7 +2948,9 @@ async fn comment_post(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> R
     if let Some(message) = problem {
         return refusal.answer(StatusCode::UNPROCESSABLE_ENTITY, message, Some(form));
     }
-    if named.is_some() && section.is_none() {
+    // A form that a device kept (`ref`) has nobody who could send it again: its
+    // comment goes on the whole document at once.
+    if named.is_some() && section.is_none() && late.name.is_none() {
         return refusal.answer(
             StatusCode::CONFLICT,
             "This document changed while you were writing. Send the comment again to add it to the whole document."
@@ -2611,12 +2964,13 @@ async fn comment_post(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> R
             .and_then(|i| rc::section_anchor(pages, i))
             .unwrap_or(Anchor::File),
         body: rc::compose_body(&sub.text, &sub.quote),
+        written: late.written(),
     };
     let outcome = rc::save(req.state, g.ctx, id, &doc.row.title, req.rec, draft, || {
         req.rt.comment_limiter.consume(&req.rec.id)
     })
     .await;
-    match outcome {
+    let resp = match outcome {
         rc::SaveOutcome::Created(cid) => {
             tracing::info!(target: "kb_server::reader", token_id = %req.rec.id, client = %req.client, kb = %g.name, doc = %id, comment_id = %cid, chars, "reader comment added");
             to_comment(req, g, id, Some("sent"), &cid)
@@ -2635,7 +2989,8 @@ async fn comment_post(req: &Req<'_>, g: &Granted<'_>, id: &str, body: Body) -> R
         ),
         rc::SaveOutcome::Budget(retry) => refusal.over_budget(retry, form),
         rc::SaveOutcome::Failed => refusal.not_saved(form),
-    }
+    };
+    remember(req, late, resp).await
 }
 
 /// `POST .../comment/<cid>/reply`: answer a public comment, with the gate of
@@ -2669,6 +3024,10 @@ async fn reply_post(
         Ok(b) => b,
         Err(e) => return refusal.unread_body(e),
     };
+    let late = Late::of(&bytes, req.now);
+    if let Some(resp) = answered_before(req, &late) {
+        return resp;
+    }
     let (sub, problem) = rc::parse_form(&bytes);
     let form = view::RefusedForm::Reply {
         comment_id: cid.to_string(),
@@ -2679,12 +3038,15 @@ async fn reply_post(
     }
     let chars = sub.text.chars().count();
     let kb: &KbName = &g.ctx.kb_name;
-    let stored = rc::compose_body(&sub.text, "");
-    let outcome = rc::reply(req.state, kb, id, cid, &me, stored, || {
+    let draft = rc::ReplyDraft {
+        body: rc::compose_body(&sub.text, ""),
+        written: late.written(),
+    };
+    let outcome = rc::reply(req.state, kb, id, cid, &me, draft, || {
         req.rt.comment_limiter.consume(&req.rec.id)
     })
     .await;
-    match outcome {
+    let resp = match outcome {
         rc::ThreadOutcome::Done => {
             tracing::info!(target: "kb_server::reader", token_id = %req.rec.id, client = %req.client, kb = %g.name, doc = %id, comment_id = %cid, chars, "reader reply added");
             to_comment(req, g, id, Some("replied"), cid)
@@ -2700,7 +3062,8 @@ async fn reply_post(
         ),
         rc::ThreadOutcome::Budget(retry) => refusal.over_budget(retry, form),
         rc::ThreadOutcome::Failed => refusal.not_saved(form),
-    }
+    };
+    remember(req, late, resp).await
 }
 
 /// `POST .../comment/<cid>/status`: resolve or reopen my own comment.
@@ -2898,20 +3261,21 @@ mod tests {
         let doc = pages_of(&format!("<p>{}</p>", "x".repeat(1000)));
         let one = doc.held_bytes();
         assert!(one >= 1000);
+        let names = rk::names_of(&doc);
         let mut c = PageCache::new(2 * one);
-        c.insert(cache_key("a"), Arc::clone(&doc));
-        c.insert(cache_key("b"), Arc::clone(&doc));
+        c.insert(cache_key("a"), Arc::clone(&doc), names);
+        c.insert(cache_key("b"), Arc::clone(&doc), names);
         assert!(c.get(&cache_key("a")).is_some(), "read again");
-        c.insert(cache_key("c"), Arc::clone(&doc));
+        c.insert(cache_key("c"), Arc::clone(&doc), names);
         assert!(c.get(&cache_key("b")).is_none(), "the oldest went");
         assert!(c.get(&cache_key("a")).is_some() && c.get(&cache_key("c")).is_some());
         assert_eq!(c.bytes, 2 * one);
         // Storing the same document again does not count it twice.
-        c.insert(cache_key("c"), Arc::clone(&doc));
+        c.insert(cache_key("c"), Arc::clone(&doc), names);
         assert_eq!(c.bytes, 2 * one);
         // A document larger than the whole cache is shown but not kept.
         let huge = pages_of(&format!("<p>{}</p>", "y".repeat(4 * one)));
-        c.insert(cache_key("d"), huge);
+        c.insert(cache_key("d"), huge, names);
         assert!(c.get(&cache_key("d")).is_none());
         assert!(
             c.get(&cache_key("a")).is_some() && c.get(&cache_key("c")).is_some(),
@@ -2966,11 +3330,13 @@ mod tests {
         assert_eq!(parse_tail("/search"), Some(Route::SearchAll));
         assert_eq!(parse_tail("/comments/"), Some(Route::MyComments));
         assert_eq!(parse_tail("/comments/seen"), Some(Route::CommentsSeen));
+        assert_eq!(parse_tail("/keep"), Some(Route::Keep));
         let cid = "c_0123456789ab";
         for (tail, of, form) in [
             ("", DocRoute::Page, false),
             ("/contents", DocRoute::Contents, false),
             ("/comments", DocRoute::Comments, false),
+            ("/keep", DocRoute::Keep, false),
             ("/turn", DocRoute::Turn, true),
             ("/mark", DocRoute::Mark, true),
             ("/comment", DocRoute::Comment, true),
@@ -2996,6 +3362,9 @@ mod tests {
             "/comments/c_0123456789ab",
             "/search/x",
             "/seen",
+            "/keep/x",
+            "/k/a/keep",
+            "/k/a/d/Ab-12/keep/2",
             "/k/a/comments",
             "/k/a/d/Ab-12/comment/x",
             "/k/a/d/Ab-12/comment/x/reply",

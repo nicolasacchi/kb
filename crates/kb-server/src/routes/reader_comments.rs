@@ -33,7 +33,7 @@ use crate::middleware::split_host_port;
 use crate::routes::reader_render::{CommentView, CommentsView, FormView, ReplyView, Saved};
 use crate::state::{KbContext, KbHandles};
 use axum::http::{header, HeaderMap};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use kb_core::reader_html;
 use kb_core::reader_pages::Pages;
 use kb_core::reader_tokens::{self, TokenRecord};
@@ -272,10 +272,10 @@ pub fn parse_form(body: &[u8]) -> (Submission, Option<String>) {
 
 /// Is `c` a repeat of what `user` just posted (same user, same body, within
 /// the duplicate window)? A double tap on a slow screen must not post twice.
-pub fn is_duplicate(c: &Comment, user: &str, body: &str, now: chrono::DateTime<Utc>) -> bool {
+pub fn is_duplicate(c: &Comment, user: &str, body: &str, written: DateTime<Utc>) -> bool {
     c.user.as_deref() == Some(user)
         && c.body == body
-        && (now - c.created_at).num_seconds().abs() <= DUPLICATE_WINDOW_SECS
+        && (written - c.created_at).num_seconds().abs() <= DUPLICATE_WINDOW_SECS
 }
 
 /// The shape of a comment id: `^c_[0-9a-f]{8,16}$`.
@@ -312,6 +312,14 @@ pub struct Appended {
 pub struct Draft {
     pub anchor: Anchor,
     pub body: String,
+    /// When it was written, which can be long before it arrives.
+    pub written: DateTime<Utc>,
+}
+
+/// A new reply: its stored body, and when it was written.
+pub struct ReplyDraft {
+    pub body: String,
+    pub written: DateTime<Utc>,
 }
 
 /// Append one comment to the document's review sidecar, under the per-kb
@@ -327,7 +335,11 @@ pub async fn append(
     draft: Draft,
     consume_budget: impl FnOnce() -> Result<(), u64>,
 ) -> Result<Appended, SaveOutcome> {
-    let Draft { anchor, body } = draft;
+    let Draft {
+        anchor,
+        body,
+        written,
+    } = draft;
     let user = reader_tokens::reader_user(&rec.label, &rec.id);
     let path = state.paths.kb_review_file(kb_name, id);
     let lock = state.review_lock_for(kb_name);
@@ -341,11 +353,10 @@ pub async fn append(
         }
     };
     let pre = crate::routes::comments::public_fingerprint(&file);
-    let now = Utc::now();
     if let Some(dup) = file
         .comments
         .iter()
-        .find(|c| !c.is_private() && c.anchor == anchor && is_duplicate(c, &user, &body, now))
+        .find(|c| !c.is_private() && c.anchor == anchor && is_duplicate(c, &user, &body, written))
     {
         return Err(SaveOutcome::Duplicate(dup.id.clone()));
     }
@@ -369,7 +380,7 @@ pub async fn append(
             Ok(t) => t,
             Err(_) => return Err(SaveOutcome::Failed),
         };
-    let created = file
+    let created_id = file
         .add_comment(NewComment {
             file: id.to_string(),
             file_label: "main".to_string(),
@@ -382,13 +393,17 @@ pub async fn append(
             tags,
             private: false,
         })
+        .id
         .clone();
+    if let Some(c) = file.comments.last_mut() {
+        c.created_at = written;
+    }
     if let Err(e) = review::save_atomic(&path, &file, None) {
         tracing::warn!(target: "kb_server::reader", kb = %kb_name, doc = %id, error = %e, "reader comment: could not save");
         return Err(SaveOutcome::Failed);
     }
     Ok(Appended {
-        created_id: created.id,
+        created_id,
         pre,
         file,
         user,
@@ -396,7 +411,9 @@ pub async fn append(
 }
 
 /// [`append`], then the same events `POST .../comments` emits (the review
-/// lock is released first, as there).
+/// lock is released first, as there). The row in the history says when the
+/// comment arrived, also when it was written long before: what asks for news
+/// has to find it.
 pub async fn save(
     state: &KbHandles,
     ctx: &KbContext,
@@ -500,16 +517,16 @@ pub async fn reply(
     id: &str,
     comment_id: &str,
     me: &Me,
-    body: String,
+    draft: ReplyDraft,
     consume_budget: impl FnOnce() -> Result<(), u64>,
 ) -> ThreadOutcome {
     let user = &me.link_user;
+    let ReplyDraft { body, written } = draft;
     change_thread(state, kb_name, id, comment_id, user, |c| {
-        let now = Utc::now();
         let repeated = c.replies.iter().any(|r| {
             r.user.as_deref() == Some(user.as_str())
                 && r.body == body
-                && (now - r.created_at).num_seconds().abs() <= DUPLICATE_WINDOW_SECS
+                && (written - r.created_at).num_seconds().abs() <= DUPLICATE_WINDOW_SECS
         });
         if repeated {
             return Ok(false);
@@ -527,7 +544,7 @@ pub async fn reply(
             id: review::new_reply_id(),
             author: Author::You,
             body,
-            created_at: now,
+            created_at: written,
             edited_at: None,
             choices: vec![],
             attachments: vec![],
@@ -1053,6 +1070,14 @@ mod tests {
         Draft {
             anchor: Anchor::File,
             body: body.into(),
+            written: Utc::now(),
+        }
+    }
+
+    fn answer(body: &str) -> ReplyDraft {
+        ReplyDraft {
+            body: body.into(),
+            written: Utc::now(),
         }
     }
 
@@ -1381,7 +1406,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         review::save_atomic(&path, &f, None).unwrap();
         for _ in 0..2 {
-            let out = reply(&state, &kb, "d", &id, &own, "thanks".into(), || Ok(())).await;
+            let out = reply(&state, &kb, "d", &id, &own, answer("thanks"), || Ok(())).await;
             assert_eq!(out, ThreadOutcome::Done);
         }
         let stored = review::load(&path).unwrap().unwrap();
@@ -1390,7 +1415,7 @@ mod tests {
         assert_eq!(r.user.as_deref(), Some("kindle-pw@reader"));
         f.comments[0].private = true;
         review::save_atomic(&path, &f, None).unwrap();
-        let out = reply(&state, &kb, "d", &id, &own, "hidden".into(), || Ok(())).await;
+        let out = reply(&state, &kb, "d", &id, &own, answer("hidden"), || Ok(())).await;
         assert_eq!(out, ThreadOutcome::Missing);
     }
 
@@ -1408,7 +1433,7 @@ mod tests {
         let path = state.paths.kb_review_file(&kb, "d");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         review::save_atomic(&path, &f, None).unwrap();
-        let out = reply(&state, &kb, "d", &id, &me(None), "one more".into(), || {
+        let out = reply(&state, &kb, "d", &id, &me(None), answer("one more"), || {
             panic!("a refusal spends no budget")
         })
         .await;

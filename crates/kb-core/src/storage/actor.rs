@@ -977,6 +977,14 @@ pub enum StorageMsg {
         now_unix: i64,
         reply: oneshot::Sender<Result<ReadingPlace>>,
     },
+    /// Set a mark that was made at `at_unix` and is reported only now.
+    ReadingMarkLate {
+        artifact_id: String,
+        user: String,
+        mark: ReadMark,
+        at_unix: i64,
+        reply: oneshot::Sender<Result<ReadingPlace>>,
+    },
     /// A document was opened on the reader surface.
     ReadingOpen {
         artifact_id: String,
@@ -4355,6 +4363,18 @@ impl StorageActor {
             } => {
                 let _ = reply.send(self.db.reading_mark(&artifact_id, &user, mark, now_unix));
             }
+            StorageMsg::ReadingMarkLate {
+                artifact_id,
+                user,
+                mark,
+                at_unix,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.db
+                        .reading_mark_late(&artifact_id, &user, mark, at_unix),
+                );
+            }
             StorageMsg::ReadingOpen {
                 artifact_id,
                 user,
@@ -6510,6 +6530,25 @@ impl StorageHandle {
             user: user.to_string(),
             mark,
             now_unix: now,
+            reply,
+        })
+        .await
+    }
+
+    /// Set a mark that was made at `at` and is reported only now. A newer mark
+    /// stays, and so does what was read since.
+    pub async fn reading_mark_late(
+        &self,
+        artifact_id: &str,
+        user: &str,
+        mark: ReadMark,
+        at: i64,
+    ) -> Result<ReadingPlace> {
+        self.send_and_await(|reply| StorageMsg::ReadingMarkLate {
+            artifact_id: artifact_id.to_string(),
+            user: user.to_string(),
+            mark,
+            at_unix: at,
             reply,
         })
         .await

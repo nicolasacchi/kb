@@ -95,6 +95,11 @@ struct Opts {
     /// `[reader] reading_users = ["alice"]`, and a document of several pages
     /// (`Long Read`) in `pub`.
     reading: bool,
+    /// Short documents `Tale 00`, `Tale 01`, ... in `pub`, each with a value
+    /// the corpus rules withhold in its title, and a kb-prompt.
+    tales: usize,
+    /// One more `[outbound]` rule of `pub`.
+    extra_rule: Option<&'static str>,
 }
 
 impl Default for Opts {
@@ -114,6 +119,8 @@ impl Default for Opts {
             search_docs: false,
             typo: false,
             reading: false,
+            tales: 0,
+            extra_rule: None,
         }
     }
 }
@@ -266,6 +273,15 @@ async fn boot(opts: Opts) -> Fx {
     if opts.reading {
         write_doc(&pub_dir, "long.html", &long_html("start"));
     }
+    for n in 0..opts.tales {
+        write_doc(
+            &pub_dir,
+            &format!("tale-{n:02}.html"),
+            &format!(
+                "<html><head><title>Tale {n:02} of SECRET-4242</title></head><body><template id=\"{PROMPT_TAG}\">PROMPT-LEAK-MARKER</template><h1>Tale {n:02} of SECRET-4242</h1><p>Told by Serena.</p></body></html>"
+            ),
+        );
+    }
     let other_dir = root.join("other-src");
     write_doc(
         &other_dir,
@@ -302,10 +318,13 @@ async fn boot(opts: Opts) -> Fx {
     let mut pub_sec = kb_section(pub_dir);
     pub_sec.outbound = Some(OutboundSection {
         strip_kb_prompt: false,
-        redactions: vec![RegexRule {
-            pattern: r"SECRET-\d+".to_string(),
-            replacement: "[redacted]".to_string(),
-        }],
+        redactions: std::iter::once(r"SECRET-\d+")
+            .chain(opts.extra_rule)
+            .map(|pattern| RegexRule {
+                pattern: pattern.to_string(),
+                replacement: "[redacted]".to_string(),
+            })
+            .collect(),
     });
     pub_sec.search.typo_tolerance = opts.typo;
     let mut mem_sec = kb_section(mem_dir);
@@ -522,7 +541,7 @@ async fn boot(opts: Opts) -> Fx {
         common::wait_docs_listed(addr, "lib", 1).await;
         lib_id = api_titles(addr, "lib").await.into_values().next().unwrap();
         let searched = if opts.search_docs { 5 } else { 0 };
-        let docs = 5 + searched + usize::from(opts.reading);
+        let docs = 5 + searched + usize::from(opts.reading) + opts.tales;
         common::wait_docs_listed(addr, "pub", docs).await;
         common::wait_docs_listed(addr, "other", 1).await;
         for (title, id) in api_titles(addr, "pub").await {
@@ -997,6 +1016,8 @@ async fn post_put_delete_patch_rejected_on_every_reader_path() {
         r(&fx.commenter, "/k/pub/"),
         r(&fx.commenter, &format!("/k/pub/d/{id}")),
         r(&fx.commenter, &format!("/k/pub/d/{id}/comment")),
+        r(&fx.commenter, "/keep"),
+        r(&fx.commenter, &format!("/k/pub/d/{id}/keep")),
         "/r/x/".to_string(),
     ];
     for method in ["POST", "PUT", "DELETE", "PATCH"] {
@@ -4184,6 +4205,514 @@ async fn search_over_everything_stays_inside_the_grant_and_a_tag_cuts_the_list()
 }
 
 // ======================================================================
+// Copies a device keeps, and what it sends later
+// ======================================================================
+
+async fn keep_json(fx: &Fx, path: &str) -> serde_json::Value {
+    let resp = get(fx, path).await;
+    assert_eq!(resp.status, 200, "{path}: {resp:?}");
+    assert_eq!(resp.header("content-type"), Some("application/json"));
+    assert_eq!(resp.header("cache-control"), Some("private, no-store"));
+    let v: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+    assert_eq!(v["schema"], "kb-reader-keep/1");
+    v
+}
+
+/// The documents `/keep` lists for a link.
+async fn keep_list(fx: &Fx, token: &str) -> Vec<serde_json::Value> {
+    let v = keep_json(fx, &r(token, "/keep")).await;
+    v["docs"].as_array().unwrap().clone()
+}
+
+/// A `pub` document with all its pages.
+async fn kept(fx: &Fx, token: &str, id: &str) -> serde_json::Value {
+    keep_json(fx, &format!("{}/keep", doc_url(token, id))).await
+}
+
+/// The `rev` of a `pub` document, for a link without any grant.
+async fn rev(fx: &Fx, title: &str) -> String {
+    let copy = kept(fx, &fx.good, &fx.pub_ids[title]).await;
+    copy["rev"].as_str().unwrap().to_string()
+}
+
+/// Send a form of a document the way a device does that was offline.
+async fn send_later(fx: &Fx, token: &str, id: &str, form: &str, body: &str) -> Resp {
+    let path = format!("{}/{form}", doc_url(token, id));
+    send_form(fx.addr, &path, READER_HOST, &[], body).await
+}
+
+fn index_db(fx: &Fx) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(fx.state_dir.join("pub").join("index.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db
+}
+
+/// Everything the store of `pub` knows about reading.
+fn reading_store(fx: &Fx) -> Vec<String> {
+    let db = index_db(fx);
+    let mut out = Vec::new();
+    for table in ["history", "reading_sections", "reading_places"] {
+        let mut stmt = db
+            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+            .unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values: Vec<String> = (0..columns)
+                .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                .collect();
+            out.push(format!("{table}: {}", values.join(" ")));
+        }
+    }
+    out
+}
+
+/// `(pct, max_pct, mark, updated_at)` of alice's place as stored.
+fn stored_place(fx: &Fx, id: &str) -> (i64, i64, Option<String>, i64) {
+    index_db(fx)
+        .query_row(
+            "SELECT pct, max_pct, mark, updated_at FROM reading_places
+             WHERE artifact_id = ?1 AND \"user\" = 'alice'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
+/// A visit of alice's that ended five hours ago.
+fn visit_five_hours_ago(fx: &Fx) {
+    let then = chrono::Utc::now().timestamp() - 5 * 3600;
+    index_db(fx)
+        .execute(
+            "INSERT INTO history (kind, artifact_id, scroll_y, scroll_max, started_at, updated_at, source, \"user\")
+             VALUES ('open', 'someotherdoc', 0, 0, ?1, ?1, 'web', 'alice')",
+            [then],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_list_to_keep_has_what_is_being_read_and_then_what_is_new() {
+    let fx = boot(Opts {
+        reading: true,
+        tales: 17,
+        ..Opts::default()
+    })
+    .await;
+    let tale = |n: usize| {
+        let title = format!("Tale {n:02}");
+        let found = fx.pub_ids.iter().find(|(t, _)| t.starts_with(&title));
+        found.unwrap_or_else(|| panic!("{title}")).1.clone()
+    };
+    assert!(
+        keep_list(&fx, &fx.reader).await.is_empty(),
+        "nothing begun, and no visit to compare with"
+    );
+    // Twelve tales begun one after the other; the large document is read.
+    let now = chrono::Utc::now().timestamp();
+    let db = index_db(&fx);
+    for n in 0..12 {
+        db.execute(
+            "INSERT INTO reading_places (artifact_id, \"user\", pct, max_pct, source, moved_at, updated_at)
+             VALUES (?1, 'alice', 40, 40, 'web', ?2, ?2)",
+            rusqlite::params![tale(n), now - 1000 + n as i64],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO reading_places (artifact_id, \"user\", mark, source, updated_at)
+         VALUES (?1, 'alice', 'read', 'web', ?2)",
+        rusqlite::params![fx.pub_ids["Big Document"], now],
+    )
+    .unwrap();
+    visit_five_hours_ago(&fx);
+    let docs = keep_list(&fx, &fx.reader).await;
+    let ids: Vec<String> = docs
+        .iter()
+        .map(|d| d["id"].as_str().unwrap().to_string())
+        .collect();
+    let begun: Vec<String> = (0..12).rev().map(tale).collect();
+    assert_eq!(ids[..10], begun[..10], "the last one read first");
+    assert_eq!(ids.len(), 15, "and five new ones: {docs:?}");
+    assert!(ids[10..].iter().all(|id| !begun.contains(id)), "{docs:?}");
+    for d in &docs {
+        assert_eq!(d["kb"], "pub");
+        assert_eq!(d["page"], 1);
+        assert!(d["pages"].as_u64().unwrap() > 0, "{d}");
+        assert_eq!(d["read"], false);
+        assert!(d["bytes"].as_u64().unwrap() > 0, "{d}");
+        assert!(!d["title"].as_str().unwrap().contains("SECRET"), "{d}");
+    }
+
+    // Without the grant: the ten newest, as Home lists them, but not one the
+    // reader does not show.
+    let home = get(&fx, &r(&fx.good, "/")).await;
+    let link = regex::Regex::new(r#"k/pub/d/([0-9A-Za-z-]+)""#).unwrap();
+    let mut recent: Vec<String> = link
+        .captures_iter(&home.body)
+        .map(|c| c[1].to_string())
+        .collect();
+    recent.dedup();
+    recent.truncate(10);
+    recent.retain(|id| *id != fx.pub_ids["Big Document"]);
+    let docs = keep_list(&fx, &fx.good).await;
+    let ids: Vec<&str> = docs.iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, recent);
+    assert!(docs.iter().all(|d| d["page"] == 1 && d["read"] == false));
+}
+
+#[tokio::test]
+async fn a_kept_document_is_its_pages_as_the_reader_shows_them() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let url = doc_url(&fx.reader, &id);
+    let on_costs = serde_json::json!({"body": "Is this right?", "author": "you",
+        "anchor": {"kind": "chapter", "path": "Long Read > Costs"}});
+    seed_comment(fx.addr, "pub", &id, on_costs).await;
+    let first = get(&fx, &url).await;
+    press(&fx, &url, &first, "Next", &[]).await;
+    for token in [&fx.reader, &fx.commenter, &fx.good] {
+        let url = doc_url(token, &id);
+        let copy = kept(&fx, token, &id).await;
+        assert_eq!(copy["kb"], "pub");
+        assert_eq!(copy["id"], id.as_str());
+        assert_eq!(copy["title"], "Long Read");
+        let html = copy["html"].as_array().unwrap();
+        assert_eq!(html.len(), 4);
+        for (n, page) in html.iter().enumerate() {
+            let shown = get(&fx, &format!("{url}?p={}", n + 1)).await;
+            assert_eq!(page.as_str(), Some(shown.body.as_str()), "page {}", n + 1);
+        }
+        let contents = get(&fx, &format!("{url}/contents")).await;
+        assert_eq!(copy["contents"].as_str(), Some(contents.body.as_str()));
+        let place = if token == &fx.reader { 2 } else { 1 };
+        assert_eq!(copy["page"], place);
+        let v = format!("name=\"v\" value=\"{}\"", copy["v"].as_str().unwrap());
+        assert!(first.body.contains(&v), "one version for every link");
+    }
+    let listed = keep_list(&fx, &fx.reader).await;
+    let copy = kept(&fx, &fx.reader, &id).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["rev"], copy["rev"]);
+    assert_eq!(listed[0]["page"], 2);
+    assert_eq!(listed[0]["pages"], 4);
+    let head = send(fx.addr, "HEAD", &format!("{url}/keep"), READER_HOST, &[]).await;
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+}
+
+// invariant:4 what a page withholds, a kept copy withholds
+#[tokio::test]
+async fn a_kept_copy_holds_nothing_the_pages_withhold() {
+    let fx = boot(Opts {
+        reading: true,
+        tales: 1,
+        ..Opts::default()
+    })
+    .await;
+    for (title, id) in &fx.pub_ids {
+        if title == "Big Document" {
+            continue;
+        }
+        for token in [&fx.reader, &fx.good] {
+            let copy = kept(&fx, token, id).await;
+            for withheld in ["SECRET-", "PROMPT-LEAK-MARKER", "LEAK_", "alice", &fx.good] {
+                assert!(
+                    !copy.to_string().contains(withheld),
+                    "{title}: {withheld}: {copy}"
+                );
+            }
+        }
+    }
+    let docs = keep_list(&fx, &fx.good).await;
+    assert!(
+        docs.iter().any(|d| d["title"] == "Tale 00 of [redacted]"),
+        "{docs:?}"
+    );
+}
+
+// invariant:8 fetching ahead is not reading
+#[tokio::test]
+async fn keeping_a_copy_records_nothing() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let beta = fx.pub_ids["Beta Notes"].clone();
+    let api = format!("/api/kb/pub/review/{id}/comments");
+    let c = website_post(&fx, &api, seed("From the website")).await;
+    let cid = c["id"].as_str().unwrap();
+    let answer = serde_json::json!({"author": "claude", "body": "Done."});
+    website_post(&fx, &format!("{api}/{cid}/replies"), answer).await;
+    visit_five_hours_ago(&fx);
+    let url = doc_url(&fx.reader, &id);
+    let first = get(&fx, &url).await;
+    let home_before = get(&fx, &r(&fx.reader, "/")).await;
+    assert!(home_before.body.contains("My comments (1 new)"));
+    let before = reading_store(&fx);
+
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert!(!keep_list(&fx, &fx.reader).await.is_empty());
+    for id in [&id, &beta] {
+        kept(&fx, &fx.reader, id).await;
+    }
+    assert_eq!(reading_store(&fx), before);
+    let home = get(&fx, &r(&fx.reader, "/")).await;
+    assert_eq!(home, home_before, "still new, unread and unanswered");
+    assert_eq!(on_the_website(&fx, &beta).await, ("unread".into(), 0));
+    // The time on the page he is reading goes on.
+    press(&fx, &url, &first, "Next", &[]).await;
+    let ms: i64 = index_db(&fx)
+        .query_row("SELECT max(active_ms) FROM history", [], |r| r.get(0))
+        .unwrap();
+    assert!(ms >= 60, "{ms}");
+}
+
+#[tokio::test]
+async fn the_revision_follows_what_a_copy_looks_like_and_not_the_date_of_the_file() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let file = fx.tmp.path().join("pub-src").join("long.html");
+    let old = rev(&fx, "Long Read").await;
+    let copy = kept(&fx, &fx.reader, &id).await;
+    let touched = std::fs::File::options().write(true).open(&file).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    touched.set_modified(later).unwrap();
+    assert_eq!(rev(&fx, "Long Read").await, old, "only touched");
+    // And the copy from before can still turn its pages.
+    let body = format!("from=1&v={}", copy["v"].as_str().unwrap());
+    let turned = send_later(&fx, &fx.reader, &id, "turn", &body).await;
+    assert!(
+        turned.header("location").unwrap().ends_with("?p=2"),
+        "{turned:?}"
+    );
+
+    let with_comments = kept(&fx, &fx.commenter, &id).await["rev"].clone();
+    seed_comment(fx.addr, "pub", &id, seed("A new comment")).await;
+    assert_ne!(kept(&fx, &fx.commenter, &id).await["rev"], with_comments);
+    assert_eq!(
+        rev(&fx, "Long Read").await,
+        old,
+        "this link shows no comments"
+    );
+
+    std::fs::write(&file, long_html("another beginning")).unwrap();
+    assert_ne!(rev(&fx, "Long Read").await, old, "edited");
+}
+
+#[tokio::test]
+async fn a_new_redaction_rule_changes_the_revision_of_the_documents_it_touches() {
+    let before = boot_reading().await;
+    let after = boot(Opts {
+        reading: true,
+        extra_rule: Some("para-05"),
+        ..Opts::default()
+    })
+    .await;
+    assert_ne!(
+        rev(&after, "Long Read").await,
+        rev(&before, "Long Read").await
+    );
+    assert_eq!(
+        rev(&after, "Beta Notes").await,
+        rev(&before, "Beta Notes").await
+    );
+}
+
+// invariant:4 the reader surface is a separate token-gated boundary: no operator authority
+#[tokio::test]
+async fn a_copy_is_refused_like_every_other_page() {
+    let fx = boot(Opts::default()).await;
+    let beta = fx.pub_ids["Beta Notes"].clone();
+    let big = fx.pub_ids["Big Document"].clone();
+    let baseline = unknown_404(&fx).await;
+    for token in [&fx.revoked, &fx.expired, &fx.commenter_revoked] {
+        for path in ["/keep".to_string(), format!("/k/pub/d/{beta}/keep")] {
+            assert_eq!(get(&fx, &r(token, &path)).await, baseline, "{path}");
+        }
+    }
+    for path in [
+        format!("/k/pub/d/{big}/keep"),
+        "/k/pub/d/0123456789ab/keep".to_string(),
+        format!("/k/other/d/{}/keep", fx.other_id),
+        "/k/pub/keep".to_string(),
+    ] {
+        assert_eq!(get(&fx, &r(&fx.good, &path)).await, baseline, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_document_with_too_many_pages_is_read_page_by_page_but_not_kept() {
+    let fx = boot(Opts {
+        max_doc_bytes: 5_000_000,
+        ..Opts::default()
+    })
+    .await;
+    let id = fx.pub_ids["Big Document"].clone();
+    // 1300 chapters, each on a page of its own.
+    let chapter = format!("<h2>Chapter</h2><p>{}</p>", "word ".repeat(260));
+    let html = format!(
+        "<html><head><title>Big Document</title></head><body>{}</body></html>",
+        chapter.repeat(1300)
+    );
+    std::fs::write(fx.tmp.path().join("pub-src").join("big.html"), html).unwrap();
+    let url = doc_url(&fx.good, &id);
+    assert_eq!(get(&fx, &format!("{url}?p=1300")).await.status, 200);
+    let refused = get(&fx, &format!("{url}/keep")).await;
+    assert_eq!((refused.status, refused.body.as_str()), (413, ""));
+}
+
+// invariant:19 the newest real time wins, not the last arrival
+#[tokio::test]
+async fn a_page_turned_without_a_network_counts_from_when_it_was_turned() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let url = doc_url(&fx.reader, &id);
+    let copy = kept(&fx, &fx.reader, &id).await;
+    let v = copy["v"].as_str().unwrap().to_string();
+    let now = chrono::Utc::now().timestamp();
+    let turn = |from: usize, at: i64| format!("from={from}&v={v}&at={at}");
+    let first = get(&fx, &url).await;
+    press(&fx, &url, &first, "Next", &[]).await;
+
+    // Turned an hour before that, sent now: only the furthest point grows.
+    let resp = send_later(&fx, &fx.reader, &id, "turn", &turn(3, now - 3600)).await;
+    assert!(
+        resp.header("location").unwrap().ends_with("?p=4"),
+        "{resp:?}"
+    );
+    let (pct, furthest, mark, _) = stored_place(&fx, &id);
+    assert_eq!((pct, mark), (19, None));
+    assert_eq!(
+        on_the_website(&fx, &id).await,
+        ("in_progress".into(), furthest as u64)
+    );
+    assert!(furthest > 56, "{furthest}");
+    let (place, _) = open(&fx, &url).await;
+    assert!(place.ends_with("?p=2"), "{place}");
+
+    // The last thing that happened: the place moves, dated when it did.
+    index_db(&fx)
+        .execute_batch(
+            "UPDATE reading_places SET updated_at = updated_at - 7200, moved_at = moved_at - 7200;
+             UPDATE history SET started_at = started_at - 7200, updated_at = updated_at - 7200;",
+        )
+        .unwrap();
+    send_later(&fx, &fx.reader, &id, "turn", &turn(2, now - 3600)).await;
+    let (pct, same, _, at) = stored_place(&fx, &id);
+    assert_eq!((pct, same, at), (56, furthest, now - 3600));
+    let visits: i64 = index_db(&fx)
+        .query_row(
+            "SELECT count(*) FROM history WHERE started_at = ?1 AND source = 'reader'",
+            [now - 3600],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(visits, 1);
+
+    // A clock that is ahead means now, and a time long ago means nothing.
+    for (from, at, pct) in [(3, now + 9_999, furthest), (1, now - 61 * 86_400, 19)] {
+        send_later(&fx, &fx.reader, &id, "turn", &turn(from, at)).await;
+        let stored = stored_place(&fx, &id);
+        assert_eq!(stored.0, pct, "{at}");
+        assert!(stored.3 >= now && stored.3 <= chrono::Utc::now().timestamp());
+    }
+}
+
+#[tokio::test]
+async fn a_late_mark_does_not_undo_a_newer_one() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Beta Notes"].clone();
+    let now = chrono::Utc::now().timestamp();
+    let mark = |body: String| {
+        let (fx, id) = (&fx, &id);
+        async move {
+            let resp = send_later(fx, &fx.reader, id, "mark", &body).await;
+            assert_eq!(resp.status, 303, "{resp:?}");
+            on_the_website(fx, id).await.0
+        }
+    };
+    assert_eq!(mark("to=unread".into()).await, "unread");
+    assert_eq!(mark(format!("to=read&at={}", now - 600)).await, "unread");
+    assert_eq!(mark(format!("to=read&at={}", now + 600)).await, "read");
+}
+
+#[tokio::test]
+async fn the_same_action_sent_twice_is_answered_twice_and_done_once() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let url = doc_url(&fx.reader, &id);
+    let first = get(&fx, &url).await;
+    let v = kept(&fx, &fx.reader, &id).await["v"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let body = format!("from=1&v={v}&ref=turn00000001");
+    let turned = send_later(&fx, &fx.reader, &id, "turn", &body).await;
+    let (second_url, second) = follow(&fx, &press(&fx, &url, &first, "Next", &[]).await).await;
+    press(&fx, &second_url, &second, "Next", &[]).await;
+    assert_eq!(
+        send_later(&fx, &fx.reader, &id, "turn", &body).await,
+        turned
+    );
+    let (place, _) = open(&fx, &url).await;
+    assert!(place.ends_with("?p=3"), "read on since: {place}");
+
+    // The text differs, so that it is the name that tells them apart.
+    let written = chrono::Utc::now().timestamp() - 5 * 3600;
+    let form = |text: &str| format!("text={text}&at={written}&ref=comment00001");
+    let sent = send_later(&fx, &fx.reader, &id, "comment", &form("Beautiful")).await;
+    let cid = sent_id(&sent);
+    assert_eq!(
+        send_later(&fx, &fx.reader, &id, "comment", &form("Again")).await,
+        sent
+    );
+    let reply = format!("comment/{cid}/reply");
+    let answer = |text: &str| format!("text={text}&at={}&ref=reply0000001", written + 60);
+    let replied = send_later(&fx, &fx.reader, &id, &reply, &answer("More")).await;
+    assert_eq!(replied.status, 303, "{replied:?}");
+    assert_eq!(
+        send_later(&fx, &fx.reader, &id, &reply, &answer("Again")).await,
+        replied
+    );
+    let file = stored(fx.addr, "pub", &id).await;
+    let date = |v: &serde_json::Value| {
+        let text = v["createdAt"].as_str().unwrap();
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp()
+    };
+    let comments = file["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["body"], "Beautiful");
+    assert_eq!(date(&comments[0]), written);
+    let replies = comments[0]["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["body"], "More");
+    assert_eq!(date(&replies[0]), written + 60);
+
+    // The names belong to one link.
+    let other = send_later(&fx, &fx.commenter, &id, "comment", &form("Mine")).await;
+    assert_ne!(sent_id(&other), cid);
+    assert_eq!(stored_count(&fx, "pub", &id).await, 2);
+}
+
+#[tokio::test]
+async fn a_kept_section_comment_goes_on_the_whole_document_when_that_has_changed() {
+    let fx = boot_reading().await;
+    let id = fx.pub_ids["Long Read"].clone();
+    let v = kept(&fx, &fx.reader, &id).await["v"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let form = |name: &str| format!("text=About+{name}&s=2&v={v}&ref={name}");
+    sent_id(&send_later(&fx, &fx.reader, &id, "comment", &form("before000001")).await);
+    let file = fx.tmp.path().join("pub-src").join("long.html");
+    std::fs::write(file, long_html("another beginning")).unwrap();
+    sent_id(&send_later(&fx, &fx.reader, &id, "comment", &form("after0000001")).await);
+    let file = stored(fx.addr, "pub", &id).await;
+    assert_eq!(file["comments"][0]["anchor"]["path"], "Long Read > Costs");
+    assert_eq!(file["comments"][1]["anchor"]["kind"], "file");
+}
+
+// ======================================================================
 // The reader inside another page's frame
 // ======================================================================
 
@@ -4217,6 +4746,13 @@ async fn one_answer_of_every_kind(fx: &Fx) -> Vec<(&'static str, Resp)> {
         ("search", 200, r(&fx.good, "/k/pub/search?q=beta")),
         ("document", 200, doc.clone()),
         ("stub", 200, r(&fx.good, &format!("/k/pub/d/{big}"))),
+        ("documents to keep", 200, r(&fx.good, "/keep")),
+        ("kept document", 200, format!("{doc}/keep")),
+        (
+            "document that cannot be kept",
+            404,
+            r(&fx.good, &format!("/k/pub/d/{big}/keep")),
+        ),
         ("view change", 303, format!("{doc}?fs=5")),
         ("unknown path", 404, "/nothing/here".to_string()),
         ("health probe", 404, "/healthz".to_string()),

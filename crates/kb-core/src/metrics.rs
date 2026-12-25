@@ -210,6 +210,7 @@ impl StorageKind {
             | StorageMsg::ReadingTurn { .. }
             | StorageMsg::ReadingPlaceFromVisit { .. }
             | StorageMsg::ReadingMark { .. }
+            | StorageMsg::ReadingMarkLate { .. }
             | StorageMsg::ReadingOpen { .. }
             | StorageMsg::ReadingAnswersSeen { .. }
             | StorageMsg::ReadingStateForVisit { .. }
