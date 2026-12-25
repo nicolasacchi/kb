@@ -393,7 +393,7 @@ pub async fn memory(
             .unwrap_or_else(|e| e.into_inner());
         (m.state(), m.brake_active(now))
     };
-    let v = pause::view(&state);
+    let v = pause::opened_view(&state).await;
     let view = TermMemoryView {
         mode: mode.as_str().to_string(),
         state: mstate,
