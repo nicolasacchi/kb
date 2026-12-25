@@ -71,6 +71,122 @@
 .kb-saved__form > .kb-launch__err {
   flex: 1 0 100%;
 }
+.kb-saved__clock {
+  align-items: flex-start;
+}
+.kb-saved__last[data-wrong] {
+  color: var(--warn);
+}
+
+/* "Start by itself at a set time" in the save form. */
+.kb-saved__timer {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-saved__when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-saved__time {
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-input);
+}
+.kb-saved__days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-1);
+}
+.kb-saved__day {
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.kb-saved__day[aria-pressed="true"] {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-saved__time,
+  .kb-saved__day {
+    min-height: var(--touch-min);
+  }
+}
+@media (forced-colors: active) {
+  .kb-saved__day[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
+/* A timed launch that went wrong, on the Terminals page. */
+.kb-timernews {
+  margin: 0 0 var(--pad-3);
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+.kb-timernews ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-timernews li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-timernews li > svg {
+  flex: none;
+  color: var(--warn);
+}
+.kb-timernews__text {
+  flex: 1 1 14em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-timernews__btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-timernews__btn {
+    min-height: var(--touch-min);
+  }
+}
 
 .kb-savedmenu {
   display: inline-flex;

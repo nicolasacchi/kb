@@ -23,6 +23,10 @@ function sentence(m) {
       const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
       return `The machine restarted: ${what} can be reopened`;
     }
+    case "notstarted":
+      return `${name} did not start at its time`;
+    case "unsent":
+      return `${name} started, but its message was not sent`;
     case "test":
       return "This device gets messages from kb";
     default:
@@ -37,8 +41,8 @@ function mustShow() {
 
 async function show(event) {
   const m = read(event);
-  // An open page says it itself, with a toast. Of a restart it says nothing by itself.
-  if (m && m.kind !== "test" && m.kind !== "restarted" && !mustShow()) {
+  // An open page says it itself, with a toast. Of a restart and of a timer it says nothing by itself.
+  if (m && (m.kind === "asks" || m.kind === "finished") && !mustShow()) {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.some((p) => p.visibilityState === "visible" && p.focused)) return;
   }

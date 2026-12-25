@@ -5,6 +5,7 @@
 // the daemon's rules (rev as the ETag, 412 on a stale write).
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const confirmMock = vi.hoisted(() => vi.fn<(o: { title: string; body: unknown }) => Promise<boolean>>(async () => true));
@@ -22,6 +23,7 @@ import { LaunchDialog } from "../hub/LaunchDialog";
 import { SETTLE_MS } from "../pressGuards";
 import { SavedLaunchMenu } from "./SavedLaunchMenu";
 import { TERM_LAUNCHES_KEY, type TermLaunch } from "./launchesApi";
+import { TimerNews } from "./TimerNews";
 
 interface Call {
   method: string;
@@ -54,9 +56,11 @@ function answer(method: string, url: string, body: Record<string, unknown> | nul
   if (broken !== null) return [broken.status, broken.body];
   if (method === "GET") return [200, store];
   const clean = (l: Record<string, unknown>): TermLaunch => {
-    const { renderer, prompt, ...rest } = l;
+    const { renderer, prompt, timer, timer_off, last, seen, ...rest } = l;
     return {
       ...rest,
+      ...(timer && !timer_off ? { timer } : {}),
+      ...(last && !timer_off ? { last: { ...last, ...(seen ? { seen } : {}) } } : {}),
       ...(renderer === "fullscreen" ? { renderer } : {}),
       ...(prompt ? { prompt } : {}),
     } as TermLaunch;
@@ -399,6 +403,93 @@ describe("changing one", () => {
     fireEvent.click(screen.getByTestId("launch-saved-delete"));
     await waitFor(() => expect(names()).toEqual(["Run the tests"]));
     expect(writes().map((c) => [c.method, c.ifMatch])).toEqual([["DELETE", '"4"']]);
+  });
+});
+
+describe("starting by itself", () => {
+  const weekdays = { at: "07:30", days: [1, 2, 3, 4, 5], zone: "Europe/Rome" };
+  const TIMED: TermLaunch = { ...TESTS, timer: weekdays, next_unix: 4_000_000_000 };
+  const save = () => fireEvent.submit(screen.getByTestId("launch-save-form"));
+
+  it("is offered with a first prompt to Claude or omp, and saved with the zone of this page", async () => {
+    store = { rev: 0, items: [] };
+    await dialog();
+    click("launch-harness-claude");
+    set("launch-cwd", "/srv/new");
+    click("launch-review");
+    click("launch-save");
+    const on = () => screen.getByTestId("launch-timer-on") as HTMLInputElement;
+    expect(on().disabled).toBe(true);
+    expect(screen.getByTestId("launch-timer-note").textContent).toContain("needs a first prompt");
+    set("launch-first-prompt", "look at the runs");
+    expect(on().disabled).toBe(false);
+    fireEvent.click(on());
+    set("launch-timer-at", "");
+    save();
+    expect(screen.getByTestId("launch-save-error").textContent).toBe("Enter a time.");
+    set("launch-timer-at", "07:30");
+    click("launch-timer-day-1");
+    expect(screen.getByTestId("launch-timer-day-1").getAttribute("aria-pressed")).toBe("false");
+    save();
+    await screen.findByTestId("launch-save-done");
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(writes()[0].body?.timer).toEqual({ at: "07:30", days: [2, 3, 4, 5], zone });
+  });
+
+  it("an edit keeps the zone it was set in; without the tick the timer is taken off", async () => {
+    store = { rev: 4, items: [TIMED] };
+    await dialog();
+    actions(0, "edit");
+    click("launch-review");
+    click("launch-save");
+    set("launch-timer-at", "06:00");
+    save();
+    await screen.findByTestId("launch-save-done");
+    expect(writes()[0].body?.timer).toEqual({ ...weekdays, at: "06:00" });
+    expect(writes()[0].body).not.toHaveProperty("timer_off");
+    click("launch-save");
+    click("launch-timer-on");
+    save();
+    await screen.findByTestId("launch-save-done");
+    expect(writes()[1].body).toMatchObject({ timer_off: true });
+    expect(store.items[0].timer).toBeUndefined();
+  });
+
+  it("an edit of one without a timer says nothing about timers", async () => {
+    await dialog();
+    actions(1, "edit");
+    click("launch-review");
+    click("launch-save");
+    save();
+    await screen.findByTestId("launch-save-done");
+    expect(Object.keys(writes()[0].body ?? {})).toEqual(["name", "harness", "cwd", "renderer", "prompt"]);
+  });
+
+  it("the row says when it starts and what came of the last time, and its timer can be turned off there", async () => {
+    store = { rev: 4, items: [{ ...TIMED, last: { due_unix: 1_000, outcome: "refused", why: "The limit is reached." } }] };
+    await dialog();
+    expect(screen.getByTestId("launch-saved-timer").textContent).toMatch(/^Starts Mon to Fri at 07:30.* · next /);
+    expect(screen.getByTestId("launch-saved-last").textContent).toContain("The limit is reached.");
+    fireEvent.click(screen.getByTestId("launch-saved-more"));
+    click("launch-saved-timeroff");
+    await waitFor(() => expect(screen.queryByTestId("launch-saved-timer")).toBeNull());
+    expect(writes().map((c) => c.body)).toEqual([{ timer_off: true }]);
+  });
+
+  it("one that went wrong is said on the page until it is read, with the way to its terminal", async () => {
+    store = { rev: 4, items: [DEMO, { ...TIMED, last: { due_unix: 1_000, outcome: "unsent", term: "t7", why: "The agent asks something first." } }] };
+    wrap(
+      <MemoryRouter>
+        <TimerNews now={Date.now()} />
+      </MemoryRouter>,
+    );
+    const row = await screen.findByTestId("timer-news-row");
+    expect(row.textContent).toContain("Run the tests");
+    expect(row.textContent).toContain("The agent asks something first.");
+    expect(within(row).getByTestId("timer-news-open").getAttribute("href")).toBe("/terminals/t7");
+    fireEvent.click(within(row).getByTestId("timer-news-read"));
+    await waitFor(() => expect(screen.queryByTestId("timer-news")).toBeNull());
+    expect(writes().map((c) => [c.body, c.ifMatch])).toEqual([[{ seen: true }, '"4"']]);
   });
 });
 

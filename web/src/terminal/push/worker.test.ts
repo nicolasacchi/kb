@@ -77,6 +77,16 @@ describe("a push message", () => {
     ]);
   });
 
+  it("a timed launch that went wrong is said by its name, also over a page in use", async () => {
+    pages = [page("/terminals", true)];
+    await push({ v: 1, kind: "notstarted", name: "Morning", project: "" });
+    await push({ v: 1, kind: "unsent", term: "t1", name: "Morning", project: "" });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
+      "Morning did not start at its time",
+      "Morning started, but its message was not sent",
+    ]);
+  });
+
   it("a page in use says it itself, except where a browser wants every message shown", async () => {
     pages = [page("/terminals", true)];
     const asks = { v: 1, kind: "asks", term: "t1", name: "n", project: "p" };

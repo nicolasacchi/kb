@@ -1275,7 +1275,7 @@ moves it up the order and puts a pin beside its name.
   `POST /api/terms`. There are no model, mode or autonomy fields. An optional
   one-line **first prompt** is held in memory, pasted into the terminal **without
   Enter** once it is live, and never appears in a URL, the launch request or a log
-  (only a saved launch stores one, below); a
+  (only a saved launch stores one, and one with a timer sends it, below); a
   multi-line prompt is refused with a caption. A launch over `[terminal]
   max_terms` is shown (429 `terminal-cap`), never worked around: the hub header
   reads "N of M terminals" from `live_count` and `max_terms` on `GET /api/terms`,
@@ -1304,6 +1304,27 @@ moves it up the order and puts a pin beside its name.
   text, shows a change on the other pages without a reload. A write based on an
   older list is refused: the page says that the list changed on another device,
   loads it again and overwrites nothing.
+- **A saved launch that starts by itself.** Tick **Start by itself at a set time** in
+  the save form, choose a time and the days: kb starts that terminal then, names it
+  like the saved launch, and sends its first prompt, Enter included, once the agent is
+  ready. No page has to be open. It is off until you tick it, needs a first prompt
+  and works for Claude and omp, which tell kb when they are ready.
+  - **The time** is that of the clock where you set it, also after the clocks change
+    and also when the daemon runs in another time zone. A time the clocks skip is the
+    moment they go on.
+  - **Once.** A start is written down before it happens, so a restart in the middle
+    starts nothing twice. When kb was not running at that time it makes up for it
+    within 15 minutes; later than that it says that the start was missed.
+  - **It leaves one out** while the terminal of the time before still works or asks
+    something. A terminal that has finished stays open and counts for
+    `[terminal] max_terms`: end it when you have read it.
+  - **It sends nothing** when the agent asks something first (whether it may trust the
+    folder), when somebody was faster and typed in the new terminal, or when the agent
+    was not ready within a minute. The terminal stays open for you.
+  - **When something went wrong** the Terminals page says what and why, with a link to
+    the terminal if there is one, until you dismiss it on any device; the devices with
+    [push messages](#push-messages) get one too. The row in the list shows the next
+    start and what came of the last, and **Turn the timer off** in its actions stops it.
 - **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
   the harness and directory come from that session's own row, never from the URL,
   the two parameters are consumed at once, and a GET never launches anything.
@@ -2919,6 +2940,8 @@ me**, off by default and set on each device.
   open.
 - **Service worker.** `/push-sw.js`, registered only when this is turned on. It
   shows messages and has no fetch handler: no page and no request goes through it.
+- **A saved launch with a timer** that did not start, or whose first prompt did not go,
+  sends a message with the name of the saved launch: nobody was there to see it.
 - **After a restart of the machine** one message says how many terminals can be
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing

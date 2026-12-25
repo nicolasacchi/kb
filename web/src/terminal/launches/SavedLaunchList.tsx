@@ -1,6 +1,6 @@
 // The "Saved" list on top of the launch dialog. A click (or Enter) starts one;
 // its actions open under it: Rename in place, Edit (the dialog loads it into the
-// form) and Delete, which asks first. The arrow keys walk the rows, and only one
+// form), turning its timer off, and Delete, which asks first. The arrow keys walk the rows, and only one
 // row is a tab stop. A row that cannot start now (a launch under way, no room for
 // another terminal) keeps its focus and its actions. What does not count as a
 // press on a row is in rowGuards.ts and pressGuards.ts.
@@ -8,12 +8,14 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactElement, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
+import { useNowTick } from "../../hooks/useNowTick";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { pressOf, type Press } from "../focusIntent";
 import { TermLimitNote, useAtCap } from "../hub/TermLimitNote";
 import { ignoreHeldPress } from "../pressGuards";
 import type { TermLaunch } from "./launchesApi";
 import { useSettledClick } from "./rowGuards";
+import { runWords, timerWords, wentWrong, whenWords } from "./timer";
 import { useLaunchActions, writeRefusal } from "./useLaunches";
 import "./launches.css";
 
@@ -36,6 +38,7 @@ export function SavedLaunchList({
   onEdit: (launch: TermLaunch) => void;
 }): ReactElement {
   const acts = useLaunchActions();
+  const now = useNowTick();
   const confirm = useConfirmOptional();
   const { atCap } = useAtCap();
   const titleId = useId();
@@ -79,6 +82,17 @@ export function SavedLaunchList({
     setRefusal(null);
     try {
       await acts.patch(l.id, { name });
+    } catch (e) {
+      setRefusal(writeRefusal(e));
+    }
+  };
+
+  const timerOff = async (l: TermLaunch): Promise<void> => {
+    setOpened(null);
+    focusRow(l.id);
+    setRefusal(null);
+    try {
+      await acts.patch(l.id, { timer_off: true });
     } catch (e) {
       setRefusal(writeRefusal(e));
     }
@@ -160,6 +174,20 @@ export function SavedLaunchList({
                   ].join(" · ")}
                 </span>
                 <code className="kb-launch__row-cwd">{l.cwd}</code>
+                {l.timer !== undefined && (
+                  <span className="kb-launch__row-meta kb-saved__clock" data-testid="launch-saved-timer">
+                    <Icon.Clock aria-hidden="true" />
+                    <span>
+                      {`Starts ${timerWords(l.timer)}`}
+                      {l.next_unix !== undefined && ` · next ${whenWords(l.next_unix, now)}`}
+                    </span>
+                  </span>
+                )}
+                {l.last !== undefined && (
+                  <span className="kb-launch__row-meta kb-saved__last" data-testid="launch-saved-last" data-wrong={wentWrong(l.last) || undefined}>
+                    {runWords(l.last, now)}
+                  </span>
+                )}
               </button>
             )}
             <button
@@ -197,6 +225,11 @@ export function SavedLaunchList({
                 >
                   Edit
                 </button>
+                {l.timer !== undefined && (
+                  <button type="button" className="kb-launch__btn" data-testid="launch-saved-timeroff" onClick={() => void timerOff(l)}>
+                    Turn the timer off
+                  </button>
+                )}
                 {confirm !== null && (
                   <button type="button" className="kb-launch__btn" data-testid="launch-saved-delete" onClick={() => void remove(l)}>
                     Delete

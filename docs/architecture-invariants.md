@@ -399,7 +399,8 @@ env or setting: the profile owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`,
 `CLAUDE_CODE_NO_FLICKER` and the omp overlay. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text. The server never sends a queued prompt
-to a terminal, with one exception, *Send when done* (2026-12): a message the
+to a terminal, with one exception, *Send when done* (2026-12, and the first prompt
+of a timed launch, below): a message the
 operator wrote AND marked for it goes once, at the end of a turn, into the same
 terminal and the same verified session it was marked for. Nothing else is ever
 sent by itself: no text the daemon made, no unmarked item, no second try, nothing
@@ -412,6 +413,16 @@ each says that it is on its way before it looks for the other
 (`TargetFacts::operator_sending`, `DeliveryService::has_text_in`). The mark is set only
 through the gated routes of the queue, so no token caller, hook or agent can
 set it (`terminal::when_done`).
+
+*Timed launches (2026-12).* The daemon starts a terminal by itself in one case: a
+saved launch to which the operator gave a timer, through the gated routes of that
+list. It is the launch of `POST /api/terms` (`routes::terms::launch_by_timer`: its
+checks, `max_terms`, the launch lock and one audit line, whose identity is `timer`),
+and the only thing typed into the new terminal is the first prompt he saved with it,
+once, under the rules above: a verified session, nothing while it asks something or
+somebody typed. The due time is on disk as taken before anything starts, so no
+restart starts it twice, and a time long past is reported, not made up for
+(`terminal::timers`). No token caller, hook or agent can set a timer.
 
 *KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
 (the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
@@ -816,7 +827,11 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   helpers: `launches_lock`, `If-Match` required on a PATCH, `term.launches`
   `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
   `rev` never goes back. Storing one launches nothing: the page starts it through
-  `POST /api/terms` with that route's checks.
+  `POST /api/terms` with that route's checks, or `terminal::timers` does at the time
+  of an item that has a `timer`. For as long as one has, the file is stamped
+  `kb-term-launches/2`, derived from the content at save time: an older daemon would
+  write the list back without the timers and without the record of what already ran.
+  It refuses the file instead.
   *Addendum (2026-12-25): what was looked at.* `<state>/term-looked.json`
   (`kb-term-looked/1`, the newest look per session, at most 200: a session id, a
   turn id, a time) follows the same file and lock rules (`looked_lock`,
@@ -2590,7 +2605,10 @@ in-memory and come back empty after the in-process restart, while the prompt and
 command-catalogue files on disk are untouched by it. The task that sends the
 messages marked "send when done" watches the shutdown signal and is joined in
 `teardown_tasks`; the marks are on disk and go on waiting. Which turns are over is
-memory, so after a restart a mark waits for the next end of a turn it hears of.
+memory, so after a restart a mark waits for the next end of a turn it hears of. The
+task that starts the timed launches (`terminal::timers`) is watched and joined in the
+same way; what it was starting is `starting` on disk, and the next daemon tells it as
+interrupted and does not start it again.
 
 *GUEST amendment (2026-12): runtime, tickers and ledgers across a restart.* The
 guest runtime (`guest_runtime.rs`) is built once per boot by

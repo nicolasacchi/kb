@@ -5404,16 +5404,29 @@ DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             project's slot is free [terminal]
 GET    /api/term-launches                   the saved launches {rev, items:[{id,
                                             name, harness, cwd, renderer?,
-                                            prompt?}]} + ETag "<rev>"; rev 0 and
+                                            prompt?, timer?, timer_set_unix?,
+                                            last?, next_unix?}]} + ETag "<rev>";
+                                            rev 0 and
                                             no items when there are none. One
                                             daemon-wide list (schema
-                                            `kb-term-launches/1`, one 0600 file
+                                            `kb-term-launches/1`, `/2` while an
+                                            item has a timer; one 0600 file
                                             in the state dir, packed by backup),
                                             gated and stored like the prompt
                                             queue; its text is never logged,
-                                            evented or indexed [terminal]
+                                            evented or indexed. `timer` {at
+                                            "HH:MM", days [1 Monday..7], zone
+                                            (IANA)}: the daemon starts it then
+                                            and sends its prompt; `next_unix` is
+                                            when. `last` {due_unix, outcome,
+                                            term?, why?, seen?}: what came of the
+                                            last time; outcome `starting`,
+                                            `sent`, `unsent` (started, the prompt
+                                            did not go), `refused`, `missed`,
+                                            `skipped`, `interrupted` [terminal]
 POST   /api/term-launches                   append {name, harness, cwd,
-                                            renderer?, prompt?}: 201 + the list.
+                                            renderer?, prompt?, timer?}: 201 +
+                                            the list.
                                             name 1..60 characters after trim;
                                             harness, cwd and renderer as in
                                             `POST /api/terms` (`classic` is kept
@@ -5421,14 +5434,20 @@ POST   /api/term-launches                   append {name, harness, cwd,
                                             prompt, and one line. A bad field is
                                             400 `bad-launch`, the 51st 409
                                             `launches-full`. The folder is not
-                                            looked up and nothing is launched. No
+                                            looked up and nothing is launched. A
+                                            `timer` needs claude or omp and a
+                                            prompt that opens no menu. No
                                             If-Match (adds commute) [terminal]
 PATCH  /api/term-launches/{id}              {name?, harness?, cwd?, renderer?,
-                                            prompt?} (>=1): If-Match REQUIRED
+                                            prompt?, timer?, timer_off?, seen?}
+                                            (>=1): If-Match REQUIRED
                                             (428 without, 412 `launches-stale` +
                                             current ETag and a numeric `rev`
                                             when stale); `renderer` `classic` and
-                                            an empty `prompt` clear theirs; a
+                                            an empty `prompt` clear theirs, as
+                                            `timer_off` true does (not beside
+                                            `timer`); `seen` true marks `last` as
+                                            read; a
                                             no-op does not bump, write or emit;
                                             404 `launch-not-found` [terminal]
 DELETE /api/term-launches/{id}              remove one, answer the list;

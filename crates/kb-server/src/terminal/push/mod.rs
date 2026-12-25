@@ -148,7 +148,7 @@ pub struct TermPushTest {
 struct Message<'a> {
     v: u8,
     kind: Kind,
-    /// Absent in a test and after a restart.
+    /// Absent in a test, after a restart and when a timer started none.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
     /// After a restart: how many terminals can be reopened.
@@ -164,6 +164,10 @@ enum Kind {
     Asks,
     Finished,
     Restarted,
+    /// A saved launch with a timer did not start.
+    Notstarted,
+    /// It started, and its first message did not go.
+    Unsent,
     Test,
 }
 
@@ -301,7 +305,7 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Restarted | Kind::Test => false,
+        Kind::Restarted | Kind::Notstarted | Kind::Unsent | Kind::Test => false,
     };
     holds.then_some(term)
 }
@@ -370,6 +374,39 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
     let delivery = Delivery {
         keep_secs: KEEP_ASK_SECS,
         topic: "restarted",
+    };
+    post(state, &sender, devices, &message, delivery).await;
+}
+
+/// Every device that gets messages hears of a timed launch that did not go as
+/// wanted: nobody was there to see it. `name` is the one of the saved launch.
+pub(super) async fn tell_timer(
+    state: &Arc<KbHandles>,
+    name: &str,
+    term: Option<&str>,
+    started: bool,
+) {
+    if !state.config.read().await.terminal.enabled() {
+        return;
+    }
+    let Ok(Ok(Some(Book { sender, devices }))) = with_file(state, store::read).await else {
+        return;
+    };
+    let message = Message {
+        v: 1,
+        kind: if started {
+            Kind::Unsent
+        } else {
+            Kind::Notstarted
+        },
+        term,
+        count: None,
+        name: clip(name, NAME_CHARS),
+        project: String::new(),
+    };
+    let delivery = Delivery {
+        keep_secs: KEEP_ASK_SECS,
+        topic: term.unwrap_or("timer"),
     };
     post(state, &sender, devices, &message, delivery).await;
 }
