@@ -411,7 +411,19 @@ async fn move_onto_an_id_that_holds_comments_is_a_conflict() {
     s.wait_indexed("a.html").await;
     let (mine, theirs) = (id_of("a.html"), id_of("taken.html"));
     assert_eq!(s.comment(&mine, "mine", &[]).await.0, 201);
-    assert_eq!(s.comment(&theirs, "theirs", &[]).await.0, 201);
+    let kept = json!({
+        "schema": "kb-comments/1",
+        "artifact": {"id": theirs, "title": "Taken", "kb": "smoke", "tags": [], "pages": []},
+        "generatedAt": "2026-05-14T10:00:00Z",
+        "comments": [{
+            "id": "c_theirs", "status": "open", "file": theirs, "fileLabel": "main",
+            "anchor": {"kind": "file"}, "author": "you", "body": "theirs",
+            "createdAt": "2026-05-14T10:00:00Z", "editedAt": null, "replies": [],
+        }],
+    });
+    let import = format!("/api/kb/smoke/review/{theirs}/import");
+    let (status, body) = s.post(&import, kept).await;
+    assert!(status < 300, "{status}: {body}");
 
     let mv = format!("/api/kb/smoke/docs/{mine}/move");
     let (status, body) = s.post(&mv, json!({"to": "taken.html"})).await;
@@ -541,8 +553,10 @@ async fn capture_and_notes_refuse_a_folder_that_leads_outside() {
 /// gone is not served.
 #[tokio::test]
 async fn attachments_have_one_owner_and_orphans_are_not_served() {
-    let s = boot(&[]).await;
-    let art = "attp11112222";
+    let page = html("A");
+    let s = boot(&[("a.html", page.as_bytes())]).await;
+    s.wait_indexed("a.html").await;
+    let art = &id_of("a.html");
     let aid = s.stage(art).await;
     let (status, was_public) = s.comment(art, "with a file", &[&aid]).await;
     assert_eq!(status, 201);

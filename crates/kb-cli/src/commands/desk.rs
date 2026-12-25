@@ -158,7 +158,7 @@ pub async fn offer(
     let verb = if created { "offered" } else { "updated" };
     println!("✓ {verb} {id}  {rel}");
     println!("  {permalink}");
-    println!("  kb desk wait --path {rel} --once --timeout 900");
+    println!("  {}", wait_hint(rel, kbn, daemon));
 
     if open {
         let _ = std::process::Command::new("xdg-open")
@@ -169,6 +169,15 @@ pub async fn offer(
             .spawn();
     }
     Ok(())
+}
+
+/// The command that waits for comments on the draft just offered.
+fn wait_hint(rel: &str, kb: &str, daemon: Option<&str>) -> String {
+    format!(
+        "kb desk wait{} --path {} --once --timeout 900",
+        crate::http::target_flags(kb, daemon),
+        crate::commands::sessions_handoff::sh_quote(rel)
+    )
 }
 
 /// `kb desk update <id|path> <FILE>`
@@ -501,7 +510,8 @@ pub async fn wait(
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
-    let path = path.unwrap_or("handoff");
+    // The slash: the folder may still be empty.
+    let path = path.unwrap_or("handoff/");
     crate::commands::comments_watch::run(kb, path, json, once, timeout, false, daemon, bearer).await
 }
 
@@ -578,6 +588,14 @@ mod tests {
         assert!(parse_ttl("5w").is_err());
         assert!(parse_ttl("").is_err());
         assert!(parse_ttl("m45").is_err());
+    }
+
+    #[test]
+    fn wait_hint_can_be_pasted() {
+        assert_eq!(
+            wait_hint("handoff/x y.md", "canon", None),
+            "kb desk wait --kb canon --path 'handoff/x y.md' --once --timeout 900"
+        );
     }
 
     #[test]

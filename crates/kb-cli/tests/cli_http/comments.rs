@@ -162,7 +162,7 @@ async fn list_and_export_round_trip_against_daemon() {
     // Add a comment via the CLI (HTTP). Capture the assigned id.
     let added = run_ok(
         &url,
-        &["add", "smoke", "rt1234567890", "--body", "what about Pin?"],
+        &["add", "smoke", "f6ca38281ff7", "--body", "what about Pin?"],
     );
     assert!(added.contains("✓ added c_"), "got: {added}");
     let cid = added
@@ -173,7 +173,7 @@ async fn list_and_export_round_trip_against_daemon() {
 
     // list (default open) shows it.
     let listed = run_ok(&url, &["list", "--kb", "smoke"]);
-    assert!(listed.contains("rt1234567890"), "got: {listed}");
+    assert!(listed.contains("f6ca38281ff7"), "got: {listed}");
     assert!(listed.contains("what about Pin?"), "got: {listed}");
 
     // --json emits a valid array (the contract the old json_output test held).
@@ -183,7 +183,7 @@ async fn list_and_export_round_trip_against_daemon() {
     assert!(parsed.is_array(), "list --json emits an array: {json}");
 
     // export renders the Claude prompt with the open body.
-    let exported = run_ok(&url, &["export", "smoke", "rt1234567890"]);
+    let exported = run_ok(&url, &["export", "smoke", "f6ca38281ff7"]);
     assert!(
         exported.contains("Open comments to address:"),
         "got: {exported}"
@@ -191,14 +191,14 @@ async fn list_and_export_round_trip_against_daemon() {
     assert!(exported.contains("what about Pin?"));
 
     // resolve hides it from the default list; --all brings it back.
-    run_ok(&url, &["resolve", "smoke", "rt1234567890", &cid]);
+    run_ok(&url, &["resolve", "smoke", "f6ca38281ff7", &cid]);
     let open_only = run_ok(&url, &["list", "--kb", "smoke"]);
     assert!(
-        !open_only.contains("rt1234567890"),
+        !open_only.contains("f6ca38281ff7"),
         "resolved comment hidden by default"
     );
     let all = run_ok(&url, &["list", "--kb", "smoke", "--all"]);
-    assert!(all.contains("rt1234567890"), "‑‑all includes resolved");
+    assert!(all.contains("f6ca38281ff7"), "‑‑all includes resolved");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -209,7 +209,7 @@ async fn reply_unresolve_edit_delete_round_trip() {
         &[
             "add",
             "smoke",
-            "abcabcabc123",
+            "f6ca38281ff7",
             "--body",
             "orig",
             "--author",
@@ -231,7 +231,7 @@ async fn reply_unresolve_edit_delete_round_trip() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "abcabcabc123",
+            "f6ca38281ff7",
             "--body",
             "ack",
         ],
@@ -244,16 +244,16 @@ async fn reply_unresolve_edit_delete_round_trip() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "abcabcabc123",
+            "f6ca38281ff7",
             "--body",
             "edited body",
         ],
     );
-    run_ok(&url, &["resolve", "smoke", "abcabcabc123", &cid]);
-    run_ok(&url, &["unresolve", "smoke", "abcabcabc123", &cid]);
+    run_ok(&url, &["resolve", "smoke", "f6ca38281ff7", &cid]);
+    run_ok(&url, &["unresolve", "smoke", "f6ca38281ff7", &cid]);
 
     // show reflects the edit + the reply.
-    let shown = run_ok(&url, &["show", "smoke", "abcabcabc123"]);
+    let shown = run_ok(&url, &["show", "smoke", "f6ca38281ff7"]);
     assert!(shown.contains("edited body"), "got: {shown}");
     assert!(shown.contains("(edited)"), "edit marker present: {shown}");
     assert!(shown.contains("ack"), "reply present: {shown}");
@@ -268,7 +268,7 @@ async fn reply_unresolve_edit_delete_round_trip() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "abcabcabc123",
+            "f6ca38281ff7",
             "--daemon",
             &url,
         ])
@@ -282,11 +282,11 @@ async fn reply_unresolve_edit_delete_round_trip() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "abcabcabc123",
+            "f6ca38281ff7",
             "--yes",
         ],
     );
-    let after = run_ok(&url, &["show", "smoke", "abcabcabc123"]);
+    let after = run_ok(&url, &["show", "smoke", "f6ca38281ff7"]);
     assert!(after.contains("(no comments)"), "thread emptied: {after}");
 }
 
@@ -608,7 +608,7 @@ async fn reanchor_round_trip_against_daemon() {
         &[
             "add",
             "smoke",
-            "anch12345678",
+            "f6ca38281ff7",
             "--body",
             "moved?",
             "--author",
@@ -629,7 +629,7 @@ async fn reanchor_round_trip_against_daemon() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "anch12345678",
+            "f6ca38281ff7",
             "--anchor",
             "section:overview",
         ],
@@ -637,7 +637,7 @@ async fn reanchor_round_trip_against_daemon() {
     assert!(out.contains("✓ reanchored"), "got: {out}");
 
     // show reflects the new section anchor.
-    let shown = run_ok(&url, &["show", "smoke", "anch12345678"]);
+    let shown = run_ok(&url, &["show", "smoke", "f6ca38281ff7"]);
     assert!(
         shown.contains("section:overview"),
         "anchor re-pointed: {shown}"
@@ -855,7 +855,7 @@ async fn flag_forms_and_shift_on_positional_verbs() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "ff1234567890",
+            "f6ca38281ff7",
             "--body",
             "flagged",
         ],
@@ -863,22 +863,22 @@ async fn flag_forms_and_shift_on_positional_verbs() {
     // show/export via the full flag form.
     let shown = run_ok(
         &url,
-        &["show", "--kb", "smoke", "--artifact-id", "ff1234567890"],
+        &["show", "--kb", "smoke", "--artifact-id", "f6ca38281ff7"],
     );
     assert!(shown.contains("flagged"), "flag-form show: {shown}");
     let exported = run_ok(
         &url,
-        &["export", "--kb", "smoke", "--artifact-id", "ff1234567890"],
+        &["export", "--kb", "smoke", "--artifact-id", "f6ca38281ff7"],
     );
     assert!(exported.contains("flagged"), "flag-form export: {exported}");
     // The headline complaint: `--kb <name> <bare-id>`. clap parks the bare id
     // in the kb positional slot; the reconciler shifts it to artifact_id.
-    let shown2 = run_ok(&url, &["show", "--kb", "smoke", "ff1234567890"]);
+    let shown2 = run_ok(&url, &["show", "--kb", "smoke", "f6ca38281ff7"]);
     assert!(
         shown2.contains("flagged"),
         "--kb + bare id (show): {shown2}"
     );
-    let exported2 = run_ok(&url, &["export", "--kb", "smoke", "ff1234567890"]);
+    let exported2 = run_ok(&url, &["export", "--kb", "smoke", "f6ca38281ff7"]);
     assert!(
         exported2.contains("flagged"),
         "--kb + bare id (export): {exported2}"
@@ -896,13 +896,13 @@ async fn auto_resolves_kb_from_artifact_id_unique_owner() {
             "--kb",
             "smoke2",
             "--artifact-id",
-            "uniq00000001",
+            "f6ca38281ff7",
             "--body",
             "only here",
         ],
     );
     // show WITHOUT --kb auto-resolves to smoke2 via the review-space scan.
-    let shown = run_ok(&url, &["show", "--artifact-id", "uniq00000001"]);
+    let shown = run_ok(&url, &["show", "--artifact-id", "f6ca38281ff7"]);
     assert!(
         shown.contains("only here"),
         "auto-resolved to smoke2: {shown}"
@@ -919,7 +919,7 @@ async fn auto_resolve_ambiguous_artifact_id_errors() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "dup000000001",
+            "f6ca38281ff7",
             "--body",
             "in smoke",
         ],
@@ -931,13 +931,79 @@ async fn auto_resolve_ambiguous_artifact_id_errors() {
             "--kb",
             "smoke2",
             "--artifact-id",
-            "dup000000001",
+            "f6ca38281ff7",
             "--body",
             "in smoke2",
         ],
     );
-    let err = run_fail(&url, &["show", "--artifact-id", "dup000000001"]);
+    let err = run_fail(&url, &["show", "--artifact-id", "f6ca38281ff7"]);
     assert!(err.contains("multiple kbs"), "ambiguous error: {err}");
+}
+
+/// A positional may be a file name; a name nothing has is an error, not a new
+/// comment file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_name_works_as_the_positional() {
+    let (tmp, url) = boot2().await;
+    let kb = ["--kb", "smoke2"];
+    let add = |target| {
+        [
+            &["add"],
+            &kb[..],
+            &["--artifact-id", target, "--body", "by name"],
+        ]
+        .concat()
+    };
+    run_ok(&url, &add("kitchen-sink.html"));
+    for target in ["f6ca38281ff7", "kitchen-sink.html"] {
+        let shown = run_ok(
+            &url,
+            &[&["show"], &kb[..], &["--artifact-id", target]].concat(),
+        );
+        assert!(shown.contains("by name"), "{target}: {shown}");
+    }
+    for target in ["no-such.html", "ffffffffffff"] {
+        let err = run_fail(&url, &add(target));
+        assert!(err.contains("no artifact"), "{target}: {err}");
+        let err = run_fail(
+            &url,
+            &[&["show"], &kb[..], &["--artifact-id", target]].concat(),
+        );
+        assert!(err.contains("no artifact"), "{target}: {err}");
+    }
+    let mut files = Vec::new();
+    let mut dirs = vec![tmp.path().to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if dir.ends_with(".review") {
+                files.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    files.retain(|f| f.ends_with(".json") && !f.starts_with('.'));
+    assert_eq!(files, ["f6ca38281ff7.json"]);
+}
+
+/// The other verbs that take an artifact take a name too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn similar_related_and_prompt_take_a_file_name() {
+    let (_tmp, url) = boot().await;
+    for verb in ["similar", "related", "prompt", "reading"] {
+        let run = |target: &str| {
+            let mut cmd = Command::cargo_bin("kb").unwrap();
+            cmd.args([verb, target, "--daemon", &url]).assert()
+        };
+        if verb != "prompt" {
+            run("kitchen-sink.html").success();
+        }
+        for target in ["no-such.html", "ffffffffffff"] {
+            let out = run(target).code(1).get_output().stderr.clone();
+            let err = String::from_utf8(out).unwrap();
+            assert!(err.contains(target), "{verb} {target}: {err}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -957,7 +1023,7 @@ async fn list_json_carries_anchor_label() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "al1234567890",
+            "f6ca38281ff7",
             "--body",
             "sectioned",
             "--anchor",
@@ -971,7 +1037,7 @@ async fn list_json_carries_anchor_label() {
             "--kb",
             "smoke",
             "--artifact-id",
-            "al1234567890",
+            "f6ca38281ff7",
             "--body",
             "whole file", // default --anchor file
         ],

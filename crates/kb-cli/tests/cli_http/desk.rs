@@ -72,10 +72,10 @@ async fn desk_offer_prints_id_permalink_and_wait_hint() {
     assert!(out.contains("ticket-123"), "got: {out}");
     assert!(out.contains("handoff/ticket-123.md"), "got: {out}");
     assert!(out.contains("/a/smoke/"), "got: {out}");
-    assert!(
-        out.contains("kb desk wait --path handoff/ticket-123.md --once --timeout 900"),
-        "got: {out}"
+    let hint = format!(
+        "kb desk wait --kb smoke --daemon {url} --path handoff/ticket-123.md --once --timeout 900"
     );
+    assert!(out.contains(&hint), "got: {out}");
     let written = tmp.path().join("corpus/handoff/ticket-123.md");
     assert!(written.exists(), "missing {}", written.display());
     let body = std::fs::read_to_string(&written).unwrap();
@@ -201,6 +201,52 @@ async fn desk_update_replaces_bytes() {
     assert!(written.contains("# Second"), "{written}");
 }
 
+/// The desk is watched before there is a draft on it, and a draft offered
+/// later is followed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_wait_hears_about_a_draft_offered_later() {
+    use std::io::{BufRead, BufReader};
+    let (tmp, url) = boot().await;
+    let mut wait = std::process::Command::new(assert_cmd::cargo::cargo_bin("kb"))
+        .args(["desk", "wait", "--once", "--json", "--timeout", "90"])
+        .args(["--daemon", &url])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(wait.stderr.as_mut().unwrap())
+        .read_line(&mut started)
+        .unwrap();
+    assert!(started.contains("watching 0 artifact(s)"), "{started}");
+
+    let src = tmp.path().join("draft.md");
+    std::fs::write(&src, "# Later\n").unwrap();
+    let offered = run_ok(
+        &url,
+        &["offer", src.to_str().unwrap(), "--as", "later", "--json"],
+    );
+    let v: serde_json::Value = serde_json::from_str(&offered).unwrap();
+    let id = v["id"].as_str().unwrap();
+    wait_indexed(&url, id).await;
+    let add = reqwest::Client::new()
+        .post(format!("{url}/api/kb/smoke/review/{id}/comments"))
+        .json(&serde_json::json!({
+            "body": "heard?", "author": "you", "anchor": {"kind": "file"}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(add.status().is_success());
+
+    let out = tokio::task::spawn_blocking(move || wait.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.contains("heard?"), "{out}");
+    assert!(out.contains("handoff/later.md"), "{out}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desk_expire_refuses_open_comments() {
     let (tmp, url) = boot().await;
@@ -221,6 +267,7 @@ async fn desk_expire_refuses_open_comments() {
     let v: serde_json::Value = serde_json::from_str(&offered).unwrap();
     let id = v["id"].as_str().unwrap().to_string();
 
+    wait_indexed(&url, &id).await;
     let client = reqwest::Client::new();
     let add = client
         .post(format!("{url}/api/kb/smoke/review/{id}/comments"))
