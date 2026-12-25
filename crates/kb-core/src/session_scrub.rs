@@ -358,9 +358,11 @@ fn labeled_rules() -> &'static [GroupRule] {
                 "[redacted:bearer-token]",
             ),
             // `AWS_SECRET_ACCESS_KEY=VALUE` — env var whose NAME implies a secret.
+            // The boundary is ASCII: a Unicode `\b` is slow on text with any
+            // non-ASCII byte, and would miss a name right after an `é`.
             mk(
                 "env-secret",
-                r"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY)[A-Z0-9_]*=)([^\s\x22\\]+)",
+                r"(?-u:\b)([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY)[A-Z0-9_]*=)([^\s\x22\\]+)",
                 "[masked]",
             ),
             // Shell line continuation after the `=`: `KEY=\<newline>  value`,
@@ -369,7 +371,7 @@ fn labeled_rules() -> &'static [GroupRule] {
             // never matches. The value cannot start with `{` (stream cut).
             mk(
                 "env-secret",
-                r#"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY)[A-Z0-9_]*=(?:\\{3,8}n|\\[ \t]*\r?\n)(?:[ \t]|\\{1,2}t)*)([^\s\x22\\{][^\s\x22\\]*)"#,
+                r#"(?-u:\b)([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY)[A-Z0-9_]*=(?:\\{3,8}n|\\[ \t]*\r?\n)(?:[ \t]|\\{1,2}t)*)([^\s\x22\\{][^\s\x22\\]*)"#,
                 "[masked]",
             ),
             // The rules below run after the ones above, in this order, and
@@ -455,9 +457,12 @@ fn labeled_rules() -> &'static [GroupRule] {
             // `redis://:pw@h`), up to the last `@` before the path. A
             // `host:port` never matches, it has no `@` after it. Could also
             // hit the literal word `password` in a documented example URL.
+            // Only the last character of the scheme is matched: a bounded run
+            // before the `:` made this rule very slow. Group 1 is kept, so the
+            // output is the same; a one-character scheme now matches too.
             mk_when(
                 "url-credential",
-                r#"([A-Za-z][A-Za-z0-9+.\-]{1,30}:(?:\\{0,2}/){2}[^\s/"'\\@:\[\]{}<>?#]*:)([^\s/"'\\{}<>?#]{3,})@"#,
+                r#"([A-Za-z0-9+.\-]:(?:\\{0,2}/){2}[^\s/"'\\@:\[\]{}<>?#]*:)([^\s/"'\\{}<>?#]{3,})@"#,
                 "[redacted:url-credential]",
                 |v| !is_placeholder(v),
             ),
@@ -482,7 +487,9 @@ fn path_rules() -> &'static [GroupRule] {
 }
 
 /// One `RegexSet` over every `secrets`-layer pattern (token + labeled rules),
-/// used only as a no-match fast path by [`scrub_transcript`].
+/// used only as a no-match fast path by [`scrub_transcript`]. It is only as
+/// fast as its slowest pattern: a Unicode `\b`, or a bounded run in front of a
+/// rule, makes this one scan cost more than all the rules together.
 fn secrets_prefilter() -> &'static regex::RegexSet {
     static SET: OnceLock<regex::RegexSet> = OnceLock::new();
     SET.get_or_init(|| {
@@ -1351,6 +1358,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_canonical_sample_is_redacted_and_clean_text_is_untouched() {
+        for (rule, text, secret) in canonical_samples() {
+            let (out, rep) = run(&text);
+            assert!(rep.total >= 1, "{rule} redacted");
+            assert!(!out.contains(&secret), "{rule}: secret survives: {out}");
+        }
+        for clean in ["", "{\"a\":1}\n{\"b\":\"x\"}\n", "token\n{\n", "Bearer {\n"] {
+            let (out, rep) = run(clean);
+            assert_eq!(out, clean);
+            assert_eq!(rep.total, 0);
+        }
+    }
+
+    /// A Unicode `\b` is slow on any text with a non-ASCII byte, which most
+    /// transcripts have. Use `(?-u:\b)`.
+    #[test]
+    fn no_secrets_rule_uses_a_unicode_word_boundary() {
+        let rules = token_rules()
+            .iter()
+            .map(|r| &r.re)
+            .chain(labeled_rules().iter().map(|r| &r.re));
+        for re in rules {
+            let rest = re.as_str().replace(r"(?-u:\b)", "");
+            assert!(!rest.contains(r"\b"), "Unicode \\b in {}", re.as_str());
+        }
+    }
+
+    /// `DEPLOY_KEY` is no secret label, so only the env rules can match it.
+    #[test]
+    fn env_name_after_a_non_ascii_letter_is_redacted() {
+        for (text, want) in [
+            ("éDEPLOY_KEY=EXAMPLEenv", "éDEPLOY_KEY=[masked]"),
+            (
+                "éDEPLOY_KEY=\\\n  EXAMPLEcontinued",
+                "éDEPLOY_KEY=\\\n  [masked]",
+            ),
+            ("éAPI_KEY=abc", "éAPI_KEY=[masked]"),
+        ] {
+            let (out, rep) = run(text);
+            assert_eq!(out, want);
+            assert_eq!(rep.by_kind.get("env-secret"), Some(&1), "{text}");
+        }
+    }
+
+    #[test]
+    fn url_credential_takes_any_scheme_length_and_needs_an_at_sign() {
+        for (text, want) in [
+            (
+                "x://demo:EXAMPLEpw@host",
+                "x://demo:[redacted:url-credential]@host",
+            ),
+            (
+                "postgres+ssl://demo:EXAMPLEpw@host",
+                "postgres+ssl://demo:[redacted:url-credential]@host",
+            ),
+        ] {
+            let (out, rep) = run(text);
+            assert_eq!(out, want);
+            assert_eq!(rep.by_kind.get("url-credential"), Some(&1), "{text}");
+        }
+        for clean in [
+            "host:8080 a@b",
+            "https://host.example.com:8443/path",
+            "x://host:8080/path a@b",
+        ] {
+            let (out, rep) = run(clean);
+            assert_eq!(out, clean);
+            assert_eq!(rep.total, 0, "{clean}");
+        }
+    }
+
     /// Every rule's sample placed straddling / adjacent to `\n{` boundaries,
     /// inside JSON strings, with whitespace-led labels/bearers ending a line
     /// right before a `{` line: the stream — cutting at EVERY allowed
@@ -1711,6 +1790,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn newline_tolerant_shapes_are_redacted() {
+        for (text, secret) in [
+            (
+                r#"{"t":"password:\n  hunter2-very-secret"}"#,
+                "hunter2-very-secret",
+            ),
+            (
+                r#"{"t":"Bearer\nabcd1234efgh5678ijkl"}"#,
+                "abcd1234efgh5678ijkl",
+            ),
+            ("export API_TOKEN=\\\n   s3cr3tvalue99\n", "s3cr3tvalue99"),
+            (
+                "-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----",
+                "MII",
+            ),
+        ] {
+            let (out, rep) = run(text);
+            assert!(rep.total >= 1, "{text}");
+            assert!(!out.contains(secret), "{out}");
+        }
+    }
+
     /// A BEGIN at the end of one JSONL record and an END in a later record must
     /// not be swallowed as one "PEM": the match would eat the record
     /// boundaries and leave invalid JSON. Every output line stays valid JSON,
@@ -1859,6 +1961,31 @@ mod tests {
             "took {:?}",
             t0.elapsed()
         );
+    }
+
+    /// Varied words of many lengths, next to accented text, scrub fast. The
+    /// limit is generous; it catches a bounded run in front of a rule. No `k`
+    /// or `_` in the words, so no token prefix turns up by chance.
+    #[test]
+    fn accented_text_with_varied_words_scrubs_fast() {
+        const CHARS: &[u8] = b"abcdefghijlmnopqrstuvwxyzABCDEFGHSTX0123456789-./:";
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut text = String::new();
+        while text.len() < 8 * 1024 * 1024 {
+            text.push_str("{\"t\":\"perché ");
+            for _ in 0..40 {
+                for _ in 0..1 + rng.step() % 48 {
+                    text.push(CHARS[rng.step() % CHARS.len()] as char);
+                }
+                text.push(' ');
+            }
+            text.push_str("日本語\"}\n");
+        }
+        let t0 = std::time::Instant::now();
+        let (out, rep) = scrub_transcript(&text, &secrets());
+        let took = t0.elapsed();
+        assert!(out == text && rep.total == 0, "clean text unchanged");
+        assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
     }
 
     /// With no markers and no vetoes the walk is byte-for-byte `replace_all`.
