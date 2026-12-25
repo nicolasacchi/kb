@@ -17,7 +17,6 @@ use lance_index::scalar::{
     BuiltinIndexType, FullTextSearchQuery, ScalarIndexParams,
 };
 use lancedb::{
-    arrow::RecordBatchStream,
     connect,
     index::{vector::IvfPqIndexBuilder, Index, IndexType},
     query::{ExecutableQuery, HasQuery, Query, QueryBase, QueryExecutionOptions, Select},
