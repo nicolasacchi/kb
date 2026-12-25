@@ -151,7 +151,8 @@ chip. `cold` rows never resume.
   after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
   or in-flight job delivery defers the event to the later, fully idle settle,
   and a job whose delivery was acknowledged or is being waited on does not
-  defer it). `kb-omp.ts` sends `turn_end` only on that event (pinned by
+  defer it). `kb-omp.ts` sends `turn_end` only on that event, and not when its
+  own distill nudge continues the turn: the stop after that sends it (pinned by
   `test-omp-beats.sh`). A live omp is not run in CI, and the installed
   18.22.2 binary was not source-read. The other harnesses were not probed and
   send nothing.

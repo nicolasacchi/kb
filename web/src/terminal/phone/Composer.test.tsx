@@ -54,10 +54,11 @@ interface HostProps {
   bound?: boolean;
   onTyped?: () => void;
   onSent?: () => void;
+  hold?: ComposerProps["hold"];
 }
 
 /** The composer with the caption state a real dock would hold. */
-function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyped, onSent }: HostProps) {
+function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyped, onSent, hold }: HostProps) {
   const [caption, setCaption] = useState<string | null>(null);
   return (
     <MoreActionsContext.Provider value={more}>
@@ -70,6 +71,7 @@ function Host({ drive, bracketPaste = true, blocked = false, bound = true, onTyp
         onCaption={setCaption}
         onTyped={onTyped}
         {...(onSent ? { onSent } : {})}
+        hold={hold}
       />
     </MoreActionsContext.Provider>
   );
@@ -93,6 +95,36 @@ const send = async (): Promise<void> => {
   click(byId(m!.host, "kb-drive-send"));
   await settle();
 };
+
+describe("Send when done", () => {
+  it("keeps the message instead of sending it, and leaves an empty field", async () => {
+    const hold = vi.fn(async () => null);
+    const onSent = vi.fn();
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} hold={hold} onSent={onSent} />);
+    typeInto(input(), "then run the tests");
+    click(byId(m.host, "kb-drive-when-done"));
+    await settle();
+    expect(hold).toHaveBeenCalledExactlyOnceWith("then run the tests");
+    expect(input().value).toBe("");
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(false);
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("a message that cannot wait stays in the field, with the reason", async () => {
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} hold={async () => "It cannot wait."} />);
+    typeInto(input(), "/model");
+    click(byId(m.host, "kb-drive-when-done"));
+    await settle();
+    expect(input().value).toBe("/model");
+    expect(caption()).toBe("It cannot wait.");
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("is not there when there is nothing to wait for", () => {
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} />);
+    expect(maybeById(m.host, "kb-drive-when-done")).toBeNull();
+  });
+});
 
 describe("without its terminal on the page (openWith)", () => {
   function Alone(p: Partial<ComposerProps>) {

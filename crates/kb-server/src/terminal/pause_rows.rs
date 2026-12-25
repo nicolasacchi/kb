@@ -205,6 +205,7 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         unresponsive: None,
         // A terminal the runner lost has no grid any browser could hold.
         grid_browser: None,
+        when_done: None,
         extra,
     }
 }
