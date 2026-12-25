@@ -377,7 +377,7 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 `GET /api/term-push`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
-DELETE of the push devices). The static path
+DELETE of the push devices, the PUT of their quiet hours). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
 Files: an upload is a raw body
@@ -484,7 +484,8 @@ Code's plan on the `status` beat, arrives through the beat's own posture and is
 answered here alone, never on `live-status`. Both are in memory only, never
 logged or evented, and SURFACED, NEVER SCORED: nothing ranks or picks an agent by
 them. Every expected failure, an older runner included, is a 200 with a closed
-`reason`.
+`reason`. `GET /api/usage-by-session` (whose tokens the last hours were) is one more
+`gate_read` route beside it; it dials no runner, and what it reads is written in #11.
 
 *EXEC addendum (2026-12-22): one more mutation, and the first free-form input.*
 `POST /api/terms/{id}/exec` (runner op `exec`) runs ONE command line on the
@@ -835,11 +836,12 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   (`kb-term-looked/1`, the newest look per session, at most 200: a session id, a
   turn id, a time) follows the same file and lock rules (`looked_lock`,
   `term.looked` `{rev}`). Looks commute, so a write needs no `If-Match`. The daemon
-  decides nothing with it: no ranking, no registry state, no message reads it.
+  decides one thing with it: what the message at the end of the quiet hours leaves
+  out. No ranking and no registry state reads it.
   *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
   (`kb-term-push/1`) holds the daemon's signing key and one subscription per
   device, at most 20. It has the same file helper and its own lock (`push_lock`),
-  no `rev` and no event. It is a SECRET, so it is registered as regenerable: never
+  no `rev` and no event for the devices. It is a SECRET, so it is registered as regenerable: never
   packed into a backup, and a device's address and keys are never served or logged.
   It is the second thing the daemon dials out for (the first is `[webhooks]`), and
   only once a device was registered: `terminal::push::send` resolves under the
@@ -848,6 +850,14 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   terminal's id, its name and its project, encrypted for the browser (RFC 8291);
   no text of the session may be added to it. After a restart of the machine one
   message says how many terminals can be reopened, and names none.
+  *Addendum (2026-12-25): the quiet hours.* The same file holds the operator's quiet
+  hours (one `rev`, `If-Match` required, `term.quiet` `{rev}`) and per device its
+  time zone, whether it is left out, and what it was not told: kind, terminal id,
+  session id and time, at most 200, never a name or a text. Every message but the
+  test goes through `terminal::push::say`, which is where the hours are kept; a
+  second way to a device would ring at night. The fields are additive under
+  `kb-term-push/1`: an older daemon reads the file and drops them at its next write,
+  where a new schema would make it refuse the key and the devices too.
   *Addendum (2026-12-25): the note of what runs.* `<state>/term-open.json`
   (`kb-term-open/1`) is replaced whole by the pause tick alone, when the set of
   running terminals changed: ids, harness, folder, session id, label, pin and the
@@ -2419,6 +2429,26 @@ text, with paths and entropy scrubbed on top of the secrets floor and without
 reasoning, memory notes or kb's own output (full rules in #4). The route's gate,
 `/presence` and `/{id}/live` are unchanged.
 
+*Usage by time amendment (2026-12-25): who used the plan.* `sessions.usage_json`
+(V0053) holds the tokens of a capture in steps of ten minutes, per model and
+provider (`kb_core::sessions::usage_time`), at most eight days back from its newest
+step. It is folded in the one activity parse of a capture, with the ledger's own
+reading and dedupe key, so it is a cut of `token_total`'s messages and not a second
+count. A subagent's steps ride the capture's subagent block (`SubagentDigest.usage`)
+and count to the session; a block from before that is read from the stored sidecar
+text. `includes` names the omp subagents a capture has counted, so a capture of
+their own is not counted again. NULL is "not counted yet", never zero: the captures
+of the last eight days are counted once after a boot by a slow background task that
+never writes over a capture's own figures. `GET /api/usage-by-session` (terminal
+tier, #4) reads those sums for the newest captures active in the window, bounded per
+kb, folds them by `COALESCE(root_session_id, segment_of, session_id)` and opens no
+transcript. What it does not cover is a field of the answer, never an estimate; a
+cost is there only where the harness reported one per answer. SURFACED, NEVER
+SCORED: no index on the column, no log, no event, not in the R1 digest, and no other
+reader sorts, filters or ranks sessions by it (pinned by
+`usage_time::no_ranking_module_reads_usage_by_time` and
+`usage_by_session::no_ranking_route_reads_usage_by_session`).
+
 *LIVEWORDS amendment (2026-12-24): the message being written.* omp writes a
 message to its transcript when it is finished. While somebody looks, kb's omp
 extension reports the text and the reasoning so far to `POST
@@ -3206,7 +3236,8 @@ editor draft lives in component state outside TanStack; `["term","prompts",
 project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
 `["term","when-done"]` (the marked messages of all projects) by the same event,
 which also comes, with an unchanged `rev`, when one waits for another reason;
-`["term","launches"]` (the saved launches) by `term.launches`;
+`["term","launches"]` (the saved launches) by `term.launches`,
+`["term","push"]` (the push devices and their quiet hours) by `term.quiet`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
@@ -3246,7 +3277,9 @@ exception: finite `staleTime` (5 min, as often as the runner asks omp), a 5 min
 interval only while the hub's strip or the header of a terminal whose plan is
 known is mounted, none while the page is hidden, one read when it is shown again
 if the answer is stale, and a manual Refresh. The launcher reads the same key and
-never polls.
+never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
+`web/src/terminal/limits/useUsageBySession.ts`) is one more: finite `staleTime`
+(1 min), read only while "Who used it" is open, no poll, a manual Refresh.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
@@ -3413,7 +3446,7 @@ left. Only `useOpenView` decides which of the two is mounted.
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
 own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
-`term.commands`, `term.launches`) and `session.status`
+`term.commands`, `term.launches`, `term.quiet`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a

@@ -318,6 +318,24 @@ const SESSIONS_CHILDREN_COUNT_SQL: &str = "SELECT COUNT(*) FROM sessions
          OR (?2 IS NOT NULL AND parent_session_id = ?2)
      ))";
 
+/// [`Db::sessions_usage_since`]. The activity expression is the one
+/// `idx_sessions_newest_activity` (V0049) is built on.
+const SESSIONS_USAGE_SQL: &str = "SELECT session_id,
+            COALESCE(root_session_id, segment_of, session_id),
+            title, first_user_prompt, harness, project_key, repo_root, cwd,
+            MAX(ended_at, started_at), usage_json
+     FROM sessions
+     WHERE is_newest = 1 AND MAX(ended_at, started_at) >= ?1
+     ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
+     LIMIT ?2";
+
+/// [`Db::sessions_usage_missing`], over the same index.
+const SESSIONS_USAGE_MISSING_SQL: &str = "SELECT artifact_id, source_relative
+     FROM sessions
+     WHERE is_newest = 1 AND MAX(ended_at, started_at) >= ?1 AND usage_json IS NULL
+     ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
+     LIMIT ?2";
+
 /// The exclusive upper bound of the BINARY range that holds every string
 /// starting with `prefix`: the prefix with its last byte bumped. `None` when
 /// the prefix is empty or not plain ASCII, which no stored id starts with.
@@ -6573,6 +6591,71 @@ impl Db {
         )
     }
 
+    /// V0053 — store what a capture used by time (the text of
+    /// `usage_time::SessionUsage::to_column`). Not in `SessionRow`'s upsert,
+    /// like the recall census: a list read has no use for it. `only_missing`
+    /// leaves a row that has it alone, so the background count never puts an
+    /// older reading over a capture that landed meanwhile. Returns the rows
+    /// written.
+    pub fn sessions_set_usage(
+        &mut self,
+        artifact_id: &str,
+        usage_json: &str,
+        only_missing: bool,
+    ) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE sessions SET usage_json = ?2 \
+             WHERE artifact_id = ?1 AND (NOT ?3 OR usage_json IS NULL)",
+            params![artifact_id, usage_json, only_missing],
+        )?;
+        Ok(n)
+    }
+
+    /// V0053 — the newest captures active at or after `since_unix` with their
+    /// usage by time, latest activity first, at most `limit`. The order is only
+    /// which rows a cut list keeps.
+    pub fn sessions_usage_since(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<SessionUsageRow>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_USAGE_SQL)?;
+        let rows = stmt
+            .query_map(params![since_unix, i64::from(limit)], |r| {
+                Ok(SessionUsageRow {
+                    session_id: r.get(0)?,
+                    root_id: r.get(1)?,
+                    title: r.get(2)?,
+                    first_user_prompt: r.get(3)?,
+                    harness: r.get(4)?,
+                    project_key: r.get(5)?,
+                    repo_root: r.get(6)?,
+                    cwd: r.get(7)?,
+                    active_at: r.get(8)?,
+                    usage_json: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// V0053 — `(artifact_id, source_relative)` of the newest captures active
+    /// at or after `since_unix` whose usage was never counted, latest activity
+    /// first, at most `limit`.
+    pub fn sessions_usage_missing(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_USAGE_MISSING_SQL)?;
+        let rows = stmt
+            .query_map(params![since_unix, i64::from(limit)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// [`Self::sessions_list_with`] with the default (show every part)
     /// segment posture — the signature every pre-V0045 caller uses.
     #[allow(clippy::too_many_arguments)]
@@ -9005,6 +9088,25 @@ pub struct FolderStats {
     pub earliest: i64,
     pub edited_total: i64,
     pub token_total: i64,
+}
+
+/// V0053 — one capture as "who used the plan" reads it. SURFACED, never scored
+/// (invariant #11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUsageRow {
+    pub session_id: String,
+    /// The session this one's tokens count to: the root of its tree, else the
+    /// first part of its chain, else itself.
+    pub root_id: String,
+    pub title: Option<String>,
+    pub first_user_prompt: Option<String>,
+    pub harness: String,
+    pub project_key: Option<String>,
+    pub repo_root: Option<String>,
+    pub cwd: Option<String>,
+    pub active_at: i64,
+    /// `None` = not counted yet.
+    pub usage_json: Option<String>,
 }
 
 /// W3.A/P4 — one `COALESCE(project_key, cwd)` group's rollup, PRE-registry-
@@ -12197,6 +12299,64 @@ mod tests {
     }
 
     #[test]
+    fn usage_by_time_reads_the_newest_captures_of_the_window_only() {
+        let mut db = db();
+        let mut rows = Vec::new();
+        for (aid, sid, start, end) in [
+            ("old", "sid-old", 100, 1_999),
+            ("long", "sid-long", 100, 2_000),
+            ("first", "sid-two", 2_100, 2_200),
+            ("second", "sid-two", 2_150, 2_300),
+        ] {
+            let mut r = session_row(aid, sid, start);
+            r.ended_at = end;
+            rows.push(r);
+        }
+        rows[1].segment_of = Some("raw".into());
+        rows[3].segment_of = Some("raw".into());
+        rows[3].root_session_id = Some("root".into());
+        for r in &rows {
+            db.sessions_upsert(r).unwrap();
+        }
+        assert_eq!(db.sessions_set_usage("long", "a", false).unwrap(), 1);
+        let got: Vec<_> = db
+            .sessions_usage_since(2_000, 50)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.session_id, r.root_id, r.active_at, r.usage_json))
+            .collect();
+        let row = |sid: &str, root: &str, at: i64, usage: Option<&str>| {
+            (
+                sid.to_string(),
+                root.to_string(),
+                at,
+                usage.map(str::to_string),
+            )
+        };
+        assert_eq!(
+            got,
+            [
+                row("sid-two", "root", 2_300, None),
+                row("sid-long", "raw", 2_000, Some("a")),
+            ]
+        );
+        assert_eq!(db.sessions_usage_since(0, 1).unwrap().len(), 1);
+        // What is missing is the newest capture without it, in the window.
+        let missing = db.sessions_usage_missing(2_000, 50).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "second");
+        assert_eq!(missing[0].1, rows[3].source_relative);
+        // The background count never writes over a capture's own.
+        assert_eq!(db.sessions_set_usage("long", "b", true).unwrap(), 0);
+        assert_eq!(db.sessions_set_usage("second", "c", true).unwrap(), 1);
+        assert!(db.sessions_usage_missing(2_000, 50).unwrap().is_empty());
+        // And a list row that is written again keeps it.
+        db.sessions_upsert(&rows[1]).unwrap();
+        let long = db.sessions_usage_since(2_000, 50).unwrap().remove(1);
+        assert_eq!(long.usage_json.as_deref(), Some("a"));
+    }
+
+    #[test]
     fn sessions_backfill_project_key_dry_run_leaves_rows_apply_fills_nulls() {
         let mut db = db();
 
@@ -12981,6 +13141,9 @@ mod tests {
             &query_plan(&db, &Db::sessions_active_since_sql()),
             "idx_sessions_newest_activity",
         );
+        for sql in [SESSIONS_USAGE_SQL, SESSIONS_USAGE_MISSING_SQL] {
+            assert_seeks(&query_plan(&db, sql), "idx_sessions_newest_activity");
+        }
         assert_seeks(
             &query_plan(&db, &Db::session_files_for_artifact_sql()),
             "idx_session_files_target_artifact",

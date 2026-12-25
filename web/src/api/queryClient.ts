@@ -265,6 +265,11 @@ export const queryClient = new QueryClient({
 //                                   plan is known is mounted (TanStack stops
 //                                   it while the page is hidden),
 //                                   refetchOnWindowFocus and a Refresh button.
+//   ["term", "who-used", span, provider]  whose tokens the last hours were
+//                                   (`GET /api/usage-by-session`,
+//                                   `terminal/limits/useUsageBySession.ts`). Read
+//                                   only while "Who used it" is open: finite
+//                                   staleTime (1 min), no poll, a Refresh button.
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite
@@ -843,6 +848,8 @@ export function startSseInvalidationBridge(): () => void {
     const known = queryClient.getQueryData<{ rev: number }>(["term", "looked"]);
     if (known === undefined || known.rev !== p.rev) invalidate(["term", "looked"]);
   });
+  // The quiet hours changed on some device (payload is the rev only); they are read with the push devices.
+  on("term.quiet", () => invalidate(["term", "push"]));
   // PQUI — a project's prompt queue changed (payload {project, rev}), or what a
   // message marked "send when done" waits for (the same rev). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares
