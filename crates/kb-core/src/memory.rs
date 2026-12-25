@@ -575,6 +575,29 @@ pub fn floor_state(salience: f32, floor: Option<f32>, pinned: bool) -> FloorStat
     }
 }
 
+/// `(age in days, exp(-k · age))` of a memory written at `written_unix`; an
+/// unknown date reads as age 0, undecayed.
+fn recency(k: f32, written_unix: Option<i64>, now_unix: i64) -> (f32, f32) {
+    let age_days = written_unix
+        .map(|m| ((now_unix - m).max(0) as f32) / SECONDS_PER_DAY)
+        .unwrap_or(0.0);
+    (age_days, (-k * age_days).exp())
+}
+
+/// `salience × decay`: the part of a recall score that depends on the memory
+/// alone. [`rerank`] multiplies it by the hit's position in its corpus, which
+/// one new memory changes for every other; a list that is read page by page
+/// orders by this instead.
+pub fn strength(
+    salience: Option<f32>,
+    decay: Option<&str>,
+    written_unix: Option<i64>,
+    now_unix: i64,
+) -> f32 {
+    let (_, faded) = recency(decay_k(decay), written_unix, now_unix);
+    salience.unwrap_or(DEFAULT_SALIENCE) * faded
+}
+
 /// Pure recall re-ranker — deterministic for a given `(hits, tombstones,
 /// now_unix, limit)`:
 ///
@@ -722,11 +745,7 @@ pub fn rerank_with_policy_scored(
             let rel = 1.0 / (RANK_K + h.rank as f32);
             let salience = h.salience.unwrap_or(DEFAULT_SALIENCE);
             let k = decay_k(h.decay.as_deref());
-            let age_days = h
-                .mtime_unix
-                .map(|m| ((now_unix - m).max(0) as f32) / SECONDS_PER_DAY)
-                .unwrap_or(0.0);
-            let base_decay = (-k * age_days).exp();
+            let (age_days, base_decay) = recency(k, h.mtime_unix, now_unix);
 
             let (decay, stability) = if scoring_v2_stability {
                 let s = stability_multiplier(

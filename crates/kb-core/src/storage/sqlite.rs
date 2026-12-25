@@ -5800,10 +5800,15 @@ impl Db {
     /// Live-serve rows (`artifact_id` LIKE 'served-%') are OR'd in beside
     /// that filter so a hit recorded at serve time counts; the newest
     /// predicate on capture rows is unchanged.
+    ///
+    /// `until_unix` leaves out recalls after that instant, so a list ordered
+    /// by them keeps its order while it is read page by page. An undated
+    /// recall always counts.
     pub fn memory_recalls_counts_for_ids(
         &self,
         memory_kb: Option<&str>,
         memory_ids: &[String],
+        until_unix: Option<i64>,
     ) -> Result<Vec<MemoryRecallCount>> {
         if memory_ids.is_empty() {
             return Ok(Vec::new());
@@ -5813,7 +5818,7 @@ impl Db {
             "SELECT memory_id, COUNT(*), MAX(recalled_at), SUM(used)
              FROM memory_recalls
              WHERE memory_id IN ({placeholders})
-               AND ({} OR {}){}
+               AND ({} OR {}){}{}
              GROUP BY memory_id",
             // The correlation target MUST be qualified by the outer table's
             // own name (`memory_recalls.session_id`), never a bare
@@ -5833,10 +5838,15 @@ impl Db {
                 " AND memory_kb = ?"
             } else {
                 ""
+            },
+            if until_unix.is_some() {
+                " AND (recalled_at IS NULL OR recalled_at <= ?)"
+            } else {
+                ""
             }
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(memory_ids.len() + 1);
+        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(memory_ids.len() + 2);
         for id in memory_ids {
             binds.push(id);
         }
@@ -5844,9 +5854,13 @@ impl Db {
         // the borrow outlives `query_map` below — `Option<&str>: ToSql`
         // (rusqlite's blanket `Option<T: ToSql>` impl) serialises `Some` as
         // the value; the `is_some()` guard keeps the bind COUNT matching
-        // the conditional `AND memory_kb = ?` clause in `sql` above.
+        // the conditional `AND memory_kb = ?` clause in `sql` above. Same for
+        // `until_unix`, whose clause comes last.
         if memory_kb.is_some() {
             binds.push(&memory_kb);
+        }
+        if until_unix.is_some() {
+            binds.push(&until_unix);
         }
         let rows = stmt
             .query_map(binds.as_slice(), |r| {
@@ -14100,7 +14114,7 @@ mod tests {
             1
         );
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(
             counts[0].count, 2,
@@ -14227,7 +14241,7 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 3);
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts[0].count, 2, "the covered serve is not counted twice");
     }
@@ -14348,6 +14362,37 @@ mod tests {
             .unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].pos, None);
+    }
+
+    /// A recall after `until_unix` neither counts nor dates the memory; an
+    /// undated one counts either way.
+    #[test]
+    fn memory_recalls_counts_for_ids_stops_at_until() {
+        let mut db = db();
+        let row = |turn: &str, at: Option<i64>| {
+            memory_recall_row("notes", "aaaaaaaaaaaa", "sid-a", turn, at, "cap-1")
+        };
+        db.sessions_upsert(&session_row("cap-1", "sid-a", 1_700_000_000))
+            .unwrap();
+        db.memory_recalls_replace(
+            "cap-1",
+            &[
+                row("t-1", Some(100)),
+                row("t-2", Some(200)),
+                row("t-3", Some(300)),
+                row("t-4", None),
+            ],
+        )
+        .unwrap();
+        let ids = ["aaaaaaaaaaaa".to_string()];
+        let read = |until: Option<i64>| {
+            let rows = db
+                .memory_recalls_counts_for_ids(Some("notes"), &ids, until)
+                .unwrap();
+            (rows[0].count, rows[0].last_recalled_at)
+        };
+        assert_eq!(read(None), (4, Some(300)));
+        assert_eq!(read(Some(200)), (3, Some(200)));
     }
 
     /// V0042 — a live serve appends rows and must not delete any other
@@ -14612,7 +14657,7 @@ mod tests {
             "the covered serve must not duplicate the capture row; the uncovered one stays"
         );
         let counts = |db: &Db, id: &str| -> u32 {
-            db.memory_recalls_counts_for_ids(None, &[id.to_string()])
+            db.memory_recalls_counts_for_ids(None, &[id.to_string()], None)
                 .unwrap()
                 .first()
                 .map_or(0, |c| c.count)
@@ -15299,7 +15344,7 @@ mod tests {
         .unwrap();
 
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].memory_id, "aaaaaaaaaaaa");
@@ -15321,7 +15366,7 @@ mod tests {
 
         // No filter — widens to also count sid-b's live "other-kb" row.
         let unfiltered = db
-            .memory_recalls_counts_for_ids(None, &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(None, &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(
             unfiltered[0].count, 3,
@@ -15339,7 +15384,7 @@ mod tests {
 
         // An id with zero rows is simply absent, not a zero-count entry.
         let empty = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["zzzzzzzzzzzz".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["zzzzzzzzzzzz".to_string()], None)
             .unwrap();
         assert!(empty.is_empty());
     }
@@ -18460,7 +18505,7 @@ mod tests {
         );
         // And the census-shaped aggregate reads the same rekeyed rows.
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].count, 1);

@@ -40,7 +40,7 @@ export default function AgentEyeSimulator() {
       <p className="kb-mem__simulator-hint">
         Type a draft prompt to see exactly what the <code>kb-recall</code>{" "}
         hook would inject into a new turn — same ranking, same limit (
-        {INJECTION_LIMIT}), same rendering.
+        {INJECTION_LIMIT}), same rendering. It asks all corpora, not the list above.
       </p>
       <textarea
         className="kb-mem__simulator-input"

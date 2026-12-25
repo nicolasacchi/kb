@@ -4090,12 +4090,19 @@ strict superset of the pre-amendment contract. A future ephemeral param
 (e.g. a sheet-open flag with no URL correlate) would extend the SAME
 declared list, never grow a second mechanism.
 
-**A page that scrolls an element of its own** (the desktop `/memory` and
-`/review-notes`) passes it as the third argument, `{ ref, ready }`: the same
+**A page that scrolls an element of its own** (the desktop `/review-notes`)
+passes it as the third argument, `{ ref, ready }`: the same
 full-URL key and the same `dirty` guard, its own `kb:scroll-in:` prefix. The two
 offsets never share a slot, because on a phone the same URL scrolls the page
 and in a wide window it scrolls the element. `ready` = the rows are drawn; before
 that the element is too short to be put back.
+
+**A list that loads page by page with rows of unequal height** (`/memory`) keeps
+a row, not an offset: `useListPlace` (`web/src/hooks/useListPlace.ts`), the same
+full-URL key and `dirty` guard under `kb:row-at:`. Only drawn rows have a
+measured height, so after a return the same offset is another row. It stores how
+many rows were loaded and loads that many again, never more. It replaces
+`useScrollRestoration` on that page: the two must not run on one scroller.
 
 ### 32. Resilience: one promise-based confirm host, one toast surface, route ErrorBoundary (v0.20)
 
@@ -4352,11 +4359,12 @@ together, with goldens.
 | SPA Share button + modal | `web/src/components/chrome/ContextBar.tsx` + `web/src/components/ShareModal.tsx` + `web/src/api/client.ts` (`createShare`/`listShares`/`revokeShare`) |
 | Agent-memory rerank + `render_artifact` | `crates/kb-core/src/memory.rs` (pure `rerank` on rank-position×salience×decay; shared HTML builder) |
 | Recall fan-out route (`GET /api/memory/recall`) | `crates/kb-server/src/routes/memory.rs` (scope resolution, embed-once-per-model, tombstone scan) |
+| Paged list of every memory (`?sort=` / `?cursor=` on the same route) | `crates/kb-server/src/routes/memory/list.rs` (keyset cursor over the gallery snapshot; the scorer is the same, at rank 0) |
 | Context pack (`GET /api/context`, CT-D1) | `crates/kb-server/src/routes/context.rs` (the ONE context assembler — composes `memory::recall_compose` + `sessions::recollect_compose` + `inbox::collect_open` + `code_refs_of`; pure `fit_lane`/`lane_budget`/`scent_line` budget core) + `crates/kb-cli/src/commands/context.rs` (`Cmd::Context`, pure `render_human`) + `plugins/kb-memory/hooks/kb-recall.sh` (the turn-1 SCENT branch + `tests/test-recall-scent.sh`) + `plugins/kb-memory/skills/kb-distill/SKILL.md` (Step 5 arm 1 / Step 8 visibility). **Both engines were split out of their axum handlers for this** (`recall`/`recollect` are now thin `Ok → Json` wrappers) — extend those `*_compose` fns, never fork a second copy of the fan-out |
 | Memory ingest + forget routes | `crates/kb-server/src/routes/artifacts.rs` (`POST` write-only + collision-safe slug; `DELETE`) |
 | Supersede tombstone scan | `crates/kb-core/src/storage/lance.rs` (`list_supersede_targets`) + `actor.rs` (`ListSupersedeTargets`) |
 | Memory CLI verbs | `crates/kb-cli/src/commands/memory.rs` (`Cmd::{Remember,Recall,Forget}` in `main.rs`) |
-| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `components/MemoryActions.tsx` |
+| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `hooks/useListPlace.ts` + `components/MemoryActions.tsx` |
 | Claude Code plugin marketplace | `.claude-plugin/marketplace.json` (lists `kb-memory` + `kb-research` + `kb-comments`) — each self-contained under `plugins/<name>/`. The repo is a *marketplace*, not a single root plugin. |
 | Claude Code memory hooks (LLM-free) + plugin | `plugins/kb-memory/` — `hooks/` (`kb-recall`/`kb-wake`/`kb-capture`.sh + `hooks.json` + `CLAUDE.memory.md`) + `.claude-plugin/plugin.json` |
 | Claude Code research/comments plugins | `plugins/kb-research/` (`kb-artifact` authoring skill + `/kb-tools` command) + `plugins/kb-comments/` (`/kb-comments` + `/kb-comments-watch` commands). Packaging only — every command drives the `kb` CLI; see `docs/extending.md`. |

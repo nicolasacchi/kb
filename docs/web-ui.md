@@ -14,7 +14,7 @@ For the component/hook reference, see
 | `/` | Library — the filterable artifact browser (Front page / Shelf / Index / Atlas / Timeline / Canvas, chosen with the View control; see below). |
 | `/a/<kb>/<path>` | Detail — one artifact, rendered in a sandboxed iframe. The path is the source-relative path, so these are stable, shareable permalinks. |
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
-| `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
+| `/memory` | Agent memory — every memory agents can recall, in the order you pick, with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
 | `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. |
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
@@ -171,7 +171,15 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   two-line title, a gloss, one meta line); their actions appear on hover or
   focus, and the decay policy and half-life are said once in the page header.
   The Health column appears only once some memory
-  has been recalled. Worklog uses one control row (View · Filters · Find) with
+  has been recalled. The list holds every memory agents can get, 50 at a time:
+  more load as you near the end, or with the button there. The order is yours
+  (strongest, newest, last recalled, least recalled or unverified first), and a
+  memory you open brings you back to its row. The filter searches all memories,
+  not only the loaded ones, and answers with the 50 best. Each number says what
+  it counts: all corpora, this list, or the rows loaded so far. The tools under
+  the list are one press away in the statistics column (on a phone, in the bar);
+  after that jump the list waits for its button before it loads more. Worklog
+  uses one control row (View · Filters · Find) with
   the funnel as a muted line; rows are title, outcome and one facts line, which
   ends in the server's one sentence about the checks after the session's last
   edit ("cargo test passed after the last edit", words only; the inspector's

@@ -4758,6 +4758,42 @@ GET    /api/memory/recall?q=…[&scope=global|project|all&for_kb=NAME&visible_to
                                             UNCHANGED (`scope=all`, no
                                             `visible_to`) for compatibility
                                             with every existing caller.
+GET    /api/memory/recall?sort=ORDER[&cursor=…&limit=N&scope=…&project=…&for_kb=…&visible_to=…]
+                                            every memory recall may return, one
+                                            page at a time (the /memory page's
+                                            list). `sort` or `cursor` asks for
+                                            it; without them the route answers
+                                            as above, byte for byte.
+                                            `sort`: `strongest` (salience ×
+                                            decay; also what a bare `cursor=`
+                                            starts), `newest`,
+                                            `last-recalled`,
+                                            `least-recalled`, `unverified`
+                                            (recalled by agents and never
+                                            opened by this user first, as in
+                                            the census). The position in a
+                                            corpus, which recall multiplies in,
+                                            is left out: every hit has rank 0.
+                                            Answer: `{hits, total,
+                                            next_cursor?, ms, degraded?}`;
+                                            `hits` are recall's, `total` counts
+                                            the whole list, `limit` is 50 at
+                                            most and by default. Send
+                                            `next_cursor` back as `cursor`,
+                                            with the same scope and link
+                                            filters; it is opaque, and absent
+                                            on the last page. It carries the
+                                            instant of the first page: decay
+                                            and recalls are read as they were
+                                            then, so a memory added or recalled
+                                            meanwhile moves no other row across
+                                            a page break. A salience edited
+                                            meanwhile can bring its own row
+                                            twice. A corpus that fails leaves
+                                            the page standing and is named in
+                                            `degraded`. 400 for a `q`, an
+                                            unknown `sort`, an unreadable
+                                            cursor or one of another `sort`.
 GET    /api/memory/census?kb=NAME[&offset=N&limit=N&type=TYPE&sort=unverified]
                                             MI-W1.2 — single-kb, uncapped-total
                                             paginated scan of ONE memory

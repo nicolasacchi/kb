@@ -1598,9 +1598,11 @@ pub enum StorageMsg {
     /// census route's `?kb=` scope); `None` counts a recall regardless of
     /// its recorded `memory_kb`. Callers wanting the true corpus-wide total
     /// fan out across every kb (invariant #28) and sum the partials.
+    /// `until_unix` leaves out later recalls.
     MemoryRecallsCountsForIds {
         memory_kb: Option<String>,
         memory_ids: Vec<String>,
+        until_unix: Option<i64>,
         reply: oneshot::Sender<Result<Vec<MemoryRecallCount>>>,
     },
     /// MI-W4.2a — per-week injection histogram for a batch of memory ids
@@ -4883,12 +4885,14 @@ impl StorageActor {
             StorageMsg::MemoryRecallsCountsForIds {
                 memory_kb,
                 memory_ids,
+                until_unix,
                 reply,
             } => {
-                let _ = reply.send(
-                    self.db
-                        .memory_recalls_counts_for_ids(memory_kb.as_deref(), &memory_ids),
-                );
+                let _ = reply.send(self.db.memory_recalls_counts_for_ids(
+                    memory_kb.as_deref(),
+                    &memory_ids,
+                    until_unix,
+                ));
             }
             StorageMsg::MemoryRecallsServedToSession {
                 logical_sid,
@@ -7521,15 +7525,18 @@ impl StorageHandle {
     }
 
     /// MI-W1.2/W1.3 — aggregate recall stats for a batch of memory ids
-    /// within THIS kb's `memory_recalls` table.
+    /// within THIS kb's `memory_recalls` table; `until_unix` leaves out later
+    /// recalls.
     pub async fn memory_recalls_counts_for_ids(
         &self,
         memory_kb: Option<String>,
         memory_ids: Vec<String>,
+        until_unix: Option<i64>,
     ) -> Result<Vec<MemoryRecallCount>> {
         self.send_and_await(|reply| StorageMsg::MemoryRecallsCountsForIds {
             memory_kb,
             memory_ids,
+            until_unix,
             reply,
         })
         .await
@@ -9399,6 +9406,7 @@ mod tests {
         assert!(lane(|reply| StorageMsg::MemoryRecallsCountsForIds {
             memory_kb: None,
             memory_ids: vec!["a".into()],
+            until_unix: None,
             reply
         }));
         assert!(lane(|reply| StorageMsg::MemoryRecallsForSession {

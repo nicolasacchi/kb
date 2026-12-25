@@ -134,7 +134,8 @@
   }
   :root:root .kb-mem__decay-ctl button,
   :root:root .kb-mem__rollup a,
-  :root:root .kb-mem__rest a,
+  :root:root .kb-mem__next,
+  :root:root .kb-mem__bar .kb-menu__item,
   :root:root .kb-mem__hygiene-title,
   :root:root .kb-mem__hygiene-actions button {
     display: inline-flex;

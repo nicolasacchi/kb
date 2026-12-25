@@ -16,16 +16,15 @@ import Memory from "./memory";
 import ConfirmProvider from "../components/ConfirmProvider";
 import { useMemories, type UseMemories } from "../hooks/useMemories";
 import { RECALL_CAP } from "../lib/memoryCount";
+import type { MemorySort } from "../lib/memorySort";
 import { installMemStorage } from "../lib/memStorage.testutil";
 import {
-  fetchKbs,
   fetchMemoryLineage,
   fetchMemoryTriage,
   forgetMemory,
   pinMemory,
   patchMemorySalience,
   setMemoryPolicy,
-  type KbSummary,
   type MemoryLineageResponse,
   type RecallHit,
 } from "../api/client";
@@ -85,8 +84,20 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-// The route keeps its scroll position and the statistics column in browser storage.
+// The route keeps its place in the list and the statistics column in browser storage.
 beforeEach(() => void installMemStorage());
+
+// jsdom lays nothing out, and only the rows near the window are drawn: the list's column is 800 px tall, a row 120.
+beforeAll(() => {
+  Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset.index === undefined ? 0 : 120;
+    },
+  });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
 
 // jsdom's <dialog> doesn't implement showModal() in every version this repo
 // might run under (the lineage viewer opens a native <dialog>).
@@ -146,14 +157,22 @@ function Where() {
 }
 
 function answer(over: Partial<UseMemories> = {}) {
-  vi.mocked(useMemories).mockReturnValue({
-    hits: [HIT],
+  const hits = over.hits ?? [HIT];
+  const value: UseMemories = {
+    hits,
     loading: false,
     refreshing: false,
     error: null,
     refresh: vi.fn(),
+    total: hits.length,
+    hasMore: false,
+    loadingMore: false,
+    moreError: null,
+    loadMore: vi.fn(),
+    missing: [],
     ...over,
-  });
+  };
+  vi.mocked(useMemories).mockImplementation(() => value);
 }
 
 const many = (n: number): RecallHit[] =>
@@ -170,12 +189,8 @@ function editSalience(next: string) {
 
 describe("Memory route — SalienceEdit control + optimistic rollback", () => {
   beforeEach(() => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [HIT],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
   });
 
@@ -225,12 +240,8 @@ describe("Memory route — SalienceEdit control + optimistic rollback", () => {
 
 describe("Memory route — MI-W4.1 decay-policy control (hoisted to useMemoryPolicy)", () => {
   beforeEach(() => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [HIT],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
   });
 
@@ -289,12 +300,8 @@ describe("Memory route — MI-W4.1 decay-policy control (hoisted to useMemoryPol
 
 describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () => {
   beforeEach(() => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01 }],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
   });
 
@@ -304,12 +311,8 @@ describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () 
   });
 
   it("renders a decay sparkline in the health column for a recalled memory", () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01, recall_count: 2 }],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     expect(screen.getByTestId("decay-sparkline")).toBeTruthy();
@@ -321,12 +324,8 @@ describe("Memory route — MI-W4.1/W4.3 row health column + lineage action", () 
   });
 
   it("states the half-life once in the header, never on a row", () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [{ ...HIT, salience: 0.9, age_days: 0, decay_k: 0.01, recall_count: 2 }],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     expect(screen.getByTestId("memory-halflife").textContent).toContain("score halves every ~69d");
@@ -381,12 +380,8 @@ describe("Memory route — MI-W4.6 → CT-E4 provenance action (widened gate)", 
   });
 
   it("CT-E4 — the dossier opens for a memory with NO origin session: hand-written origin + honest chain absence", async () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [HIT], // HIT carries no session_id
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     const btn = screen.getByTitle(PROVENANCE_TITLE) as HTMLButtonElement;
@@ -406,12 +401,8 @@ describe("Memory route — MI-W4.6 → CT-E4 provenance action (widened gate)", 
   });
 
   it("the dossier still opens for a memory WITH an origin session", async () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [{ ...HIT, session_id: "sid-abc" }],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     const btn = screen.getByTitle(PROVENANCE_TITLE) as HTMLButtonElement;
@@ -439,12 +430,8 @@ describe("Memory route — CT-E4 tension badge + ?sort=unverified", () => {
   const C = { ...HIT, id: "cccccccccccc", title: "C Fact", recall_count: 2, read_pct: 90 };
 
   function mockRows(hits = [A, B, C]) {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits,
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
   }
 
@@ -460,37 +447,42 @@ describe("Memory route — CT-E4 tension badge + ?sort=unverified", () => {
     expect(badges[0].textContent).toBe("Recalled 5× by agents · never opened by you");
   });
 
+  function pick(sort: MemorySort) {
+    fireEvent.click(screen.getByTestId("memory-sort"));
+    fireEvent.click(screen.getByTestId(`memory-sort-${sort}`));
+  }
+
   it("no badge once the human has opened it, or when never recalled", () => {
     mockRows([A, C]);
     renderMemory();
     expect(screen.queryByTestId("memory-tension")).toBeNull();
   });
 
-  it("?sort=unverified orders the bucket first, then recall_count DESC over the cold rest", () => {
+  it("the list is ordered by the daemon: the page asks for the order and leaves the rows as they come", () => {
     mockRows();
     renderMemory(["/memory?sort=unverified"]);
-    // B (hot) → C (cold, 2 recalls) → A (cold, never recalled).
-    expect(rowIds()).toEqual([B.id, C.id, A.id]);
-    expect(
-      screen.getByTestId("memory-sort-unverified").getAttribute("aria-pressed"),
-    ).toBe("true");
+    expect(vi.mocked(useMemories).mock.lastCall?.[4]).toBe("unverified");
+    expect(rowIds()).toEqual([A.id, B.id, C.id]);
   });
 
-  it("the control toggles the URL-carried sort: default order is the recall ranking, byte-identical", () => {
+  it("a search comes whole, so its rows are ordered here: the bucket first, then recall_count DESC", () => {
+    mockRows();
+    renderMemory(["/memory?q=fact&sort=unverified"]);
+    // B (hot) → C (cold, 2 recalls) → A (cold, never recalled).
+    expect(rowIds()).toEqual([B.id, C.id, A.id]);
+  });
+
+  it("the order is picked from a menu and kept in the address; strongest is the bare one", () => {
     mockRows();
     renderMemory();
-    // Absent ?sort= — the recall endpoint's score order, untouched.
-    expect(rowIds()).toEqual([A.id, B.id, C.id]);
-    const ctl = screen.getByTestId("memory-sort-unverified");
-    expect(ctl.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(ctl);
-    expect(ctl.getAttribute("aria-pressed")).toBe("true");
-    expect(rowIds()).toEqual([B.id, C.id, A.id]);
-
-    fireEvent.click(ctl);
-    expect(ctl.getAttribute("aria-pressed")).toBe("false");
-    expect(rowIds()).toEqual([A.id, B.id, C.id]);
+    expect(vi.mocked(useMemories).mock.lastCall?.[4]).toBe("strongest");
+    pick("least-recalled");
+    expect(screen.getByTestId("where").textContent).toBe("/memory?sort=least-recalled");
+    expect(vi.mocked(useMemories).mock.lastCall?.[4]).toBe("least-recalled");
+    fireEvent.click(screen.getByTestId("memory-sort"));
+    expect(screen.getByTestId("memory-sort-least-recalled").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByTestId("memory-sort-strongest"));
+    expect(screen.getByTestId("where").textContent).toBe("/memory");
   });
 });
 
@@ -501,15 +493,11 @@ describe("Memory route — MI-W4.7 scope overlap", () => {
   });
 
   it("renders the scope-overlap summary over the currently-loaded hits", () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [
         { ...HIT, id: "a", kb: "alpha", global: false, linked_kbs: [] },
         { ...HIT, id: "b", kb: "beta", global: false, linked_kbs: [] },
       ],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     const rows = screen.getAllByTestId("scope-overlap-row");
@@ -517,12 +505,8 @@ describe("Memory route — MI-W4.7 scope overlap", () => {
   });
 
   it("failure path: renders the scope-overlap empty state when there are no memories", () => {
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
     renderMemory();
     expect(screen.getByTestId("scope-overlap-empty")).toBeTruthy();
@@ -535,33 +519,49 @@ describe("Memory route: how many there are", () => {
     vi.clearAllMocks();
   });
 
-  it("a full page says 50 of the real total, and links to each corpus that holds the rest", async () => {
+  it("each number says whether it is of all corpora, of this list or of the loaded rows", async () => {
     vi.mocked(fetchMemoryTriage).mockResolvedValueOnce({
       items: [],
-      scanned: 1034,
+      scanned: 1209,
       high_salience_threshold: 0.7,
       dormant_days: 60,
     });
-    vi.mocked(fetchKbs).mockResolvedValueOnce([
-      { name: "facts", memory_scope: "global" },
-      { name: "docs", memory_scope: null },
-    ] as KbSummary[]);
-    answer({ hits: many(RECALL_CAP) });
+    answer({ hits: many(RECALL_CAP), total: 1034, hasMore: true });
     renderMemory();
-    await waitFor(() => expect(screen.getByTestId("memory-count").textContent).toBe("50 of 1,034 memories"));
-    const links = await waitFor(() => {
-      const found = within(screen.getByTestId("memory-rest")).getAllByRole("link");
-      expect(found).toHaveLength(1);
-      return found;
-    });
-    expect(links[0].getAttribute("href")).toBe("/?kb=facts");
+    expect(screen.getByTestId("memory-count").textContent).toBe("50 of 1,034 memories");
+    const rail = screen.getByLabelText("memory stats");
+    await waitFor(() => expect(rail.textContent).toContain("in all corpora1,209"));
+    expect(rail.textContent).toContain("in this list1,034");
+    expect(rail.textContent).toContain("loaded so far50");
+    const basis = "From the 50 memories loaded so far, of 1,034.";
+    expect(rail.textContent).toContain(basis);
+    expect(screen.getByTestId("recall-quadrant").textContent).toContain(basis);
+    expect(screen.getByTestId("scope-overlap").textContent).toContain(basis);
   });
 
-  it("a page that is not full names no other place to look", () => {
+  it("a list that is all here has no button for more, and says so under its numbers", () => {
     answer({ hits: many(3) });
     renderMemory();
     expect(screen.getByTestId("memory-count").textContent).toBe("3 memories");
+    expect(screen.queryByTestId("memory-more-rows")).toBeNull();
     expect(screen.queryByTestId("memory-rest")).toBeNull();
+    expect(screen.getByTestId("scope-overlap").textContent).toContain("From all 3 memories in this list.");
+  });
+
+  it("a full search says it holds only the best", () => {
+    answer({ hits: many(RECALL_CAP), total: null });
+    renderMemory(["/memory?q=tabs"]);
+    expect(screen.getByTestId("memory-rest").textContent).toContain("the 50 best matches");
+  });
+
+  it("names a corpus that did not answer", () => {
+    const refresh = vi.fn();
+    answer({ missing: ["facts"], refresh });
+    renderMemory();
+    const note = screen.getByTestId("memory-missing");
+    expect(note.textContent).toContain("facts did not answer");
+    fireEvent.click(within(note).getByRole("button", { name: "Try again" }));
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -715,12 +715,8 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
 
   beforeEach(() => {
     phone.on = true;
-    vi.mocked(useMemories).mockReturnValue({
+    answer({
       hits: [{ ...HIT, session_id: "s-1234567890ab" }],
-      loading: false,
-      refreshing: false,
-      error: null,
-      refresh: vi.fn(),
     });
   });
   afterEach(() => {
@@ -771,7 +767,7 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
 
   it("Forget asks first: cancel keeps the memory, confirm calls forgetMemory(kb, id) and refreshes", async () => {
     const refresh = vi.fn();
-    vi.mocked(useMemories).mockReturnValue({ hits: [HIT], loading: false, refreshing: false, error: null, refresh });
+    answer({ refresh });
     const { container } = renderPhone();
     fireEvent.click(screen.getByTestId("memory-more"));
     fireEvent.click(screen.getByTestId("memory-act-forget"));
@@ -796,19 +792,18 @@ describe("Memory route - phone row (PH2-TRIAGE-A)", () => {
     await waitFor(() => expect(patchMemorySalience).toHaveBeenCalledWith("mem", HIT.id, 0.47));
   });
 
-  it("the filter opens from a Search icon and the sort is an aria-pressed icon toggle", () => {
+  it("the filter opens from a Search icon and the order from a Sort icon", () => {
     renderPhone();
     expect(screen.queryByLabelText("filter memories", { selector: "input" })).toBeNull();
     fireEvent.click(screen.getByTestId("memory-filter-toggle"));
     expect(screen.getByLabelText("filter memories", { selector: "input" })).toBeTruthy();
-    const sort = screen.getByTestId("memory-sort-unverified");
-    expect(sort.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(sort);
-    expect(screen.getByTestId("memory-sort-unverified").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByTestId("memory-sort"));
+    fireEvent.click(screen.getByTestId("memory-sort-unverified"));
+    expect(screen.getByTestId("memory-sort").getAttribute("aria-label")).toBe("order: unverified first");
   });
 
   it("an empty result is a StateCard that keeps the memory-empty hook", () => {
-    vi.mocked(useMemories).mockReturnValue({ hits: [], loading: false, refreshing: false, error: null, refresh: vi.fn() });
+    answer({ hits: [] });
     renderPhone();
     const empty = screen.getByTestId("memory-empty");
     expect(empty.querySelector(".kb-statecard")).not.toBeNull();
